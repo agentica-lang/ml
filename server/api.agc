@@ -9,9 +9,10 @@
 ##   the model owner outlives every relay: routes and pumps only borrow the scheduler and the tokenizer. A pump
 ##   task owns only its two channels (the reply and the events): it never owns scheduler handles, so its end cannot
 ##   close the scheduler's inbox.
-## - Bounded everything. At most `MAX_ACTIVE` sequences step and `MAX_PENDING` more wait (`Serving.Limits`); every
-##   channel send and receive in the relay carries a timeout, so a slow or gone consumer ends its own sequence
-##   without stalling the others, and a stalled engine ends the stream with an error event instead of hanging it.
+## - Bounded everything. The server hands one `Serving.Limits` (its `--max-active`, `--max-batch` and `--max-pending`)
+##   to the scheduler; every channel send and receive in the relay carries a timeout, so a slow or gone consumer ends
+##   its own sequence without stalling the others, and a stalled engine ends the stream with an error event instead of
+##   hanging it.
 ## - No silent success. A sequence that fails after the head went out ends with an error event and no `[DONE]`; a
 ##   `[DONE]` always closes a stream whose deltas concatenate to the decoded answer.
 ## - UTF-8 across token boundaries. A character split between tokens decodes with a scrubbed replacement
@@ -41,11 +42,6 @@ MAX_MAX_TOKENS = 512
 ## The most input characters a request may carry: the encoded prompt must still fit the model's context beside the
 ## answer, which the budget check enforces against `max_positions`.
 MAX_PROMPT_CHARS = 8192
-
-## At most two sequences step at once (so two streams advance together) and four more wait; the inbox holds one more
-## command, and `Serving.submit` refuses past that instead of waiting.
-MAX_ACTIVE = 2
-MAX_PENDING = 4
 
 ## The head of a stream is refused while the scheduler cannot take it; afterwards every wait is bounded.
 ANSWER_TIMEOUT_MS = 120_000

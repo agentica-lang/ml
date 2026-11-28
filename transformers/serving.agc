@@ -20,8 +20,9 @@
 ## - One cache per live sequence, owned by the scheduler and finished exactly once: when the sequence completes, is
 ##   cancelled, loses its consumer, or the server stops. A failing step has already consumed the cache it was given
 ##   (`Generate.step`), so the scheduler drops that sequence without finishing anything.
-## - Bounded queues. At most `Limits.max_active` sequences step, at most `Limits.max_pending` more wait, and the inbox
-##   holds at most `max_pending + 1` commands: `submit` fails fast with `saturated` instead of waiting.
+## - Bounded queues. At most `Limits.max_active` sequences step, at most `Limits.max_pending` more wait (0 to
+##   `MAX_PENDING`), and the inbox holds at most `max_pending + 1` commands: `submit` fails fast with `saturated`
+##   instead of waiting.
 ## - One reply channel per request: sharing a channel between live requests is not supported (their streams would
 ##   merge and a cancel would be ambiguous). Consumers never stall each other. Every event goes out with a zero-timeout
 ##   send: a full or closed reply channel loses its sequence without a terminator (its cache is finished and the round
@@ -45,13 +46,18 @@ IDLE_WAIT_MS = 30000
 SUBMIT_WAIT_MS = 0
 COMMAND_WAIT_MS = 5000
 
+## The most requests that may wait: the inbox holds `max_pending + 1` commands and a channel holds at most 1_048_576
+## values, so a longer queue cannot be built. `check_limits` refuses it before the channel exists.
+MAX_PENDING = 1_048_575
+
 ## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, and at most
 ## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default). The width actually used
 ## is clamped to the active rows, so a `max_batch` wider than `max_active` still starts; `max_batch: 1` steps every
-## row alone.
+## row alone. A caller that names none of them gets two active, four pending and two per batch (`check_limits` is what
+## a run accepts).
 struct Limits
-  max_active: Int
-  max_pending: Int
+  max_active: Int = 2
+  max_pending: Int = 4
   max_batch: Int = 2
 end
 
@@ -97,17 +103,9 @@ struct Stats
 end
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
-## the run: `max_active` sequences step at once and `max_pending` more wait.
+## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` is the first thing it runs.
 def start(g: Generate.Generator, limits: Limits) -> Result[Server]
-  return error("serving: max_active is #{limits.max_active}, needs 1 or more") if limits.max_active < 1
-
-  return error("serving: max_pending is #{limits.max_pending}, needs 0 or more") if limits.max_pending < 0
-
-  return error("serving: max_batch is #{limits.max_batch}, needs 1 or more") if limits.max_batch < 1
-
-  if limits.max_batch > Generate.MAX_BATCH
-    return error("serving: max_batch is #{limits.max_batch}, at most #{Generate.MAX_BATCH}")
-  end
+  try check_limits(limits)
 
   width = [limits.max_batch, Generate.batch_limit(g)].min.unwrap!
   inbox: Channel[Command] = Channel.new(limits.max_pending + 1)
@@ -121,6 +119,27 @@ def start(g: Generate.Generator, limits: Limits) -> Result[Server]
       pairs: pairs,
     ),
   )
+end
+
+## Whether a run can take `limits`: `max_active` is 1 or more, `max_pending` is 0 to `MAX_PENDING` (the inbox is
+## `max_pending + 1` commands) and `max_batch` is 1 to `Generate.MAX_BATCH`. `start` calls it before it builds
+## anything, so a caller that opens resources first can refuse an impossible run without undoing them.
+def check_limits(limits: Limits) -> Result[Void]
+  return error("serving: max_active is #{limits.max_active}, needs 1 or more") if limits.max_active < 1
+
+  return error("serving: max_pending is #{limits.max_pending}, needs 0 or more") if limits.max_pending < 0
+
+  if limits.max_pending > MAX_PENDING
+    return error("serving: max_pending is #{limits.max_pending}, at most #{MAX_PENDING}")
+  end
+
+  return error("serving: max_batch is #{limits.max_batch}, needs 1 or more") if limits.max_batch < 1
+
+  if limits.max_batch > Generate.MAX_BATCH
+    return error("serving: max_batch is #{limits.max_batch}, at most #{Generate.MAX_BATCH}")
+  end
+
+  ok()
 end
 
 ## Asks for `max_new` greedy ids after `prompt`, stopping before a `stop` id, with the tokens and the end on `reply`

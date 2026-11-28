@@ -17,6 +17,7 @@ import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import HTTP from "std/http"
+import OP from "std/option_parser"
 import Tensor from "pkg/tensor/tensor"
 
 ## How long one wait may take: the reference steps are quick, and loading the model takes the longest; the bound
@@ -145,6 +146,117 @@ def test_two_clients_advance_together() -> Result[Void]
 
     ok()
   end
+end
+
+## Ten clients stream at once against `max_active: 10, max_batch: 10`: every answer is the standalone greedy text of
+## the shared prompt, every stream ends with `length` and `[DONE]`, and the scheduler counted a decode round of two or
+## more rows (`Serving.stats`), so the real server batched. The stats carry no width: a count above zero proves a
+## shared round happened, not that all ten rows ran in one graph.
+def test_ten_clients_stream_and_batch() -> Result[Void]
+  limits = Serving.Limits(max_active: 10, max_batch: 10, max_pending: 10)
+  with_running(limits) do |live, serving|
+    try Test.eq(serving.limits, limits)
+    streams = try cohort(live, 10, 2)
+    try Test.eq(streams.size, 10)
+    runs = (try Serving.stats(serving)).pair_runs
+    want = try standalone(live.dir, "hi", 2)
+    for stream in streams
+      try Test.eq(stream.payloads.last, "[DONE]")
+      chunks = try decode_chunks(Streamed(payloads: stream.payloads))
+      try Test.eq(last_finish(chunks), some("length"))
+      try Test.eq(try join_text(chunks), want)
+    end
+
+    try Test.assert(runs > 0, "the ten streams shared no decode round")
+    ok()
+  end
+end
+
+## `start` hands the configured `Serving.Limits` to the scheduler: with `max_batch: 1` the running server carries
+## exactly those bounds and two streams that are both live decode no shared round (`Serving.stats` keeps 0), where the
+## ten-client test's width does. A width narrower than the active count is accepted: the scheduler clamps it to rows.
+def test_configured_limits_reach_the_scheduler() -> Result[Void]
+  limits = Serving.Limits(max_active: 3, max_batch: 1, max_pending: 5)
+  with_running(limits) do |live, serving|
+    try Test.eq(serving.limits, limits)
+    streams = try cohort(live, 2, 3)
+    want = try standalone(live.dir, "hi", 3)
+    for stream in streams
+      try Test.eq(try join_text(try decode_chunks(Streamed(payloads: stream.payloads))), want)
+    end
+
+    runs = (try Serving.stats(serving)).pair_runs
+    try Test.eq(runs, 0)
+    ok()
+  end
+end
+
+## A four-argument `start` (every older caller) runs with the documented defaults: two sequences active, two rows per
+## decode batch and four waiting.
+def test_start_defaults_to_the_documented_limits() -> Result[Void]
+  with_chat do |dir|
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
+    try Test.eq(running.serving.limits, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4))
+    try Server.stop(running)
+    ok()
+  end
+end
+
+## A limit the scheduler cannot run is a `Result` error before the model loads: the folder does not exist, so an error
+## that names the limit (not the folder) is the proof that loading never started. `max_pending` is capped by the inbox
+## channel (`max_pending + 1` must fit), and an active count above the batch width is a valid run.
+def test_start_refuses_limits_it_cannot_run() -> Result[Void]
+  bad = [
+    BadLimit(limits: Serving.Limits(max_active: 0), part: "max_active"),
+    BadLimit(limits: Serving.Limits(max_batch: 0), part: "max_batch"),
+    BadLimit(limits: Serving.Limits(max_batch: Generate.MAX_BATCH + 1), part: "max_batch"),
+    BadLimit(limits: Serving.Limits(max_pending: -1), part: "max_pending"),
+    BadLimit(limits: Serving.Limits(max_pending: Serving.MAX_PENDING + 1), part: "max_pending"),
+  ]
+
+  for c in bad
+    case Server.start("/none-such-dir", "chat-test", "127.0.0.1", 0, c.limits)
+      ok(_) -> return error("start opened a server on a missing folder")
+      error(e) ->
+        try Test.eq(e.message.start_with?("serving: "), true)
+        try Test.eq(e.message.include?(c.part), true)
+    end
+  end
+
+  # The boundaries a run takes reach loading, so the error is the missing folder, not a limit.
+  good = [
+    Serving.Limits(max_pending: Serving.MAX_PENDING),
+    Serving.Limits(max_active: Generate.MAX_BATCH + 1, max_batch: Generate.MAX_BATCH),
+  ]
+
+  for limits in good
+    case Server.start("/none-such-dir", "chat-test", "127.0.0.1", 0, limits)
+      ok(_) -> return error("start opened a server on a missing folder")
+      error(e) -> try Test.eq(e.message.start_with?("serving: "), false)
+    end
+  end
+
+  ok()
+end
+
+## The command line takes the three capacity flags, and names the documented defaults when they are absent: the values
+## `main` hands to `start`. A value that is not an Int is a parse error before anything loads.
+def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
+  parsed = try OP.parse(
+    Server.parser(),
+    ["--max-active", "10", "--max-batch", "10", "--max-pending", "3", "--model", "/tmp/chat"],
+  )
+
+  try Test.eq(OP.int(parsed, "max-active"), 10)
+  try Test.eq(OP.int(parsed, "max-batch"), 10)
+  try Test.eq(OP.int(parsed, "max-pending"), 3)
+  try Test.eq(OP.string(parsed, "model"), "/tmp/chat")
+  defaults = try OP.parse(Server.parser(), [])
+  try Test.eq(OP.int(defaults, "max-active"), 2)
+  try Test.eq(OP.int(defaults, "max-batch"), 2)
+  try Test.eq(OP.int(defaults, "max-pending"), 4)
+  try Test.error?(OP.parse(Server.parser(), ["--max-active", "ten"]))
+  ok()
 end
 
 ## A client that leaves after one delta neither stalls the next one nor leaks its slot: the next client streams to
@@ -456,6 +568,30 @@ struct Case
   part: String
 end
 
+# A limit the scheduler cannot run, and the name the error has to carry: the proof that validation runs before loading
+# is that a missing folder never reaches the error.
+struct BadLimit
+  limits: Serving.Limits
+  part: String
+end
+
+# One client of a cohort of simultaneous streams: it reports `tag` on `opened` once its request is in the scheduler,
+# waits on its own `gate`, then reads to the end and sends the outcome to `results`.
+struct CohortJob
+  live: Live
+  tag: Int
+  max_tokens: Int
+  opened: Channel[Int]
+  gate: Channel[Bool]
+  results: Channel[Result[CohortStream]]
+end
+
+# One cohort stream read to the end: its tag and its `data:` payloads in order (`[DONE]` last).
+struct CohortStream
+  tag: Int
+  payloads: List[String]
+end
+
 struct Taken
   lines: List[String]
   rest: Bytes
@@ -587,6 +723,69 @@ def with_server(body: Fn[Live, Result[Void]]) -> Result[Void]
   end
 end
 
+# The running server with `limits` instead of the defaults, and its scheduler: the body reads `Serving.stats` while the
+# run is idle, before the stop ends it.
+def with_running(limits: Serving.Limits, body: Fn[Live, Serving.Server, Result[Void]]) -> Result[Void]
+  with_chat do |dir|
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits)
+    result = body.call(Live(dir: dir, port: Server.local_port(running)), running.serving)
+    try Server.stop(running)
+    result
+  end
+end
+
+# `n` streams opened at once, each held after its head until all `n` are open, then read to the end. The head follows
+# the scheduler's first event, so every request is in the scheduler when the gates open: a barrier, never a sleep.
+def cohort(live: Live, n: Int, max_tokens: Int) -> Result[List[CohortStream]]
+  opened: Channel[Int] = Channel.new(n)
+  results: Channel[Result[CohortStream]] = Channel.new(n)
+  gates: List[Channel[Bool]] = []
+  for tag in 0...n
+    gate: Channel[Bool] = Channel.new(1)
+    gates = gates.push(gate)
+    Task.spawn(
+      &cohort_reader,
+      CohortJob(live: live, tag: tag, max_tokens: max_tokens, opened: opened, gate: gate, results: results),
+    )
+  end
+
+  for _i in 0...n
+    _ = try opened.recv(WAIT_MS)
+  end
+
+  for gate in gates
+    try gate.send(true, WAIT_MS)
+  end
+
+  streams: List[CohortStream] = []
+  for _i in 0...n
+    case try results.recv(WAIT_MS)
+      ok(stream) -> streams = streams.push(stream)
+      error(e) -> return error(e.message)
+    end
+  end
+
+  ok(streams)
+end
+
+# Opens the stream, reports the tag, waits for the gate and reads to the end: the payloads, or why the stream failed.
+def cohort_reader(job: CohortJob) -> Void
+  stream = open_stream(job.live, "hi", job.max_tokens)
+  _ = job.opened.send(job.tag, WAIT_MS)
+  _ = job.gate.recv(WAIT_MS)
+  case stream
+    ok(open) -> _ = job.results.send(read_stream(open, job.tag), WAIT_MS)
+    error(e) -> _ = job.results.send(error("stream #{job.tag}: #{e.message}"), WAIT_MS)
+  end
+end
+
+# `stream` read to `[DONE]` and closed cleanly: a close without `[DONE]` is an error, never a pass.
+def read_stream(stream: HTTP.Stream, tag: Int) -> Result[CohortStream]
+  payloads = try drain(stream, "".bytes, [])
+  try Task.await(stream.done)
+  ok(CohortStream(tag: tag, payloads: payloads))
+end
+
 # The routes over a scheduler the test scripts (real Bond and real HTTP around it, no model): what a `Failed` before
 # the head, a `Failed` after a token, or a queue that takes nothing looks like to a client.
 def with_fake(dir: String, script: Fake, body: Fn[Live, Result[Void]]) -> Result[Void]
@@ -623,7 +822,7 @@ def fake_server(script: Fake) -> Serving.Server
   Serving.Server(
     inbox: inbox,
     task: Task.spawn(&fake_serve, FakeJob(inbox: inbox, script: script)),
-    limits: Serving.Limits(max_active: Api.MAX_ACTIVE, max_pending: Api.MAX_PENDING),
+    limits: Serving.Limits(),
     pairs: Channel.new(1),
   )
 end
@@ -654,7 +853,7 @@ def burst_server(count: Int, closed: Channel[Bool]) -> Serving.Server
   Serving.Server(
     inbox: inbox,
     task: Task.spawn(&burst_serve, BurstJob(inbox: inbox, count: count, closed: closed)),
-    limits: Serving.Limits(max_active: Api.MAX_ACTIVE, max_pending: Api.MAX_PENDING),
+    limits: Serving.Limits(),
     pairs: Channel.new(1),
   )
 end
@@ -707,7 +906,7 @@ def with_stop_server(dir: String, stop: List[Int], body: Fn[Live, Result[Void]])
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
   model = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
   generator = try Generate.open(model)
-  limits = Serving.Limits(max_active: Api.MAX_ACTIVE, max_pending: Api.MAX_PENDING)
+  limits = Serving.Limits()
   serving = try Serving.start(generator, limits)
   api = Api.Api(
     tok: tok,

@@ -302,9 +302,10 @@ def legacy_step_pair(dir: String) -> Result[Void]
   ok()
 end
 
-## `Serving.Limits` keeps `max_batch` inside 1..`Generate.MAX_BATCH`; every real execution backend has the same
-## capacity (`MAX_BATCH`), `Trace` has none, a width over `max_active` is clamped, and the old `max_active: 1` call with
-## defaults still starts. `max_batch: 1` is the explicit singleton; the default stays 2.
+## `Serving.Limits` keeps `max_batch` inside 1..`Generate.MAX_BATCH` and `max_pending` inside 0..`MAX_PENDING`; every
+## real execution backend has the same capacity (`MAX_BATCH`), `Trace` has none, a width over `max_active` is clamped,
+## and a caller that names no limits gets two active, four pending and two per batch. `max_batch: 1` is the explicit
+## singleton.
 def test_serving_limits_validate_max_batch() -> Result[Void]
   with_peer do |dir|
     try Test.eq(Generate.batch_width(S.REF), Generate.MAX_BATCH)
@@ -316,9 +317,12 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
     m = try Qwen3.open("#{dir}/tiny", S.REF)
     g = try Generate.open(m)
     try Test.eq(Generate.batch_limit(g), Generate.MAX_BATCH)
+    defaults = Serving.Limits()
+    try Test.eq([defaults.max_active, defaults.max_pending, defaults.max_batch], [2, 4, 2])
     try Test.eq(Serving.Limits(max_active: 2, max_pending: 4).max_batch, 2)
     try Test.error?(Serving.start(g, Serving.Limits(max_active: 10, max_pending: 4, max_batch: 11)))
     try Test.error?(Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 0)))
+    try Test.error?(Serving.start(g, Serving.Limits(max_active: 2, max_pending: Serving.MAX_PENDING + 1)))
     old = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1))
     try Serving.stop(old)
     singleton = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 1))
