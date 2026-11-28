@@ -20,12 +20,18 @@ speculative decoding, sampling, other backends, the Responses API, metrics) are 
 cd server
 agentica install                     # the lock is committed; this fetches the pinned packages
 python3 -I test/chat_peer.py         # prints a temporary folder that holds chat/
-agentica server.agc --model /tmp/agentica-chat-XXXXXXXX/chat --port 8080
+agentica server.agc --model /tmp/agentica-chat-XXXXXXXX/chat --port 8080 --max-active 10 --max-batch 10
 ```
 
 `--model` is a folder with `config.json`, `model.safetensors` and `tokenizer.json`; `--name` is the model name in
 the chunks (`qwen3` by default), `--host` is `127.0.0.1` or `localhost` (anything else is refused before anything
 loads), and `--port 0` picks a free one, printed at startup.
+
+`--max-active` is how many sequences step at once (1 or more), `--max-batch` how many of the decode-ready ones share
+one graph (1 to 10), and `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's
+capacity minus its one command); the defaults are 2, 2 and 4. A width is clamped to the live rows, so
+`--max-active` may be larger than `--max-batch`. The bounds are read once per process and checked before the model
+loads; they are not per-request knobs. Ten is the test case below, not a fixed deployment size.
 
 ```sh
 curl -s http://127.0.0.1:8080/health
@@ -53,8 +59,10 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   one of them: the role chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`. A failure after the head
   (a 200) ends the stream with an `error` event and no `[DONE]`; a request the scheduler refuses outright is a 503
   before the head.
-- At most two sequences step at once and four more wait; past that a request is refused as `saturated` with a 503,
-  immediately and not as a stall.
+- At most `--max-active` sequences step at once and `--max-pending` more wait (two and four by default); past that a
+  request is refused as `saturated` with a 503, immediately and not as a stall. Up to `--max-batch` of the
+  decode-ready ones step as one graph (two by default, ten at most, clamped to the live rows), so a stream's tokens
+  do not depend on what it is batched with.
 - A client that disconnects is noticed on the next write that fails or times out, never sooner: the sequence is then
   dropped and its slot freed. There is no read of the socket to notice it earlier, so a sequence whose client left
   may hold its slot for a bounded while (the events channel holds 16 pieces, each write waits 10 s at most).
@@ -71,3 +79,6 @@ agentica test --max-steps 10000000
 
 The tests spawn `test/chat_peer.py` for the fixture, so they need `python3`; every streamed answer is compared with
 the same greedy answer from `Generate.generate`, and two clients stream at once to check that they advance together.
+Ten clients stream at once against `--max-active 10 --max-batch 10`, and the scheduler's own `Serving.stats` has to
+count a shared decode round, which is what proves batching reached the real server path; the stats carry no width, so
+the test does not claim one round held all ten rows.

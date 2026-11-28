@@ -27,14 +27,22 @@ end
 
 ## Starts the server over the model in `dir` (a `config.json`, a `model.safetensors` and a `tokenizer.json`, as
 ## `transformers/test/qwen_peer.py` writes): the reference backend, `model_name` in the chunks, on `host:port`
-## (port 0 picks a free one, read back with `local_port`). Only loopback hosts are served.
-def start(dir: String, model_name: String, host: String, port: Int) -> Result[Running]
+## (port 0 picks a free one, read back with `local_port`). Only loopback hosts are served. `limits` bounds the
+## scheduler (two active, four pending and two per batch when the caller names none), and is checked before the model
+## loads.
+def start(
+  dir: String,
+  model_name: String,
+  host: String,
+  port: Int,
+  limits: Serving.Limits = Serving.Limits(),
+) -> Result[Running]
   return error("the host is #{host}, only loopback hosts are served") if host != "127.0.0.1" and host != "localhost"
 
+  try Serving.check_limits(limits)
   tok = try Bpe.open("#{dir}/tokenizer.json")
   model = try Qwen3.open(dir, Tensor.Backend.Reference)
   generator = try undone(model, Generate.open(model))
-  limits = Serving.Limits(max_active: Api.MAX_ACTIVE, max_pending: Api.MAX_PENDING)
   serving = try undone2(model, generator, Serving.start(generator, limits))
   api = Api.Api(
     tok: tok,
@@ -71,6 +79,46 @@ def stop(running: Running) -> Result[Void]
   ok()
 end
 
+## The command line: `--model`, `--name`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch` and
+## `--max-pending`, each with the default a run uses when it is absent.
+def parser() -> OP.Parser
+  defaults = Serving.Limits()
+  OP.new(
+    "server.agc",
+    "A loopback OpenAI-shaped chat server over a Qwen3 model (greedy, streaming only)",
+    [],
+    [
+      Opt(
+        name: "model",
+        metavar: "DIR",
+        default: "model",
+        help: "model folder: config.json, model.safetensors, tokenizer.json",
+      ),
+      Opt(name: "name", metavar: "NAME", default: "qwen3", help: "model name in the chunk bodies"),
+      Opt(name: "host", default: "127.0.0.1", help: "address to listen on: 127.0.0.1 or localhost only"),
+      Opt(name: "port", kind: Kind.Int, default: "8080", help: "port to listen on, 0 for a free one"),
+      Opt(
+        name: "max-active",
+        kind: Kind.Int,
+        default: "#{defaults.max_active}",
+        help: "sequences stepping at once, 1 or more",
+      ),
+      Opt(
+        name: "max-batch",
+        kind: Kind.Int,
+        default: "#{defaults.max_batch}",
+        help: "decode rows sharing one graph, 1 to #{Generate.MAX_BATCH}",
+      ),
+      Opt(
+        name: "max-pending",
+        kind: Kind.Int,
+        default: "#{defaults.max_pending}",
+        help: "requests waiting behind the active ones, 0 to #{Serving.MAX_PENDING}",
+      ),
+    ],
+  )
+end
+
 # `Generate.open` failed after the model was opened: closes the model and reports the reason.
 def undone[T](model: Qwen3.Qwen3, result: Result[T]) -> Result[T]
   case result
@@ -92,15 +140,23 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
   end
 end
 
-## The command line: `server.agc --model DIR [--name NAME] [--host HOST] [--port PORT]`.
+## The command line: `server.agc --model DIR [--name NAME] [--host HOST] [--port PORT] [--max-active N]
+## [--max-batch N] [--max-pending N]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
+  limits = Serving.Limits(
+    max_active: OP.int(options, "max-active"),
+    max_batch: OP.int(options, "max-batch"),
+    max_pending: OP.int(options, "max-pending"),
+  )
+
   running = start(
     OP.string(options, "model"),
     OP.string(options, "name"),
     OP.string(options, "host"),
     OP.int(options, "port"),
+    limits,
   ).unwrap!
 
   model_dir = OP.string(options, "model")
@@ -118,22 +174,3 @@ def main() -> Void
 end
 
 private
-
-def parser() -> OP.Parser
-  OP.new(
-    "server.agc",
-    "A loopback OpenAI-shaped chat server over a Qwen3 model (greedy, streaming only)",
-    [],
-    [
-      Opt(
-        name: "model",
-        metavar: "DIR",
-        default: "model",
-        help: "model folder: config.json, model.safetensors, tokenizer.json",
-      ),
-      Opt(name: "name", metavar: "NAME", default: "qwen3", help: "model name in the chunk bodies"),
-      Opt(name: "host", default: "127.0.0.1", help: "address to listen on: 127.0.0.1 or localhost only"),
-      Opt(name: "port", kind: Kind.Int, default: "8080", help: "port to listen on, 0 for a free one"),
-    ],
-  )
-end
