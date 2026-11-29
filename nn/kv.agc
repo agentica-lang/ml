@@ -47,6 +47,35 @@ def reached(t: Tensor.Tensor, rows: Int) -> Result[Tensor.Tensor]
   Tensor.slice(t, [0, 0, 0, 0], [shape[0], shape[1], rows, shape[3]])
 end
 
+## `t` (`[1, heads, capacity, width]`) with its rows from `keep` on zeroed: used when rolling back rejected speculative
+## draft tokens without changing the cache's capacity.
+def truncated(t: Tensor.Tensor, keep: Int) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(t)
+  return error("truncated takes a cache [1, heads, rows, width], got #{shape}") if shape.size != 4
+  capacity = shape[2]
+  return error("truncated needs keep in 0..#{capacity}, got #{keep}") if keep < 0 or keep > capacity
+  return ok(t) if keep == capacity
+
+  dtype = Tensor.dtype(t)
+  backend = Tensor.backend(t)
+  work_dtype = dtype
+  source = t
+  if dtype != Tensor.Dtype.F32
+    work_dtype = Tensor.Dtype.F32
+    source = try Tensor.to_dtype(t, Tensor.Dtype.F32)
+  end
+
+  out = try Tensor.zeros(shape, work_dtype, backend)
+  if keep > 0
+    kept = try Tensor.slice(source, [0, 0, 0, 0], [shape[0], shape[1], keep, shape[3]])
+    tail = try Tensor.zeros([shape[0], shape[1], capacity - keep, shape[3]], work_dtype, backend)
+    out = try Tensor.concat([kept, tail], 2)
+  end
+
+  return ok(out) if dtype == work_dtype
+  Tensor.to_dtype(out, dtype)
+end
+
 ## `[n, capacity]`: `MASKED` where the key's row is after the query's position
 ## (later tokens and the padding), 0 elsewhere. With a `window` (a sliding-window layer) the keys `window` rows or
 ## more before the position are `MASKED` too (`Nn.causal_mask` with a window).

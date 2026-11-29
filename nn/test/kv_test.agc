@@ -89,3 +89,18 @@ def test_written_on_a_four_axis_cache_is_set_rows() -> Result[Void]
   got = try Padded.written(some(old), fresh, try Padded.spread_of(slots, Tensor.Dtype.F32), 2)
   Test.eq(try S.floats_of(got), try S.floats_of(try Tensor.set_rows(old, fresh, at)))
 end
+
+def test_truncated_zeroes_rows_past_keep_and_preserves_capacity() -> Result[Void]
+  cache = try S.f32((1..16).map { |i| i.to_f }, [1, 2, 4, 2])
+  rolled = try Padded.truncated(cache, 2)
+  try Test.eq(Tensor.shape(rolled), [1, 2, 4, 2])
+  try Test.eq(
+    try S.floats_of(rolled),
+    [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 9.0, 10.0, 11.0, 12.0, 0.0, 0.0, 0.0, 0.0],
+  )
+
+  zeroed = try Padded.truncated(cache, 0)
+  try Test.eq(try S.floats_of(zeroed), (0...16).map { |_| 0.0 })
+  try Test.error?(Padded.truncated(cache, -1))
+  Test.error?(Padded.truncated(cache, 5))
+end
