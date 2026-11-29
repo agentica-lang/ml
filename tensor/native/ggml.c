@@ -79,10 +79,75 @@ CC_RELEASES_IF(tg_device_lock, held) static void unlock_for(bool held) {
   if (held) tg_unlock_device();
 }
 
+/* Bounded free list of small Vulkan tensor buffers (at most VK_FREELIST_MAX_BYTES requested size,
+   at most VK_FREELIST_MAX_ENTRIES cached entries). All access is under `tg_device_lock`. */
+#define VK_FREELIST_MAX_BYTES 4096
+#define VK_FREELIST_MAX_ENTRIES 32
+
+struct vk_freelist_entry {
+  ggml_backend_buffer_t buffer;
+  int64_t device;
+  size_t size_asked;
+};
+
+static struct vk_freelist_entry vk_freelist[VK_FREELIST_MAX_ENTRIES];
+static size_t vk_freelist_len = 0;
+static bool vk_freelist_atexit_registered = false;
+static bool vk_freelist_closed = false;
+
+static void vk_freelist_drain(void) {
+  size_t i;
+
+  tg_lock_device();
+  vk_freelist_closed = true;
+  for (i = 0; i < vk_freelist_len; i++) {
+    if (vk_freelist[i].buffer != NULL) ggml_backend_buffer_free(vk_freelist[i].buffer);
+  }
+  vk_freelist_len = 0;
+  tg_unlock_device();
+}
+
+/* Caches a small Vulkan buffer for reuse under `tg_device_lock`; returns false when the caller must free it. */
+static bool vk_freelist_push(int64_t device, size_t size_asked, ggml_backend_buffer_t buffer) {
+  if (vk_freelist_closed || device < 0 || size_asked == 0 || size_asked > VK_FREELIST_MAX_BYTES) return false;
+  if (vk_freelist_len >= VK_FREELIST_MAX_ENTRIES) return false;
+  if (!vk_freelist_atexit_registered) {
+    if (atexit(vk_freelist_drain) != 0) return false;
+    vk_freelist_atexit_registered = true;
+  }
+  vk_freelist[vk_freelist_len].buffer = buffer;
+  vk_freelist[vk_freelist_len].device = device;
+  vk_freelist[vk_freelist_len].size_asked = size_asked;
+  vk_freelist_len++;
+  return true;
+}
+
+/* Returns a cached Vulkan buffer matching `device` and `size_asked` under `tg_device_lock`, or NULL. */
+static ggml_backend_buffer_t vk_freelist_pop(int64_t device, size_t size_asked) {
+  size_t i;
+
+  if (vk_freelist_closed || device < 0 || size_asked == 0 || size_asked > VK_FREELIST_MAX_BYTES) return NULL;
+  for (i = vk_freelist_len; i > 0; i--) {
+    size_t idx = i - 1;
+
+    if (vk_freelist[idx].device == device && vk_freelist[idx].size_asked == size_asked) {
+      ggml_backend_buffer_t buffer = vk_freelist[idx].buffer;
+
+      vk_freelist[idx] = vk_freelist[--vk_freelist_len];
+      return buffer;
+    }
+  }
+  return NULL;
+}
+
 static void free_storage(void *arg) {
   struct tg_storage *s = (struct tg_storage *)arg;
 
-  if (s->buffer != NULL) ggml_backend_buffer_free(s->buffer);
+  if (s->buffer != NULL) {
+    if (!vk_freelist_push(s->device, s->size_asked, s->buffer)) {
+      ggml_backend_buffer_free(s->buffer);
+    }
+  }
   if (s->ctx != NULL) ggml_free(s->ctx);
   free(s->mirror);
   free(s);
@@ -368,6 +433,7 @@ bool tg_new_tensor(an_env *env, int64_t device, const int64_t ne[4], enum ggml_t
   state->store = (struct tg_storage *)calloc(1, sizeof *state->store);
   if (state->store == NULL) return failed(env, failure, "out of memory");
   state->store->refs = 1;
+  state->store->device = device;
 
   params.mem_size = ggml_tensor_overhead();
   params.mem_buffer = NULL;
@@ -383,11 +449,13 @@ bool tg_new_tensor(an_env *env, int64_t device, const int64_t ne[4], enum ggml_t
   }
   if (size < ggml_backend_buft_get_alignment(buft)) size = ggml_backend_buft_get_alignment(buft);
   lock_for(state->vulkan, &held);
-  state->buffer = ggml_backend_buft_alloc_buffer(buft, size);
+  state->buffer = state->vulkan ? vk_freelist_pop(device, size) : NULL;
+  if (state->buffer == NULL) state->buffer = ggml_backend_buft_alloc_buffer(buft, size);
   state->store->buffer = state->buffer;
   placed = state->buffer == NULL ? GGML_STATUS_ALLOC_FAILED
                                  : ggml_backend_tensor_alloc(state->buffer, state->t,
                                                              ggml_backend_buffer_get_base(state->buffer));
+  if (placed == GGML_STATUS_SUCCESS && state->vulkan) state->store->size_asked = size;
   unlock_for(held);
   if (state->buffer == NULL) return failed(env, failure, "the device could not allocate the tensor");
   if (placed != GGML_STATUS_SUCCESS) return failed(env, failure, "the device could not place the tensor in its buffer");

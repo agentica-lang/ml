@@ -43,6 +43,8 @@ struct tg_storage {
                       and dropped under the device lock */
   struct ggml_context *ctx;
   ggml_backend_buffer_t buffer;
+  int64_t device;
+  size_t size_asked;
   struct deferred link;
 };
 
