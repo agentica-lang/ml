@@ -5,12 +5,12 @@ streaming-only `POST /v1/chat/completions`, served by Bond on a loopback address
 work: greedy, one model, the existing `Serving` scheduler and the reference CPU backend. Later steps (paged KV,
 speculative decoding, sampling, other backends, the Responses API, metrics) are not here.
 
-- `server.agc` — the owner chain: `load` opens the tokenizer, the model and the generator in that order, `start` lends
-  the generator to the scheduler and starts the HTTP server, `stop` ends the server, then the scheduler, then the
-  generator and the model. Also the command line.
+- `server.agc` — the owner chain: `start` opens the tokenizer, the model and the generator in that order, warms up
+  representative decode batch sizes, lends the generator to the scheduler and starts the HTTP server, `stop` ends the
+  server, then the scheduler, then the generator and the model. Also the command line.
 - `api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
-- `test/server_test.agc` — the tests, against the fixture `test/chat_peer.py` writes.
+- `test/server_test.agc` and `test/warmup_test.agc` — the tests, against the fixture `test/chat_peer.py` writes.
 - `test/chat_peer.py` — a tiny random Qwen3 (the builder and config of `transformers/test/qwen_peer.py`) with a
   vocabulary of every byte, so the chat template encodes; standard library only.
 
@@ -33,6 +33,13 @@ capacity minus its one command), and `--max-queue-wait-ms` how many milliseconds
 queue before admission (1 to 86,400,000, i.e. 24 h); the defaults are 2, 2, 4 and 30000 (30 s). A width is clamped to the live rows, so
 `--max-active` may be larger than `--max-batch`. The bounds are read once per process and checked before the model
 loads; they are not per-request knobs. Ten is the test case below, not a fixed deployment size.
+
+Before `Server.start` binds the HTTP listener or reports ready, it warms up representative decode batch sizes
+(`1, 2, 4, ...` up to `max_width`, plus `max_width` itself, where `max_width = min(max_active, max_batch, batch_limit)`)
+using a 1-token prefill and 1-token decode steps at the initial padded KV cache capacity (`min(8, max_position_embeddings)`).
+Warming representative shapes does not guarantee every request shape has a cached plan (longer prompts, larger KV cache
+buckets, or intermediate batch widths still compile on demand when encountered). If warm-up fails, `Server.start` closes
+any temporary caches, the generator and the model without starting the scheduler or listener.
 
 ```sh
 curl -s http://127.0.0.1:8080/health

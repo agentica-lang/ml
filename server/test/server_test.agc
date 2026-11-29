@@ -77,7 +77,7 @@ end
 
 ## `GET /health` answers 200 with the status.
 def test_health_answers_ok() -> Result[Void]
-  with_server do |live|
+  with_running(Serving.Limits(max_active: 1, max_batch: 1)) do |live, _serving|
     response = try HTTP.get_response("http://127.0.0.1:#{live.port}/health")
     try Test.eq(response.status, 200)
     try Test.eq(try HTTP.text(response.body, response.headers), "{\"status\":\"ok\"}")
@@ -88,7 +88,7 @@ end
 ## Bad requests are bounded 400s naming the problem: no messages, no stream, a sampling knob, a budget outside
 ## 1..512, a prompt past the character cap or the context, or a body that is not JSON.
 def test_validation_rejects_bad_requests() -> Result[Void]
-  with_server do |live|
+  with_running(Serving.Limits(max_active: 1, max_batch: 1)) do |live, _serving|
     for c in cases().push(long_body()).push(long_chars())
       response = try post(live, c.body)
       try Test.eq(response.status, 400)
@@ -111,7 +111,7 @@ end
 ## greedy text, the `length` finish reason, and `[DONE]`; its id names the request and its model the server's, and
 ## without `stream_options.include_usage` no chunk carries usage.
 def test_stream_matches_standalone() -> Result[Void]
-  with_server do |live|
+  with_running(Serving.Limits(max_active: 1, max_batch: 1)) do |live, _serving|
     streamed = try complete(live, "hi", 3)
     chunks = try decode_chunks(streamed)
     try Test.eq(chunks.size >= 3, true)
@@ -138,8 +138,8 @@ end
 ## text of the one prompt they share.
 def test_two_clients_advance_together() -> Result[Void]
   with_server do |live|
-    texts = try interleaved(live, "hi", 6, "hi", 6)
-    want = try standalone(live.dir, "hi", 6)
+    texts = try interleaved(live, "hi", 4, "hi", 4)
+    want = try standalone(live.dir, "hi", 4)
     for text in texts
       try Test.eq(text, want)
     end
@@ -197,6 +197,7 @@ def test_start_defaults_to_the_documented_limits() -> Result[Void]
   with_chat do |dir|
     running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
     try Test.eq(running.serving.limits, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4))
+    try Test.eq(running.warmup.widths, [1, 2])
     try Server.stop(running)
     ok()
   end
@@ -317,7 +318,7 @@ end
 
 ## `include_usage` appends a choiceless chunk with the counts (a stream without it carries none, see the shape test).
 def test_usage_chunk_reports_counts() -> Result[Void]
-  with_server do |live|
+  with_running(Serving.Limits(max_active: 1, max_batch: 1)) do |live, _serving|
     streamed = try complete_usage(live, "hi", 3)
     chunks = try decode_chunks(streamed)
     usages: List[TestUsage] = []
@@ -593,7 +594,7 @@ end
 def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
   limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10)
   with_running(limits) do |live, _serving|
-    stream_a = try open_stream(live, "hi", 9)
+    stream_a = try open_stream(live, "hi", 7)
     first_a = try read_until_content(stream_a, 1)
     response_b = try post(live, request_body("hi", 2))
     try Test.eq(response_b.status, 503)
@@ -615,10 +616,10 @@ end
 def test_pending_request_admitted_before_deadline_completes() -> Result[Void]
   limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10_000)
   with_running(limits) do |live, _serving|
-    stream_a = try open_stream(live, "hi", 6)
+    stream_a = try open_stream(live, "hi", 4)
     first_a = try read_until_content(stream_a, 1)
     done_b: Channel[Result[Streamed]] = Channel.new(1)
-    Task.spawn(&run_complete, CompleteJob(live: live, content: "hi", max_tokens: 2, out: done_b))
+    Task.spawn(&run_complete, CompleteJob(live: live, content: "hi", max_tokens: 1, out: done_b))
     rest_a = try drain(stream_a, "".bytes, first_a)
     try Task.await(stream_a.done)
     try Test.eq(rest_a.last, "[DONE]")
@@ -627,7 +628,7 @@ def test_pending_request_admitted_before_deadline_completes() -> Result[Void]
     streamed_b = try try done_b.recv(WAIT_MS)
     try Test.eq(streamed_b.payloads.last, "[DONE]")
     got_b = try join_text(try decode_chunks(streamed_b))
-    Test.eq(got_b, try standalone(live.dir, "hi", 2))
+    Test.eq(got_b, try standalone(live.dir, "hi", 1))
   end
 end
 

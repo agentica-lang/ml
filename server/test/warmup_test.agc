@@ -1,0 +1,117 @@
+## Startup warm-up tests for `Server`: configurable batch widths, actual execution before readiness, and cleanup on
+## warm-up failure. Run from `server/`.
+
+import Server from "../server"
+import Generate from "pkg/transformers/generate"
+import Qwen3 from "pkg/transformers/qwen3"
+import Serving from "pkg/transformers/serving"
+import Tensor from "pkg/tensor/tensor"
+import HTTP from "std/http"
+
+## Startup warm-up covers decode batch widths `1..min(max_active, max_batch, batch_limit)` before readiness:
+## `max_active: 1, max_batch: 4` warms `[1]`, and `max_active: 4, max_batch: 3` warms `[1, 2, 3]`.
+def test_warmup_covers_configurable_widths() -> Result[Void]
+  with_chat do |dir|
+    one = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 1, max_batch: 4))
+
+    try Test.eq(one.warmup.widths, [1])
+    try Test.eq(one.warmup.compiles, Generate.compiles(one.generator))
+    health1 = try HTTP.get_response("http://127.0.0.1:#{Server.local_port(one)}/health")
+    try Test.eq(health1.status, 200)
+    try Server.stop(one)
+
+    three = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 4, max_batch: 3))
+
+    try Test.eq(three.warmup.widths, [1, 2, 3])
+    try Test.eq(three.warmup.compiles, Generate.compiles(three.generator))
+    health3 = try HTTP.get_response("http://127.0.0.1:#{Server.local_port(three)}/health")
+    try Test.eq(health3.status, 200)
+    try Server.stop(three)
+
+    five = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 5, max_batch: 5))
+
+    try Test.eq(five.warmup.widths, [1, 2, 4, 5])
+    try Test.eq(five.warmup.compiles, Generate.compiles(five.generator))
+    Server.stop(five)
+  end
+end
+
+## Warm-up executes before readiness and cleans up on failure: a model with `max_position_embeddings: 1` loads,
+## opens a generator, and would start `Serving` and `Bond` if warm-up were skipped, so failing here proves warm-up ran
+## before readiness and closed the generator and model without starting the scheduler or listener.
+def test_warmup_runs_before_readiness_and_cleans_up_on_failure() -> Result[Void]
+  with_chat do |dir|
+    cfg_path = "#{dir}/chat/config.json"
+    cfg = try File.read_text(cfg_path)
+    patched = cfg.replace("\"max_position_embeddings\": 64", "\"max_position_embeddings\": 1")
+    try Test.assert(patched != cfg, "config.json did not contain max_position_embeddings: 64")
+    try File.write_text(cfg_path, patched)
+
+    case Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 3, max_batch: 3))
+      ok(running) ->
+        _ = Server.stop(running)
+        return error("start reported ready despite warm-up failure")
+      error(e) -> try Test.assert(e.message.include?("at most 1 tokens"), "unexpected error: #{e.message}")
+    end
+
+    case Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 1, max_batch: 1))
+      ok(running) ->
+        _ = Server.stop(running)
+        return error("start reported ready despite singleton warm-up failure")
+      error(e) -> try Test.assert(e.message.include?("at most 1 tokens"), "unexpected error: #{e.message}")
+    end
+
+    m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
+    g = try Generate.open(m)
+    case Server.warmup(g, Serving.Limits(max_active: 3, max_batch: 3))
+      ok(_) ->
+        Generate.close(g)
+        Qwen3.close_model(m)
+        return error("warmup succeeded on 1-position model")
+      error(e) -> try Test.assert(e.message.include?("at most 1 tokens"), "unexpected warmup error: #{e.message}")
+    end
+
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
+## `Server.warmup` refuses invalid limits before touching the generator.
+def test_warmup_refuses_invalid_limits() -> Result[Void]
+  with_chat do |dir|
+    m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
+    g = try Generate.open(m)
+    for bad in [Serving.Limits(max_active: 0), Serving.Limits(max_batch: 0)]
+      case Server.warmup(g, bad)
+        ok(_) ->
+          Generate.close(g)
+          Qwen3.close_model(m)
+          return error("warmup accepted invalid limits")
+        error(e) -> try Test.eq(e.message.start_with?("serving: "), true)
+      end
+    end
+
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
+private
+
+def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]
+  spawned = try Process.spawn_captured("python3", ["-I", "test/chat_peer.py"])
+  out = try Process.output(spawned, 60_000)
+  code = try Process.wait(spawned, 60_000)
+  return error("test/chat_peer.py exited with #{code}: #{out.stderr}") if code != 0
+
+  dir = out.stdout.strip.split("\n").last
+  if not dir.start_with?("/") or not dir.split("/").last.start_with?("agentica-chat-")
+    return error("test/chat_peer.py printed no fixture folder: #{dir}")
+  end
+
+  result = body.call(dir)
+  _ = Path.remove(dir)
+  result
+end
