@@ -226,18 +226,21 @@ def inputs(backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
 end
 
 def test_a_bf16_weight_computes_as_the_f32_weight_it_holds() -> Result[Void]
-  return ok() if !try Support.present()
-  same_weights(Support.XLA, 12, [4, 3], 3) do |half, wide|
-    shared = try inputs(Support.XLA)
-    compiled = try Trace.compile(
-      [Trace.spec_of(shared[0]), Trace.spec_of(shared[1]), Trace.spec_of(half)],
-      ->(xs: List[Tensor.Tensor]) { model(xs[2], xs[0], xs[1]) },
-    )
+  for backend in try bf16_backends()
+    try same_weights(backend, 12, [4, 3], 3) do |half, wide|
+      shared = try inputs(backend)
+      compiled = try Trace.compile(
+        [Trace.spec_of(shared[0]), Trace.spec_of(shared[1]), Trace.spec_of(half)],
+        ->(xs: List[Tensor.Tensor]) { model(xs[2], xs[0], xs[1]) },
+      )
 
-    got = try Trace.run(compiled, [shared[0], shared[1], half])
-    on_reference = try inputs(Support.REF)
-    Support.close(got, try model(wide, on_reference[0], on_reference[1]))
+      got = try Trace.run(compiled, [shared[0], shared[1], half])
+      on_reference = try inputs(Support.REF)
+      Support.close(got, try model(wide, on_reference[0], on_reference[1]))
+    end
   end
+
+  ok()
 end
 
 def attend(q: Tensor.Tensor, k: Tensor.Tensor, v: Tensor.Tensor) -> Result[List[Tensor.Tensor]]

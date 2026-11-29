@@ -11,6 +11,7 @@ REF = Tensor.Backend.Reference
 TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 GGML = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+XLA = Tensor.Backend.Xla(Tensor.Device.Cpu)
 
 ## The backends of this machine that read a float range from the file in C.
 def native() -> Result[List[Tensor.Backend]]
@@ -30,6 +31,15 @@ def ggml_backends() -> Result[List[Tensor.Backend]]
 
   return ok([GGML, VULKAN]) if Tensor.available(VULKAN)
   ok([GGML])
+end
+
+## `[XLA]` when the plugin is there (`tensor/tools/install_xla.agc`), none when it is not, an error when it is required
+## (`TENSOR_REQUIRE_XLA`) and missing.
+def xla_backends() -> Result[List[Tensor.Backend]]
+  return ok([XLA]) if Tensor.available(XLA)
+  flag = System.env("TENSOR_REQUIRE_XLA")
+  return error("XLA required but not installed (TENSOR_REQUIRE_XLA is set)") if flag.ok? and try flag != ""
+  ok([])
 end
 
 ## Runs `body` on the folder the peer wrote `set` into, then removes it.
