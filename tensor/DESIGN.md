@@ -619,7 +619,9 @@ end
   matmul; ggml's own `conv_1d` makes the im2col `F16`), `conv2d` (ggml's direct
   `F32` kernel, on the CPU and on Vulkan; `groups` above 1 run one convolution
   for each group of channels), `max_pool2d` and `avg_pool2d` (`ggml_pool_2d`),
-  `gelu_erf`, `gather`
+  `gelu_tanh_approx` (`x * sigmoid(2 * sqrt(2 / pi) * (x + 0.044715 * x^3))`
+  in `F32` from `mul`, `add`, `scale`, and `sigmoid`, avoiding `ggml_gelu`'s
+  `F16` lookup table rounding on the CPU), `gelu_erf`, `gather`
   (ggml's `get_rows` over the source as rows, its indices clamped to them; an
   index outside the rows is an error after the run, counted in the graph; a
   source of more than 2^24 rows is an error), `scatter_add` (ggml's

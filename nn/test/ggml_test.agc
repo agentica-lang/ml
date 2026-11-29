@@ -48,22 +48,24 @@ def test_a_configured_stack_agrees_with_the_reference_on_ggml() -> Result[Void]
   ok()
 end
 
-## The tanh GELU of `GeluTanh` compiles on ggml (`Gelu` does not yet) and agrees with the reference.
+## The tanh GELU of `Gelu` and `GeluTanh` both compile on ggml and agree with the reference.
 def test_the_tanh_gelu_agrees_with_the_reference_on_ggml() -> Result[Void]
   x = try S.f32(Init.uniform_values(48, 4.0, 91), [3, 16])
   for backend in try engines()
-    d = try Trace.diff(
-      [x],
-      S.REF,
-      backend,
-      rtol: 0.001,
-      atol: 0.0001,
-      f: ->(a: List[Tensor.Tensor]) { Nn.activate(Nn.Activation.GeluTanh, a[0]) },
-    )
+    for act in [Nn.Activation.Gelu, Nn.Activation.GeluTanh]
+      d = try Trace.diff(
+        [x],
+        S.REF,
+        backend,
+        rtol: 0.001,
+        atol: 0.0001,
+        f: ->(a: List[Tensor.Tensor]) { Nn.activate(act, a[0]) },
+      )
 
-    case d.first
-      some(n) -> return error("on #{backend}: node #{n.node} (#{n.op} #{n.shape}) differs by #{n.max_abs}")
-      none -> try Test.assert(d.nodes >= 5, "only #{d.nodes} nodes compared")
+      case d.first
+        some(n) -> return error("on #{backend}: node #{n.node} (#{n.op} #{n.shape}) differs by #{n.max_abs}")
+        none -> try Test.assert(d.nodes >= 1, "no nodes compared")
+      end
     end
   end
 

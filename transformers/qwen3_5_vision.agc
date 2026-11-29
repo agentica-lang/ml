@@ -429,7 +429,7 @@ def block(m: Vision, b: Block, h: Tensor.Tensor, rows: Tensor.Tensor, cols: Tens
   merged = try Tensor.reshape(try Tensor.permute(context, [0, 2, 1, 3]), [1, n, width])
   seen = try Tensor.add(h, try Nn.dense(b.proj, merged))
   up = try Nn.dense(b.up, try Nn.layer_norm(b.norm2, seen))
-  Tensor.add(seen, try Nn.dense(b.down, try Nn.activate(Nn.Activation.GeluTanh, up)))
+  Tensor.add(seen, try Nn.dense(b.down, try Nn.activate(Nn.Activation.Gelu, up)))
 end
 
 ## The queries (`i` 0), the keys (1) or the values (2) of the fused projection `qkv` `[1, n, 3 * width]`, as heads

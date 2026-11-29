@@ -93,6 +93,7 @@ enum {
   OP_AVG_POOL2D,  /* ints: kernel, stride, padding */
   OP_GATED_DELTA_RULE, /* args: q, k, v [T, H, S], g, beta [T, H], the state [H, S, S]; the answers [T, H * S] then the state [S, H * S] */
   OP_EXPERT_MATMUL, /* args: the weights [E, rows, inner], x [T, uses or 1, inner], the expert ids [T, uses] */
+  OP_GELU,
   OP_COUNT
 };
 
@@ -101,7 +102,7 @@ static const char *op_names[OP_COUNT] = {
   "matmul", "transpose", "reshape", "broadcast_to", "sum", "mean", "max", "identity", "arange", "eq", "lt", "where",
   "slice", "gather", "gelu_erf", "concat", "conv1d", "scatter_add", "permute", "attention", "rope", "batch_matmul",
   "norm", "rms_norm", "set_rows", "top_k", "cast", "adam_step", "adam_part", "conv2d", "max_pool2d", "avg_pool2d",
-  "gated_delta_rule", "expert_matmul",
+  "gated_delta_rule", "expert_matmul", "gelu",
 };
 
 /* A leaf or an output: the tensor of the graph, its own memory (made on the
@@ -1255,6 +1256,16 @@ an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_
       }
       t = reshape(p, scatter_add(p, a, b, ints[0], &n->guard), n->ne);
       break;
+    case OP_GELU: {
+      /* x * sigmoid(2 * sqrt(2 / pi) * (x + 0.044715 * x^3)): exact F32, avoiding ggml_gelu's fp16 table on CPU */
+      struct ggml_tensor *x = dense(p, a);
+      struct ggml_tensor *x2 = ggml_mul(p->ctx, x, x);
+      struct ggml_tensor *x3 = ggml_mul(p->ctx, x2, x);
+      struct ggml_tensor *inner = ggml_add(p->ctx, x, ggml_scale(p->ctx, x3, 0.044715f));
+      struct ggml_tensor *sig = ggml_sigmoid(p->ctx, ggml_scale(p->ctx, inner, 1.5957691216057308f));
+      t = ggml_mul(p->ctx, x, sig);
+      break;
+    }
     case OP_GELU_ERF: t = ggml_gelu_erf(p->ctx, dense(p, a)); break;
     case OP_SET_ROWS: {
       struct ggml_tensor *rows;

@@ -627,7 +627,6 @@ def test_what_ggml_does_not_lower_is_an_error_naming_it() -> Result[Void]
   return ok() if !try present(CPU)
 
   x = try floats([1.0, 2.0, 3.0, 4.0], [2, 2], CPU)
-  try refused(Trace.eval([x], ->(a: List[Tensor.Tensor]) { Tensor.gelu(a[0]) }), "gelu_tanh_approx is not lowered")
   to_int = ->(a: List[Tensor.Tensor]) { Tensor.to_dtype(a[0], Tensor.Dtype.I32) }
   try refused(Trace.eval([x], to_int), "to_dtype from F32 to I32 is not lowered")
   cube = try floats(uniform(8, 2, 1.0), [2, 2, 2], CPU)
@@ -708,6 +707,34 @@ def test_a_graph_returns_512_outputs_and_refuses_one_more() -> Result[Void]
     try Test.eq(try Tensor.to_list(outs[511]), [Tensor.Values.Float(512.0), Tensor.Values.Float(509.0)])
     try Test.eq(try Tensor.to_list(outs[300]), [Tensor.Values.Float(301.0), Tensor.Values.Float(298.0)])
     try Test.error?(Trace.eval_many([x], shifted(513)))
+  end
+
+  ok()
+end
+
+## `gelu` (`gelu_tanh_approx`), forward and backward, matches the reference on CPU and Vulkan.
+def test_gelu_tanh_approx_matches_the_reference() -> Result[Void]
+  points = [-10.0, -3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 3.0, 10.0]
+  for backend in [CPU, VULKAN]
+    next if !try present(backend)
+    p_ref = try floats(points, [9], REF)
+    p_dev = try floats(points, [9], backend)
+    y_ref = try Trace.eval([p_ref], ->(a: List[Tensor.Tensor]) { Tensor.gelu(a[0]) })
+    y_dev = try Trace.eval([p_dev], ->(a: List[Tensor.Tensor]) { Tensor.gelu(a[0]) })
+    g_pts = try gap(y_dev, y_ref)
+    return error("gelu points gap #{g_pts} is above #{TOL}") if g_pts > TOL
+
+    for shape in [[6], [2, 3], [2, 2, 3]]
+      try forward_parity(backend, [shape], ->(a: List[Tensor.Tensor]) { ok([try Tensor.gelu(a[0])]) })
+      n = shape.reduce(1) do |acc, d| acc * d end
+      vals = uniform(n, 17, 3.0)
+      x_ref = try floats(vals, shape, REF)
+      x_dev = try floats(vals, shape, backend)
+      g_ref = try Trace.grad([x_ref]) do |xs| Tensor.sum(try Tensor.gelu(xs[0])) end
+      g_dev = try Trace.grad([x_dev]) do |xs| Tensor.sum(try Tensor.gelu(xs[0])) end
+      g = try gap(g_dev[0], g_ref[0])
+      return error("gelu grad #{shape}: gap #{g} is above #{TOL}") if g > TOL
+    end
   end
 
   ok()

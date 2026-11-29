@@ -68,9 +68,8 @@ struct Conv2d
   groups: Int = 1
 end
 
-## `Gelu` is the tanh approximation; `GeluErf` the exact form. `GeluTanh` is the same function as `Gelu`, written with
-## the ops that ggml compiles (`Gelu` is not lowered to ggml yet, ml#301): a checkpoint that asks for
-## `gelu_pytorch_tanh` and runs on ggml uses it.
+## `Gelu` is the tanh approximation; `GeluErf` the exact form. `GeluTanh` is the same function as `Gelu`, composed
+## from mul, add and sigmoid.
 enum Activation
   Relu
   Gelu
