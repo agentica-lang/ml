@@ -308,6 +308,33 @@ def test_f16_weights_keep_the_big_matrices_half_on_ggml() -> Result[Void]
   end
 end
 
+def test_bf16_weights_keep_the_big_matrices_bf16_on_ggml_and_xla() -> Result[Void]
+  S.with_fixtures("half") do |dir|
+    c = try Hub.open("#{dir}/half.safetensors")
+    sums = try S.floats(try JSON.get(try S.json(dir, "half.json"), "sums"))
+    for backend in try S.ggml_backends() + try S.xla_backends()
+      bf16 = try Load.dense(c, "bf16", backend, Tensor.Dtype.BF16)
+      try Test.eq(Tensor.dtype(bf16.w), Tensor.Dtype.BF16)
+      try Test.eq(Tensor.shape(bf16.w), [320, 320])
+      try Test.assert(bf16.b.none?, "bf16.bias was not expected")
+      try Test.eq(try row_sums(bf16.w, backend), sums)
+      big = try Load.dense(c, "big", backend, Tensor.Dtype.BF16)
+      try Test.eq(Tensor.dtype(big.w), Tensor.Dtype.BF16)
+      try Test.eq(Tensor.dtype(big.b.unwrap!), Tensor.Dtype.F32)
+      try Test.eq(try row_sums(big.w, backend), sums)
+      try Test.eq(
+        Tensor.dtype((try Load.embedding(c, "tok.weight", backend, Tensor.Dtype.BF16)).table),
+        Tensor.Dtype.BF16,
+      )
+
+      try Test.eq(Tensor.dtype((try Load.dense(c, "small", backend, Tensor.Dtype.BF16)).w), Tensor.Dtype.F32)
+      try Test.eq(Tensor.dtype(try Load.weight(c, "norm.weight", 1, backend)), Tensor.Dtype.F32)
+    end
+
+    ok()
+  end
+end
+
 def test_f16_weights_need_ggml() -> Result[Void]
   S.with_fixtures("half") do |dir|
     c = try Hub.open("#{dir}/half.safetensors")

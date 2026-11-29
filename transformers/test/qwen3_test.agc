@@ -6,6 +6,7 @@
 import Qwen3 from "../qwen3"
 import Qwen3Gguf from "../qwen3_gguf"
 import Bpe from "../tokenizer/bpe"
+import Generate from "../generate"
 import Lift from "../lift"
 import Ggml from "pkg/tensor/src/ggml"
 import GgmlRaw from "pkg/tensor/src/ggml_native"
@@ -234,6 +235,34 @@ def test_bf16_weights_keep_the_file_values() -> Result[Void]
       got = try S.floats_of(try Qwen3.run(half, rows))
       want = try S.floats_of(try Qwen3.run(whole, rows))
       try S.expect_close(got, want, F32_ABS, F32_REL, "BF16 against the same weights in F32")
+    end
+
+    ok()
+  end
+end
+
+## A BF16 checkpoint loaded with `weights: BF16` on ggml and XLA gives the greedy ids of `weights: F16` and `F32`.
+def test_bf16_weights_match_f16_and_f32_greedy_ids() -> Result[Void]
+  with_peer do |dir|
+    prompt = [1, 5, 2, 7, 3, 12]
+    for backend in try S.ggml_backends() + try S.xla_backends()
+      bf16_m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      try Test.eq(Tensor.dtype(bf16_m.tokens.table), Tensor.Dtype.BF16)
+      try Test.eq(Tensor.dtype(bf16_m.head.w), Tensor.Dtype.BF16)
+      try Test.eq(Tensor.dtype(bf16_m.stack.blocks[0].mlp.up.w), Tensor.Dtype.BF16)
+      bf16_g = try Generate.open(bf16_m)
+      bf16_ids = try Generate.generate(bf16_g, prompt, 5)
+      Generate.close(bf16_g)
+      f16_m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.F16)
+      f16_g = try Generate.open(f16_m)
+      f16_ids = try Generate.generate(f16_g, prompt, 5)
+      Generate.close(f16_g)
+      try Test.eq(bf16_ids, f16_ids)
+      f32_m = try Qwen3.open("#{dir}/half_bf16", backend)
+      f32_g = try Generate.open(f32_m)
+      f32_ids = try Generate.generate(f32_g, prompt, 5)
+      Generate.close(f32_g)
+      try Test.eq(bf16_ids, f32_ids)
     end
 
     ok()
