@@ -103,7 +103,7 @@ def test_metrics_endpoint_tracks_client_disconnect_and_cleans_pending() -> Resul
       leaving,
       "POST",
       "/v1/chat/completions",
-      request_body("hi", 8).bytes,
+      request_body("hi", 24).bytes,
       [HTTP.Header(name: "Content-Type", value: "application/json")],
     )
 
@@ -118,8 +118,8 @@ def test_metrics_endpoint_tracks_client_disconnect_and_cleans_pending() -> Resul
     after = try JSON.decode(try HTTP.text(after_res.body, after_res.headers), Serving.Stats)
     try Test.eq(after.pending_requests, 0)
     try Test.eq(after.active_requests, 0)
-    try Test.eq(after.disconnected_requests + after.completed_requests, 2)
-    try Test.assert(after.completed_requests >= 1, "expected >= 1 completed request, got #{after.completed_requests}")
+    try Test.eq(after.disconnected_requests, 1)
+    try Test.eq(after.completed_requests, 1)
     try Server.stop(running)
     ok()
   end

@@ -102,6 +102,7 @@ struct Server
   task: Task[Result[Void]]
   limits: Limits
   metrics: Channel[Stats]
+  inbox_rejected: Channel[Int]
 end
 
 ## Scheduler serving metrics snapshot:
@@ -156,12 +157,15 @@ def start(g: Generate.Generator, limits: Limits) -> Result[Server]
   inbox: Channel[Command] = Channel.new(limits.max_pending + 1)
   metrics: Channel[Stats] = Channel.new(1)
   try metrics.send(Stats(), COMMAND_WAIT_MS)
+  inbox_rejected: Channel[Int] = Channel.new(1)
+  try inbox_rejected.send(0, COMMAND_WAIT_MS)
   ok(
     Server(
       inbox: inbox,
       task: Task.spawn(&serve, Args(g: g, limits: limits, batch_width: width, inbox: inbox, metrics: metrics)),
       limits: limits,
       metrics: metrics,
+      inbox_rejected: inbox_rejected,
     ),
   )
 end
@@ -210,6 +214,8 @@ def submit(s: Server, prompt: List[Int], max_new: Int, stop: List[Int], reply: C
   sent = s.inbox.send(Command.Request(submit), SUBMIT_WAIT_MS)
   return ok() if sent.ok?
   return error("serving: the server is stopped") if s.inbox.closed?
+
+  bump_counter(s.inbox_rejected)
   error("serving: saturated, no room for another request")
 end
 
@@ -264,10 +270,11 @@ def stats(s: Server) -> Result[Stats]
   case s.metrics.recv(COMMAND_WAIT_MS)
     ok(v) ->
       put = s.metrics.send(v, COMMAND_WAIT_MS)
-      return error("serving: the stats count is busy, retry the stats") if not put.ok?
+      return error("serving: stats are busy, retry") if not put.ok?
 
-      ok(v.with(tokens_per_second: tokens_per_second(v)))
-    error(_) -> error("serving: the stats count is busy, retry the stats")
+      extra_rejected = read_counter(s.inbox_rejected)
+      ok(v.with(rejected_requests: v.rejected_requests + extra_rejected))
+    error(_) -> error("serving: stats are busy, retry")
   end
 end
 
@@ -430,8 +437,10 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
 
   if s.max_new == 0
     sent = s.reply.send(Event.Done, 0)
-    next_stats = stats.with(completed_requests: stats.completed_requests + 1)
-    if not sent.ok?
+    next_stats = stats
+    if sent.ok?
+      next_stats = stats.with(completed_requests: stats.completed_requests + 1)
+    else
       next_stats = stats.with(disconnected_requests: stats.disconnected_requests + 1)
     end
 
@@ -602,7 +611,7 @@ end
 ## One step of every active sequence, in order: each prompt first, alone through `Generate.step`, then one decode step
 ## per batch: where the backend batches (`Generate.pairs`), every decode-ready row shares a graph through
 ## `Generate.step_batch`, up to `Args.batch_width` rows in each batch (the one step of a batch of two or more is counted
-## in `Args.pairs`; a lone row and an inevitable remainder of one take `Generate.step`, as before). The batches start at
+## in `Stats.pair_runs`; a lone row and an inevitable remainder of one take `Generate.step`, as before). The batches start at
 ## `State.cursor` and wrap, so a run whose active rows are wider than the width moves every row through every position
 ## and no row is skipped. Every real execution backend batches: the reference backend and libtorch eagerly, ggml and XLA
 ## through their compiled step. A ggml device batches whether it is the CPU engine, a card or the software Vulkan
@@ -712,8 +721,10 @@ def settle_row(
   if r.want.stop.include?(p.id)
     Generate.finish(p.cache)
     sent = r.want.reply.send(Event.Done, 0)
-    next_stats = stats.with(completed_requests: stats.completed_requests + 1)
-    if not sent.ok?
+    next_stats = stats
+    if sent.ok?
+      next_stats = stats.with(completed_requests: stats.completed_requests + 1)
+    else
       next_stats = stats.with(disconnected_requests: stats.disconnected_requests + 1)
     end
 
@@ -872,6 +883,22 @@ def publish_stats(a: Args, stats: Stats) -> Void
   case a.metrics.recv(COMMAND_WAIT_MS)
     ok(_) -> _ = a.metrics.send(synced, COMMAND_WAIT_MS)
     error(_) -> nil
+  end
+end
+
+def bump_counter(ch: Channel[Int]) -> Void
+  case ch.recv(COMMAND_WAIT_MS)
+    ok(v) -> _ = ch.send(v + 1, COMMAND_WAIT_MS)
+    error(_) -> nil
+  end
+end
+
+def read_counter(ch: Channel[Int]) -> Int
+  case ch.recv(COMMAND_WAIT_MS)
+    ok(v) ->
+      _ = ch.send(v, COMMAND_WAIT_MS)
+      v
+    error(_) -> 0
   end
 end
 

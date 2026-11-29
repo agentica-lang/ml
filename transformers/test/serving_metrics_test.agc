@@ -105,6 +105,45 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
   end
 end
 
+## Fast-fail saturation in `Serving.submit` (when the inbox is full) increments `rejected_requests`.
+def test_serving_submit_fast_fail_saturation_counts_rejected_requests() -> Result[Void]
+  S.with_fixtures("test/qwen_peer.py", "agentica-qwen-") do |dir|
+    m = try Qwen3.open("#{dir}/roomy", S.REF)
+    g = try Generate.open(m)
+    limits = Serving.Limits(max_active: 1, max_pending: 0, max_batch: 1, max_queue_wait_ms: 10_000)
+    server = try Serving.start(g, limits)
+
+    a_ch: Channel[Serving.Event] = Channel.new(32)
+    b_ch: Channel[Serving.Event] = Channel.new(32)
+    c_ch: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, [1, 5, 2], 6, [], a_ch)
+    first_a = try expect_token(a_ch)
+    # With `max_pending: 0`, inbox capacity is 1. Submitting B and C back-to-back while A is stepping fills the inbox
+    # on B and triggers a fast-fail `Serving.submit` error on C (or a scheduler `saturated` refusal if B
+    # drained first).
+    b_res = Serving.submit(server, [1, 2, 3], 1, [], b_ch)
+    c_res = Serving.submit(server, [1, 2, 3], 1, [], c_ch)
+    if b_res.ok?
+      try expect_failed(b_ch, "saturated")
+    end
+
+    if c_res.ok?
+      try expect_failed(c_ch, "saturated")
+    end
+
+    got_a = [first_a] + try collect(a_ch)
+    try Test.eq(got_a.size, 6)
+    try Serving.stop(server)
+    Generate.close(g)
+    Qwen3.close_model(m)
+
+    st = try Serving.stats(server)
+    try Test.eq(st.pending_requests, 0)
+    try Test.eq(st.active_requests, 0)
+    Test.assert(st.rejected_requests == 2, "expected 2 rejected requests, got #{st.rejected_requests}")
+  end
+end
+
 private
 
 def expect_token(ch: Channel[Serving.Event]) -> Result[Int]
