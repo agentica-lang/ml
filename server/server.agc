@@ -17,19 +17,30 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 
+## What startup warm-up executed before readiness: the decode batch widths warmed (`1..max_width`, where
+## `max_width` is `min(limits.max_active, limits.max_batch, Generate.batch_limit)` when batching is supported, or `1`
+## otherwise) and how many graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
+struct Warmup
+  widths: List[Int]
+  compiles: Int
+end
+
 ## What the server borrows while it runs: everything `stop` undoes, in reverse.
 struct Running
   server: HTTP.Server
   serving: Serving.Server
   generator: Generate.Generator
   model: Qwen3.Qwen3
+  warmup: Warmup
 end
 
 ## Starts the server over the model in `dir` (a `config.json`, a `model.safetensors` and a `tokenizer.json`, as
 ## `transformers/test/qwen_peer.py` writes): the reference backend, `model_name` in the chunks, on `host:port`
 ## (port 0 picks a free one, read back with `local_port`). Only loopback hosts are served. `limits` bounds the
 ## scheduler (two active, four pending, two per batch and 30 s queue wait when the caller names none), and is checked
-## before the model loads.
+## before the model loads. Decode batch sizes `1..min(max_active, max_batch, batch_limit)` are warmed up at a
+## representative initial cache shape before reporting ready; a warm-up failure closes the generator and model without
+## starting the scheduler or HTTP listener.
 def start(
   dir: String,
   model_name: String,
@@ -43,6 +54,7 @@ def start(
   tok = try Bpe.open("#{dir}/tokenizer.json")
   model = try Qwen3.open(dir, Tensor.Backend.Reference)
   generator = try undone(model, Generate.open(model))
+  warmed = try undone2(model, generator, warmup(generator, limits))
   serving = try undone2(model, generator, Serving.start(generator, limits))
   answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
   api = Api.Api(
@@ -59,7 +71,7 @@ def start(
   )
 
   case Bond.start(Api.app(api), host, port)
-    ok(server) -> ok(Running(server: server, serving: serving, generator: generator, model: model))
+    ok(server) -> ok(Running(server: server, serving: serving, generator: generator, model: model, warmup: warmed))
     error(e) ->
       _ = Serving.stop(serving)
       Generate.close(generator)
@@ -79,6 +91,61 @@ def stop(running: Running) -> Result[Void]
   Generate.close(running.generator)
   Qwen3.close_model(running.model)
   ok()
+end
+
+## Warms up representative decode batch sizes up to `max_width` on `generator` before readiness, where `max_width` is
+## `min(limits.max_active, limits.max_batch, Generate.batch_limit(generator))` (clamped to 1 when batching is
+## unavailable). The warmed batch widths are powers of two (`1, 2, 4, ...`) up to `max_width`, plus `max_width` itself.
+## Each width runs a 1-token decode step over caches prefilled with a 1-token prompt `[0]` at the initial padded
+## capacity (`min(8, max_position_embeddings)`). Warming these representative shapes exercises/compiles those decode
+## plans up front, without guaranteeing a cached plan for every prompt length, larger cache bucket, or intermediate
+## batch width. Any caches created during warm-up are finished on both success and failure.
+def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warmup]
+  try Serving.check_limits(limits)
+  max_width = warmup_width(generator, limits)
+  targets = warmup_widths(max_width)
+  before = Generate.compiles(generator)
+
+  caches: List[Generate.Cache] = []
+  for _ in 0...max_width
+    case Generate.step(generator, Generate.start(), [0])
+      ok(picked) -> caches = caches.push(picked.cache)
+      error(e) ->
+        finish_all(caches)
+        return error(e.message)
+    end
+  end
+
+  widths: List[Int] = []
+  for w in targets
+    if w == 1
+      case Generate.step(generator, caches[0], [0])
+        ok(picked) ->
+          caches = caches.drop(1).push(picked.cache)
+          widths = widths.push(1)
+        error(e) ->
+          finish_all(caches.drop(1))
+          return error(e.message)
+      end
+
+      next
+    end
+
+    batch = caches.take(w)
+    rest = caches.drop(w)
+    rows = batch.map { |c| Generate.BatchRow(cache: c, id: 0) }
+    case Generate.step_batch(generator, rows)
+      ok(picked) ->
+        caches = rest + picked.map { |p| p.cache }
+        widths = widths.push(w)
+      error(e) ->
+        finish_all(rest)
+        return error(e.message)
+    end
+  end
+
+  finish_all(caches)
+  ok(Warmup(widths: widths, compiles: Generate.compiles(generator) - before))
 end
 
 ## The command line: `--model`, `--name`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
@@ -183,3 +250,32 @@ def main() -> Void
 end
 
 private
+
+def warmup_width(generator: Generate.Generator, limits: Serving.Limits) -> Int
+  target = [limits.max_active, limits.max_batch].min.unwrap!
+  limit = Generate.batch_limit(generator)
+  return 1 if limit < 1
+
+  [target, limit].min.unwrap!
+end
+
+def warmup_widths(max_width: Int) -> List[Int]
+  widths: List[Int] = []
+  w = 1
+  while w <= max_width
+    widths = widths.push(w)
+    w *= 2
+  end
+
+  if widths.last != max_width
+    widths = widths.push(max_width)
+  end
+
+  widths
+end
+
+def finish_all(caches: List[Generate.Cache]) -> Void
+  for c in caches
+    Generate.finish(c)
+  end
+end
