@@ -30,7 +30,7 @@ loads), and `--port 0` picks a free one, printed at startup.
 `--max-active` is how many sequences step at once (1 or more), `--max-batch` how many of the decode-ready ones share
 one graph (1 to 10), `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's
 capacity minus its one command), and `--max-queue-wait-ms` how many milliseconds a pending request may wait in the
-queue before admission (1 or more); the defaults are 2, 2, 4 and 30000 (30 s). A width is clamped to the live rows, so
+queue before admission (1 to 86,400,000, i.e. 24 h); the defaults are 2, 2, 4 and 30000 (30 s). A width is clamped to the live rows, so
 `--max-active` may be larger than `--max-batch`. The bounds are read once per process and checked before the model
 loads; they are not per-request knobs. Ten is the test case below, not a fixed deployment size.
 

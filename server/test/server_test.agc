@@ -214,6 +214,7 @@ def test_start_refuses_limits_it_cannot_run() -> Result[Void]
     BadLimit(limits: Serving.Limits(max_pending: Serving.MAX_PENDING + 1), part: "max_pending"),
     BadLimit(limits: Serving.Limits(max_queue_wait_ms: 0), part: "max_queue_wait_ms"),
     BadLimit(limits: Serving.Limits(max_queue_wait_ms: -1), part: "max_queue_wait_ms"),
+    BadLimit(limits: Serving.Limits(max_queue_wait_ms: Serving.MAX_QUEUE_WAIT_MS + 1), part: "max_queue_wait_ms"),
   ]
 
   for c in bad
@@ -230,6 +231,7 @@ def test_start_refuses_limits_it_cannot_run() -> Result[Void]
     Serving.Limits(max_pending: Serving.MAX_PENDING),
     Serving.Limits(max_active: Generate.MAX_BATCH + 1, max_batch: Generate.MAX_BATCH),
     Serving.Limits(max_queue_wait_ms: 1),
+    Serving.Limits(max_queue_wait_ms: Serving.MAX_QUEUE_WAIT_MS),
   ]
 
   for limits in good
@@ -591,7 +593,7 @@ end
 def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
   limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10)
   with_running(limits) do |live, _serving|
-    stream_a = try open_stream(live, "hi", 7)
+    stream_a = try open_stream(live, "hi", 9)
     first_a = try read_until_content(stream_a, 1)
     response_b = try post(live, request_body("hi", 2))
     try Test.eq(response_b.status, 503)

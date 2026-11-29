@@ -9,10 +9,10 @@
 ##   the model owner outlives every relay: routes and pumps only borrow the scheduler and the tokenizer. A pump
 ##   task owns only its two channels (the reply and the events): it never owns scheduler handles, so its end cannot
 ##   close the scheduler's inbox.
-## - Bounded everything. The server hands one `Serving.Limits` (its `--max-active`, `--max-batch` and `--max-pending`)
-##   to the scheduler; every channel send and receive in the relay carries a timeout, so a slow or gone consumer ends
-##   its own sequence without stalling the others, and a stalled engine ends the stream with an error event instead of
-##   hanging it.
+## - Bounded everything. The server hands one `Serving.Limits` (its `--max-active`, `--max-batch`, `--max-pending` and
+##   `--max-queue-wait-ms`) to the scheduler; every channel send and receive in the relay carries a timeout, so a slow or
+##   gone consumer ends its own sequence without stalling the others, and a stalled engine ends the stream with an error
+##   event instead of hanging it.
 ## - No silent success. A sequence that fails after the head went out ends with an error event and no `[DONE]`; a
 ##   `[DONE]` always closes a stream whose deltas concatenate to the decoded answer.
 ## - UTF-8 across token boundaries. A character split between tokens decodes with a scrubbed replacement
@@ -299,7 +299,7 @@ def stream_answer(
       case first
         Serving.Event.Failed(message) ->
           reply.close
-          if message.include?("saturated") or message.include?("stopped") or message.include?("expired")
+          if message.include?("saturated") or message.include?("stopped") or message.include?("queue wait expired")
             return ok(Bond.halt(conn, 503, message))
           end
 

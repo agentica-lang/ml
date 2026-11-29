@@ -121,7 +121,7 @@ def parser() -> OP.Parser
         name: "max-queue-wait-ms",
         kind: Kind.Int,
         default: "#{defaults.max_queue_wait_ms}",
-        help: "milliseconds a request may wait in the queue before expiring, 1 or more",
+        help: "milliseconds a request may wait in the queue before expiring, 1 to #{Serving.MAX_QUEUE_WAIT_MS}",
       ),
     ],
   )

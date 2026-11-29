@@ -46,8 +46,9 @@ IDLE_WAIT_MS = 30000
 SUBMIT_WAIT_MS = 0
 COMMAND_WAIT_MS = 5000
 
-## How long a queued request may wait before admission to an active slot, by default (30 s).
+## How long a queued request may wait before admission to an active slot, by default (30 s), and at most (24 h).
 DEFAULT_MAX_QUEUE_WAIT_MS = 30_000
+MAX_QUEUE_WAIT_MS = 86_400_000
 
 ## The most requests that may wait: the inbox holds `max_pending + 1` commands and a channel holds at most 1_048_576
 ## values, so a longer queue cannot be built. `check_limits` refuses it before the channel exists.
@@ -148,6 +149,10 @@ def check_limits(limits: Limits) -> Result[Void]
 
   if limits.max_queue_wait_ms < 1
     return error("serving: max_queue_wait_ms is #{limits.max_queue_wait_ms}, needs 1 or more")
+  end
+
+  if limits.max_queue_wait_ms > MAX_QUEUE_WAIT_MS
+    return error("serving: max_queue_wait_ms is #{limits.max_queue_wait_ms}, at most #{MAX_QUEUE_WAIT_MS}")
   end
 
   ok()
@@ -275,8 +280,8 @@ end
 def serve(a: Args) -> Result[Void]
   st = State(active: [], pending: [], stopped: false)
   while true
-    st = drain(a, st)
     st = expire(st)
+    st = drain(a, st)
     st = admit(a, st)
     if st.stopped
       # No new admission: closing the inbox turns a submit racing the stop into a `closed` error instead of an
