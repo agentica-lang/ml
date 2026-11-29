@@ -1,0 +1,157 @@
+## Serving scheduler metrics tests: queue wait, prefill, decode, TTFT, throughput, pending cleanup,
+## cancellation, rejection, disconnect, expiration, and stopped-server stats. Run from `transformers/`.
+
+import Generate from "../generate"
+import Qwen3 from "../qwen3"
+import S from "support"
+import Serving from "../serving"
+
+TIMEOUT_MS = 30000
+
+## `tokens_per_second` guards against zero elapsed time and zero tokens, and never divides by zero.
+def test_tokens_per_second_handles_zero_elapsed_and_zero_tokens() -> Result[Void]
+  try Test.eq(Serving.tokens_per_second(Serving.Stats()), 0.0)
+  try Test.eq(
+    Serving.tokens_per_second(Serving.Stats(generated_tokens: 5, total_prefill_ms: 0, total_decode_ms: 0)),
+    0.0,
+  )
+
+  try Test.eq(
+    Serving.tokens_per_second(Serving.Stats(generated_tokens: 0, total_prefill_ms: 100, total_decode_ms: 50)),
+    0.0,
+  )
+
+  Test.eq(
+    Serving.tokens_per_second(Serving.Stats(generated_tokens: 10, total_prefill_ms: 100, total_decode_ms: 400)),
+    20.0,
+  )
+end
+
+## Scheduler metrics track queue wait, prefill, decode, TTFT, throughput, pending count, and cleanup across
+## completion, rejection, cancellation, disconnect, and stop without blocking on a stopped server.
+def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
+  S.with_fixtures("test/qwen_peer.py", "agentica-qwen-") do |dir|
+    m = try Qwen3.open("#{dir}/roomy", S.REF)
+    g = try Generate.open(m)
+    limits = Serving.Limits(max_active: 1, max_pending: 2, max_batch: 1, max_queue_wait_ms: 10_000)
+    server = try Serving.start(g, limits)
+
+    # 1. Active + pending + saturated + cancel while pending.
+    a_ch: Channel[Serving.Event] = Channel.new(32)
+    b_ch: Channel[Serving.Event] = Channel.new(32)
+    c_ch: Channel[Serving.Event] = Channel.new(32)
+    d_ch: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, [1, 5, 2], 6, [], a_ch)
+    first_a = try expect_token(a_ch)
+    try Serving.submit(server, [4, 4, 9, 2, 7, 1], 3, [], b_ch)
+    try Serving.submit(server, [1, 2, 3], 2, [], c_ch)
+    try expect_rejected(server, [1, 2, 3], 2, d_ch)
+    try Serving.cancel(server, b_ch)
+    try expect_failed(b_ch, "cancelled")
+
+    # 2. Drain A and C to completion.
+    got_a = [first_a] + try collect(a_ch)
+    try Test.eq(got_a.size, 6)
+    got_c = try collect(c_ch)
+    try Test.eq(got_c.size, 2)
+
+    # 3. Disconnected consumer mid-stream (closing reply channel).
+    e_ch: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, [1, 5, 2], 6, [], e_ch)
+    _ = try expect_token(e_ch)
+    e_ch.close
+
+    # Submit a short request after E disconnects so the scheduler drains and observes E's closed channel.
+    f_ch: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, [1, 2, 3], 2, [], f_ch)
+    got_f = try collect(f_ch)
+    try Test.eq(got_f.size, 2)
+
+    mid = try Serving.stats(server)
+    try Test.eq(mid.pending_requests, 0)
+    try Test.eq(mid.active_requests, 0)
+    try Test.eq(mid.cancelled_requests, 1)
+    try Test.eq(mid.rejected_requests, 1)
+    try Test.eq(mid.disconnected_requests, 1)
+    try Test.eq(mid.completed_requests, 3)
+    try Test.assert(mid.admitted_requests >= 4, "expected >= 4 admitted requests, got #{mid.admitted_requests}")
+    try Test.assert(mid.prefill_requests >= 4, "expected >= 4 prefill requests, got #{mid.prefill_requests}")
+    try Test.assert(mid.decode_steps >= 6, "expected >= 6 decode steps, got #{mid.decode_steps}")
+    try Test.assert(mid.first_token_requests >= 4, "expected >= 4 first tokens, got #{mid.first_token_requests}")
+    try Test.assert(mid.generated_tokens >= 11, "expected >= 11 generated tokens, got #{mid.generated_tokens}")
+    try Test.assert(mid.total_queue_wait_ms >= 0, "negative total_queue_wait_ms")
+    try Test.assert(mid.total_prefill_ms >= 0, "negative total_prefill_ms")
+    try Test.assert(mid.total_decode_ms >= 0, "negative total_decode_ms")
+    try Test.assert(mid.total_ttft_ms >= 0, "negative total_ttft_ms")
+    try Test.assert(mid.tokens_per_second >= 0.0, "negative tokens_per_second")
+
+    # 4. Stop with an active + pending request in flight, then check stats on the stopped server.
+    g_ch: Channel[Serving.Event] = Channel.new(32)
+    h_ch: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, [1, 5, 2], 20, [], g_ch)
+    _ = try expect_token(g_ch)
+    try Serving.submit(server, [1, 2, 3], 20, [], h_ch)
+    try Serving.stop(server)
+    Generate.close(g)
+    Qwen3.close_model(m)
+
+    stopped_stats = try Serving.stats(server)
+    try Test.eq(stopped_stats.pending_requests, 0)
+    try Test.eq(stopped_stats.active_requests, 0)
+    Test.assert(
+      stopped_stats.failed_requests >= 2,
+      "expected >= 2 failed requests on stop, got #{stopped_stats.failed_requests}",
+    )
+  end
+end
+
+private
+
+def expect_token(ch: Channel[Serving.Event]) -> Result[Int]
+  case ch.recv(TIMEOUT_MS)
+    ok(Serving.Event.Token(id)) -> ok(id)
+    ok(_) -> error("expected a token event")
+    error(_) -> error("timed out waiting for token")
+  end
+end
+
+def expect_failed(ch: Channel[Serving.Event], part: String) -> Result[Void]
+  while true
+    case ch.recv(TIMEOUT_MS)
+      ok(Serving.Event.Failed(msg)) ->
+        return error("expected failure containing #{part}, got #{msg}") if not msg.include?(part)
+
+        return ok()
+      ok(_) -> nil
+      error(_) -> return error("timed out waiting for failure #{part}")
+    end
+  end
+
+  ok()
+end
+
+def expect_rejected(
+  server: Serving.Server,
+  prompt: List[Int],
+  max_new: Int,
+  ch: Channel[Serving.Event],
+) -> Result[Void]
+  case Serving.submit(server, prompt, max_new, [], ch)
+    ok(_) -> expect_failed(ch, "saturated")
+    error(e) -> Test.assert(e.message.include?("saturated"), "expected saturated, got #{e.message}")
+  end
+end
+
+def collect(ch: Channel[Serving.Event]) -> Result[List[Int]]
+  ids: List[Int] = []
+  while true
+    case ch.recv(TIMEOUT_MS)
+      ok(Serving.Event.Token(id)) -> ids = ids.push(id)
+      ok(Serving.Event.Done) -> return ok(ids)
+      ok(Serving.Event.Failed(msg)) -> return error("unexpected failure: #{msg}")
+      error(_) -> return error("timed out collecting tokens")
+    end
+  end
+
+  ok(ids)
+end

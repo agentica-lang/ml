@@ -1,9 +1,9 @@
 # server
 
-A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health` and a
+A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health`, `GET /metrics`, and a
 streaming-only `POST /v1/chat/completions`, served by Bond on a loopback address. It is the first step of the serving
 work: greedy, one model, the existing `Serving` scheduler and the reference CPU backend. Later steps (paged KV,
-speculative decoding, sampling, other backends, the Responses API, metrics) are not here.
+speculative decoding, sampling, other backends, the Responses API) are not here.
 
 - `server.agc` — the owner chain: `start` opens the tokenizer, the model and the generator in that order, warms up
   representative decode batch sizes, lends the generator to the scheduler and starts the HTTP server, `stop` ends the
@@ -45,6 +45,9 @@ any temporary caches, the generator and the model without starting the scheduler
 curl -s http://127.0.0.1:8080/health
 # {"status":"ok"}
 
+curl -s http://127.0.0.1:8080/metrics
+# {"pair_runs":0,"pending_requests":0,"active_requests":0,"admitted_requests":1,"completed_requests":1,...,"tokens_per_second":...}
+
 curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"qwen3","messages":[{"role":"user","content":"hi"}],"stream":true,"max_tokens":8}'
 # data: {"id":"chatcmpl-1","object":"chat.completion.chunk",...,"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
@@ -78,6 +81,15 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   dropped and its slot freed. There is no read of the socket to notice it earlier, so a sequence whose client left
   may hold its slot for a bounded while (the events channel holds 16 pieces, each write waits 10 s at most).
 - No authentication: the server listens on loopback only and refuses any other host.
+- `GET /metrics` returns JSON from `Serving.stats`: `pending_requests`, `active_requests`, `admitted_requests`,
+  `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
+  `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,
+  `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and
+  `tokens_per_second` (`generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
+  Queue wait runs from `Serving.submit` to admission; prefill and decode time cover successful `Generate.step` /
+  `step_batch` calls; TTFT runs from `Serving.submit` to first non-stop token delivery. Requests that fail, cancel,
+  expire, or disconnect clean up `pending_requests` / `active_requests` immediately (both reach `0` on `Server.stop`),
+  update their outcome counter, and preserve any already-completed step timings without adding failed steps.
 
 ## Tests
 

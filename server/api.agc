@@ -90,11 +90,12 @@ def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int]
   ids
 end
 
-## The routes: `GET /health` and streaming-only `POST /v1/chat/completions`.
+## The routes: `GET /health`, `GET /metrics`, and streaming-only `POST /v1/chat/completions`.
 def app(api: Api) -> Bond.App
   (
     Bond.app()
     |> Bond.get("/health", &health)
+    |> Bond.get("/metrics", ->(conn) { metrics(api, conn) })
     |> Bond.post("/v1/chat/completions") do |conn| chat(api, conn) end
   )
 end
@@ -216,6 +217,13 @@ def held_tail(text: String) -> Int
 end
 
 def health(conn: Bond.Conn) -> Result[Bond.Conn] = ok(Bond.json(conn, 200, JSON.from({"status": "ok"})))
+
+def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  case Serving.stats(api.serving)
+    ok(stats) -> ok(Bond.json(conn, 200, JSON.from(stats)))
+    error(e) -> ok(Bond.halt(conn, 503, e.message))
+  end
+end
 
 def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   body = try Bond.json_body(conn, ChatRequest.codec)
