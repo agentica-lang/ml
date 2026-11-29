@@ -69,6 +69,7 @@ MAX_POOL2D = 43
 AVG_POOL2D = 44
 GATED_DELTA_RULE = 45
 EXPERT_MATMUL = 46
+GELU = 47
 
 ## One node as the C layer takes it.
 struct Lowered
@@ -893,6 +894,7 @@ def code(t: Types.Tensor, n: Types.Node) -> Result[Int]
     Types.Op.Slice(_, _) -> ok(SLICE)
     Types.Op.Gather -> ok(GATHER)
     Types.Op.ScatterAdd(_) -> ok(SCATTER_ADD)
+    Types.Op.Gelu -> ok(GELU)
     Types.Op.GeluErf -> ok(GELU_ERF)
     Types.Op.LayerNorm(_) -> ok(NORM)
     Types.Op.RmsNorm(_) -> ok(RMS_NORM)
