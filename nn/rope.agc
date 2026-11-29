@@ -1,0 +1,189 @@
+## Rotary position embeddings (RoPE), including partial rotation and M-RoPE sections.
+
+import Tensor from "pkg/tensor/tensor"
+
+## Rotary position embedding of the queries and keys (`Tensor.rope`): the
+## positions are `0...seq` of each input. With `zero_tail` (LFM3, `partial_rotary_factor` times the head width, even) the
+## rotation is the one of Hugging Face's `rotate_half` over the whole head whose frequencies are `base^(-2i / head)` for
+## the first `zero_tail / 2` pairs and 0 for the others: the pairs are `(i, i + head / 2)`, so the rotated columns are
+## `0...zero_tail / 2` and `head / 2...head / 2 + zero_tail / 2`. It is `rope` over the first `zero_tail` columns after
+## those are brought together, so the head comes out with its columns reordered (the rotated ones, then the rest). The
+## queries and the keys get the same order and `q k^T` does not change, but the heads are not those of the input.
+## With `sections` (Qwen3.5's interleaved M-RoPE, `[time, height, width]`) the positions may be `[3, seq]`, one row
+## per axis, and the pair `i` of the rotated columns turns by the height row when `i % 3 == 1` and `i < 3 * height`,
+## by the width row when `i % 3 == 2` and `i < 3 * width`, and by the time row otherwise. Positions of `[seq]` (or
+## none) are the three rows alike: the plain rope.
+struct Rope
+  base: Float = 10000.0
+  neox: Bool = true
+  dims: Optional[Int] = none
+  zero_tail: Optional[Int] = none
+  sections: Optional[List[Int]] = none
+end
+
+## The three masks `[1, 1, 1, width]` of a `Rope` with `sections` over a head of `width` columns (`rotate` with
+## positions of `[3, seq]`): the columns that the time, the height and the width row turn, 1 or 0, which sum to 1 on
+## every column (those that rope leaves alone belong to the time). Built from fills, so that they are constants of a
+## graph. A decoder with many layers makes them once and gives them to `project`.
+def axis_masks(r: Rope, width: Int, dtype: Tensor.Dtype, backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
+  return error("axis_masks needs a Rope with sections") if r.sections.none?
+  sections = r.sections.unwrap!
+  if sections.size != 3 or sections[0] < 0 or sections[1] < 1 or sections[2] < 1
+    return error("sections are [time, height, width] with 1 or more for the height and the width, got #{sections}")
+  end
+
+  return error("a Rope with sections is the neox layout and takes no zero_tail") if r.zero_tail.some? or !r.neox
+  dims = r.dims.unwrap_or(width)
+  if dims < 2 or dims % 2 != 0 or dims > width
+    return error("a Rope with sections needs an even number of columns to turn, got #{dims}")
+  end
+
+  pairs = dims / 2
+  height = try axis_mask(1, sections[1], pairs, width, dtype, backend)
+  across = try axis_mask(2, sections[2], pairs, width, dtype, backend)
+  time = try Tensor.sub(try Tensor.ones([width], dtype, backend), try Tensor.add(height, across))
+  masks: List[Tensor.Tensor] = []
+  for m in [time, height, across]
+    masks = masks.push(try Tensor.reshape(m, [1, 1, 1, width]))
+  end
+
+  ok(masks)
+end
+
+## `x` (`[batch, heads, seq, width]`) rotated by `positions` if given, otherwise `0...seq`.
+def rotate(
+  r: Rope,
+  x: Tensor.Tensor,
+  positions: Optional[Tensor.Tensor],
+  axes: List[Tensor.Tensor],
+) -> Result[Tensor.Tensor]
+  case r.zero_tail
+    some(n) -> return rotate_tail(r, n, x, positions)
+    none -> nil
+  end
+
+  case positions
+    some(at) -> return rotate_axes(r, x, at, axes) if Tensor.shape(at).size == 2
+    none -> nil
+  end
+
+  seq = Tensor.shape(x)[2]
+  case positions
+    some(at) -> Tensor.rope(x, at, base: r.base, dims: r.dims, neox: r.neox)
+    none ->
+      at = try Tensor.arange(0, seq, 1, Tensor.Dtype.I32, Tensor.backend(x))
+      Tensor.rope(x, at, base: r.base, dims: r.dims, neox: r.neox)
+  end
+end
+
+private
+
+## `rotate` of a `Rope` with a `zero_tail` of `n` columns: the rotated columns first, then `rope` over them, with the base
+## that gives the pair `i` the angle `base^(-2i / head)` over `n` columns.
+def rotate_tail(r: Rope, n: Int, x: Tensor.Tensor, positions: Optional[Tensor.Tensor]) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(x)
+  head = shape[3]
+  if r.dims.some? or !r.neox
+    return error("a zero_tail rope is the neox layout over the whole head: it takes no dims and no neox: false")
+  end
+
+  return error("a zero_tail of the whole head #{head} is a plain rotation: use no zero_tail") if n == head
+
+  if n < 2 or n % 2 != 0 or head % 2 != 0 or n > head
+    return error("zero_tail needs an even number of columns in 2 to #{head - 2}, got #{n}")
+  end
+
+  half = head / 2
+  pairs = n / 2
+  cut = ->(from: Int, to: Int) { Tensor.slice(x, [0, 0, 0, from], [shape[0], shape[1], shape[2], to]) }
+  brought = try Tensor.concat(
+    [
+      try cut.call(0, pairs),
+      try cut.call(half, half + pairs),
+      try cut.call(pairs, half),
+      try cut.call(half + pairs, head),
+    ],
+    3,
+  )
+
+  base = Math.exp((Math.log(r.base) * n.to_f) / head.to_f)
+  at = case positions
+    some(p) -> p
+    none -> try Tensor.arange(0, shape[2], 1, Tensor.Dtype.I32, Tensor.backend(x))
+  end
+
+  Tensor.rope(brought, at, base: base, dims: some(n), neox: true)
+end
+
+## `rotate` of a `Rope` with `sections` by `positions` of `[3, seq]`: `x` rotated by each row, and each pair of columns
+## taken from the rotation of its axis (`axes`, the masks over the columns).
+def rotate_axes(
+  r: Rope,
+  x: Tensor.Tensor,
+  positions: Tensor.Tensor,
+  axes: List[Tensor.Tensor],
+) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(x)
+  seq = shape[2]
+  if Tensor.shape(positions) != [3, seq]
+    return error("rope positions of [3, #{seq}] are needed, got #{Tensor.shape(positions)}")
+  end
+
+  masks = axes
+  if masks.empty?
+    masks = try axis_masks(r, shape[3], Tensor.dtype(x), Tensor.backend(x))
+  end
+
+  out = x
+  for axis in 0...3
+    row = try Tensor.reshape(try Tensor.slice(positions, [axis, 0], [axis + 1, seq]), [seq])
+    turned = try Tensor.rope(x, row, base: r.base, dims: r.dims, neox: true)
+    picked = try Tensor.mul(turned, try Tensor.broadcast_to(masks[axis], shape))
+    if axis == 0
+      out = picked
+    else
+      out = try Tensor.add(out, picked)
+    end
+  end
+
+  ok(out)
+end
+
+## The columns `[width]` that the pairs of `axis` (1 or 2) rotate: 1 for the columns `i` and `i + pairs` of each pair
+## `i` with `i % 3 == axis` below `3 * count`, 0 for all others, including the columns that rope leaves alone.
+def axis_mask(
+  axis: Int,
+  count: Int,
+  pairs: Int,
+  width: Int,
+  dtype: Tensor.Dtype,
+  backend: Tensor.Backend,
+) -> Result[Tensor.Tensor]
+  fill = ->(v: Float, n: Int) { Tensor.full([n], Tensor.Values.Float(v), dtype, backend) }
+  flags: List[Tensor.Tensor] = []
+  for i in 0...3
+    flags = flags.push(try fill.call(selects(axis, i), 1))
+  end
+
+  cycle = try Tensor.concat(flags, 0)
+
+  cycles = (pairs + 2) / 3
+  tiled = try Tensor.reshape(try Tensor.broadcast_to(try Tensor.reshape(cycle, [1, 3]), [cycles, 3]), [3 * cycles])
+  reach = [3 * count, pairs].min.unwrap!
+  kept = try Tensor.slice(tiled, [0], [reach])
+  per_pair = kept
+  if reach < pairs
+    per_pair = try Tensor.concat([kept, try fill.call(0.0, pairs - reach)], 0)
+  end
+
+  tail = width - 2 * pairs
+  return Tensor.concat([per_pair, per_pair, try fill.call(0.0, tail)], 0) if tail > 0
+
+  Tensor.concat([per_pair, per_pair], 0)
+end
+
+## 1 when the place `i` of a cycle of three is the one of `axis`, 0 otherwise.
+def selects(axis: Int, i: Int) -> Float
+  return 1.0 if axis == i
+  0.0
+end
