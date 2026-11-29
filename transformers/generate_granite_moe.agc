@@ -13,6 +13,7 @@ import Tensor from "pkg/tensor/tensor"
 import KvDecoder from "kv_decoder"
 import GraniteMoe from "granite_moe"
 import Sample from "sample"
+import Speculative from "speculative"
 import Stepping from "stepping"
 
 ## A model and the compiled steps it has run (on `Ggml`), which every sequence of the model shares: the fields of a
@@ -82,6 +83,17 @@ def generate(
   KvDecoder.generate(core(g), ids, max_new, stop, sampling)
 end
 
+## Exact greedy decoding from `ids` using n-gram speculative drafting and batched verification (`Speculative.generate`).
+def generate_speculative(
+  g: Generator,
+  ids: List[Int],
+  max_new: Int,
+  stop: List[Int] = [],
+  options: Speculative.Options = Speculative.Options(),
+) -> Result[Speculative.Outcome]
+  Speculative.generate(core(g), ids, max_new, stop, options)
+end
+
 private
 
 def core(g: Generator) -> KvDecoder.Core[GraniteMoe.GraniteMoe]
@@ -133,6 +145,18 @@ def stepped(m: GraniteMoe.GraniteMoe, req: KvDecoder.Request) -> Result[List[Ten
     h = r.hidden
     keys = keys.push(r.key)
     values = values.push(r.value)
+  end
+
+  case mode
+    Stepping.Head.Picks ->
+      logits = try Stepping.masked_rows(
+        try Tensor.reshape(try GraniteMoe.scores(m, try Nn.layer_norm(m.final_norm, h)), [width, m.config.vocab_size]),
+        usable,
+      )
+
+      head = try Stepping.picked_rows(logits)
+      return ok([head] + keys + values)
+    _ -> nil
   end
 
   last = try Tensor.reshape(try Tensor.matmul(xs[2], try Tensor.reshape(h, [width, d])), [1, 1, d])

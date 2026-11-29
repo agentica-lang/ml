@@ -241,6 +241,56 @@ def step[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Stepping.Picked[
   ok(Stepping.Picked(id: try found, cache: s.cache))
 end
 
+## Feeds `ids` (one or more tokens) after `cache` and returns the greedy pick after each fed token in order, plus the
+## updated cache. Refuses models with recurrent states (`Stepper.states > 0`).
+def step_picks[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Stepping.Picks[Cache]]
+  if g.stepper.states > 0
+    finish(cache)
+    return error("step_picks does not support models with recurrent states")
+  end
+
+  s = try advance(g, cache, ids, Stepping.Head.Picks, true)
+  found = Stepping.chosen_many(s.head.take(ids.size), ids.size, g.usable)
+  if not found.ok?
+    finish(s.cache)
+  end
+
+  ok(Stepping.Picks(ids: try found, cache: s.cache))
+end
+
+## Rolls `cache` back to `length` valid tokens by zeroing rows from `length` onward while keeping the same capacity.
+## The `cache` passed in is consumed when `length < cache.length`.
+def rollback(cache: Cache, length: Int) -> Result[Cache]
+  if length < 0 or length > cache.length
+    finish(cache)
+    return error("rollback needs length in 0..#{cache.length}, got #{length}")
+  end
+
+  if not cache.states.empty?
+    finish(cache)
+    return error("rollback does not support caches with recurrent states")
+  end
+
+  return ok(cache) if length == cache.length
+
+  tensors = cache.keys + cache.values
+  return ok(cache.with(length: length)) if tensors.empty?
+
+  rolled = case Tensor.backend(tensors[0])
+    Tensor.Backend.Ggml(_) -> Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length) })
+    Tensor.Backend.Xla(_) -> Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length) })
+    _ ->
+      ran: Result[List[Tensor.Tensor]] = Native.arena do truncated_all(tensors, length) end
+
+      ran
+  end
+
+  Lift.close(tensors)
+  kept = try rolled
+  layers = cache.keys.size
+  ok(cache.with(keys: kept.take(layers), values: kept.drop(layers), length: length))
+end
+
 ## `step` with the logits of the last token fed, `[vocab]`, in place of the choice.
 def step_logits[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Scored]
   s = try advance(g, cache, ids, Stepping.Head.Logits)
@@ -392,6 +442,15 @@ struct Feed
   tag: String
 end
 
+def truncated_all(xs: List[Tensor.Tensor], length: Int) -> Result[List[Tensor.Tensor]]
+  out: List[Tensor.Tensor] = []
+  for x in xs
+    out = out.push(try Padded.truncated(x, length))
+  end
+
+  ok(out)
+end
+
 ## The tensors of `feed` that a compiled step takes after the cache, in the order that `traced` reads them.
 def feed_args(f: Feed) -> List[Tensor.Tensor]
   args: List[Tensor.Tensor] = []
@@ -437,9 +496,19 @@ def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
   )
 end
 
-def advance[M](g: Core[M], cache: Cache, ids: List[Int], mode: Stepping.Head) -> Result[Advanced]
+def advance[M](
+  g: Core[M],
+  cache: Cache,
+  ids: List[Int],
+  mode: Stepping.Head,
+  allow_multi: Bool = false,
+) -> Result[Advanced]
   s = g.stepper
   bad = Stepping.check_ids(s.limit, s.vocab, cache.length, ids)
+  if allow_multi
+    bad = Stepping.check_multi_ids(s.limit, s.vocab, cache.length, ids)
+  end
+
   if not bad.ok?
     finish(cache)
     return error(bad.message)
@@ -447,10 +516,12 @@ def advance[M](g: Core[M], cache: Cache, ids: List[Int], mode: Stepping.Head) ->
 
   n = ids.size
   room = Padded.capacity(cache.length + n, s.limit)
-  # A prompt is padded to the capacity, a later step is one token.
+  # A prompt is padded to the capacity; a later step is `n` tokens (1 for single-token decode).
   width = 1
   if cache.length == 0
     width = room
+  elsif allow_multi
+    width = n
   end
 
   backend = s.backend

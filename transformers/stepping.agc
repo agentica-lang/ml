@@ -33,6 +33,12 @@ struct Picked[C]
   cache: C
 end
 
+## `step_picks`: the id with the largest logit after each token fed, and the cache.
+struct Picks[C]
+  ids: List[Int]
+  cache: C
+end
+
 ## `Decoder.top`: the ids of the largest logits and the logits, largest first, and the cache.
 struct Candidates[C]
   ids: List[Int]
@@ -68,12 +74,14 @@ struct Reaches
   behind: List[String]
 end
 
-## What the graph of a step answers about the next token: the logits `[vocab_size]`, the greedy pick as one float, or
-## the `k` largest logits and their ids (`2k` floats: the logits, then the ids).
+## What the graph of a step answers about the next token: the logits `[vocab_size]`, the greedy pick as one float, the
+## `k` largest logits and their ids (`2k` floats: the logits, then the ids), or the greedy pick at each fed position
+## (`[width]` floats).
 enum Head
   Logits
   Pick
   Top(Int)
+  Picks
 end
 
 ## The first id of the maximum of `scores` (`[n]`) as `[1]` floats (exact in F32 below 2^24): `v` minus the
@@ -89,6 +97,25 @@ def picked(scores: Tensor.Tensor) -> Result[Tensor.Tensor]
   count = try Tensor.full([v], Tensor.Values.Float(v.to_f), dtype, backend)
   best = try Tensor.max(try Tensor.mul(hit, try Tensor.sub(count, ids)), some([0]), true)
   Tensor.sub(try Tensor.full([1], Tensor.Values.Float(v.to_f), dtype, backend), best)
+end
+
+## The first id of the maximum of each row of `scores` (`[n, vocab]`) as `[n]` floats (exact in F32 below 2^24).
+def picked_rows(scores: Tensor.Tensor) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(scores)
+  n = shape[0]
+  v = shape[1]
+  dtype = Tensor.dtype(scores)
+  backend = Tensor.backend(scores)
+  top = try Tensor.broadcast_to(try Tensor.max(scores, some([1]), true), shape)
+  hit = try Tensor.to_dtype(try Tensor.eq(scores, top), dtype)
+  ids = try Tensor.to_dtype(
+    try Tensor.broadcast_to(try Tensor.arange(0, v, 1, Tensor.Dtype.I32, backend), shape),
+    dtype,
+  )
+
+  count = try Tensor.full(shape, Tensor.Values.Float(v.to_f), dtype, backend)
+  best = try Tensor.max(try Tensor.mul(hit, try Tensor.sub(count, ids)), some([1]), true)
+  Tensor.reshape(try Tensor.sub(try Tensor.full([n, 1], Tensor.Values.Float(v.to_f), dtype, backend), best), [n])
 end
 
 ## The `k` largest of `logits` as `[2k]` floats: their values, then their ids (exact in F32 below 2^24).
@@ -108,6 +135,7 @@ def headed(logits: Tensor.Tensor, mode: Head) -> Result[Tensor.Tensor]
     Head.Logits -> ok(logits)
     Head.Pick -> picked(logits)
     Head.Top(k) -> top_candidates(logits, k)
+    Head.Picks -> picked(logits)
   end
 end
 
@@ -173,6 +201,26 @@ def chosen(head: List[Tensor.Values], vocab: Int) -> Result[Int]
       ok(id)
     _ -> error("the pick is a float")
   end
+end
+
+## The `n` ids the multi-token pick found, an error for a mismatch or any NaN/out-of-range id.
+def chosen_many(head: List[Tensor.Values], n: Int, vocab: Int) -> Result[List[Int]]
+  return error("step_picks expected #{n} picks, got #{head.size}") if head.size != n
+  out: List[Int] = []
+  for v in head
+    case v
+      Tensor.Values.Float(f) ->
+        id = try f.to_i
+        if id < 0 or id >= vocab
+          return error("the pick found no id in a vocabulary of #{vocab}: the logits hold a NaN")
+        end
+
+        out = out.push(id)
+      _ -> return error("the pick is a float")
+    end
+  end
+
+  ok(out)
 end
 
 ## The ids padded to `width`, the positions (the rows of the new tokens, `room` for the padding), and the
@@ -272,6 +320,19 @@ def check_ids(limit: Int, vocab: Int, length: Int, ids: List[Int]) -> Result[Voi
   ok()
 end
 
+## An error unless `ids` (one or more tokens) may follow a cache of `length` tokens in a model of `limit` positions and
+## `vocab` ids.
+def check_multi_ids(limit: Int, vocab: Int, length: Int, ids: List[Int]) -> Result[Void]
+  n = ids.size
+  return error("step needs ids") if n == 0
+  return error("step needs at most #{limit} tokens, got #{length + n}") if length + n > limit
+  for id in ids
+    return error("token id #{id} is outside 0...#{vocab}") if id < 0 or id >= vocab
+  end
+
+  ok()
+end
+
 ## Whether a step writes its row into the tensors of a cache (`keys`, its first tensor of `[1, heads, rows, width]`): on
 ## `Ggml`, one token after a cache that already has the `room` rows of the step. A step on `Xla` makes new tensors.
 def in_place?(backend: Tensor.Backend, keys: List[Tensor.Tensor], width: Int, room: Int) -> Bool
@@ -317,6 +378,20 @@ def masked(logits: Tensor.Tensor, usable: Int) -> Result[Tensor.Tensor]
   edge = try Tensor.full([vocab], Tensor.Values.Int(usable), Tensor.Dtype.I32, backend)
   blocked = try Tensor.full([vocab], Tensor.Values.Float(Nn.MASKED), Tensor.Dtype.F32, backend)
   bias = try Tensor.where(try Tensor.lt(ids, edge), try Tensor.zeros([vocab], Tensor.Dtype.F32, backend), blocked)
+  Tensor.add(logits, bias)
+end
+
+## `logits` `[n, vocab]` with the ids from `usable` on given a logit of `Nn.MASKED`, as `masked` does for `[vocab]`.
+def masked_rows(logits: Tensor.Tensor, usable: Int) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(logits)
+  vocab = shape[1]
+  return ok(logits) if usable >= vocab
+  return error("masked_rows needs F32 logits, got #{Tensor.dtype(logits)}") if Tensor.dtype(logits) != Tensor.Dtype.F32
+  backend = Tensor.backend(logits)
+  ids = try Tensor.broadcast_to(try Tensor.arange(0, vocab, 1, Tensor.Dtype.I32, backend), shape)
+  edge = try Tensor.full(shape, Tensor.Values.Int(usable), Tensor.Dtype.I32, backend)
+  blocked = try Tensor.full(shape, Tensor.Values.Float(Nn.MASKED), Tensor.Dtype.F32, backend)
+  bias = try Tensor.where(try Tensor.lt(ids, edge), try Tensor.zeros(shape, Tensor.Dtype.F32, backend), blocked)
   Tensor.add(logits, bias)
 end
 
@@ -400,6 +475,7 @@ def head_key(mode: Head) -> String
     Head.Logits -> "logits"
     Head.Pick -> "pick"
     Head.Top(k) -> "top #{k}"
+    Head.Picks -> "picks"
   end
 end
 

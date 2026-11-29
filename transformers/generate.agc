@@ -13,6 +13,7 @@ import Lift from "lift"
 import Placement from "placement"
 import Qwen3 from "qwen3"
 import Sample from "sample"
+import Speculative from "speculative"
 import Stepping from "stepping"
 
 ## The widest batch `step_batch` runs: one compiled graph over at most this many rows.
@@ -82,6 +83,14 @@ end
 def step_top(g: Generator, cache: Cache, ids: List[Int], k: Int) -> Result[Stepping.Candidates[Cache]]
   KvDecoder.step_top(core(g), cache, ids, k)
 end
+
+## Feeds `ids` (one or more tokens) after `cache` and returns the greedy pick after each fed token (`KvDecoder.step_picks`).
+def step_picks(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Picks[Cache]]
+  KvDecoder.step_picks(core(g), cache, ids)
+end
+
+## Rolls `cache` back to `length` valid tokens (`KvDecoder.rollback`).
+def rollback(cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(cache, length)
 
 ## Whether `step_batch` runs on `backend`: every real execution backend — the reference backend, every ggml device
 ## (the CPU engine, a card, and the software Vulkan device Mesa's llvmpipe a CI runner without one has), libtorch CPU
@@ -281,6 +290,18 @@ def generate(
   KvDecoder.generate(core(g), ids, max_new, stop, sampling, sight)
 end
 
+## Exact greedy decoding from `ids` using n-gram speculative drafting and batched verification (`Speculative.generate`).
+def generate_speculative(
+  g: Generator,
+  ids: List[Int],
+  max_new: Int,
+  stop: List[Int] = [],
+  options: Speculative.Options = Speculative.Options(),
+  sight: Optional[KvDecoder.Sight] = none,
+) -> Result[Speculative.Outcome]
+  Speculative.generate(core(g), ids, max_new, stop, options, sight)
+end
+
 private
 
 ## One row of a batch step: its inputs and the room they leave, with the rows the cache already has (for the plan
@@ -342,6 +363,24 @@ def stepped(m: Qwen3.Qwen3, req: KvDecoder.Request) -> Result[List[Tensor.Tensor
     h = r.hidden
     keys = keys.push(try Stepping.cached(r.key, compiled))
     values = values.push(try Stepping.cached(r.value, compiled))
+  end
+
+  case mode
+    Stepping.Head.Picks ->
+      normed = h
+      case m.stack.final_norm
+        some(n) -> normed = try Nn.layer_norm(n, normed)
+        none -> nil
+      end
+
+      logits = try Stepping.masked_rows(
+        try Tensor.reshape(try Nn.dense(m.head, normed), [width, m.config.vocab_size]),
+        usable,
+      )
+
+      head = try Stepping.picked_rows(logits)
+      return ok([head] + keys + values)
+    _ -> nil
   end
 
   last = try Tensor.reshape(try Tensor.matmul(xs[2], try Tensor.reshape(h, [width, d])), [1, 1, d])
