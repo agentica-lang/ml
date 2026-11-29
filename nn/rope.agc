@@ -19,6 +19,7 @@ struct Rope
   dims: Optional[Int] = none
   zero_tail: Optional[Int] = none
   sections: Optional[List[Int]] = none
+  inv_freq: Optional[List[Float]] = none
 end
 
 ## The three masks `[1, 1, 1, width]` of a `Rope` with `sections` over a head of `width` columns (`rotate` with
@@ -50,6 +51,45 @@ def axis_masks(r: Rope, width: Int, dtype: Tensor.Dtype, backend: Tensor.Backend
   ok(masks)
 end
 
+## `[cos, sin]` tables (`[1, 1, seq, half]`, `dtype`) for a `Rope` with `inv_freq` at `positions` (`[seq]`, integer):
+## computed via `Tensor.rope` on `[0, 1, 0, 0]` per frequency pair so all backends share one path. A decoder with many
+## layers makes them once per step and passes them as `axes` to `project`.
+def cos_sin(
+  r: Rope,
+  positions: Tensor.Tensor,
+  dtype: Tensor.Dtype,
+  backend: Tensor.Backend,
+) -> Result[List[Tensor.Tensor]]
+  freqs = try r.inv_freq.to_result("cos_sin needs a Rope with inv_freq")
+  return error("a Rope with inv_freq takes no zero_tail and no sections") if r.zero_tail.some? or r.sections.some?
+  return error("a Rope with inv_freq requires neox: true") if not r.neox
+  return error("inv_freq must be nonempty") if freqs.empty?
+  pos_shape = Tensor.shape(positions)
+  return error("cos_sin needs rank-1 positions, got #{pos_shape}") if pos_shape.size != 1
+  seq = pos_shape[0]
+  z = try Tensor.zeros([1, 1, 1, 1], Tensor.Dtype.F32, backend)
+  o = try Tensor.ones([1, 1, 1, 1], Tensor.Dtype.F32, backend)
+  probe_row = try Tensor.concat([z, o, z, z], 3)
+  probe = try Tensor.broadcast_to(probe_row, [1, 1, seq, 4])
+  cos_parts: List[Tensor.Tensor] = []
+  sin_parts: List[Tensor.Tensor] = []
+  for f in freqs
+    return error("inv_freq entries must be finite and positive, got #{f}") if f <= 0.0 or f != f
+    turned = try Tensor.rope(probe, positions, base: 1.0 / (f * f), dims: some(4), neox: true)
+    cos_parts = cos_parts.push(try Tensor.slice(turned, [0, 0, 0, 1], [1, 1, seq, 2]))
+    sin_parts = sin_parts.push(try Tensor.slice(turned, [0, 0, 0, 3], [1, 1, seq, 4]))
+  end
+
+  cos = try Tensor.concat(cos_parts, 3)
+  sin = try Tensor.concat(sin_parts, 3)
+  if dtype != Tensor.Dtype.F32
+    cos = try Tensor.to_dtype(cos, dtype)
+    sin = try Tensor.to_dtype(sin, dtype)
+  end
+
+  ok([cos, sin])
+end
+
 ## `x` (`[batch, heads, seq, width]`) rotated by `positions` if given, otherwise `0...seq`.
 def rotate(
   r: Rope,
@@ -57,6 +97,11 @@ def rotate(
   positions: Optional[Tensor.Tensor],
   axes: List[Tensor.Tensor],
 ) -> Result[Tensor.Tensor]
+  case r.inv_freq
+    some(freqs) -> return rotate_freqs(r, freqs, x, positions, axes)
+    none -> nil
+  end
+
   case r.zero_tail
     some(n) -> return rotate_tail(r, n, x, positions)
     none -> nil
@@ -186,4 +231,50 @@ end
 def selects(axis: Int, i: Int) -> Float
   return 1.0 if axis == i
   0.0
+end
+
+def rotate_freqs(
+  r: Rope,
+  freqs: List[Float],
+  x: Tensor.Tensor,
+  positions: Optional[Tensor.Tensor],
+  axes: List[Tensor.Tensor],
+) -> Result[Tensor.Tensor]
+  return error("a Rope with inv_freq takes no zero_tail and no sections") if r.zero_tail.some? or r.sections.some?
+  return error("a Rope with inv_freq requires neox: true") if not r.neox
+  shape = Tensor.shape(x)
+  batch = shape[0]
+  heads = shape[1]
+  seq = shape[2]
+  width = shape[3]
+  dims = r.dims.unwrap_or(width)
+  if dims < 2 or dims % 2 != 0 or dims > width
+    return error("a Rope with inv_freq needs an even dims in 2...#{width}, got #{dims}")
+  end
+
+  half = dims / 2
+  return error("inv_freq has #{freqs.size} entries, expected #{half}") if freqs.size != half
+  tables = axes
+  if tables.empty?
+    at = case positions
+      some(p) -> p
+      none -> try Tensor.arange(0, seq, 1, Tensor.Dtype.I32, Tensor.backend(x))
+    end
+
+    tables = try cos_sin(r, at, Tensor.dtype(x), Tensor.backend(x))
+  end
+
+  return error("cos_sin axes must have 2 tensors, got #{tables.size}") if tables.size != 2
+  cos = try Tensor.broadcast_to(tables[0], [batch, heads, seq, half])
+  sin = try Tensor.broadcast_to(tables[1], [batch, heads, seq, half])
+  x1 = try Tensor.slice(x, [0, 0, 0, 0], [batch, heads, seq, half])
+  x2 = try Tensor.slice(x, [0, 0, 0, half], [batch, heads, seq, dims])
+  y1 = try Tensor.sub(try Tensor.mul(x1, cos), try Tensor.mul(x2, sin))
+  y2 = try Tensor.add(try Tensor.mul(x2, cos), try Tensor.mul(x1, sin))
+  if dims < width
+    tail = try Tensor.slice(x, [0, 0, 0, dims], [batch, heads, seq, width])
+    return Tensor.concat([y1, y2, tail], 3)
+  end
+
+  Tensor.concat([y1, y2], 3)
 end

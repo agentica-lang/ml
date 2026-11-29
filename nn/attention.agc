@@ -150,8 +150,9 @@ def attention(
   causal: Bool = false,
   positions: Optional[Tensor.Tensor] = none,
   memory_positions: Optional[Tensor.Tensor] = none,
+  axes: List[Tensor.Tensor] = [],
 ) -> Result[Tensor.Tensor]
-  h = try project(p, queries, memory, positions, memory_positions)
+  h = try project(p, queries, memory, positions, memory_positions, axes: axes)
   attend(p, h.query, h.key, h.value, mask, causal, h.gate)
 end
 
@@ -160,8 +161,9 @@ def self_attention(
   x: Tensor.Tensor,
   mask: Optional[Tensor.Tensor] = none,
   causal: Bool = false,
+  axes: List[Tensor.Tensor] = [],
 ) -> Result[Tensor.Tensor]
-  attention(p, x, x, mask, causal)
+  attention(p, x, x, mask, causal, axes: axes)
 end
 
 ## The additive `[size, size]` mask that keeps query `i` off the keys after
