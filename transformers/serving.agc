@@ -454,15 +454,22 @@ def expire(st: State) -> State
   st.with(pending: kept)
 end
 
-## Moves waiting requests into free active slots, in order. New rounds step them.
+## Moves waiting requests into free active slots, in order, expiring any whose deadline elapsed during `drain`. New
+## rounds step them.
 def admit(a: Args, st: State) -> State
   active = st.active
   pending = st.pending
+  now = Time.monotonic_ms()
   while active.size < a.limits.max_active
     break if pending.empty?
 
-    active = active.push(fresh(pending[0].want))
+    q = pending[0]
     pending = pending.drop(1)
+    if now >= q.deadline_ms
+      _ = q.want.reply.send(Event.Failed("serving: queue wait expired"), 0)
+    else
+      active = active.push(fresh(q.want))
+    end
   end
 
   st.with(active: active, pending: pending)
