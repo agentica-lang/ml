@@ -67,13 +67,22 @@ def encoder_block(
   x: Tensor.Tensor,
   mask: Optional[Tensor.Tensor] = none,
   causal: Bool = false,
+  axes: List[Tensor.Tensor] = [],
 ) -> Result[Tensor.Tensor]
   if p.norm_first
-    h = try Tensor.add(x, try Attn.self_attention(p.attention, try Norm.layer_norm(p.norm1, x), mask, causal))
+    h = try Tensor.add(
+      x,
+      try Attn.self_attention(p.attention, try Norm.layer_norm(p.norm1, x), mask, causal, axes: axes),
+    )
+
     return Tensor.add(h, try mlp(p.mlp, try Norm.layer_norm(p.norm2, h)))
   end
 
-  h = try Norm.layer_norm(p.norm1, try Tensor.add(x, try Attn.self_attention(p.attention, x, mask, causal)))
+  h = try Norm.layer_norm(
+    p.norm1,
+    try Tensor.add(x, try Attn.self_attention(p.attention, x, mask, causal, axes: axes)),
+  )
+
   Norm.layer_norm(p.norm2, try Tensor.add(h, try mlp(p.mlp, h)))
 end
 
@@ -98,10 +107,11 @@ def encoder_stack(
   x: Tensor.Tensor,
   mask: Optional[Tensor.Tensor] = none,
   causal: Bool = false,
+  axes: List[Tensor.Tensor] = [],
 ) -> Result[Tensor.Tensor]
   h = x
   for block in p.blocks
-    h = try encoder_block(block, h, mask, causal)
+    h = try encoder_block(block, h, mask, causal, axes: axes)
   end
 
   finished(p.final_norm, h)

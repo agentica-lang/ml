@@ -69,3 +69,4 @@ export Transformer.init_decoder_block
 export Transformer.init_encoder_stack
 export Transformer.init_decoder_stack
 export RopeLayer.axis_masks
+export RopeLayer.cos_sin
