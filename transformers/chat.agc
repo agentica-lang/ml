@@ -39,9 +39,9 @@ struct Reply
   content: String
 end
 
-## The prompt of `messages` for the model family of `model_type` (`qwen2`, `qwen3`, `qwen3_5`, `lfm3` or `idefics3`,
-## the `model_type` of its `config.json`). With `add_generation_prompt` it ends with the opening of the assistant's
-## turn.
+## The prompt of `messages` for the model family of `model_type` (`qwen2`, `qwen3`, `qwen3_5`, `lfm3`, `idefics3` or
+## `llama`, the `model_type` of its `config.json`). With `add_generation_prompt` it ends with the opening of the
+## assistant's turn.
 ## `enable_thinking` (Qwen3 and Qwen3.5) decides whether that turn opens with `<think>` (`some(true)`) or with an
 ## empty think block, so the model answers without thinking (`some(false)`). Left at `none` it is what Hugging Face's
 ## template does when it is not told: thinking for `qwen3`, no thinking for `qwen3_5` (whose template thinks only
@@ -72,9 +72,13 @@ end
 ## (`User:<image>What is it?`), any other has one (`User: What is in <image>?`), and an empty content is an error (the
 ## template reads its first part). No message is trimmed and the roles are the three below, in any order.
 ##
+## `llama` (Llama 3.x) starts with `<|begin_of_text|>`, writes each message as
+## `<|start_header_id|>role<|end_header_id|>\n\ncontent<|eot_id|>`, and ends with
+## `<|start_header_id|>assistant<|end_header_id|>\n\n` when `add_generation_prompt` is true.
+##
 ## Errors: no messages, a role other than the three, a `tool` role (except for `lfm3`), `enable_thinking:
-## some(false)` for `qwen2` and `idefics3`, tools, `preserve_thinking`, reasoning, calls or a `tool_call_id` for a
-## template other than `lfm3`'s.
+## some(false)` for `qwen2`, `idefics3` and `llama`, tools, `preserve_thinking`, reasoning, calls or a `tool_call_id`
+## for a template other than `lfm3`'s.
 def apply(
   model_type: String,
   messages: List[Message],
@@ -83,8 +87,8 @@ def apply(
   tools: List[Map[String, JSON.Value]] = [],
   preserve_thinking: Bool = false,
 ) -> Result[String]
-  if not ["qwen2", "qwen3", "qwen3_5", "lfm3", "idefics3"].include?(model_type)
-    return error("no chat template for model_type #{model_type}, only qwen2, qwen3, qwen3_5, lfm3 and idefics3")
+  if not ["qwen2", "qwen3", "qwen3_5", "lfm3", "idefics3", "llama"].include?(model_type)
+    return error("no chat template for model_type #{model_type}, only qwen2, qwen3, qwen3_5, lfm3, idefics3 and llama")
   end
 
   return error("a conversation needs at least one message") if messages.empty?
@@ -96,7 +100,7 @@ def apply(
     return error("tools, tool calls, reasoning fields and preserve_thinking are options of lfm3")
   end
 
-  if (model_type == "qwen2" or model_type == "idefics3") and enable_thinking == some(false)
+  if (model_type == "qwen2" or model_type == "idefics3" or model_type == "llama") and enable_thinking == some(false)
     return error("enable_thinking is an option of qwen3 and qwen3_5, not of #{model_type}")
   end
 
@@ -112,6 +116,7 @@ def apply(
 
   return qwen35(messages, add_generation_prompt, thinking) if model_type == "qwen3_5"
   return idefics3(messages, add_generation_prompt) if model_type == "idefics3"
+  return llama(messages, add_generation_prompt) if model_type == "llama"
 
   last_user = last_user_index(messages)
   text = ""
@@ -152,6 +157,19 @@ private
 CONTINUE_TAG = "CONTINUE_FINAL_MESSAGE_TAG "
 
 def lfm3_only?(m: Message) -> Bool = m.thinking.some? or not m.tool_calls.empty? or not m.tool_call_id.empty?
+
+def llama(messages: List[Message], add_generation_prompt: Bool) -> Result[String]
+  text = "<|begin_of_text|>"
+  for m in messages
+    text = text + "<|start_header_id|>#{m.role}<|end_header_id|>\n\n#{m.content}<|eot_id|>"
+  end
+
+  if add_generation_prompt
+    text = text + "<|start_header_id|>assistant<|end_header_id|>\n\n"
+  end
+
+  ok(text)
+end
 
 ## The prompt of the Qwen3.5 template: no tools; an image is the text `IMAGE`.
 def idefics3(messages: List[Message], add_generation_prompt: Bool) -> Result[String]

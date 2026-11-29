@@ -1,6 +1,6 @@
 ---
 title: models
-description: BERT, DistilBERT, ResNet, ViT, Qwen3, Qwen3.5, Granite MoE and LFM3 in Agentica, with their loading, forward and checks against Hugging Face.
+description: BERT, DistilBERT, ResNet, ViT, Qwen3, Qwen3.5, Granite MoE, LFM3 and Llama in Agentica, with their loading, forward and checks against Hugging Face.
 weight: 1
 ---
 
@@ -347,3 +347,26 @@ end
 - Generation: `Generate.open(m, usable)` of `pkg/transformers/generate_lfm3` is the generator of an LFM3 model, with `generate`, `step`, `step_logits`, `step_top`, `finish` and `close` as in [Generation](generation.md#generation). The cache holds the keys and values of the 11 attention layers (padded to a capacity of 8, 16, 32 and so on, `F16` on ggml; a sliding layer keeps every row and hides the ones past its window with its mask) and the last 6 rows of the input of each of the 13 convolution layers, which do not grow. The embedding has 128,000 rows and the tokenizer 125,033 tokens, so a caller with a tokenizer passes its token count (`Generate.open(m, tok.pieces.size)`).
 - Against the official `generate` (`float32` layer by layer from the `bfloat16` file) with `F16` weights, the 24 new ids of each of six prompts (5 to 601 tokens, two past the window) are equal on ggml CPU and on Vulkan with `vulkan_fp16` off. The logits at the five largest ids are within 3.6e-3 with the `F16` cache and 2.9e-5 with an `F32` one, so the cache is the gap. A tiny random model with a window of 4 is tested on the reference and ggml. The cost of a prompt grows with the square of its length (its masks and scores are dense), so the practical context is a few thousand tokens and not the 256K of the config; nothing past 601 tokens was measured. Speed is in [`benchmarks/`](https://github.com/agentica-lang/ml/blob/main/benchmarks/README.md).
 - A `model_type` other than `lfm3`, `conv_bias: true`, `use_sandwich_norm: false`, a `rope_type` other than `default` and a layer type other than `conv`, `full_attention` and `sliding_attention` are errors, and so are `weights` other than `F32` and `F16`. The model cannot be fine-tuned with `train/`.
+
+## Llama
+
+`Llama.open(dir, backend, weights, layers_on_device)` (`pkg/transformers/src/llama`) loads `LlamaForCausalLM` (`model_type: "llama"`, Llama 3.x and compatible checkpoints) from a Hugging Face folder (`config.json`, `model.safetensors` or its index), and `LlamaGguf.open(path, backend, weights, layers_on_device)` (`pkg/transformers/src/llama_gguf`) loads the same `Llama.Llama` from a GGUF file (`general.architecture: "llama"`). `Llama.run(m, rows, last)` runs the forward pass over sequences, and `GenerateLlama` (`pkg/transformers/src/generate_llama`) generates with a KV cache over `KvDecoder`.
+
+```agentica {mode="fragment"}
+import GenerateLlama from "pkg/transformers/src/generate_llama"
+import Llama from "pkg/transformers/src/llama"
+import LlamaGguf from "pkg/transformers/src/llama_gguf"
+import Tensor from "pkg/tensor/tensor"
+
+backend = Tensor.Backend.Ggml(Tensor.Device.Cpu)
+m = LlamaGguf.open("llama-3.2-1b-instruct.gguf", backend).unwrap!
+g = GenerateLlama.open(m).unwrap!
+ids = GenerateLlama.generate(g, [128000, 128006, 882, 128007], 16).unwrap!
+puts(ids)
+GenerateLlama.close(g)
+Llama.close_model(m)
+```
+
+- Both loaders share `Llama.Llama`, `Llama.run`, `Llama.rope_of` (standard and `llama3` scaled RoPE), and `GenerateLlama` (`start`, `step`, `step_logits`, `step_top`, `step_picks`, `rollback`, `finish`, `generate`, `generate_speculative`, `close`). `LlamaGguf` parses `llama.*` GGUF metadata (`block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, optional `attention.head_count_kv` and `attention.key_length`, `context_length`, `attention.layer_norm_rms_epsilon`, `rope.freq_base`, and `llama.rope.scaling.*`) and loads `token_embd.weight`, `output_norm.weight`, optional `output.weight` (tied when absent), and `blk.{i}.*` weights (with optional biases, no query/key norms).
+- `Chat.apply("llama", messages, add_generation_prompt)` formats Llama 3.x conversations (`<|begin_of_text|>`, `<|start_header_id|>role<|end_header_id|>\n\ncontent<|eot_id|>`, and trailing `<|start_header_id|>assistant<|end_header_id|>\n\n` when `add_generation_prompt` is true). `Bpe` (`pkg/transformers/tokenizer/bpe`) reads Llama 3 tiktoken-style `tokenizer.json` files (`\p{N}{1,3}` digit grouping, no normalizer, `ignore_merges`, and added special tokens).
+- Synthetic tiny models (unscaled, `llama3`-scaled tied, and biased) and GGUF round-trips are tested against a Python peer on Reference, ggml CPU, and XLA CPU; a live Meta Llama 3.x checkpoint is not run in CI.

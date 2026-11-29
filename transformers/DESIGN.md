@@ -7,12 +7,14 @@ for a fine-tune with `train/`. Qwen3.5 (text only) has its forward, its
 tokenizer, its chat template and generation (ml#150); its vision tower runs too (ml#151, below).
 Granite MoE (`granitemoe`) has its forward and generation (ml#274).
 LFM3 (`lfm3`) has its forward, its tokenizer, its chat template and generation (ml#275).
+Llama (`src/llama.agc`, `src/llama_gguf.agc`, `src/generate_llama.agc`) has its forward (safetensors and GGUF),
+its Llama 3.x chat template, and KV-cached generation (ml#303).
 
 ## Generation
 
 `kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/kv.agc`; each model keeps its own
-forward) and is the same for Qwen3, Granite MoE, LFM3 and Qwen3.5: the model files (`generate.agc`,
-`generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`) give it a `Stepper` (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their
+forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
+`generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper` (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their
 `Generator`, `stepped` and `layer`. `Request.compiled` tells `stepped` that the step is traced for ggml: Qwen3 keeps
 its cache in `F16` then and Granite MoE in `F32` always. `Generate.open(m)` is the generator of a Qwen3 model, which
 holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and `Generate.generate(g, ids, max_new, stop,
@@ -421,6 +423,28 @@ convolutions, as in Qwen3.5, so the padding rows leave the state as the real row
   official code found largest is 3.6e-3 on CPU with the `F16` cache and 2.9e-5 with an `F32` cache (the cache line of
   `generate_lfm3.agc` changed for the run, not kept): the `F16` cache is the whole gap, `F16` weights are not. Peak 4.0 GB
   on CPU at 601 tokens, nothing longer measured. `tools/bench_lfm3.agc` is the timing row of `benchmarks/README.md`.
+
+## Llama
+
+`src/llama.agc`: `Llama.open(dir, backend, weights = F32, layers_on_device = none)` (`config.json` and
+`model.safetensors` or its `.index.json`), `Llama.run(m, rows, last)`, `Llama.logits(m, ids, last)`,
+`Llama.close_model(m)`, and `Llama.weights` / `Llama.with_weights`. `src/llama_gguf.agc`: `LlamaGguf.open(path,
+backend, weights = F32, layers_on_device = none)` loads the same `Llama.Llama` from a GGUF file (`general.architecture:
+"llama"`), parsing `llama.*` metadata (`block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`,
+optional `attention.head_count_kv` / `attention.key_length` / `attention.value_length`, `context_length`,
+`attention.layer_norm_rms_epsilon`, `rope.freq_base`, and `llama.rope.scaling.*`) and loading `token_embd.weight`,
+`output_norm.weight`, optional `output.weight` (tied when absent), and `blk.{i}.*` weights (with optional biases, no
+query/key norms), closing any already-loaded tensors if an error occurs mid-load.
+
+- `Llama.rope_of` supports unscaled (`none` / `"default"`) and `"llama3"` scaled rotary inverse frequencies
+  (`factor`, `low_freq_factor`, `high_freq_factor`, `original_max_position_embeddings` / `original_context_length`).
+- `src/generate_llama.agc`: `GenerateLlama.open(m, usable = 0, kv = Device)` wraps `KvDecoder` for `Llama.Llama`
+  (`start`, `step`, `step_logits`, `step_top`, `step_picks`, `rollback`, `finish`, `generate`, `generate_speculative`,
+  `close`).
+- `Chat.apply("llama", ...)` formats Llama 3.x prompts (`<|begin_of_text|>`,
+  `<|start_header_id|>role<|end_header_id|>\n\ncontent<|eot_id|>`, and trailing assistant header when
+  `add_generation_prompt` is true). `Bpe` (`tokenizer/bpe.agc`) handles Llama 3 tiktoken-style `tokenizer.json`
+  (`PATTERN_GROUPS` with `\p{N}{1,3}`, no normalizer, `ignore_merges`, and added special header tokens).
 
 ## SmolVLM
 

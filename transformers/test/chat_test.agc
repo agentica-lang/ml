@@ -139,10 +139,33 @@ def test_the_default_of_enable_thinking_is_that_of_the_template() -> Result[Void
   Test.assert((try Chat.apply("qwen2", hi)).end_with?("assistant\n"), "qwen2 has no think block")
 end
 
+def test_the_text_is_that_of_the_template_of_llama() -> Result[Void]
+  messages = [
+    Chat.Message(role: "system", content: "You are concise."),
+    Chat.Message(role: "user", content: "Hi"),
+    Chat.Message(role: "assistant", content: "Hello!"),
+    Chat.Message(role: "user", content: "How are you?"),
+  ]
+
+  want_body = (
+    "<|begin_of_text|>" +
+    "<|start_header_id|>system<|end_header_id|>\n\nYou are concise.<|eot_id|>" +
+    "<|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|>" +
+    "<|start_header_id|>assistant<|end_header_id|>\n\nHello!<|eot_id|>" +
+    "<|start_header_id|>user<|end_header_id|>\n\nHow are you?<|eot_id|>"
+  )
+
+  try Test.eq(try Chat.apply("llama", messages), want_body + "<|start_header_id|>assistant<|end_header_id|>\n\n")
+  try Test.eq(try Chat.apply("llama", messages, false), want_body)
+  try Test.error?(Chat.apply("llama", [Chat.Message(role: "user", content: "Hi")], true, some(false)))
+  try Test.error?(Chat.apply("llama", [Chat.Message(role: "tool", content: "42")], true))
+  Test.error?(Chat.apply("llama", [Chat.Message(role: "narrator", content: "Hi")], true))
+end
+
 def test_what_the_templates_do_not_cover_is_an_error() -> Result[Void]
   hi = [Chat.Message(role: "user", content: "Hi")]
   try Test.error?(Chat.apply("qwen3", []))
-  try Test.error?(Chat.apply("llama", hi))
+  try Test.error?(Chat.apply("mistral", hi))
   try Test.error?(Chat.apply("qwen2", hi, true, some(false)))
   try Test.error?(Chat.apply("qwen3", hi + [Chat.Message(role: "tool", content: "42")]))
   Test.error?(Chat.apply("qwen3", hi + [Chat.Message(role: "narrator", content: "42")]))
