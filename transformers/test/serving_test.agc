@@ -373,7 +373,8 @@ def cancelled_pair(dir: String, backend: Tensor.Backend, want_b: List[Int], want
   Qwen3.close_model(m)
   try Test.eq(got_b, want_b)
   try Test.eq(got_c, want_c)
-  Test.eq(runs, 3)
+  # Cancel is unsynchronized with the next round, so A and B may run 1 or 2 paired rounds before A is cancelled.
+  Test.assert(runs >= 3 and runs <= 4, "expected 3 or 4 paired runs, got #{runs}")
 end
 
 ## Two rows on `backend` with the default `Limits` (`max_batch: 2`): every decode round shares a batch, both answers

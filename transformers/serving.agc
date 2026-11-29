@@ -280,7 +280,10 @@ end
 def serve(a: Args) -> Result[Void]
   st = State(active: [], pending: [], stopped: false)
   while true
-    st = expire(st)
+    if not st.pending.empty?
+      st = expire(st)
+    end
+
     st = drain(a, st)
     st = admit(a, st)
     if st.stopped
@@ -457,6 +460,8 @@ end
 ## Moves waiting requests into free active slots, in order, expiring any whose deadline elapsed during `drain`. New
 ## rounds step them.
 def admit(a: Args, st: State) -> State
+  return st if st.pending.empty?
+
   active = st.active
   pending = st.pending
   now = Time.monotonic_ms()
