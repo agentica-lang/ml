@@ -3,6 +3,7 @@
 ## `fixtures/bpe.json` (`tokenizer_golden.py`), with the Qwen split pattern.
 ## Run from `transformers/`.
 
+import Chat from "../chat"
 import Bpe from "../tokenizer/bpe"
 import Unicode from "../tokenizer/unicode"
 import Golden from "golden"
@@ -239,7 +240,47 @@ def test_the_merge_queue_agrees_with_the_plain_loop() -> Result[Void]
   ok()
 end
 
+def test_llama3_tiktoken_bpe_encodes_chat_prompt() -> Result[Void]
+  tok = try Bpe.parse(llama3_tokenizer_json())
+  try Test.eq(tok.digits, 3)
+  try Test.assert(not tok.nfc and tok.ignore_merges, "llama3 flags")
+  prompt = try Chat.apply("llama", [Chat.Message(role: "user", content: "hi 1234")])
+  ids = try Bpe.encode(tok, prompt)
+  try Test.eq(ids[0], 10)
+  try Test.eq(ids[1], 11)
+  try Test.eq(ids[6], 12)
+  try Test.eq(ids[ids.size - 3], 12)
+  try Test.eq(try Bpe.decode(tok, ids), "user\n\nhi 1234assistant\n\n")
+  Test.eq(try Bpe.decode(tok, ids, false), prompt)
+end
+
 private
+
+def llama3_tokenizer_json() -> String
+  (
+    "{\"version\":\"1.0\",\"truncation\":null,\"padding\":null," +
+    "\"added_tokens\":[" +
+    "{\"id\":10,\"content\":\"<|begin_of_text|>\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}," +
+    "{\"id\":11,\"content\":\"<|start_header_id|>\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}," +
+    "{\"id\":12,\"content\":\"<|end_header_id|>\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}," +
+    "{\"id\":13,\"content\":\"<|eot_id|>\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}" +
+    "]," +
+    "\"normalizer\":null," +
+    "\"pre_tokenizer\":{\"type\":\"Sequence\",\"pretokenizers\":[" +
+    "{\"type\":\"Split\",\"pattern\":{\"Regex\":" +
+    "\"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\\\r\\\\n\\\\p{L}\\\\p{N}]?\\\\p{L}+|\\\\p{N}{1,3}|" +
+    " ?[^\\\\s\\\\p{L}\\\\p{N}]+[\\\\r\\\\n]*|\\\\s*[\\\\r\\\\n]+|\\\\s+(?!\\\\S)|\\\\s+\"}," +
+    "\"behavior\":\"Isolated\",\"invert\":false}," +
+    "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":true,\"use_regex\":false}" +
+    "]}," +
+    "\"post_processor\":{\"type\":\"ByteLevel\",\"add_prefix_space\":true,\"trim_offsets\":false,\"use_regex\":false}," +
+    "\"decoder\":{\"type\":\"ByteLevel\",\"add_prefix_space\":true,\"trim_offsets\":true,\"use_regex\":false}," +
+    "\"model\":{\"type\":\"BPE\",\"ignore_merges\":true," +
+    "\"vocab\":{\"h\":0,\"i\":1,\"hi\":2,\"Ġ\":3,\"1\":4,\"2\":5,\"3\":6,\"4\":7,\"u\":8,\"s\":9," +
+    "\"e\":14,\"r\":15,\"a\":16,\"t\":17,\"n\":18,\"Ċ\":19,\"Ġ123\":20}," +
+    "\"merges\":[[\"h\",\"i\"],[\"Ġ\",\"1\"]]}}"
+  )
+end
 
 def pieces(text: String) -> List[String] = Bpe.split(Unicode.codepoints(text)).map { |w| Unicode.text_of(w) }
 

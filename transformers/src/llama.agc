@@ -100,6 +100,10 @@ def check_config(config: Config) -> Result[Void]
 
   return error("num_hidden_layers must be >= 1, got #{config.num_hidden_layers}") if config.num_hidden_layers < 1
   return error("num_attention_heads must be >= 1, got #{config.num_attention_heads}") if config.num_attention_heads < 1
+  if config.num_attention_heads > MAX_HEADS
+    return error("num_attention_heads must be <= #{MAX_HEADS}, got #{config.num_attention_heads}")
+  end
+
   if config.num_key_value_heads < 1 or config.num_attention_heads % config.num_key_value_heads != 0
     return error("#{config.num_attention_heads} heads are not a multiple of #{config.num_key_value_heads} key heads")
   end
@@ -107,6 +111,8 @@ def check_config(config: Config) -> Result[Void]
   if config.head_dim < 2 or config.head_dim % 2 != 0
     return error("head_dim #{config.head_dim} must be even and >= 2, which rope needs")
   end
+
+  return error("head_dim must be <= #{MAX_HEAD_DIM}, got #{config.head_dim}") if config.head_dim > MAX_HEAD_DIM
 
   if not finite?(config.rope_theta) or config.rope_theta <= 0.0
     return error("rope_theta must be finite and > 0, got #{config.rope_theta}")
@@ -315,6 +321,8 @@ end
 
 private
 
+MAX_HEADS = 4096
+MAX_HEAD_DIM = 4096
 PI = 3.141592653589793
 
 def finite?(x: Float) -> Bool = x == x and x - x == 0.0
