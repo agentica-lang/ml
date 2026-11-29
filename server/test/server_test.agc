@@ -897,6 +897,18 @@ def with_scripted(dir: String, serving: Serving.Server, body: Fn[Live, Result[Vo
   result
 end
 
+def fake_metrics() -> Channel[Serving.Stats]
+  ch: Channel[Serving.Stats] = Channel.new(1)
+  _ = ch.send(Serving.Stats(), FAKE_MS)
+  ch
+end
+
+def fake_counter() -> Channel[Int]
+  ch: Channel[Int] = Channel.new(1)
+  _ = ch.send(0, FAKE_MS)
+  ch
+end
+
 # A `Serving.Server` whose answers are scripted: one task takes the requests off the inbox and answers each on its own
 # reply channel, so the relay's contract is exercised with no model and no step.
 def fake_server(script: Fake) -> Serving.Server
@@ -905,7 +917,8 @@ def fake_server(script: Fake) -> Serving.Server
     inbox: inbox,
     task: Task.spawn(&fake_serve, FakeJob(inbox: inbox, script: script)),
     limits: Serving.Limits(),
-    pairs: Channel.new(1),
+    metrics: fake_metrics(),
+    inbox_rejected: fake_counter(),
   )
 end
 
@@ -936,7 +949,8 @@ def burst_server(count: Int, closed: Channel[Bool]) -> Serving.Server
     inbox: inbox,
     task: Task.spawn(&burst_serve, BurstJob(inbox: inbox, count: count, closed: closed)),
     limits: Serving.Limits(),
-    pairs: Channel.new(1),
+    metrics: fake_metrics(),
+    inbox_rejected: fake_counter(),
   )
 end
 
