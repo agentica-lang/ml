@@ -76,6 +76,8 @@ end
 ## `<|start_header_id|>role<|end_header_id|>\n\ncontent<|eot_id|>`, and ends with
 ## `<|start_header_id|>assistant<|end_header_id|>\n\n` when `add_generation_prompt` is true.
 ##
+## Formats plain text matching Hugging Face `apply_chat_template` without stripping control tokens from `content`.
+##
 ## Errors: no messages, a role other than the three, a `tool` role (except for `lfm3`), `enable_thinking:
 ## some(false)` for `qwen2`, `idefics3` and `llama`, tools, `preserve_thinking`, reasoning, calls or a `tool_call_id`
 ## for a template other than `lfm3`'s.

@@ -133,6 +133,20 @@ def test_llama_gguf_invalid_metadata_and_shapes_are_refused() -> Result[Void]
     try GgufWrite.write("#{dir}/bad_vlen.gguf", bad_vlen, base_outs)
     try S.expect_error(LlamaGguf.open("#{dir}/bad_vlen.gguf", S.REF), "value_length")
 
+    # Zero and oversized key_length
+    zero_klen = replace_field(base_fields, "llama.attention.key_length", GgufWrite.Meta.U32(0))
+    try GgufWrite.write("#{dir}/zero_klen.gguf", zero_klen, base_outs)
+    try S.expect_error(LlamaGguf.open("#{dir}/zero_klen.gguf", S.REF), "key_length")
+
+    huge_klen = replace_field(
+      replace_field(base_fields, "llama.attention.key_length", GgufWrite.Meta.U32(8192)),
+      "llama.attention.value_length",
+      GgufWrite.Meta.U32(8192),
+    )
+
+    try GgufWrite.write("#{dir}/huge_klen.gguf", huge_klen, base_outs)
+    try S.expect_error(LlamaGguf.open("#{dir}/huge_klen.gguf", S.REF), "head_dim")
+
     # Wrong tensor shape in layer 1 (exercises partial-load cleanup after token_embd and blk.0)
     bad_outs = replace_source(base_outs, "blk.1.attn_k.weight", "blk.1.attn_q.weight")
     try GgufWrite.write("#{dir}/bad_shape.gguf", base_fields, bad_outs)

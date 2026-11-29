@@ -38,10 +38,12 @@ def read_config(h: Gguf.Header) -> Result[Llama.Config]
   head_dim = 0
   if Gguf.has?(h, "llama.attention.key_length")
     head_dim = try Gguf.int(h, "llama.attention.key_length")
+    return error("#{h.path}: llama.attention.key_length must be >= 1, got #{head_dim}") if head_dim < 1
   end
 
   if Gguf.has?(h, "llama.attention.value_length")
     v_len = try Gguf.int(h, "llama.attention.value_length")
+    return error("#{h.path}: llama.attention.value_length must be >= 1, got #{v_len}") if v_len < 1
     if head_dim != 0 and v_len != head_dim
       return error("#{h.path}: llama.attention.key_length #{head_dim} and value_length #{v_len} differ")
     end
@@ -253,10 +255,17 @@ def load_linear(
   want: List[Int],
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  allow_bias: Bool = true,
 ) -> Result[Nn.Dense]
   d = try Load.dense(c, prefix, backend, weights)
   case expect_shape("#{prefix}.weight", d.w, want)
-    ok(_) -> ok(d)
+    ok(_) ->
+      if not allow_bias and d.b.some?
+        Lift.close([d.b.unwrap!])
+        return ok(d.with(b: none))
+      end
+
+      ok(d)
     error(e) ->
       Lift.close(Lift.dense_parts(d))
       error(e.message)
@@ -338,7 +347,7 @@ def load_head(
     return ok(Nn.Dense(w: copy.table, b: none, out_in: true))
   end
 
-  load_linear(c, "output", [config.vocab_size, config.hidden_size], backend, weights)
+  load_linear(c, "output", [config.vocab_size, config.hidden_size], backend, weights, false)
 end
 
 def close_partial(base: List[Tensor.Tensor], blocks: List[Nn.EncoderBlock], final_norm: Optional[Nn.LayerNorm]) -> Void
