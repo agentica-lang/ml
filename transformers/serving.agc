@@ -46,19 +46,24 @@ IDLE_WAIT_MS = 30000
 SUBMIT_WAIT_MS = 0
 COMMAND_WAIT_MS = 5000
 
+## How long a queued request may wait before admission to an active slot, by default (30 s).
+DEFAULT_MAX_QUEUE_WAIT_MS = 30_000
+
 ## The most requests that may wait: the inbox holds `max_pending + 1` commands and a channel holds at most 1_048_576
 ## values, so a longer queue cannot be built. `check_limits` refuses it before the channel exists.
 MAX_PENDING = 1_048_575
 
-## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, and at most
-## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default). The width actually used
-## is clamped to the active rows, so a `max_batch` wider than `max_active` still starts; `max_batch: 1` steps every
-## row alone. A caller that names none of them gets two active, four pending and two per batch (`check_limits` is what
-## a run accepts).
+## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, at most
+## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default), and a queued request
+## waits at most `max_queue_wait_ms` ms before admission (`DEFAULT_MAX_QUEUE_WAIT_MS` by default). The width actually
+## used is clamped to the active rows, so a `max_batch` wider than `max_active` still starts; `max_batch: 1` steps
+## every row alone. A caller that names none of them gets two active, four pending, two per batch and 30 s in the queue
+## (`check_limits` is what a run accepts).
 struct Limits
   max_active: Int = 2
   max_pending: Int = 4
   max_batch: Int = 2
+  max_queue_wait_ms: Int = DEFAULT_MAX_QUEUE_WAIT_MS
 end
 
 ## What a request hears: every new id in turn, then the end, or the reason it ended. `Done` carries no ids: the tokens
@@ -70,13 +75,15 @@ enum Event
   Failed(String)
 end
 
-## A request: the prompt, how many new ids at most, the stop ids, and where its events go. The reply channel is this
-## request's alone (sharing it between live requests is not supported), with room for its answer.
+## A request: the prompt, how many new ids at most, the stop ids, where its events go, and when it was submitted
+## (monotonic ms, `-1` if constructed directly without `submit`). The reply channel is this request's alone (sharing it
+## between live requests is not supported), with room for its answer.
 struct Submit
   prompt: List[Int]
   max_new: Int
   stop: List[Int]
   reply: Address[Event]
+  submitted_ms: Int = -1
 end
 
 ## What the scheduler hears: a request, the cancellation of the sequence on a reply channel, or the end of the run.
@@ -139,6 +146,10 @@ def check_limits(limits: Limits) -> Result[Void]
     return error("serving: max_batch is #{limits.max_batch}, at most #{Generate.MAX_BATCH}")
   end
 
+  if limits.max_queue_wait_ms < 1
+    return error("serving: max_queue_wait_ms is #{limits.max_queue_wait_ms}, needs 1 or more")
+  end
+
   ok()
 end
 
@@ -146,7 +157,14 @@ end
 ## (one request's own channel). `ok` means the scheduler took the request, not that it runs yet: the answer, or a
 ## `Failed` with `saturated`, arrives on `reply`. An error means the queue is full (`saturated`) or the server stopped.
 def submit(s: Server, prompt: List[Int], max_new: Int, stop: List[Int], reply: Channel[Event]) -> Result[Void]
-  submit = Submit(prompt: prompt, max_new: max_new, stop: stop, reply: reply.address)
+  submit = Submit(
+    prompt: prompt,
+    max_new: max_new,
+    stop: stop,
+    reply: reply.address,
+    submitted_ms: Time.monotonic_ms(),
+  )
+
   sent = s.inbox.send(Command.Request(submit), SUBMIT_WAIT_MS)
   return ok() if sent.ok?
   return error("serving: the server is stopped") if s.inbox.closed?
@@ -225,11 +243,17 @@ struct Live
   fed: Bool
 end
 
+## A waiting request and the monotonic millisecond deadline after which it expires if still not admitted.
+struct Queued
+  want: Submit
+  deadline_ms: Int
+end
+
 ## The sequences of the run: the ones stepping, the ones waiting, whether the stop (or a closed inbox) ended admission,
 ## and where the next round starts its batches so a run wider than `max_batch` gives every row a turn.
 struct State
   active: List[Live]
-  pending: List[Submit]
+  pending: List[Queued]
   stopped: Bool
   cursor: Int = 0
 end
@@ -252,6 +276,7 @@ def serve(a: Args) -> Result[Void]
   st = State(active: [], pending: [], stopped: false)
   while true
     st = drain(a, st)
+    st = expire(st)
     st = admit(a, st)
     if st.stopped
       # No new admission: closing the inbox turns a submit racing the stop into a `closed` error instead of an
@@ -302,7 +327,7 @@ def drain(a: Args, st: State) -> State
 end
 
 ## One command taken from the inbox.
-def ingest(a: Args, cmd: Command, active: List[Live], pending: List[Submit], stopped: Bool) -> State
+def ingest(a: Args, cmd: Command, active: List[Live], pending: List[Queued], stopped: Bool) -> State
   case cmd
     Command.Request(s) -> requested(a, s, active, pending, stopped)
     Command.Cancel(addr) -> cancelled(addr, active, pending, stopped)
@@ -310,8 +335,9 @@ def ingest(a: Args, cmd: Command, active: List[Live], pending: List[Submit], sto
   end
 end
 
-## A request: answered at once when it needs no step, else live, waiting, or refused saturated.
-def requested(a: Args, s: Submit, active: List[Live], pending: List[Submit], stopped: Bool) -> State
+## A request: answered at once when it needs no step, expired if its queue deadline already passed, else live, waiting,
+## or refused saturated.
+def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], stopped: Bool) -> State
   if stopped
     _ = s.reply.send(Event.Failed("serving: the server is stopped"), 0)
     return State(active: active, pending: pending, stopped: stopped)
@@ -327,9 +353,30 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Submit], sto
     return State(active: active, pending: pending, stopped: stopped)
   end
 
-  return State(active: active.push(fresh(s)), pending: pending, stopped: stopped) if active.size < a.limits.max_active
+  now = Time.monotonic_ms()
+  started = s.submitted_ms
+  if started < 0
+    started = now
+  end
 
-  return State(active: active, pending: pending.push(s), stopped: stopped) if pending.size < a.limits.max_pending
+  deadline = started + a.limits.max_queue_wait_ms
+  if active.size < a.limits.max_active and pending.empty?
+    if now >= deadline
+      _ = s.reply.send(Event.Failed("serving: queue wait expired"), 0)
+      return State(active: active, pending: pending, stopped: stopped)
+    end
+
+    return State(active: active.push(fresh(s)), pending: pending, stopped: stopped)
+  end
+
+  if pending.size < a.limits.max_pending
+    if now >= deadline
+      _ = s.reply.send(Event.Failed("serving: queue wait expired"), 0)
+      return State(active: active, pending: pending, stopped: stopped)
+    end
+
+    return State(active: active, pending: pending.push(Queued(want: s, deadline_ms: deadline)), stopped: stopped)
+  end
 
   _ = s.reply.send(
     Event.Failed("serving: saturated, #{a.limits.max_active} active and #{a.limits.max_pending} pending"),
@@ -345,7 +392,7 @@ def fresh(s: Submit) -> Live = Live(want: s, cache: Generate.start(), ids: [], l
 ## The end of the sequence on `addr` (the first live match, and every waiting match; channels are one request's
 ## own, so sharing one is not supported): a live one is finished
 ## and hears it cancelled, a waiting one is dropped the same way, anything else is nothing to do.
-def cancelled(addr: Address[Event], active: List[Live], pending: List[Submit], stopped: Bool) -> State
+def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], stopped: Bool) -> State
   for i in 0...active.size
     if active[i].want.reply == addr
       Generate.finish(active[i].cache)
@@ -354,13 +401,13 @@ def cancelled(addr: Address[Event], active: List[Live], pending: List[Submit], s
     end
   end
 
-  kept: List[Submit] = []
+  kept: List[Queued] = []
   dropped = false
-  for s in pending
-    if s.reply == addr
+  for q in pending
+    if q.want.reply == addr
       dropped = true
     else
-      kept = kept.push(s)
+      kept = kept.push(q)
     end
   end
 
@@ -372,17 +419,34 @@ def cancelled(addr: Address[Event], active: List[Live], pending: List[Submit], s
 end
 
 ## Fails every live sequence (finishing its cache) and every waiting one with the stop reason.
-def halt(active: List[Live], pending: List[Submit], stopped: Bool) -> State
+def halt(active: List[Live], pending: List[Queued], stopped: Bool) -> State
   for live in active
     Generate.finish(live.cache)
     _ = live.want.reply.send(Event.Failed("serving: the server is stopped"), 0)
   end
 
-  for s in pending
-    _ = s.reply.send(Event.Failed("serving: the server is stopped"), 0)
+  for q in pending
+    _ = q.want.reply.send(Event.Failed("serving: the server is stopped"), 0)
   end
 
   State(active: [], pending: [], stopped: stopped)
+end
+
+## Fails waiting requests whose queue deadline has passed before admission, freeing their pending slots.
+def expire(st: State) -> State
+  return st if st.pending.empty?
+
+  now = Time.monotonic_ms()
+  kept: List[Queued] = []
+  for q in st.pending
+    if now >= q.deadline_ms
+      _ = q.want.reply.send(Event.Failed("serving: queue wait expired"), 0)
+    else
+      kept = kept.push(q)
+    end
+  end
+
+  st.with(pending: kept)
 end
 
 ## Moves waiting requests into free active slots, in order. New rounds step them.
@@ -392,7 +456,7 @@ def admit(a: Args, st: State) -> State
   while active.size < a.limits.max_active
     break if pending.empty?
 
-    active = active.push(fresh(pending[0]))
+    active = active.push(fresh(pending[0].want))
     pending = pending.drop(1)
   end
 

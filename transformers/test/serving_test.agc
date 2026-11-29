@@ -179,6 +179,67 @@ def test_a_stop_id_in_a_paired_round_ends_only_that_row() -> Result[Void]
   end
 end
 
+## A pending request that reaches `max_queue_wait_ms` expires before admission without affecting the active request or
+## leaking queue or active capacity: the next request uses the freed slot and matches standalone generation.
+def test_expired_pending_request_fails_without_affecting_active_or_leaking_capacity() -> Result[Void]
+  with_peer do |dir|
+    want_a = try standalone(dir, [1, 5, 2], 10)
+    want_d = try standalone(dir, [1, 2, 3], 3)
+    m = try Qwen3.open("#{dir}/tiny", S.REF)
+    g = try Generate.open(m)
+    limits = Serving.Limits(max_active: 1, max_pending: 1, max_batch: 1, max_queue_wait_ms: 10)
+    server = try Serving.start(g, limits)
+    a_ch: Channel[Serving.Event] = Channel.new(32)
+    b_ch: Channel[Serving.Event] = Channel.new(32)
+    c_ch: Channel[Serving.Event] = Channel.new(32)
+    d_ch: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, [1, 5, 2], 10, [], a_ch)
+    first_a = try expect_token(a_ch)
+    try Serving.submit(server, [4, 4, 9, 2, 7, 1], 4, [], b_ch)
+    try expect_rejected(server, [1, 2, 3], 4, c_ch)
+    try expect_failed(b_ch, "queue wait expired")
+    # Pending slot is free again while A is still stepping: a new request is not refused as saturated.
+    e_ch: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, [1, 2, 3], 2, [], e_ch)
+    got_a = [first_a] + try collect(a_ch)
+    # Wait for e_ch to settle (either completed or expired) before submitting D into the freed active slot.
+    try settle_or_expire(e_ch)
+    try Serving.submit(server, [1, 2, 3], 3, [], d_ch)
+    got_d = try collect(d_ch)
+    try Serving.stop(server)
+    Generate.close(g)
+    Qwen3.close_model(m)
+    try Test.eq(got_a, want_a)
+    Test.eq(got_d, want_d)
+  end
+end
+
+## A pending request admitted before `max_queue_wait_ms` completes normally and matches standalone generation.
+def test_pending_request_admitted_before_deadline_completes() -> Result[Void]
+  with_peer do |dir|
+    want_a = try standalone(dir, [1, 5, 2], 8)
+    want_b = try standalone(dir, [4, 4, 9, 2, 7, 1], 3)
+    m = try Qwen3.open("#{dir}/tiny", S.REF)
+    g = try Generate.open(m)
+    limits = Serving.Limits(max_active: 1, max_pending: 1, max_batch: 1, max_queue_wait_ms: 10_000)
+    server = try Serving.start(g, limits)
+    a_ch: Channel[Serving.Event] = Channel.new(32)
+    b_ch: Channel[Serving.Event] = Channel.new(32)
+    c_ch: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, [1, 5, 2], 8, [], a_ch)
+    first_a = try expect_token(a_ch)
+    try Serving.submit(server, [4, 4, 9, 2, 7, 1], 3, [], b_ch)
+    try expect_rejected(server, [1, 2, 3], 2, c_ch)
+    got_a = [first_a] + try collect(a_ch)
+    got_b = try collect(b_ch)
+    try Serving.stop(server)
+    Generate.close(g)
+    Qwen3.close_model(m)
+    try Test.eq(got_a, want_a)
+    Test.eq(got_b, want_b)
+  end
+end
+
 private
 
 def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
@@ -688,4 +749,19 @@ def expect_rejected(s: Serving.Server, prompt: List[Int], max_new: Int, reply: C
     ok(_) -> expect_failed(reply, "saturated")
     error(e) -> Test.assert(e.message.include?("saturated"), "the refusal #{e.message} does not say saturated")
   end
+end
+
+## Drains `reply` until `Done` or a `queue wait expired` failure; any other failure is an error.
+def settle_or_expire(reply: Channel[Serving.Event]) -> Result[Void]
+  while true
+    case reply.recv(TIMEOUT_MS)
+      ok(Serving.Event.Token(_)) -> nil
+      ok(Serving.Event.Done) -> return ok()
+      ok(Serving.Event.Failed(message)) ->
+        return Test.assert(message.include?("queue wait expired"), "unexpected failure: #{message}")
+      error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
+    end
+  end
+
+  ok()
 end

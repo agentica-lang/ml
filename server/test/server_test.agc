@@ -212,6 +212,8 @@ def test_start_refuses_limits_it_cannot_run() -> Result[Void]
     BadLimit(limits: Serving.Limits(max_batch: Generate.MAX_BATCH + 1), part: "max_batch"),
     BadLimit(limits: Serving.Limits(max_pending: -1), part: "max_pending"),
     BadLimit(limits: Serving.Limits(max_pending: Serving.MAX_PENDING + 1), part: "max_pending"),
+    BadLimit(limits: Serving.Limits(max_queue_wait_ms: 0), part: "max_queue_wait_ms"),
+    BadLimit(limits: Serving.Limits(max_queue_wait_ms: -1), part: "max_queue_wait_ms"),
   ]
 
   for c in bad
@@ -227,6 +229,7 @@ def test_start_refuses_limits_it_cannot_run() -> Result[Void]
   good = [
     Serving.Limits(max_pending: Serving.MAX_PENDING),
     Serving.Limits(max_active: Generate.MAX_BATCH + 1, max_batch: Generate.MAX_BATCH),
+    Serving.Limits(max_queue_wait_ms: 1),
   ]
 
   for limits in good
@@ -239,23 +242,37 @@ def test_start_refuses_limits_it_cannot_run() -> Result[Void]
   ok()
 end
 
-## The command line takes the three capacity flags, and names the documented defaults when they are absent: the values
-## `main` hands to `start`. A value that is not an Int is a parse error before anything loads.
+## The command line takes the capacity and queue-wait flags, and names the documented defaults when they are absent:
+## the values `main` hands to `start`. A value that is not an Int is a parse error before anything loads.
 def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   parsed = try OP.parse(
     Server.parser(),
-    ["--max-active", "10", "--max-batch", "10", "--max-pending", "3", "--model", "/tmp/chat"],
+    [
+      "--max-active",
+      "10",
+      "--max-batch",
+      "10",
+      "--max-pending",
+      "3",
+      "--max-queue-wait-ms",
+      "5000",
+      "--model",
+      "/tmp/chat",
+    ],
   )
 
   try Test.eq(OP.int(parsed, "max-active"), 10)
   try Test.eq(OP.int(parsed, "max-batch"), 10)
   try Test.eq(OP.int(parsed, "max-pending"), 3)
+  try Test.eq(OP.int(parsed, "max-queue-wait-ms"), 5000)
   try Test.eq(OP.string(parsed, "model"), "/tmp/chat")
   defaults = try OP.parse(Server.parser(), [])
   try Test.eq(OP.int(defaults, "max-active"), 2)
   try Test.eq(OP.int(defaults, "max-batch"), 2)
   try Test.eq(OP.int(defaults, "max-pending"), 4)
+  try Test.eq(OP.int(defaults, "max-queue-wait-ms"), 30_000)
   try Test.error?(OP.parse(Server.parser(), ["--max-active", "ten"]))
+  try Test.error?(OP.parse(Server.parser(), ["--max-queue-wait-ms", "ten"]))
   ok()
 end
 
@@ -513,6 +530,14 @@ def test_a_refused_request_is_a_status_not_a_stream() -> Result[Void]
       Test.eq(header_value(response, "content-type").include?("text/event-stream"), false)
     end
 
+    try with_fake(dir, Fake.Refuse("serving: queue wait expired")) do |live|
+      response = try post(live, request_body("hi", 4))
+      try Test.eq(response.status, 503)
+      text = try HTTP.text(response.body, response.headers)
+      try Test.eq(text, "serving: queue wait expired")
+      Test.eq(header_value(response, "content-type").include?("text/event-stream"), false)
+    end
+
     try with_fake(dir, Fake.Refuse("qwen3: the step failed")) do |live|
       response = try post(live, request_body("hi", 4))
       try Test.eq(response.status, 500)
@@ -558,6 +583,49 @@ def test_a_broken_scheduler_ends_the_stream_with_an_error() -> Result[Void]
     end
 
     ok()
+  end
+end
+
+## A pending request that reaches `max_queue_wait_ms` expires with 503 before the head without affecting the active
+## stream or leaking queue capacity, and the next request uses the freed slot.
+def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
+  limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10)
+  with_running(limits) do |live, _serving|
+    stream_a = try open_stream(live, "hi", 7)
+    first_a = try read_until_content(stream_a, 1)
+    response_b = try post(live, request_body("hi", 2))
+    try Test.eq(response_b.status, 503)
+    text_b = try HTTP.text(response_b.body, response_b.headers)
+    try Test.assert(text_b.include?("queue wait expired"), "503 body #{text_b} did not mention queue wait expired")
+    rest_a = try drain(stream_a, "".bytes, first_a)
+    try Task.await(stream_a.done)
+    try Test.eq(rest_a.last, "[DONE]")
+    chunks_a = try decode_chunks(Streamed(payloads: rest_a))
+    try Test.eq(last_finish(chunks_a), some("length"))
+    streamed_c = try complete(live, "hi", 1)
+    try Test.eq(streamed_c.payloads.last, "[DONE]")
+    got_c = try join_text(try decode_chunks(streamed_c))
+    Test.eq(got_c, try standalone(live.dir, "hi", 1))
+  end
+end
+
+## A pending request admitted before `max_queue_wait_ms` completes normally and matches standalone generation.
+def test_pending_request_admitted_before_deadline_completes() -> Result[Void]
+  limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10_000)
+  with_running(limits) do |live, _serving|
+    stream_a = try open_stream(live, "hi", 6)
+    first_a = try read_until_content(stream_a, 1)
+    done_b: Channel[Result[Streamed]] = Channel.new(1)
+    Task.spawn(&run_complete, CompleteJob(live: live, content: "hi", max_tokens: 2, out: done_b))
+    rest_a = try drain(stream_a, "".bytes, first_a)
+    try Task.await(stream_a.done)
+    try Test.eq(rest_a.last, "[DONE]")
+    chunks_a = try decode_chunks(Streamed(payloads: rest_a))
+    try Test.eq(last_finish(chunks_a), some("length"))
+    streamed_b = try try done_b.recv(WAIT_MS)
+    try Test.eq(streamed_b.payloads.last, "[DONE]")
+    got_b = try join_text(try decode_chunks(streamed_b))
+    Test.eq(got_b, try standalone(live.dir, "hi", 2))
   end
 end
 
@@ -613,6 +681,13 @@ struct Reader
   inbox: Channel[Note]
 end
 
+struct CompleteJob
+  live: Live
+  content: String
+  max_tokens: Int
+  out: Channel[Result[Streamed]]
+end
+
 # What the fake scheduler answers a request with: a `Failed` before any token, one token and then a `Failed`, or an id
 # the tokenizer has no piece for (a model whose vocab outruns its tokenizer, which `Bpe.decode` must refuse). Nothing
 # steps a model: each is a thing a scheduler can say that the relay owes an honest answer to.
@@ -634,6 +709,10 @@ struct BurstJob
   inbox: Channel[Serving.Command]
   count: Int
   closed: Channel[Bool]
+end
+
+def run_complete(job: CompleteJob) -> Void
+  _ = job.out.send(complete(job.live, job.content, job.max_tokens), WAIT_MS)
 end
 
 def cases() -> List[Case]

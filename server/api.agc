@@ -67,6 +67,7 @@ struct Api
   default_max_tokens: Int
   max_max_tokens: Int
   counters: ATS[String, Int]
+  answer_timeout_ms: Int = ANSWER_TIMEOUT_MS
 end
 
 ## What the next delta owes the stream: the text to emit now, the text sent so far (holding back the trailing run of
@@ -293,12 +294,14 @@ def stream_answer(
   max_tokens: Int,
   include_usage: Bool,
 ) -> Result[Bond.Conn]
-  case reply.recv(ANSWER_TIMEOUT_MS)
+  case reply.recv(api.answer_timeout_ms)
     ok(first) ->
       case first
         Serving.Event.Failed(message) ->
           reply.close
-          return ok(Bond.halt(conn, 503, message)) if message.include?("saturated") or message.include?("stopped")
+          if message.include?("saturated") or message.include?("stopped") or message.include?("expired")
+            return ok(Bond.halt(conn, 503, message))
+          end
 
           return ok(Bond.halt(conn, 500, message))
         _ -> nil

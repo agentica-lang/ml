@@ -28,8 +28,9 @@ the chunks (`qwen3` by default), `--host` is `127.0.0.1` or `localhost` (anythin
 loads), and `--port 0` picks a free one, printed at startup.
 
 `--max-active` is how many sequences step at once (1 or more), `--max-batch` how many of the decode-ready ones share
-one graph (1 to 10), and `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's
-capacity minus its one command); the defaults are 2, 2 and 4. A width is clamped to the live rows, so
+one graph (1 to 10), `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's
+capacity minus its one command), and `--max-queue-wait-ms` how many milliseconds a pending request may wait in the
+queue before admission (1 or more); the defaults are 2, 2, 4 and 30000 (30 s). A width is clamped to the live rows, so
 `--max-active` may be larger than `--max-batch`. The bounds are read once per process and checked before the model
 loads; they are not per-request knobs. Ten is the test case below, not a fixed deployment size.
 
@@ -60,7 +61,10 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   (a 200) ends the stream with an `error` event and no `[DONE]`; a request the scheduler refuses outright is a 503
   before the head.
 - At most `--max-active` sequences step at once and `--max-pending` more wait (two and four by default); past that a
-  request is refused as `saturated` with a 503, immediately and not as a stall. Up to `--max-batch` of the
+  request is refused as `saturated` with a 503, immediately and not as a stall. A pending request that reaches
+  `--max-queue-wait-ms` (30000 ms by default) before admission to an active slot expires at the next round boundary and
+  is refused before the head with a 503 (`serving: queue wait expired`), freeing its pending slot without affecting
+  active requests. Up to `--max-batch` of the
   decode-ready ones step as one graph (two by default, ten at most, clamped to the live rows), so a stream's tokens
   do not depend on what it is batched with.
 - A client that disconnects is noticed on the next write that fails or times out, never sooner: the sequence is then
