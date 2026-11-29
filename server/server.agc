@@ -28,8 +28,8 @@ end
 ## Starts the server over the model in `dir` (a `config.json`, a `model.safetensors` and a `tokenizer.json`, as
 ## `transformers/test/qwen_peer.py` writes): the reference backend, `model_name` in the chunks, on `host:port`
 ## (port 0 picks a free one, read back with `local_port`). Only loopback hosts are served. `limits` bounds the
-## scheduler (two active, four pending and two per batch when the caller names none), and is checked before the model
-## loads.
+## scheduler (two active, four pending, two per batch and 30 s queue wait when the caller names none), and is checked
+## before the model loads.
 def start(
   dir: String,
   model_name: String,
@@ -44,6 +44,7 @@ def start(
   model = try Qwen3.open(dir, Tensor.Backend.Reference)
   generator = try undone(model, Generate.open(model))
   serving = try undone2(model, generator, Serving.start(generator, limits))
+  answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
   api = Api.Api(
     tok: tok,
     serving: serving,
@@ -54,6 +55,7 @@ def start(
     default_max_tokens: Api.DEFAULT_MAX_TOKENS,
     max_max_tokens: Api.MAX_MAX_TOKENS,
     counters: ATS.new(),
+    answer_timeout_ms: answer_timeout_ms,
   )
 
   case Bond.start(Api.app(api), host, port)
@@ -79,8 +81,8 @@ def stop(running: Running) -> Result[Void]
   ok()
 end
 
-## The command line: `--model`, `--name`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch` and
-## `--max-pending`, each with the default a run uses when it is absent.
+## The command line: `--model`, `--name`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
+## `--max-pending` and `--max-queue-wait-ms`, each with the default a run uses when it is absent.
 def parser() -> OP.Parser
   defaults = Serving.Limits()
   OP.new(
@@ -115,6 +117,12 @@ def parser() -> OP.Parser
         default: "#{defaults.max_pending}",
         help: "requests waiting behind the active ones, 0 to #{Serving.MAX_PENDING}",
       ),
+      Opt(
+        name: "max-queue-wait-ms",
+        kind: Kind.Int,
+        default: "#{defaults.max_queue_wait_ms}",
+        help: "milliseconds a request may wait in the queue before expiring, 1 to #{Serving.MAX_QUEUE_WAIT_MS}",
+      ),
     ],
   )
 end
@@ -141,7 +149,7 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
 end
 
 ## The command line: `server.agc --model DIR [--name NAME] [--host HOST] [--port PORT] [--max-active N]
-## [--max-batch N] [--max-pending N]`.
+## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -149,6 +157,7 @@ def main() -> Void
     max_active: OP.int(options, "max-active"),
     max_batch: OP.int(options, "max-batch"),
     max_pending: OP.int(options, "max-pending"),
+    max_queue_wait_ms: OP.int(options, "max-queue-wait-ms"),
   )
 
   running = start(
