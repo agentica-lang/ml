@@ -111,6 +111,9 @@ def test_llama_invalid_configs_are_refused() -> Result[Void]
       ["\"rope_type\": \"llama3\"", "\"rope_type\": \"yarn\"", "rope_type"],
       ["\"high_freq_factor\": 4.0", "\"high_freq_factor\": 1.0", "high_freq_factor"],
       ["\"factor\": 8.0", "\"factor\": 0.0", "factor"],
+      ["\"num_attention_heads\": 2", "\"num_attention_heads\": 0", "num_attention_heads"],
+      ["\"head_dim\": 8", "\"head_dim\": -2", "head_dim"],
+      ["\"rope_theta\": 10.0", "\"rope_theta\": 0.0", "rope_theta"],
     ]
       try File.write_text("#{dir}/llama3_tied/config.json", try S.replaced(cfg, pair[0], pair[1]))
       try S.expect_error(Llama.open("#{dir}/llama3_tied", S.REF), pair[2])

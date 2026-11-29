@@ -74,7 +74,8 @@ def cos_sin(
   cos_parts: List[Tensor.Tensor] = []
   sin_parts: List[Tensor.Tensor] = []
   for f in freqs
-    return error("inv_freq entries must be finite and positive, got #{f}") if f <= 0.0 or f != f
+    return error("inv_freq entries must be finite and positive, got #{f}") if f <= 0.0 or f != f or f - f != 0.0
+
     turned = try Tensor.rope(probe, positions, base: 1.0 / (f * f), dims: some(4), neox: true)
     cos_parts = cos_parts.push(try Tensor.slice(turned, [0, 0, 0, 1], [1, 1, seq, 2]))
     sin_parts = sin_parts.push(try Tensor.slice(turned, [0, 0, 0, 3], [1, 1, seq, 4]))

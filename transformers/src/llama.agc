@@ -91,13 +91,31 @@ end
 def check_config(config: Config) -> Result[Void]
   return error("model_type is #{config.model_type}, not llama") if config.model_type != "llama"
   return error("hidden_act #{config.hidden_act} is not supported, only silu") if config.hidden_act != "silu"
-  return error("num_hidden_layers must be >= 1, got #{config.num_hidden_layers}") if config.num_hidden_layers < 1
+  return error("hidden_size must be >= 1, got #{config.hidden_size}") if config.hidden_size < 1
+  return error("intermediate_size must be >= 1, got #{config.intermediate_size}") if config.intermediate_size < 1
+  return error("vocab_size must be >= 1, got #{config.vocab_size}") if config.vocab_size < 1
+  if config.max_position_embeddings < 1
+    return error("max_position_embeddings must be >= 1, got #{config.max_position_embeddings}")
+  end
 
+  return error("num_hidden_layers must be >= 1, got #{config.num_hidden_layers}") if config.num_hidden_layers < 1
+  return error("num_attention_heads must be >= 1, got #{config.num_attention_heads}") if config.num_attention_heads < 1
   if config.num_key_value_heads < 1 or config.num_attention_heads % config.num_key_value_heads != 0
     return error("#{config.num_attention_heads} heads are not a multiple of #{config.num_key_value_heads} key heads")
   end
 
-  return error("head_dim #{config.head_dim} is not even, which rope needs") if config.head_dim % 2 != 0
+  if config.head_dim < 2 or config.head_dim % 2 != 0
+    return error("head_dim #{config.head_dim} must be even and >= 2, which rope needs")
+  end
+
+  if not finite?(config.rope_theta) or config.rope_theta <= 0.0
+    return error("rope_theta must be finite and > 0, got #{config.rope_theta}")
+  end
+
+  if not finite?(config.rms_norm_eps) or config.rms_norm_eps <= 0.0
+    return error("rms_norm_eps must be finite and > 0, got #{config.rms_norm_eps}")
+  end
+
   _ = try rope_of(config)
   ok()
 end
@@ -182,6 +200,7 @@ end
 def logits(m: Llama, ids: Tensor.Tensor, last: Bool = false) -> Result[Tensor.Tensor]
   shape = Tensor.shape(ids)
   return error("logits needs ids of [batch, seq], got #{shape}") if shape.size != 2
+  return error("logits needs nonempty [batch, seq], got #{shape}") if shape[0] < 1 or shape[1] < 1
   if shape[1] > m.config.max_position_embeddings
     return error("#{shape[1]} tokens pass max_position_embeddings #{m.config.max_position_embeddings}")
   end
@@ -253,6 +272,8 @@ def with_weights(m: Llama, weights: Map[String, Tensor.Tensor]) -> Result[Llama]
   head = Nn.Dense(w: tokens.table, b: none, out_in: true)
   if not m.config.tie_word_embeddings
     head = try with_dense(weights, "lm_head", m.head)
+  elsif Tensor.backend(m.head.w) != Tensor.backend(tokens.table)
+    head = Nn.Dense(w: try move_to_backend(tokens.table, Tensor.backend(m.head.w)), b: none, out_in: true)
   end
 
   blocks: List[Nn.EncoderBlock] = []
@@ -410,7 +431,12 @@ def load_linear(
 ) -> Result[Nn.Dense]
   d = try Load.dense(c, prefix, backend, weights)
   try expect_shape("#{prefix}.weight", d.w, want)
-  return error("#{prefix}.bias is missing") if expect_bias and d.b.none?
+  if expect_bias
+    case d.b
+      none -> return error("#{prefix}.bias is missing")
+      some(b) -> try expect_shape("#{prefix}.bias", b, [want[0]])
+    end
+  end
 
   if not expect_bias and d.b.some?
     Lift.close([d.b.unwrap!])
@@ -418,6 +444,17 @@ def load_linear(
   end
 
   ok(d)
+end
+
+def move_to_backend(t: Tensor.Tensor, target: Tensor.Backend) -> Result[Tensor.Tensor]
+  return ok(t) if Tensor.backend(t) == target
+  case target
+    Tensor.Backend.Ggml(dev) -> Tensor.to_device(t, dev)
+    Tensor.Backend.Torch(dev) -> Tensor.to_device(t, dev)
+    Tensor.Backend.Xla(dev) -> Tensor.to_device(t, dev)
+    Tensor.Backend.Reference -> Tensor.to_device(t, Tensor.Device.Cpu)
+    Tensor.Backend.Trace -> error("cannot move tensor to Trace backend")
+  end
 end
 
 def head_of(
@@ -435,9 +472,7 @@ def head_of(
     return ok(Nn.Dense(w: copy.table, b: none, out_in: true))
   end
 
-  head = try Load.dense(c, "lm_head", backend, weights)
-  try expect_shape("lm_head.weight", head.w, [config.vocab_size, config.hidden_size])
-  ok(head)
+  load_linear(c, "lm_head", [config.vocab_size, config.hidden_size], false, backend, weights)
 end
 
 def rms(c: Hub.Checkpoint, prefix: String, eps: Float, backend: Tensor.Backend) -> Result[Nn.LayerNorm]
