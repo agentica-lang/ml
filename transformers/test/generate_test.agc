@@ -790,7 +790,8 @@ def wide_xla(dir: String, backend: Tensor.Backend) -> Result[Void]
     try Test.eq(got[r], want[r])
   end
 
-  Test.eq(runs, 2)
+  # Async `submit` calls can stagger across VM yields, yielding 1 or 2 shared batch rounds (0 would mean no batching).
+  Test.assert(runs >= 1 and runs <= 2, "expected 1 or 2 batched decode rounds, got #{runs}")
 end
 
 ## Every token on `reply` until `Done`.
