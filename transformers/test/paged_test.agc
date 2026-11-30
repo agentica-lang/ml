@@ -340,7 +340,7 @@ end
 ## A prompt that starts with the 8 tokens of an earlier one reuses its two blocks and feeds the other 3 in one step.
 ## On the reference backend the logits, there and after, are those of the prompt fed whole; on ggml the reused rows are
 ## the `F16` of the pool where the whole prompt reads `F32`, so the logits are within `HALF_GAP` and the ids are the
-## same: the prompt leads by far more than that at every step (on llvmpipe the first prompt tried had a near tie).
+## same wherever the lead of the largest logit is more than twice that.
 def reused_walk(dir: String, backend: Tensor.Backend) -> Result[Void]
   first = [1, 5, 2, 7, 3, 4, 9, 2, 5, 3]
   prompt = first.take(8) + [6, 0, 12]
@@ -371,22 +371,20 @@ def reused_walk(dir: String, backend: Tensor.Backend) -> Result[Void]
     rl = rl.push(r.logits)
   end
 
-  # The ids can be compared only where the largest logit leads the next by more than the rounding may move them.
-  for l in wl
-    try Test.assert(
-      margin(l) > 2.0 * HALF_GAP,
-      "the case has a near tie (#{margin(l)}) on #{backend}: pick another prompt",
-    )
-  end
-
-  picks = (0...4).map { |i| top(rl[i]) }
-  try Test.eq(picks, want_ids)
   if backend == S.REF
     try Test.eq(rl, wl)
+    try Test.eq((0...4).map { |i| top(rl[i]) }, want_ids)
   else
     worst = (0...4).map { |i| gap(rl[i], wl[i]) }.max.unwrap!
     IO.print("reused prefix on #{backend}: logits within #{worst} of the prompt fed whole\n")
     try Test.assert(worst <= HALF_GAP, "the reused prefix moved the logits by #{worst} on #{backend}")
+    # An id is compared where the largest logit leads the next by more than the rounding may move them: a device may
+    # have a near tie where another has none (llvmpipe on a CI runner did, at 0.01).
+    clear = (0...4).select { |i| margin(wl[i]) > 2.0 * HALF_GAP }
+    try Test.assert(not clear.empty?, "every step of the case is a near tie on #{backend}")
+    for i in clear
+      try Test.eq(top(rl[i]), top(wl[i]))
+    end
   end
 
   KvDecoder.close_pool(wp)

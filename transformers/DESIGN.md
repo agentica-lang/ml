@@ -110,9 +110,9 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   the reference backend its logits are those of the prompt fed whole; on
   ggml the reused rows are the pool's `F16` where the whole prompt reads
   `F32`, so the logits differ by at most 1.9e-4 on the CPU engine and on a
-  Vulkan card in the tests (bounded at 5e-3), and the ids are the same: the
-  test's prompt leads by more than twice the bound at every step, which it
-  checks, as a near tie would flip on the rounding. The server does not use it yet. An error before a step runs (bad
+  Vulkan card in the tests (bounded at 5e-3), and the ids are the same at
+  every step whose largest logit leads by more than twice the bound (a near
+  tie may flip on the rounding). The server does not use it yet. An error before a step runs (bad
   ids, out of blocks) leaves the pool; once it runs, the pool it was given is
   dead, as a cache is.
 - `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
