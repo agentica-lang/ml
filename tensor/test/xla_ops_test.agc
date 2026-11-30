@@ -554,7 +554,6 @@ def agrees(
   Support.close(got, want)
 end
 
-## A move to `device`, where the input already is (XLA's device, or `Cpu` for the reference), then the copies.
 ## The `ToDevice` arms of the backward rules (`trace.agc`) and of the lowering (`stablehlo.agc`), pinned in order
 ## (ml#481): a move to the program's own device has a gradient that passes through, another core of the same kind
 ## differentiates but does not lower, and a move to Vulkan has no backward rule.
@@ -585,6 +584,7 @@ def moved_square(device: Tensor.Device) -> Fn[List[Tensor.Tensor], Result[Tensor
   ->(xs: List[Tensor.Tensor]) { Tensor.sum(try Tensor.mul(try Tensor.to_device(xs[0], device), xs[0])) }
 end
 
+## A move to `device`, where the input already is (XLA's device, or `Cpu` for the reference), then the copies.
 def identities(device: Tensor.Device) -> Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]]
   ->(xs: List[Tensor.Tensor]) {
     moved = try Tensor.to_device(xs[0], device)
