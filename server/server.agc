@@ -124,10 +124,12 @@ end
 def xla_backends() -> List[Tensor.Backend] = Tensor.xla_devices().map { |d| Tensor.Backend.Xla(d) }
 
 ## Stops each scheduler, then closes its generator and model; a replica whose scheduler does not stop keeps them, and
-## the first such error is the answer.
+## the first such error is the answer. A replica stopped already (its inbox closed, by an earlier call) is skipped, so
+## a `stop` that a busy scheduler refused may be called again for the rest.
 def close_replicas(replicas: List[Replica]) -> Result[Void]
   failed: Result[Void] = ok()
   for r in replicas
+    next if r.serving.inbox.closed?
     case Serving.stop(r.serving)
       ok(_) ->
         Generate.close(r.generator)
@@ -146,7 +148,8 @@ end
 def local_port(running: Running) -> Int = Bond.local_port(running.server)
 
 ## Ends the server: the HTTP listener first (no new requests), then each scheduler (draining what is live), then its
-## generator and model. The generators belong to the caller again only when this returns `ok()`.
+## generator and model. The generators belong to the caller again only when this returns `ok()`; after an error the
+## replicas that stopped are closed, and a call again stops the rest.
 def stop(running: Running) -> Result[Void]
   Bond.stop(running.server)
   close_replicas(running.replicas)

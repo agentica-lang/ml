@@ -15,19 +15,10 @@ end
 
 ## The text of one streamed chat answer of two tokens to "hi".
 def answer(port: Int) -> Result[String]
-  body = JSON.encode(
-    JSON.object({
-      "model": JSON.from("qwen3"),
-      "messages": JSON.from([{"role": "user", "content": "hi"}]),
-      "stream": JSON.from(true),
-      "max_tokens": JSON.from(2),
-    }),
-  )
-
   stream = try HTTP.open(
     "POST",
     "http://127.0.0.1:#{port}/v1/chat/completions",
-    body.bytes,
+    request().bytes,
     [HTTP.Header(name: "Content-Type", value: "application/json")],
     HTTP.ClientOptions(timeout_ms: WAIT_MS, read_timeout_ms: WAIT_MS),
   )
@@ -45,6 +36,30 @@ def answer(port: Int) -> Result[String]
   out = try String.from_bytes(text)
   return error("the answer did not end with [DONE]: #{out}") if not out.include?("data: [DONE]")
   ok(out.split("\n").select { |l| l.include?("\"content\"") }.map { |l| contents(l) }.join(""))
+end
+
+## A streamed chat request of two tokens to "hi".
+def request() -> String
+  JSON.encode(
+    JSON.object({
+      "model": JSON.from("qwen3"),
+      "messages": JSON.from([{"role": "user", "content": "hi"}]),
+      "stream": JSON.from(true),
+      "max_tokens": JSON.from(2),
+    }),
+  )
+end
+
+## The body of the 503 that a chat request gets when no replica takes it.
+def refused(port: Int) -> Result[String]
+  res = try HTTP.post_response(
+    "http://127.0.0.1:#{port}/v1/chat/completions",
+    request().bytes,
+    [HTTP.Header(name: "Content-Type", value: "application/json")],
+  )
+
+  return error("the request got status #{res.status}, not 503") if res.status != 503
+  HTTP.text(res.body, res.headers)
 end
 
 ## The `/metrics` counts once `completed` requests ended and none is active (the scheduler publishes after a round).

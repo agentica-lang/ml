@@ -4,17 +4,16 @@ A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transform
 `GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`, served by Bond on a loopback
 address. It is the first step of the serving work: greedy, one model, the existing `Serving` scheduler, on the
 reference CPU backend or on XLA with a replica per device (`--backend xla`). Later steps (speculative decoding,
-sampling) are not here; `--kv-blocks` keeps
-every sequence in one paged KV pool, and `--reuse-prefixes` lets a continued response reuse the KV of the turns
-before it.
+sampling) are not here; `--kv-blocks` keeps every sequence in one paged KV pool, and `--reuse-prefixes` lets a
+continued response reuse the KV of the turns before it.
 
 - `server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
   order, warms up representative decode batch sizes and lends the generator to its scheduler, then starts the HTTP
   server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
 - `api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
-- `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc` and `test/replicas_test.agc` — the tests, against the fixture
-  `test/chat_peer.py` writes.
+- `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc` and `test/replicas_test.agc` — the tests,
+  against the fixture `test/chat_peer.py` writes.
 - `test/chat_peer.py` — a tiny random Qwen3 (the builder and config of `transformers/test/qwen_peer.py`) with a
   vocabulary of every byte, so the chat template encodes; standard library only.
 
@@ -32,9 +31,10 @@ the chunks (`qwen3` by default), `--host` is `127.0.0.1` or `localhost` by defau
 `--no-auth`, see below), and `--port 0` picks a free one, printed at startup.
 
 `--backend` is `reference` (the default) or `xla`: a replica per device of the XLA plugin, each a copy of the model
-with its own generator and scheduler, so `NEURON_RT_VISIBLE_CORES=0-1` under `AGENTICA_ML_NEURON_PLUGIN` serves on
-both NeuronCores (the site's "XLA on AWS Neuron" page). The requests go round the replicas in turn, and the bounds
-below hold for each replica.
+with its own generator and scheduler, so `NEURON_RT_VISIBLE_CORES=0-1` under `AGENTICA_ML_NEURON_PLUGIN` is meant
+to serve on both NeuronCores (the site's "XLA on AWS Neuron" page). Only our CPU plugin with two host devices has run
+it so far, not an inf2. The requests go round the replicas in turn (a replica whose queue refuses passes the request
+on), and the bounds below hold for each replica.
 
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 
@@ -135,7 +135,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client
   can push the others' responses out of the store by making new ones.
 - `GET /metrics` returns JSON from `Serving.stats`, summed over the replicas, with each replica's own under
-  `replicas`: `pending_requests`, `active_requests`, `admitted_requests`,
+  `replicas` (so `tokens_per_second` is the sum of their rates, and `rejected_requests` counts each replica's
+  refusals, one request refused by two counting twice): `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
   `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,
   `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and

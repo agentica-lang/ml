@@ -14,9 +14,17 @@ def main() -> Void
 end
 
 def probe(dir: String) -> Result[List[String]]
-  backends = Server.xla_backends()
   limits = Serving.Limits(max_active: 1, max_batch: 1)
-  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends)
+  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), Server.xla_backends())
+  lines = served(running)
+  stop = Server.stop(running)
+  out = try lines
+  try stop
+  ok(out)
+end
+
+## Two concurrent answers, then what each replica runs on and completed.
+def served(running: Server.Running) -> Result[List[String]]
   port = Server.local_port(running)
   tasks = [Task.spawn(&Replicas.answer, port), Task.spawn(&Replicas.answer, port)]
   texts: List[String] = []
@@ -25,14 +33,13 @@ def probe(dir: String) -> Result[List[String]]
   end
 
   seen = try Replicas.settled(port, 2)
-  try Server.stop(running)
   same = "texts #{texts}"
   if texts[0] == texts[1] and !texts[0].empty?
     same = "same text"
   end
 
   ok([
-    "replicas #{backends.map { |b| Types.backend_name(b) }.join(" ")}",
+    "replicas #{running.replicas.map { |r| Types.backend_name(r.model.device) }.join(" ")}",
     "completed #{seen.replicas.map { |s| s.completed_requests.to_s }.join(" ")}, #{same}",
   ])
 end
