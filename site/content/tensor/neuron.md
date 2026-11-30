@@ -89,6 +89,8 @@ TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 200000000 --only xla
 
 `tools/bench_qwen.agc DIR xla` times Qwen3 decoding; `BATCH=n` decodes `n` rows at once. On an `inf2.8xlarge` core, with Qwen3-0.6B, `WEIGHTS=bf16`, `NEURON_CC_FLAGS="--auto-cast matmult"`, a 128-token prompt and 64 new tokens, decoding gave 110, 144 and 197 tokens per second for 1, 2 and 4 rows. The first run of each shape compiles for minutes, so on a fresh cache a test can fail with `RUNTIME-TEST-TIMEOUT`; run it again once the cache has the programs.
 
+Speculative decoding (`Generate.generate_speculative`: drafts from the prompt and the answer so far, checked in one step of the model) gives the ids of greedy decoding. `tools/speculative_check.agc DIR xla` checks that on a Qwen3 checkpoint and prints how many drafts were accepted and the speed of both. On the CPU plugin with Qwen3-0.6B the ids match greedy. The NeuronCore run, with its acceptance and speed, is pending ([ml#478](https://github.com/agentica-lang/ml/issues/478)).
+
 ## Speed
 
 On an `inf2.xlarge`, from the first measurements (milliseconds, the median of a run, batch 64 / 256 / 1024):
