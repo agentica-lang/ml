@@ -105,6 +105,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   -d '{"model": "qwen3", "messages": [{"role": "user", "content": "Name three rivers."}], "stream": true, "max_tokens": 64}'
 ```
 
+On an `inf2.xlarge`: the start time, the stream and the answers of both cores are pending, to be measured on the node ([ml#477](https://github.com/agentica-lang/ml/issues/477)); so far two replicas have run with our CPU plugin standing in for the two cores.
+
 `GET /metrics` sums the replicas and lists each one under `replicas`, so `completed_requests` there shows that both cores answered. `test/xla_serve_test.agc` checks the routes on the cores against the reference backend:
 
 ```sh
