@@ -5,6 +5,7 @@
 ## `vulkan_paged_test.agc` serves on a Vulkan device. Run from `transformers/`.
 
 import Generate from "../generate"
+import Nn from "pkg/nn/nn"
 import Padded from "pkg/nn/kv"
 import Qwen3 from "../qwen3"
 import S from "support"
@@ -154,6 +155,118 @@ def cheapest() -> Result[Tensor.Backend]
   cpus = (try S.ggml_backends()).select { |b| not S.vulkan?(b) }
   return ok(S.REF) if cpus.empty?
   ok(cpus[0])
+end
+
+## A cancel gives the blocks back: a request that holds the whole pool is cancelled after its first token, and a
+## request that waited for the whole pool is admitted and completes with its greedy ids.
+def test_a_cancel_gives_its_blocks_to_a_waiting_request() -> Result[Void]
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      m = try Qwen3.open("#{dir}/tiny", try cheapest())
+      g = try Generate.open(m)
+      try Test.eq(Generate.paged_blocks(g, 3, 6, SIZE), 3)
+      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 4, kv_block_size: SIZE))
+      a: Channel[Serving.Event] = Channel.new(8)
+      b: Channel[Serving.Event] = Channel.new(8)
+      try Serving.submit(server, [1, 5, 2], 6, [], a)
+      _ = try token(a)
+      try Serving.submit(server, [2, 7, 1], 6, [], b)
+      try Serving.cancel(server, a)
+      got = try collect(b)
+      stats = try Serving.stats(server)
+      try Serving.stop(server)
+      try Test.eq(stats.cancelled_requests, 1)
+      try Test.eq(stats.completed_requests, 1)
+      try Test.eq(got, try Generate.generate(g, [2, 7, 1], 6))
+      Generate.close(g)
+      Qwen3.close_model(m)
+      ok()
+    },
+  )
+end
+
+## A consumer that leaves gives the blocks back too: the reply channel of the request that holds the whole pool is
+## closed after its first token, the next send fails, and the request that waited is admitted and completes.
+def test_a_gone_consumer_gives_its_blocks_to_a_waiting_request() -> Result[Void]
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      m = try Qwen3.open("#{dir}/tiny", try cheapest())
+      g = try Generate.open(m)
+      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 4, kv_block_size: SIZE))
+      a: Channel[Serving.Event] = Channel.new(8)
+      b: Channel[Serving.Event] = Channel.new(8)
+      try Serving.submit(server, [1, 5, 2], 6, [], a)
+      _ = try token(a)
+      try Serving.submit(server, [2, 7, 1], 6, [], b)
+      a.close
+      got = try collect(b)
+      stats = try Serving.stats(server)
+      try Serving.stop(server)
+      try Test.eq(stats.disconnected_requests, 1)
+      try Test.eq(stats.completed_requests, 1)
+      try Test.eq(got, try Generate.generate(g, [2, 7, 1], 6))
+      Generate.close(g)
+      Qwen3.close_model(m)
+      ok()
+    },
+  )
+end
+
+## A step that fails after it ran loses the pool: the embedding table is cut to the ids below 7 (and the generator
+## answers only those), so a prompt with the token 7 passes the check of its ids and fails in the step, on the index
+## guard of the table. The other active
+## sequence fails with it, and a later request is served by a new pool with its greedy ids.
+def test_a_step_that_fails_after_it_ran_loses_the_pool_and_a_new_one_serves() -> Result[Void]
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      m = try Qwen3.open("#{dir}/tiny", try cheapest())
+      g = try Generate.open(try cut_table(m, 7), usable: 7)
+      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 24, kv_block_size: SIZE))
+      a: Channel[Serving.Event] = Channel.new(16)
+      b: Channel[Serving.Event] = Channel.new(16)
+      c: Channel[Serving.Event] = Channel.new(16)
+      try Serving.submit(server, [1, 5, 2], 12, [], a)
+      _ = try token(a)
+      try Serving.submit(server, [1, 2, 7], 4, [], b)
+      _ = try failure(b)
+      _ = try failure(a)
+      try Serving.submit(server, [1, 5, 2], 3, [], c)
+      got = try collect(c)
+      stats = try Serving.stats(server)
+      try Serving.stop(server)
+      try Test.eq(stats.failed_requests, 2)
+      try Test.eq(stats.completed_requests, 1)
+      try Test.eq(got, try Generate.generate(g, [1, 5, 2], 3))
+      Generate.close(g)
+      Qwen3.close_model(m)
+      ok()
+    },
+  )
+end
+
+## `m` with an embedding table of its first `rows` rows, a tensor of its own: the head keeps the table `m` was opened
+## with.
+def cut_table(m: Qwen3.Qwen3, rows: Int) -> Result[Qwen3.Qwen3]
+  table = m.tokens.table
+  shape = Tensor.shape(table)
+  values = try Tensor.to_list(table)
+  made = try Tensor.from_list(values.take(rows * shape[1]), [rows, shape[1]], Tensor.Dtype.F32, Tensor.backend(table))
+  ok(m.with(tokens: Nn.Embedding(table: made)))
+end
+
+## The next token on `reply`.
+def token(reply: Channel[Serving.Event]) -> Result[Int]
+  case reply.recv(TIMEOUT_MS)
+    ok(Serving.Event.Token(id)) -> ok(id)
+    ok(_) -> error("the sequence ended before its first token")
+    error(e) -> error("no event in #{TIMEOUT_MS}ms: #{e.message}")
+  end
 end
 
 ## The pool's limits are checked before anything is opened.

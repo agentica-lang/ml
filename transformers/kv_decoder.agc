@@ -615,8 +615,9 @@ def close_pool(pool: Pool) -> Void
 end
 
 ## The pages of one decode step of `tables`, one new token each, over `pool` (see `BatchPages`). Every table holds a
-## prompt already, and the tables are distinct sequences (a fork is one of its own): a block that more tables hold than
-## its count of holders says is a table given twice, and an error. A last block that is shared or named and not full is
+## prompt already, and the tables are distinct sequences (a fork is one of its own). A table given twice is refused
+## when its last block has fewer holders than the rows that end in it; this is best effort: a table given twice beside
+## a fork of it outside the batch has two holders and passes. A last block that is shared or named and not full is
 ## copied first, as in `step_paged`. An error before the copies (an empty table, a table twice, out of blocks) leaves
 ## `pool` as it was; once they run, the pool given is dead, even when they fail: use the one this gives.
 def batch_pages[M](g: Core[M], pool: Pool, tables: List[Paged.Table]) -> Result[BatchPages]
@@ -629,13 +630,10 @@ def batch_pages[M](g: Core[M], pool: Pool, tables: List[Paged.Table]) -> Result[
   end
 
   room = rooms.max.unwrap!
-  held_by: Map[Int, Int] = {}
-  for t in tables
-    for b in t.blocks
-      held_by = held_by.put(b, held_by.get(b).unwrap_or(0) + 1)
-      if held_by.get(b).unwrap_or(0) > pool.blocks.refs[b]
-        return error("a paged batch steps distinct sequences: a table is given twice")
-      end
+  lasts = tables.map { |t| t.blocks.last }
+  for b in lasts
+    if lasts.count { |x| x == b } > pool.blocks.refs[b]
+      return error("a paged batch steps distinct sequences: a table is given twice")
     end
   end
 

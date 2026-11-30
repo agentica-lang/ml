@@ -160,12 +160,16 @@ end
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
 ## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` is the first thing it runs;
-## with `kv_blocks` the pool is opened next, and the scheduler closes it when it ends.
+## with `kv_blocks` the pool is opened next (on a backend that batches, `Generate.pairs`), and the scheduler closes it
+## when it ends.
 def start(g: Generate.Generator, limits: Limits) -> Result[Server]
   try check_limits(limits)
 
   pool: Optional[Generate.Pool] = none
   if limits.kv_blocks > 0
+    # A pool is stepped in batches (`step_paged` alone for one row): the rounds without batches keep caches.
+    return error("serving: kv_blocks needs a backend that batches, not #{g.model.device}") if not Generate.pairs(g)
+
     pool = some(try Generate.open_pool(g, limits.kv_blocks, limits.kv_block_size))
   end
 
@@ -862,10 +866,16 @@ def prefill(a: Args, pool: Optional[Generate.Pool], r: Live) -> Result[Moved]
 end
 
 ## A step over the pool failed after it ran: the pool is dead, and so is every sequence of it. Every active sequence
-## fails with `why` and a new pool takes its place; when one cannot be opened the run ends (`State.broken`).
+## fails with `why`, the pool is closed and a new one takes its place; when one cannot be opened the run ends
+## (`State.broken`).
 def lost(a: Args, st: State, why: String) -> State
   for live in st.active
     _ = live.want.reply.send(Event.Failed(why), 0)
+  end
+
+  case st.pool
+    some(p) -> Generate.close_pool(p)
+    none -> nil
   end
 
   stats = st.stats.with(failed_requests: st.stats.failed_requests + st.active.size)
