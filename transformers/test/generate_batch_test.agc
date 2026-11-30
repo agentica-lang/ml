@@ -567,6 +567,6 @@ end
 
 ## ggml's graph runs so far, 0 where ggml is not built (only ggml's cases count them).
 def graph_runs() -> Int
-  return 0 if !Native.load("ggml").ok?
+  return 0 if !Tensor.available(S.GGML)
   GgmlRaw.graph_runs()
 end

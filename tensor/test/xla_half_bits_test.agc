@@ -12,7 +12,7 @@ def test_every_half_pattern_widens_by_its_bits_as_the_reference() -> Result[Void
   return ok() if Tensor.xla_device() != Tensor.Device.Cpu
   for bits in ["1", ""]
     lines = try probe(bits)
-    try Test.eq(lines, ["mismatches 0", "mismatches 0"])
+    try Test.eq(lines, ["mismatches 0", "exact 0", "mismatches 0", "exact 0"])
   end
 
   ok()
@@ -39,5 +39,9 @@ def probe(bits: String) -> Result[List[String]]
   out = try Process.output(p, 300_000)
   code = try Process.wait(p, 300_000)
   return error("the probe exited with #{code}: #{out.stderr}") if code != 0
-  ok(out.stdout.split("\n").select { |l| l.start_with?("mismatches") or l.start_with?("error") })
+  ok(
+    out.stdout
+      .split("\n")
+      .select { |l| l.start_with?("mismatches") or l.start_with?("exact") or l.start_with?("error") },
+  )
 end

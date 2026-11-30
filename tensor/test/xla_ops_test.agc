@@ -436,7 +436,7 @@ def test_value_and_grad_through_the_new_ops_matches_the_reference() -> Result[Vo
 end
 
 ## The ids of the largest values, the largest first, of a vector and of each row of a matrix; among equal values the
-## lowest index first.
+## lowest index first, `-0.0` equal to `0.0`.
 def test_top_ids_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
   agrees(
@@ -445,6 +445,7 @@ def test_top_ids_match_the_reference() -> Result[Void]
         try Support.floats(Support.uniform(40, 71, 3.0), [40], b),
         try Support.floats(Support.uniform(3 * 12, 72, 3.0), [3, 12], b),
         try Support.floats([1.0, 3.0, 3.0, 0.0, 3.0], [5], b),
+        try Support.floats([0.0, -0.0, 1.0], [3], b),
       ])
     },
     ->(xs: List[Tensor.Tensor]) {
@@ -454,6 +455,7 @@ def test_top_ids_match_the_reference() -> Result[Void]
         try Tensor.top_ids(xs[1], 4),
         try Tensor.top_ids(xs[1], 12),
         try Tensor.top_ids(xs[2], 3),
+        try Tensor.top_ids(xs[3], 3),
       ])
     },
   )

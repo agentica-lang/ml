@@ -32,7 +32,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
-- On a NeuronCore, `top_ids` compiles (`chlo.top_k`), `to_dtype` from a float to an integer truncates, an index of `scatter_add` or `set_rows` outside the rows is the usual error, and half weights compute as `F32` (ml#475).
+- On a NeuronCore, `top_ids` compiles (`chlo.top_k`), `to_dtype` from a float to an integer truncates, an index of `scatter_add` or `set_rows` outside the rows is the usual error, and half weights compute as `F32` (ml#475). In the text of `Trace.stablehlo` those indices are clamped into the rows, so an index outside them writes the nearest row where XLA dropped it.
 - **Breaking:** `Tensor.Device` has a new variant, `Neuron(Int)`, so an exhaustive `case` over it needs its arm (ml#241).
 - `Backend.Xla` runs on an AWS NeuronCore: `AGENTICA_ML_NEURON_PLUGIN` names Neuron's PJRT plugin, `Tensor.xla_device()` gives `Neuron(0)` then, and the site has a guide (ml#241).
 - On ggml a `gather` reads the rows of an `F16` cache that a `set_rows` wrote, widened to `F32`: how a paged cache reads its pool (ml#92).

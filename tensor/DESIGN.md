@@ -565,7 +565,10 @@ end
   `F16` operands computes in half and answers `F16`, and `to_dtype` widens it. StableHLO has no mixed-type
   `dot_general`, so the emitter (`src/stablehlo.agc`) converts each `F16` operand of a node whose result is `F32` (a
   `matmul`, a `gather`, an `attention`) with a `stablehlo.convert` inside the program, and the weight stays 16 bits as
-  an argument. An `F16` result (a `transpose` or a `slice` of a weight) is left as it is. `Trace.value_and_grad` refuses
+  an argument. On a NeuronCore the compiler would fold the convert of a product's operand into a product in half
+  precision (about 1e-3 off), so there the operand of a product (`matmul`, `batch_matmul`, `expert_matmul`,
+  `attention`) and a `to_dtype` to `F32` widen by the bits instead (`XlaDevice.half_by_bits?`; not under
+  `--auto-cast` other than `none`, which makes the products half anyway); a `gather` keeps the convert. An `F16` result (a `transpose` or a `slice` of a weight) is left as it is. `Trace.value_and_grad` refuses
   an `F16` weight on XLA as on ggml. Whether
   XLA's CPU plugin fuses the convert into the product or makes an `F32` copy of the weight on each run is not measured
   here (the memory numbers belong to the benchmark of ml#390). XLA, ggml and Torch hold `BF16` weights loaded with
@@ -1049,11 +1052,16 @@ The price:
   is converted; a query whose keys are all `-inf` gives a NaN row there, where
   the reference refuses it with an error), `scatter_add` (a `stablehlo.scatter`
   that adds into zeros; a duplicate index sums, and an index outside the rows
-  would be dropped by XLA, so `checked` covers it as it does a `gather`) and
-  `top_ids` (a stable descending `sort` of the values with an `iota`, then the
-  first `k` ids: the lowest index of equal values first, as the reference does;
-  a NaN compares false with everything, so where a NaN lands in the order is not
-  defined). Any other op is an
+  is clamped into them first, because it faults a NeuronCore: `checked`
+  covers it as it does a `gather`, and in the text of an unchecked program,
+  `Trace.stablehlo`, such an index adds into the nearest row where XLA would
+  drop it; `set_rows` is clamped the same way) and `top_ids` (`chlo.top_k`,
+  which XLA lowers to its TopK, since Neuron's compiler builds no generic sort:
+  the first `k` ids, the lowest index of equal values first, as the reference
+  does; a float `-0.0` is made `0.0` first, so it ties with `0.0`, and a NaN
+  ranks above every number). The text depends on the device
+  (`XlaDevice.half_by_bits?`): on a NeuronCore a half weight that a product
+  reads is widened by its bits (§7). Any other op is an
   error naming it. A program checks no values: a `to_dtype` out of the range
   of its integer type wraps, a `pow` with a base at or below 0 gives what XLA
   gives (a NaN): the reference refuses these with an error, and only the index

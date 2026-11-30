@@ -190,6 +190,7 @@ end
 def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int) -> Result[Widened]
   out = Widened(lines: [], args: n.args, names: names)
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
+  by_bits = product?(n.op) and XlaDevice.half_by_bits?()
   for i in 0...n.args.size
     x = n.args[i]
     if x.dtype == Types.Dtype.F16 or x.dtype == Types.Dtype.BF16
@@ -197,9 +198,9 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int) -> 
       from = try ir_type(x.shape, x.dtype)
       to = try ir_type(wide.shape, wide.dtype)
       lines = out.lines
-      if x.dtype == Types.Dtype.BF16 and XlaDevice.half_by_bits?()
+      if x.dtype == Types.Dtype.BF16 and by_bits
         lines = lines + try bf16_bits(x.shape, names[i], first + lines.size)
-      elsif x.dtype == Types.Dtype.F16 and XlaDevice.half_by_bits?()
+      elsif x.dtype == Types.Dtype.F16 and by_bits
         lines = lines + (try f16_bits(x.shape, names[i], first + lines.size)).defs
       else
         lines = lines.push(try ir_op("stablehlo.convert", [names[i]], [from], to, [], first + lines.size))
@@ -284,6 +285,18 @@ def bits_with(l: Lines, op: String, x: String, n: Int, shape: List[Int], w: IR.T
 end
 
 # A `to_dtype` converts its operand itself.
+# A product, whose half operand a NeuronCore's compiler would read in half precision after a `convert`
+# (`half_by_bits?`); the rows of a table and the other ops read a `convert` exactly.
+def product?(op: Types.Op) -> Bool
+  case op
+    Types.Op.Matmul -> true
+    Types.Op.BatchMatmul -> true
+    Types.Op.ExpertMatmul -> true
+    Types.Op.Attention(_) -> true
+    _ -> false
+  end
+end
+
 def converts?(op: Types.Op) -> Bool
   case op
     Types.Op.ToDtype -> true
@@ -894,15 +907,39 @@ end
 
 # The ids of the `k` largest values of each row of `x` (a vector or a matrix), the largest first and the lowest
 # index of equal values first: `chlo.top_k`, which XLA lowers to its TopK (Neuron's compiler has no generic sort).
+# TopK orders floats totally, `-0.0` below `0.0` and a NaN above every number, so a float `x` has its zeros made
+# `0.0` first, to tie as the reference ties them; a NaN still ranks first.
 def top_k(t: Types.Tensor, x: Types.Tensor, name: String, k: Int, first: Int) -> Result[List[String]]
   axis = x.shape.size - 1
   cut = x.shape.take(axis) + [k]
   values = try tensor_type(cut, x.dtype)
   ids = try ir_type(cut, Types.Dtype.I32)
-  ok([
-    "#{TWO}\"chlo.top_k\"(#{name}) {k = #{k} : i64} : (#{try tensor_type(x.shape, x.dtype)}) -> (#{values}, #{IR.show_type(ids)})",
-    try slice_op("%#{first}#1", ids, cut.map { |_| 0 }, cut, first + 1),
-  ])
+  whole = try ir_type(x.shape, x.dtype)
+  zeros: List[String] = []
+  if Types.is_float_dtype(x.dtype)
+    flags = try ir_type(x.shape, Types.Dtype.Bool)
+    zeros = [
+      try splat(Types.Values.Float(0.0), x.shape, x.dtype),
+      try ir_op(
+        "stablehlo.compare",
+        [name, "%#{first}"],
+        [whole, whole],
+        flags,
+        compare_attrs("EQ", x.dtype),
+        first + 1,
+      ),
+      try ir_op("stablehlo.select", ["%#{first + 1}", "%#{first}", name], [flags, whole, whole], whole, [], first + 2),
+    ]
+  end
+
+  top = first + zeros.size
+  ok(
+    zeros +
+    [
+      "#{TWO}\"chlo.top_k\"(#{last_index(zeros, name, first)}) {k = #{k} : i64} : (#{try tensor_type(x.shape, x.dtype)}) -> (#{values}, #{IR.show_type(ids)})",
+      try slice_op("%#{top}#1", ids, cut.map { |_| 0 }, cut, top + 1),
+    ],
+  )
 end
 
 def iota_op(t: IR.TensorType, dim: Int, first: Int) -> Result[String]

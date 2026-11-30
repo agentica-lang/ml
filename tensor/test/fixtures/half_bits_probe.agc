@@ -1,6 +1,7 @@
 ## Widens every 16-bit pattern of BF16 and every finite one of F16 to F32 on `Backend.Xla` (a product by one, which
 ## reads the half weight as `F32`) and prints how many differ from the reference's exact values, NaNs counting as equal
-## (`xla_half_bits_test.agc`); a product flushes F32 subnormals to zero, which counts as equal.
+## (`xla_half_bits_test.agc`); a product flushes F32 subnormals to zero, which counts as equal. Then the same for
+## `to_dtype` to `F32`, exactly, the sign of a zero included (`exact n`).
 ## `AGENTICA_ML_HALF_BITS=1` makes the program widen by the bits, as on a NeuronCore.
 
 import Files from "../ggml_file_support"
@@ -46,6 +47,12 @@ def mismatches(format: Tensor.FloatFormat) -> Result[Void]
     want = try Tensor.to_list(try Tensor.from_file(path, 0, [count], format, Tensor.Backend.Reference))
     n = (0...count).to_a.select { |i| differ?(number(got[i]), number(want[i])) }.size
     puts("mismatches #{n}")
+    cast = try Tensor.to_list(
+      try Trace.eval([half], ->(xs: List[Tensor.Tensor]) { Tensor.to_dtype(xs[0], Tensor.Dtype.F32) }),
+    )
+
+    e = (0...count).to_a.select { |i| !same?(number(cast[i]), number(want[i])) }.size
+    puts("exact #{e}")
     ok()
   end
 end
@@ -55,6 +62,9 @@ def differ?(a: Float, b: Float) -> Bool
   return false if a == b or (a != a and b != b)
   !(a == 0.0 and b.abs < 0.000000000000000000000000000000000000011754943508222875)
 end
+
+## The same value, the sign of a zero included (`to_dtype` has no product to flush a subnormal); a NaN equals a NaN.
+def same?(a: Float, b: Float) -> Bool = (a != a and b != b) or a.to_s == b.to_s
 
 def number(v: Tensor.Values) -> Float
   case v
