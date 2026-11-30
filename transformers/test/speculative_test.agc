@@ -83,7 +83,7 @@ def check_step_picks_and_rollback(dir: String, backend: Tensor.Backend) -> Resul
   # Roll back to `prompt.size + 1` (keeping `t0`, discarding `t1` and `t2`) and continue stepping.
   rolled = try Generate.rollback(multi.cache, prompt.size + 1)
   try Test.eq(rolled.length, prompt.size + 1)
-  after1 = try Generate.step(g, rolled, [t1])
+  after1 = try once(g, rolled, t1)
   try Test.eq(after1.id, t2)
   after2 = try Generate.step(g, after1.cache, [t2])
   try Test.eq(after2.id, t3)
@@ -100,38 +100,16 @@ def check_step_picks_and_rollback(dir: String, backend: Tensor.Backend) -> Resul
   ok()
 end
 
+## The step of `id` after `cache`: in a batch of one where `g` batches (`step_batch` takes the rows of the cache as
+## they are), else alone.
+def once(g: Generate.Generator, cache: Generate.Cache, id: Int) -> Result[Stepping.Picked[Generate.Cache]]
+  return Generate.step(g, cache, [id]) if not Generate.pairs(g)
+  picked = try Generate.step_batch(g, [Generate.BatchRow(cache: cache, id: id)])
+  ok(picked[0])
+end
+
 def test_step_picks_and_rollback_on_reference() -> Result[Void]
-  with_peer do |dir|
-    m = try Qwen3.open("#{dir}/tiny", S.REF, Tensor.Dtype.F32)
-    g = try Generate.open(m)
-    prompt = [1, 2, 3, 4, 5]
-
-    # Sequential baseline: prefill, then 2 greedy steps.
-    s0 = try Generate.step(g, Generate.start(), prompt)
-    t0 = s0.id
-    s1 = try Generate.step(g, s0.cache, [t0])
-    t1 = s1.id
-    s2 = try Generate.step(g, s1.cache, [t1])
-    t2 = s2.id
-    Generate.finish(s2.cache)
-
-    # Multi-token `step_picks` over `[t0, t1]` must produce `[t1, t2]`, then rollback to `prompt.size + 1` and re-step.
-    p0 = try Generate.step(g, Generate.start(), prompt)
-    try Test.eq(p0.id, t0)
-    multi = try Generate.step_picks(g, p0.cache, [t0, t1])
-    try Test.eq(multi.ids, [t1, t2])
-    try Test.eq(multi.cache.length, prompt.size + 2)
-
-    rolled = try Generate.rollback(multi.cache, prompt.size + 1)
-    try Test.eq(rolled.length, prompt.size + 1)
-    after1 = try Generate.step(g, rolled, [t1])
-    try Test.eq(after1.id, t2)
-    Generate.finish(after1.cache)
-
-    Generate.close(g)
-    Qwen3.close_model(m)
-    ok()
-  end
+  with_peer do |dir| check_step_picks_and_rollback(dir, S.REF) end
 end
 
 def test_rollback_bounds() -> Result[Void]
