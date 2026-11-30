@@ -1,7 +1,7 @@
-## Checks n-gram speculative decoding (`Generate.generate_speculative`) against plain greedy decoding on a Qwen3 checkpoint, on
-## ggml or XLA (a NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`): the ids must be the same, and the acceptance rate and
-## the speed of both are printed, from a second call (the first one compiles the steps). Manual (it needs the
-## checkpoint); run from `transformers/`:
+## Checks n-gram speculative decoding (`Generate.generate_speculative`) against plain greedy decoding on a Qwen3
+## checkpoint, on ggml or XLA (a NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`): the ids must be the same, and the
+## acceptance rate and the speed of both are printed, from a second call (the first one compiles the steps). Manual
+## (it needs the checkpoint); run from `transformers/`:
 ##
 ##   agentica tools/speculative_check.agc MODEL_DIR [cpu|xla]
 ##
