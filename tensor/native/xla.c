@@ -61,7 +61,8 @@ static bool opened_cc_flags_set; /* the variable was there, maybe empty: else a 
 static bool sets_cc_flags;
 /* Held over the whole of every compile while `sets_cc_flags` (minutes on Neuron): for reading by a compile with the
    opened flags, for writing by one that sets the variable, so no compile sees another's flags. Compiles with the
-   opened flags run together; one that sets the variable runs alone. */
+   opened flags run together; one that sets the variable runs alone (glibc's default rwlock lets readers go first, so
+   it may wait behind `Phase.Any` compiles, which are rare on Neuron). */
 CC_LOCK_LEVEL(3) static pthread_rwlock_t cc_flags_lock = PTHREAD_RWLOCK_INITIALIZER;
 
 struct buffer {

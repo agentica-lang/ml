@@ -881,8 +881,12 @@ def compiled_step[M](
   width = Tensor.shape(fed[0])[0]
   keys = Stepping.reaches(width, rows, room, reach, mode)
   phase = phase_of(cache)
-  # the phase is part of the key: a prompt and a step of one shape are two programs where the flags differ
-  tag = feed.tag + " #{phase}"
+  # on XLA the phase is part of the key: a prompt and a step of one shape are two programs where the flags differ
+  tag = case s.backend
+    Tensor.Backend.Xla(_) -> feed.tag + " #{phase}"
+    _ -> feed.tag
+  end
+
   plan = try Stepping.planned(
     g.plans,
     keys.key + tag,

@@ -60,7 +60,7 @@ export AGENTICA_ML_NEURON_PROMPT_FLAGS="--auto-cast matmult --model-type=transfo
 export AGENTICA_ML_NEURON_DECODE_FLAGS="--auto-cast matmult --model-type=transformer -O2"
 ```
 
-`NEURON_CC_FLAGS` is read when the XLA plugin opens: a change to it later in the process does not reach the compiler. The same function with other flags is another program, compiled once more. Neuron's compile cache keys a program by a hash of its flags as well. That the plugin reads the flags at each compile, and the speed of each set, are not checked on inf2 yet ([ml#490](https://github.com/agentica-lang/ml/issues/490)).
+The flags are built from `NEURON_CC_FLAGS` as it was when the XLA plugin opened; changing it later in the process is not supported. The same function with other flags is another program, compiled once more. Neuron's compile cache keys a program by a hash of its flags as well. That the plugin reads the flags at each compile, and the speed of each set, are not checked on inf2 yet ([ml#490](https://github.com/agentica-lang/ml/issues/490)).
 
 ## Check it
 
