@@ -196,16 +196,92 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int) -> 
       wide = x.with(dtype: Types.Dtype.F32)
       from = try ir_type(x.shape, x.dtype)
       to = try ir_type(wide.shape, wide.dtype)
-      line = try ir_op("stablehlo.convert", [names[i]], [from], to, [], first + out.lines.size)
-      out = out.with(
-        lines: out.lines.push(line),
-        args: out.args.set(i, wide),
-        names: out.names.set(i, "%#{first + out.lines.size}"),
-      )
+      lines = out.lines
+      if x.dtype == Types.Dtype.BF16 and XlaDevice.device() != Types.Device.Cpu
+        lines = lines + try bf16_bits(x.shape, names[i], first + lines.size)
+      elsif x.dtype == Types.Dtype.F16 and XlaDevice.device() != Types.Device.Cpu
+        lines = lines + (try f16_bits(x.shape, names[i], first + lines.size)).defs
+      else
+        lines = lines.push(try ir_op("stablehlo.convert", [names[i]], [from], to, [], first + lines.size))
+      end
+
+      out = out.with(lines: lines, args: out.args.set(i, wide), names: out.names.set(i, "%#{first + lines.size - 1}"))
     end
   end
 
   ok(out)
+end
+
+# A `BF16` tensor widened to `F32` by its bits, its 16 bits moved to the top of an `I32`: exact, and a
+# NeuronCore, whose
+# compiler turns a `convert` that feeds a product into a product in `BF16` (about 1e-3 off), keeps it `F32`.
+def bf16_bits(shape: List[Int], name: String, first: Int) -> Result[List[String]]
+  half = try ir_type(shape, Types.Dtype.BF16)
+  short = try ir_type(shape, Types.Dtype.I16)
+  word = try ir_type(shape, Types.Dtype.I32)
+  wide = try ir_type(shape, Types.Dtype.F32)
+  ok([
+    try ir_op("stablehlo.bitcast_convert", [name], [half], short, [], first),
+    try ir_op("stablehlo.convert", ["%#{first}"], [short], word, [], first + 1),
+    try splat(Types.Values.Int(16), shape, Types.Dtype.I32),
+    try ir_op("stablehlo.shift_left", ["%#{first + 1}", "%#{first + 2}"], [word, word], word, [], first + 3),
+    try ir_op("stablehlo.bitcast_convert", ["%#{first + 3}"], [word], wide, [], first + 4),
+  ])
+end
+
+# An `F16` tensor widened to `F32` by its bits, for the same reason as `bf16_bits`: a normal value moves its exponent
+# from bias 15 to 127, a subnormal one is its mantissa times 2^-24, and an infinity or a NaN keeps its mantissa.
+def f16_bits(shape: List[Int], name: String, first: Int) -> Result[Lines]
+  w = try ir_type(shape, Types.Dtype.I32)
+  f = try ir_type(shape, Types.Dtype.F32)
+  flags = try ir_type(shape, Types.Dtype.Bool)
+  l = try put_ir(
+    Lines(first: first, defs: []),
+    "stablehlo.bitcast_convert",
+    [name],
+    [try ir_type(shape, Types.Dtype.F16)],
+    try ir_type(shape, Types.Dtype.I16),
+  )
+
+  l = try put_ir(l, "stablehlo.convert", [last(l)], [try ir_type(shape, Types.Dtype.I16)], w)
+  l = try bits_with(l, "and", last(l), 65535, shape, w)
+  h = last(l)
+  l = try bits_with(l, "and", h, 32768, shape, w)
+  l = try bits_with(l, "shift_left", last(l), 16, shape, w)
+  sign = last(l)
+  l = try bits_with(l, "shift_right_logical", h, 10, shape, w)
+  l = try bits_with(l, "and", last(l), 31, shape, w)
+  e = last(l)
+  l = try bits_with(l, "and", h, 1023, shape, w)
+  m = last(l)
+  l = try bits_with(l, "shift_left", m, 13, shape, w)
+  tail = last(l)
+  l = try bits_with(l, "add", e, 112, shape, w)
+  l = try bits_with(l, "shift_left", last(l), 23, shape, w)
+  l = try put_binary(l, "or", last(l), tail, w)
+  normal = last(l)
+  l = try bits_with(l, "or", tail, 2139095040, shape, w)
+  special = last(l)
+  l = try put_ir(l, "stablehlo.convert", [m], [w], f)
+  l = put(l, try splat(Types.Values.Float(0.000000059604644775390625), shape, Types.Dtype.F32))
+  l = try put_binary(l, "multiply", "%#{l.first + l.defs.size - 2}", last(l), f)
+  l = try put_ir(l, "stablehlo.bitcast_convert", [last(l)], [f], w)
+  small = last(l)
+  l = put(l, try splat(Types.Values.Int(0), shape, Types.Dtype.I32))
+  l = try put_ir(l, "stablehlo.compare", [e, last(l)], [w, w], flags, compare_attrs("EQ", Types.Dtype.I32))
+  l = try put_ir(l, "stablehlo.select", [last(l), small, normal], [flags, w, w], w)
+  picked = last(l)
+  l = put(l, try splat(Types.Values.Int(31), shape, Types.Dtype.I32))
+  l = try put_ir(l, "stablehlo.compare", [e, last(l)], [w, w], flags, compare_attrs("EQ", Types.Dtype.I32))
+  l = try put_ir(l, "stablehlo.select", [last(l), special, picked], [flags, w, w], w)
+  l = try put_binary(l, "or", sign, last(l), w)
+  put_ir(l, "stablehlo.bitcast_convert", [last(l)], [w], f)
+end
+
+# `x op n` over `I32` bits, with `n` a constant of the shape.
+def bits_with(l: Lines, op: String, x: String, n: Int, shape: List[Int], w: IR.TensorType) -> Result[Lines]
+  k = put(l, try splat(Types.Values.Int(n), shape, Types.Dtype.I32))
+  put_binary(k, op, x, last(k), w)
 end
 
 # A `to_dtype` converts its operand itself.

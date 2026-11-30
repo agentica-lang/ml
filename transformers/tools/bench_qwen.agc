@@ -5,7 +5,9 @@
 ##
 ##   agentica tools/bench_qwen.agc MODEL_DIR [cpu|vulkan|xla]
 ##
-## `xla` runs on `Backend.Xla` with the plugin of the cache (the CPU one, or a CUDA one put there). `WEIGHTS=f16`
+## `xla` runs on `Backend.Xla` with the plugin of the cache, or on a NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`.
+## `BATCH=n` (n > 1) decodes `n` rows together with `Generate.step_batch` (prompts that differ in their last id), and the
+## decode rate is then the tokens of all the rows. `WEIGHTS=f16`
 ## (or `bf16`) loads the big matrices as half weights (off by default) and `VULKAN_FP16=0` makes Vulkan multiply in
 ## exact `float32` (fp16 is the default). `AGENTICA_ML_KV=host` keeps the KV cache in host memory (`Placement.Kv.Host`).
 ## `AGENTICA_ML_MAX_DEVICE_BYTES=n` puts on a Vulkan device the most blocks that fit `n` bytes of it (`Qwen3.layers_that_fit`,
@@ -35,7 +37,7 @@ def main() -> Void
 
   backend = Tensor.Backend.Ggml(device)
   if args.size > 1 and args[1] == "xla"
-    backend = Tensor.Backend.Xla(Tensor.Device.Cpu)
+    backend = Tensor.Backend.Xla(Tensor.xla_device())
   end
 
   case run(args[0], backend, backend == Tensor.Backend.Ggml(Tensor.Device.Cpu))
@@ -67,17 +69,58 @@ def run(dir: String, backend: Tensor.Backend, cpu: Bool) -> Result[String]
   load = Time.monotonic_ms - started
   g = try Generate.open(m, kv: try Placement.kv_from_env())
   prompt = (0...PROMPT).map { |i| 1000 + (i * 7) % 5000 }
-  try pass(g, prompt)
-  timed = try pass(g, prompt)
+  rows = try batch_from_env()
+  try passes(g, prompt, rows)
+  timed = try passes(g, prompt, rows)
   Generate.close(g)
   Qwen3.close_model(m)
-  prompt_rate = (PROMPT * 1000).to_f / timed[0].to_f
-  decode_rate = (NEW * 1000).to_f / timed[1].to_f
+  prompt_rate = (rows * PROMPT * 1000).to_f / timed[0].to_f
+  decode_rate = (rows * NEW * 1000).to_f / timed[1].to_f
   if cpu
     puts("THREADS #{try Lower.cpu_threads()}")
   end
 
   ok("RESULT #{load} #{prompt_rate} #{decode_rate}")
+end
+
+## `BATCH`, 1 when unset.
+def batch_from_env() -> Result[Int]
+  case System.env("BATCH")
+    error(_) -> ok(1)
+    ok(v) ->
+      n = v.to_i
+      return error("BATCH is a positive integer, got #{v}") if !n.ok? or try n < 1
+      n
+  end
+end
+
+def passes(g: Generate.Generator, prompt: List[Int], rows: Int) -> Result[List[Int]]
+  return pass(g, prompt) if rows == 1
+  batched(g, prompt, rows)
+end
+
+## `rows` prompts, each in its own step, then `NEW` rounds of `step_batch`: the milliseconds of each part.
+def batched(g: Generate.Generator, prompt: List[Int], rows: Int) -> Result[List[Int]]
+  started = Time.monotonic_ms
+  batch: List[Generate.BatchRow] = []
+  for r in 0...rows
+    s = try Generate.step(g, Generate.start(), prompt.take(PROMPT - 1) + [2000 + r])
+    batch = batch.push(Generate.BatchRow(cache: s.cache, id: s.id))
+  end
+
+  fed = Time.monotonic_ms - started
+  started = Time.monotonic_ms
+  for _ in 0...NEW
+    picks = try Generate.step_batch(g, batch)
+    batch = picks.map { |p| Generate.BatchRow(cache: p.cache, id: p.id) }
+  end
+
+  decoded = Time.monotonic_ms - started
+  for row in batch
+    Generate.finish(row.cache)
+  end
+
+  ok([fed, decoded])
 end
 
 ## The prompt in one step, then `NEW` steps of one token: the milliseconds of each part.

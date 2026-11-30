@@ -21,18 +21,6 @@ def present() -> Result[Bool]
   error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
 end
 
-## True when the plugin serves a NeuronCore, which fails `what` today (ml#475): the Neuron run skips that check by
-## name and every other run keeps it. The skipped test counts as passed, and its `SKIP` line on stderr shows only when
-## the test fails (`agentica test` has no skip status for tests yet: agentica#2060).
-def neuron_limit?(what: String) -> Bool
-  case Tensor.xla_device()
-    Tensor.Device.Neuron(_) ->
-      IO.warn("SKIP on Neuron (ml#475): #{what}")
-      true
-    _ -> false
-  end
-end
-
 ## `count` floats in `[-scale, scale)` from `seed`.
 def uniform(count: Int, seed: Int, scale: Float) -> List[Float]
   s = seed
