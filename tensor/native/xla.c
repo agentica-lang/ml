@@ -527,16 +527,16 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
   return xla_result_Void_ok(env, an_void(env));
 }
 
-/* NEURON_SCRATCHPAD_PAGE_SIZE in MB, 0 when it is unset, -1 when it is set to anything but a positive number. */
+/* NEURON_SCRATCHPAD_PAGE_SIZE in MB, 0 when it is unset or empty, -1 when it is anything else but a positive number. */
 static int64_t page_mb(void) {
   const char *given = getenv("NEURON_SCRATCHPAD_PAGE_SIZE");
   char *end;
   long long v;
 
-  if (given == NULL) return 0;
+  if (given == NULL || *given == '\0') return 0;
   errno = 0;
   v = strtoll(given, &end, 10);
-  return *given != '\0' && *end == '\0' && errno == 0 && v > 0 ? (int64_t)v : -1;
+  return *end == '\0' && errno == 0 && v > 0 ? (int64_t)v : -1;
 }
 
 an_term xla_scratchpad(an_env *env, int64_t mb) {
@@ -550,7 +550,7 @@ an_term xla_scratchpad(an_env *env, int64_t mb) {
   } else {
     /* Before the plugin opens nothing reads the variable, and a value the caller set wins. */
     now = page_mb();
-    if (now == 0 && mb > 0) {
+    if (now == 0 && getenv("NEURON_SCRATCHPAD_PAGE_SIZE") == NULL && mb > 0) {
       snprintf(text, sizeof text, "%lld", (long long)mb);
       if (setenv("NEURON_SCRATCHPAD_PAGE_SIZE", text, 1) == 0) now = mb;
     }
