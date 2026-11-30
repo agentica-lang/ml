@@ -22,6 +22,9 @@ SIZE = 4
 FIRST = [1, 5, 2, 7, 3]
 NEW = 6
 
+## How many ids a cancelled turn may take: enough that the cancel comes first.
+LONG = 60
+
 ## A turn that appends to the first reuses its 2 published blocks and prefills only the rest, with the ids of a cold run.
 def appended(dir: String, backend: Tensor.Backend) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", backend)
@@ -30,8 +33,8 @@ def appended(dir: String, backend: Tensor.Backend) -> Result[Void]
   first = try turn(server, FIRST, NEW)
   second = FIRST + first + [4, 9]
   got = try turn(server, second, 4)
-  stats = try Serving.stats(server)
   try Serving.stop(server)
+  stats = try Serving.stats(server)
   try Test.eq(first, try Generate.generate(g, FIRST, NEW))
   try Test.eq(got, try Generate.generate(g, second, 4))
   try Test.eq(stats.reused_tokens, 8)
@@ -72,8 +75,8 @@ def test_an_evicted_prefix_prefills_cold_with_the_same_ids() -> Result[Void]
       _ = try turn(server, [3, 3, 3, 3, 3], 17)
       second = FIRST + first + [4, 9]
       got = try turn(server, second, 4)
-      stats = try Serving.stats(server)
       try Serving.stop(server)
+      stats = try Serving.stats(server)
       try Test.eq(stats.reused_tokens, 0)
       try Test.eq(got, try Generate.generate(g, second, 4))
       Generate.close(g)
@@ -83,8 +86,10 @@ def test_an_evicted_prefix_prefills_cold_with_the_same_ids() -> Result[Void]
   )
 end
 
-## Two branches of the first turn at once share its blocks and give the ids of their own cold runs; a third turn that
-## repeats the first branch reuses the same blocks with the same ids, so neither branch wrote into them.
+## Two branches of the first turn at once share its blocks and give the ids of their own cold runs, and a third turn
+## that repeats the first branch gives the same ids. The reuse is 28 tokens: 8 per branch, and 12 for the repeat, which
+## takes the deeper blocks the first branch named when it ended. On ggml a near tie could make the counts differ, so
+## they are a lower bound there.
 def test_two_branches_share_the_blocks_of_one_turn_and_keep_their_own_ids() -> Result[Void]
   S.with_fixtures(
     "test/qwen_peer.py",
@@ -98,15 +103,16 @@ def test_two_branches_share_the_blocks_of_one_turn_and_keep_their_own_ids() -> R
       right = FIRST + first + [6, 0, 12]
       both = try together(server, [left, right], 4)
       again = try turn(server, left, 4)
-      stats = try Serving.stats(server)
       try Serving.stop(server)
+      stats = try Serving.stats(server)
       try Test.eq(both[0], try Generate.generate(g, left, 4))
       try Test.eq(both[1], try Generate.generate(g, right, 4))
       try Test.eq(again, both[0])
-      try Test.assert(
-        stats.reused_tokens >= 3 * 8,
-        "the branches did not reuse the first turn: #{stats.reused_tokens}",
-      )
+      if try reference?()
+        try Test.eq(stats.reused_tokens, 28)
+      else
+        try Test.assert(stats.reused_tokens >= 28, "the branches reused #{stats.reused_tokens} tokens, not 28")
+      end
 
       Generate.close(g)
       Qwen3.close_model(m)
@@ -116,7 +122,8 @@ def test_two_branches_share_the_blocks_of_one_turn_and_keep_their_own_ids() -> R
 end
 
 ## A prompt that differs from the first turn in its second block reuses the first block only, and one that differs in
-## its first token reuses nothing.
+## its first token reuses nothing. The counts are read after the stop: the scheduler publishes them after a round, so a
+## read right after `Done` may miss the last one.
 def test_a_changed_prefix_reuses_nothing_past_the_change() -> Result[Void]
   S.with_fixtures(
     "test/qwen_peer.py",
@@ -129,13 +136,44 @@ def test_a_changed_prefix_reuses_nothing_past_the_change() -> Result[Void]
       history = FIRST + first
       second_block = history.take(5) + [11] + history.drop(6) + [4, 9]
       _ = try turn(server, second_block, 2)
-      after_one = (try Serving.stats(server)).reused_tokens
       first_token = [11] + history.drop(1) + [4, 9]
       _ = try turn(server, first_token, 2)
-      after_two = (try Serving.stats(server)).reused_tokens
       try Serving.stop(server)
-      try Test.eq(after_one, SIZE)
-      try Test.eq(after_two, SIZE)
+      # No named block starts with 11, so the first block is all that either prompt could reuse.
+      try Test.eq((try Serving.stats(server)).reused_tokens, SIZE)
+      Generate.close(g)
+      Qwen3.close_model(m)
+      ok()
+    },
+  )
+end
+
+## A cancelled turn names the blocks it computed: a repeat of its prompt and every id it sent reuses them, with the
+## ids of a cold run.
+def test_a_cancelled_turn_leaves_its_blocks_for_a_repeat() -> Result[Void]
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      m = try Qwen3.open("#{dir}/tiny", try cheapest())
+      g = try Generate.open(m)
+      server = try Serving.start(g, limits(24))
+      reply: Channel[Serving.Event] = Channel.new(LONG + 2)
+      try Serving.submit(server, FIRST, LONG, [], reply)
+      sent: List[Int] = []
+      while sent.size < NEW
+        sent = sent.push(try token(reply))
+      end
+
+      try Serving.cancel(server, reply)
+      sent = sent + try drained(reply)
+      repeat = FIRST + sent + [4]
+      got = try turn(server, repeat, 3)
+      try Serving.stop(server)
+      stats = try Serving.stats(server)
+      try Test.eq(stats.cancelled_requests, 1)
+      try Test.assert(stats.reused_tokens >= 8, "the repeat reused #{stats.reused_tokens} tokens")
+      try Test.eq(got, try Generate.generate(g, repeat, 3))
       Generate.close(g)
       Qwen3.close_model(m)
       ok()
@@ -177,6 +215,30 @@ def together(server: Serving.Server, prompts: List[List[Int]], max_new: Int) -> 
   ok(out)
 end
 
+## The next token of `reply`. Anything else is an error.
+def token(reply: Channel[Serving.Event]) -> Result[Int]
+  case reply.recv(TIMEOUT_MS)
+    ok(Serving.Event.Token(id)) -> ok(id)
+    ok(other) -> error("not a token: #{other}")
+    error(e) -> error("no event in #{TIMEOUT_MS}ms: #{e.message}")
+  end
+end
+
+## The tokens of a cancelled request until it hears the cancel.
+def drained(reply: Channel[Serving.Event]) -> Result[List[Int]]
+  seen: List[Int] = []
+  while true
+    case reply.recv(TIMEOUT_MS)
+      ok(Serving.Event.Token(id)) -> seen = seen.push(id)
+      ok(Serving.Event.Failed(_)) -> return ok(seen)
+      ok(Serving.Event.Done) -> return error("the request ended before the cancel")
+      error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
+    end
+  end
+
+  ok(seen)
+end
+
 ## Every token until `Done`. A failure or a wait past `TIMEOUT_MS` is an error.
 def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
   seen: List[Int] = []
@@ -191,6 +253,9 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
 
   ok(seen)
 end
+
+## Whether the cases run on the reference backend: ggml's CPU engine is not built.
+def reference?() -> Result[Bool] = ok((try S.ggml_backends()).select { |b| not S.vulkan?(b) }.empty?)
 
 ## ggml's CPU engine when it is built, the reference backend otherwise.
 def cheapest() -> Result[Tensor.Backend]

@@ -70,7 +70,8 @@ MAX_PENDING = 1_048_575
 ## sequence. `reuse_prefixes` (with a pool, ml#422) names the full blocks of every sequence's computed tokens when it
 ## ends, and a prompt that starts with them takes them instead of computing them again (`Generate.prefill_paged`): on
 ## the reference backend the ids are those of a cold prompt; on ggml the reused rows are the pool's `F16`, where a cold
-## prompt reads `F32`, so the logits differ within that rounding and an id may flip at a near tie.
+## prompt reads `F32`, so the logits differ within that rounding and an id may flip at a near tie. On ggml each new
+## width of the rest of a prompt compiles a plan, and the plans are kept.
 struct Limits
   max_active: Int = 2
   max_pending: Int = 4
@@ -615,17 +616,21 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
   )
 end
 
-## The live sequence of a request: an empty cache and table, nothing fed yet, and the blocks it may hold.
-## `pool` with the table of `e` released, its computed tokens named first when prefixes are reused.
+## `pool` with the table of `e` released, its computed tokens named first when prefixes are reused. A naming that
+## fails only loses the reuse: the table is released unnamed, and the failure is logged.
 def given_back(a: Args, pool: Generate.Pool, e: Ended) -> Result[Generate.Pool]
-  named = pool
   if a.limits.reuse_prefixes and e.table.length > 0
-    named = try KvDecoder.publish_paged(pool, e.table, e.tokens.take(e.table.length))
+    case KvDecoder.publish_paged(pool, e.table, e.tokens.take(e.table.length))
+      ok(named) -> return KvDecoder.release_paged(named, e.table)
+      error(why) ->
+        IO.warn("serving: the blocks of a sequence are not named, its prefix is not reused: #{why.message}")
+    end
   end
 
-  KvDecoder.release_paged(named, e.table)
+  KvDecoder.release_paged(pool, e.table)
 end
 
+## The live sequence of a request: an empty cache and table, nothing fed yet, and the blocks it may hold.
 def fresh(s: Submit, started_ms: Int, need: Int) -> Live
   Live(
     want: s,
