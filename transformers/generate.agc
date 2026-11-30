@@ -708,6 +708,7 @@ def compiled_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[Li
     ->(xs: List[Tensor.Tensor]) {
       batch_over(s, c.model, xs, rows, s.layers, c.usable, Stepping.half_cache?(s.backend))
     },
+    Trace.Phase.Decode,
   )
 
   Stepping.run_plan(c.plans, plan, args)
@@ -798,6 +799,7 @@ def compiled_batch_paged(
     [],
     args.map { |t| Trace.spec_of(t) },
     ->(xs: List[Tensor.Tensor]) { paged_batch_over(s.traced.call(c.model), xs, n, s.layers, c.usable, true) },
+    Trace.Phase.Decode,
   )
 
   Stepping.run_plan(c.plans, plan, args)

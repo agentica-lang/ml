@@ -19,6 +19,7 @@ import Windows from "src/windows"
 import Xla from "src/xla"
 
 export Stablehlo.Module
+export Types.Phase
 
 ## The constants of `gelu_tanh_approx` (`src/reference.agc`).
 SQRT2_OVER_PI = 0.7978845608028654
@@ -285,7 +286,15 @@ def spec_of(t: Types.Tensor) -> Spec = Spec(shape: t.shape, dtype: t.dtype, back
 ## changes between runs (the weights of a training step, a KV cache) must be an
 ## input. `f` may build any graph, a gradient (`gradients`) and an update of the
 ## parameters included, and answers every tensor `run` gives back.
-def compile(specs: List[Spec], f: Fn[List[Types.Tensor], Result[List[Types.Tensor]]]) -> Result[Compiled]
+##
+## On XLA `phase` picks the flags of Neuron's compiler for the program (`Phase`: `Prompt`, `Decode`, `Any`; see
+## `src/xla_device.agc`), which are part of what the program is: the same text with other flags is another program.
+## The other backends do not read it.
+def compile(
+  specs: List[Spec],
+  f: Fn[List[Types.Tensor], Result[List[Types.Tensor]]],
+  phase: Types.Phase = Types.Phase.Any,
+) -> Result[Compiled]
   return error("a compiled function needs at least one input") if specs.empty?
   backend = try Types.shared_backend(specs.map { |s| s.backend })
 
@@ -309,8 +318,8 @@ def compile(specs: List[Spec], f: Fn[List[Types.Tensor], Result[List[Types.Tenso
         ),
       )
     Types.Backend.Xla(device) ->
-      m = try Stablehlo.emit(inputs, outs, true, true, some(device))
-      p = try Xla.compile(m.text, m.constants, outs, m.donated, m.checked, [device])
+      m = try Stablehlo.emit(inputs, outs, true, true, some(device), some(Xla.compiler_flags(phase)))
+      p = try Xla.compile(m.text, m.constants, outs, m.donated, m.checked, [device], m.flags)
       ok(Compiled(specs: specs, inputs: [], outs: [], backend: backend, program: none, pin: none, xla: some(p)))
     _ -> ok(Compiled(specs: specs, inputs: inputs, outs: outs, backend: backend, program: none, pin: none, xla: none))
   end
@@ -318,11 +327,16 @@ end
 
 ## Traces `f` once over inputs of `specs` (the backend of a spec is not read) and writes the traced outputs as one
 ## StableHLO program (`src/stablehlo.agc`). Its arguments are the inputs, then what `f` reads through `constant`: the
-## tensors of those constants are in the module's `constants`, in argument order.
-def stablehlo(specs: List[Spec], f: Fn[List[Types.Tensor], Result[List[Types.Tensor]]]) -> Result[Stablehlo.Module]
+## tensors of those constants are in the module's `constants`, in argument order. The text and `Module.flags` are
+## those of a program of `phase` (`compile`, `Xla.compiler_flags`).
+def stablehlo(
+  specs: List[Spec],
+  f: Fn[List[Types.Tensor], Result[List[Types.Tensor]]],
+  phase: Types.Phase = Types.Phase.Any,
+) -> Result[Stablehlo.Module]
   return error("a StableHLO program needs at least one input") if specs.empty?
   inputs = specs.map { |s| Graph.record(Types.Op.Input, [], s.shape, s.dtype) }
-  Stablehlo.emit(inputs, try unfused(inputs, try f.call(inputs)))
+  Stablehlo.emit(inputs, try unfused(inputs, try f.call(inputs)), flags: some(Xla.compiler_flags(phase)))
 end
 
 ## `outs` with each `adam_step` node written as the ops of `Tensor.adam_composed`, which StableHLO has an emitter for;
@@ -567,8 +581,8 @@ def xla_evaluate(
   end
 
   inputs = (try Lower.walk(outs, positions)).select { |t| env.has_key?(Graph.id_of(t)) }
-  m = try Stablehlo.emit(inputs, outs, false, true, some(device))
-  p = try Xla.compile(m.text, m.constants, outs, [], m.checked, [device])
+  m = try Stablehlo.emit(inputs, outs, false, true, some(device), some(Xla.compiler_flags(Types.Phase.Any)))
+  p = try Xla.compile(m.text, m.constants, outs, [], m.checked, [device], m.flags)
   values = Xla.execute(p, inputs.map { |t| env[Graph.id_of(t)] })
   Native.close(p.program)
   values
