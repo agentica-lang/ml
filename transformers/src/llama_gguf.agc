@@ -1,6 +1,9 @@
 ## Llama (`LlamaForCausalLM`, Llama 3.x and compatible `general.architecture: "llama"` models) from a GGUF file:
 ## parses `llama.*` metadata and loads `token_embd.weight`, `output_norm.weight`, optional `output.weight` (tied when
-## absent), and `blk.{i}.*` weights into a `Llama.Llama` for `Llama.run` and `GenerateLlama`.
+## absent), and `blk.{i}.*` weights into a `Llama.Llama` for `Llama.run` and `GenerateLlama`. The file is in the layout
+## of llama.cpp's converter: the rows of each query and key head are reordered so that the rope turns the columns `2i`
+## and `2i + 1` together (`neox: false`), and a `llama3` model carries `rope_freqs.weight`, the divisor of each
+## frequency, instead of the `rope_scaling` keys.
 
 import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
@@ -58,7 +61,13 @@ def read_config(h: Gguf.Header) -> Result[Llama.Config]
     rope_theta = try Gguf.float(h, "llama.rope.freq_base")
   end
 
-  scaling = try read_scaling(h)
+  if Gguf.has?(h, "llama.rope.scaling.type")
+    kind = try Gguf.string(h, "llama.rope.scaling.type")
+    if kind != "none"
+      return error("#{h.path}: llama.rope.scaling.type #{kind} is not supported (llama3 comes as rope_freqs.weight)")
+    end
+  end
+
   raw = Llama.Config(
     model_type: arch,
     hidden_size: try Gguf.int(h, "llama.embedding_length"),
@@ -75,7 +84,6 @@ def read_config(h: Gguf.Header) -> Result[Llama.Config]
     tie_word_embeddings: not has_tensor?(h, "output.weight"),
     attention_bias: has_any_bias?(h, ["attn_q.bias", "attn_k.bias", "attn_v.bias", "attn_output.bias"]),
     mlp_bias: has_any_bias?(h, ["ffn_gate.bias", "ffn_up.bias", "ffn_down.bias"]),
-    rope_scaling: scaling,
   )
 
   config = try Llama.with_defaults(raw)
@@ -96,7 +104,7 @@ def load(
   end
 
   c = checkpoint_of(h)
-  rope = try Llama.rope_of(config)
+  rope = try rope_of(c, config)
   width = config.hidden_size
   side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
   tokens = try Load.embedding(c, "token_embd.weight", side.table, weights)
@@ -188,44 +196,32 @@ def has_any_bias?(h: Gguf.Header, suffixes: List[String]) -> Bool
   false
 end
 
-def read_scaling(h: Gguf.Header) -> Result[Optional[Llama.Scaling]]
-  return ok(none) if not Gguf.has?(h, "llama.rope.scaling.type")
-  kind = try Gguf.string(h, "llama.rope.scaling.type")
-  return ok(none) if kind == "none"
+## The rope of the file: adjacent pairs, and the frequencies `rope_theta^(-2i / head_dim)` divided by
+## `rope_freqs.weight` when the file has it.
+def rope_of(c: Hub.Checkpoint, config: Llama.Config) -> Result[Nn.Rope]
+  plain = Nn.Rope(base: config.rope_theta, neox: false)
+  return ok(plain) if not Hub.has?(c, "rope_freqs.weight")
+  half = config.head_dim / 2
+  t = try Load.weight(c, "rope_freqs.weight", 1, Tensor.Backend.Reference)
+  shape = Tensor.shape(t)
+  values = try Tensor.to_list(t)
+  Lift.close([t])
+  return error("rope_freqs.weight: needs [#{half}], got #{shape}") if shape != [half]
+  freqs: List[Float] = []
+  for i in 0...half
+    divisor = case values[i]
+      Tensor.Values.Float(f) -> f
+      _ -> 0.0
+    end
 
-  factor: Optional[Float] = none
-  if Gguf.has?(h, "llama.rope.scaling.factor")
-    factor = some(try Gguf.float(h, "llama.rope.scaling.factor"))
+    if not (divisor > 0.0 and divisor - divisor == 0.0)
+      return error("rope_freqs.weight: entry #{i} must be finite and > 0, got #{divisor}")
+    end
+
+    freqs = freqs.push(Math.exp(-((2.0 * i.to_f) / config.head_dim.to_f) * Math.log(config.rope_theta)) / divisor)
   end
 
-  low: Optional[Float] = none
-  if Gguf.has?(h, "llama.rope.scaling.low_freq_factor")
-    low = some(try Gguf.float(h, "llama.rope.scaling.low_freq_factor"))
-  end
-
-  high: Optional[Float] = none
-  if Gguf.has?(h, "llama.rope.scaling.high_freq_factor")
-    high = some(try Gguf.float(h, "llama.rope.scaling.high_freq_factor"))
-  end
-
-  orig_ctx: Optional[Int] = none
-  if Gguf.has?(h, "llama.rope.scaling.original_context_length")
-    orig_ctx = some(try Gguf.int(h, "llama.rope.scaling.original_context_length"))
-  elsif Gguf.has?(h, "llama.rope.scaling.original_max_position_embeddings")
-    orig_ctx = some(try Gguf.int(h, "llama.rope.scaling.original_max_position_embeddings"))
-  end
-
-  ok(
-    some(
-      Llama.Scaling(
-        rope_type: some(kind),
-        factor: factor,
-        low_freq_factor: low,
-        high_freq_factor: high,
-        original_max_position_embeddings: orig_ctx,
-      ),
-    ),
-  )
+  ok(plain.with(inv_freq: some(freqs)))
 end
 
 def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
