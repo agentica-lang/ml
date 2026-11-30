@@ -190,25 +190,113 @@ end
 def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int) -> Result[Widened]
   out = Widened(lines: [], args: n.args, names: names)
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
+  by_bits = product?(n.op) and XlaDevice.half_by_bits?()
   for i in 0...n.args.size
     x = n.args[i]
     if x.dtype == Types.Dtype.F16 or x.dtype == Types.Dtype.BF16
       wide = x.with(dtype: Types.Dtype.F32)
       from = try ir_type(x.shape, x.dtype)
       to = try ir_type(wide.shape, wide.dtype)
-      line = try ir_op("stablehlo.convert", [names[i]], [from], to, [], first + out.lines.size)
-      out = out.with(
-        lines: out.lines.push(line),
-        args: out.args.set(i, wide),
-        names: out.names.set(i, "%#{first + out.lines.size}"),
-      )
+      lines = out.lines
+      if x.dtype == Types.Dtype.BF16 and by_bits
+        lines = lines + try bf16_bits(x.shape, names[i], first + lines.size)
+      elsif x.dtype == Types.Dtype.F16 and by_bits
+        lines = lines + (try f16_bits(x.shape, names[i], first + lines.size)).defs
+      else
+        lines = lines.push(try ir_op("stablehlo.convert", [names[i]], [from], to, [], first + lines.size))
+      end
+
+      out = out.with(lines: lines, args: out.args.set(i, wide), names: out.names.set(i, "%#{first + lines.size - 1}"))
     end
   end
 
   ok(out)
 end
 
+# A `BF16` tensor widened to `F32` by its bits, its 16 bits moved to the top of an `I32`: exact, and a NeuronCore,
+# whose compiler turns a `convert` that feeds a product into a product in `BF16` (about 1e-3 off), keeps it `F32`.
+def bf16_bits(shape: List[Int], name: String, first: Int) -> Result[List[String]]
+  half = try ir_type(shape, Types.Dtype.BF16)
+  short = try ir_type(shape, Types.Dtype.I16)
+  word = try ir_type(shape, Types.Dtype.I32)
+  wide = try ir_type(shape, Types.Dtype.F32)
+  ok([
+    try ir_op("stablehlo.bitcast_convert", [name], [half], short, [], first),
+    try ir_op("stablehlo.convert", ["%#{first}"], [short], word, [], first + 1),
+    try splat(Types.Values.Int(16), shape, Types.Dtype.I32),
+    try ir_op("stablehlo.shift_left", ["%#{first + 1}", "%#{first + 2}"], [word, word], word, [], first + 3),
+    try ir_op("stablehlo.bitcast_convert", ["%#{first + 3}"], [word], wide, [], first + 4),
+  ])
+end
+
+# An `F16` tensor widened to `F32` by its bits, for the same reason as `bf16_bits`: a normal value moves its exponent
+# from bias 15 to 127, a subnormal one is its mantissa times 2^-24, and an infinity or a NaN keeps its mantissa.
+def f16_bits(shape: List[Int], name: String, first: Int) -> Result[Lines]
+  w = try ir_type(shape, Types.Dtype.I32)
+  f = try ir_type(shape, Types.Dtype.F32)
+  flags = try ir_type(shape, Types.Dtype.Bool)
+  l = try put_ir(
+    Lines(first: first, defs: []),
+    "stablehlo.bitcast_convert",
+    [name],
+    [try ir_type(shape, Types.Dtype.F16)],
+    try ir_type(shape, Types.Dtype.I16),
+  )
+
+  l = try put_ir(l, "stablehlo.convert", [last(l)], [try ir_type(shape, Types.Dtype.I16)], w)
+  l = try bits_with(l, "and", last(l), 65535, shape, w)
+  h = last(l)
+  l = try bits_with(l, "and", h, 32768, shape, w)
+  l = try bits_with(l, "shift_left", last(l), 16, shape, w)
+  sign = last(l)
+  l = try bits_with(l, "shift_right_logical", h, 10, shape, w)
+  l = try bits_with(l, "and", last(l), 31, shape, w)
+  e = last(l)
+  l = try bits_with(l, "and", h, 1023, shape, w)
+  m = last(l)
+  l = try bits_with(l, "shift_left", m, 13, shape, w)
+  tail = last(l)
+  l = try bits_with(l, "add", e, 112, shape, w)
+  l = try bits_with(l, "shift_left", last(l), 23, shape, w)
+  l = try put_binary(l, "or", last(l), tail, w)
+  normal = last(l)
+  l = try bits_with(l, "or", tail, 2139095040, shape, w)
+  special = last(l)
+  l = try put_ir(l, "stablehlo.convert", [m], [w], f)
+  l = put(l, try splat(Types.Values.Float(0.000000059604644775390625), shape, Types.Dtype.F32))
+  l = try put_binary(l, "multiply", "%#{l.first + l.defs.size - 2}", last(l), f)
+  l = try put_ir(l, "stablehlo.bitcast_convert", [last(l)], [f], w)
+  small = last(l)
+  l = put(l, try splat(Types.Values.Int(0), shape, Types.Dtype.I32))
+  l = try put_ir(l, "stablehlo.compare", [e, last(l)], [w, w], flags, compare_attrs("EQ", Types.Dtype.I32))
+  l = try put_ir(l, "stablehlo.select", [last(l), small, normal], [flags, w, w], w)
+  picked = last(l)
+  l = put(l, try splat(Types.Values.Int(31), shape, Types.Dtype.I32))
+  l = try put_ir(l, "stablehlo.compare", [e, last(l)], [w, w], flags, compare_attrs("EQ", Types.Dtype.I32))
+  l = try put_ir(l, "stablehlo.select", [last(l), special, picked], [flags, w, w], w)
+  l = try put_binary(l, "or", sign, last(l), w)
+  put_ir(l, "stablehlo.bitcast_convert", [last(l)], [w], f)
+end
+
+# `x op n` over `I32` bits, with `n` a constant of the shape.
+def bits_with(l: Lines, op: String, x: String, n: Int, shape: List[Int], w: IR.TensorType) -> Result[Lines]
+  k = put(l, try splat(Types.Values.Int(n), shape, Types.Dtype.I32))
+  put_binary(k, op, x, last(k), w)
+end
+
 # A `to_dtype` converts its operand itself.
+# A product, whose half operand a NeuronCore's compiler would read in half precision after a `convert`
+# (`half_by_bits?`); the rows of a table and the other ops read a `convert` exactly.
+def product?(op: Types.Op) -> Bool
+  case op
+    Types.Op.Matmul -> true
+    Types.Op.BatchMatmul -> true
+    Types.Op.ExpertMatmul -> true
+    Types.Op.Attention(_) -> true
+    _ -> false
+  end
+end
+
 def converts?(op: Types.Op) -> Bool
   case op
     Types.Op.ToDtype -> true
@@ -669,13 +757,25 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
   )
 
   names: Map[Ref, String] = {}
-  names = names.put(entry.args[0].id, a[0]).put(entry.args[1].id, "%#{first}").put(entry.args[2].id, "%#{first + 1}")
-  scatter = try IR.operation(scattered.block.ops[0], names, "set_rows#{first}_", "    ")
-  ok([
-    try ir_op("stablehlo.reshape", [a[2]], [try ir_type(args[2].shape, args[2].dtype)], entry.args[1].type, [], first),
-    try transpose_op(a[1], try ir_type(args[1].shape, args[1].dtype), entry.args[2].type, axes, first + 1),
-    scatter,
-  ])
+  safe = try clamped(a[2], args[2].shape, args[2].dtype, t.shape[axis], first)
+  at = first + safe.size
+  names = names.put(entry.args[0].id, a[0]).put(entry.args[1].id, "%#{at}").put(entry.args[2].id, "%#{at + 1}")
+  scatter = try IR.operation(scattered.block.ops[0], names, "set_rows#{at}_", "    ")
+  ok(
+    safe +
+    [
+      try ir_op(
+        "stablehlo.reshape",
+        [last_index(safe, a[2], first)],
+        [try ir_type(args[2].shape, args[2].dtype)],
+        entry.args[1].type,
+        [],
+        at,
+      ),
+      try transpose_op(a[1], try ir_type(args[1].shape, args[1].dtype), entry.args[2].type, axes, at + 1),
+      scatter,
+    ],
+  )
 end
 
 def ir_type(shape: List[Int], dtype: Types.Dtype) -> Result[IR.TensorType]
@@ -806,39 +906,40 @@ def numbered(n: Int, text: String) -> String
 end
 
 # The ids of the `k` largest values of each row of `x` (a vector or a matrix), the largest first and the lowest
-# index of
-# equal values first: a stable descending sort of the values with an `iota`, and the first `k` ids.
+# index of equal values first: `chlo.top_k`, which XLA lowers to its TopK (Neuron's compiler has no generic sort).
+# TopK orders floats totally, `-0.0` below `0.0` and a NaN above every number, so a float `x` has its zeros made
+# `0.0` first, to tie as the reference ties them; a NaN still ranks first.
 def top_k(t: Types.Tensor, x: Types.Tensor, name: String, k: Int, first: Int) -> Result[List[String]]
   axis = x.shape.size - 1
-  values = try ir_type(x.shape, x.dtype)
-  ids = try ir_type(x.shape, Types.Dtype.I32)
-  value = IR.TensorType(shape: [], element: values.element)
-  index = IR.TensorType(shape: [], element: IR.Element.I32)
-  flag = IR.TensorType(shape: [], element: IR.Element.I1)
-  region = IR.block([value, value, index, index])
-  compared = try IR.append(
-    region,
-    "stablehlo.compare",
-    [region.args[0], region.args[1]],
-    [flag],
-    compare_attrs("GT", x.dtype),
+  cut = x.shape.take(axis) + [k]
+  values = try tensor_type(cut, x.dtype)
+  ids = try ir_type(cut, Types.Dtype.I32)
+  whole = try ir_type(x.shape, x.dtype)
+  zeros: List[String] = []
+  if Types.is_float_dtype(x.dtype)
+    flags = try ir_type(x.shape, Types.Dtype.Bool)
+    zeros = [
+      try splat(Types.Values.Float(0.0), x.shape, x.dtype),
+      try ir_op(
+        "stablehlo.compare",
+        [name, "%#{first}"],
+        [whole, whole],
+        flags,
+        compare_attrs("EQ", x.dtype),
+        first + 1,
+      ),
+      try ir_op("stablehlo.select", ["%#{first + 1}", "%#{first}", name], [flags, whole, whole], whole, [], first + 2),
+    ]
+  end
+
+  top = first + zeros.size
+  ok(
+    zeros +
+    [
+      "#{TWO}\"chlo.top_k\"(#{last_index(zeros, name, first)}) {k = #{k} : i64} : (#{try tensor_type(x.shape, x.dtype)}) -> (#{values}, #{IR.show_type(ids)})",
+      try slice_op("%#{top}#1", ids, cut.map { |_| 0 }, cut, top + 1),
+    ],
   )
-
-  yielded = try IR.append(compared.block, "stablehlo.return", compared.values, [])
-  entry = IR.block([values, ids])
-  attrs = [
-    IR.Attribute(key: "dimension", value: IR.Attr.I64(axis)),
-    IR.Attribute(key: "is_stable", value: IR.Attr.Bool(true)),
-  ]
-
-  sorted = try IR.append(entry, "stablehlo.sort", entry.args, [values, ids], attrs, [yielded.block])
-  names: Map[Ref, String] = {}
-  names = names.put(entry.args[0].id, name).put(entry.args[1].id, "%#{first}")
-  ok([
-    try iota_op(ids, axis, first),
-    "#{TWO}#{try IR.operation(sorted.block.ops[0], names, "ir#{first + 1}_0", "    ")}",
-    try slice_op("%#{first + 1}#1", ids, x.shape.map { |_| 0 }, x.shape.take(axis) + [k], first + 2),
-  ])
 end
 
 def iota_op(t: IR.TensorType, dim: Int, first: Int) -> Result[String]
@@ -891,10 +992,23 @@ def scatter_add(t: Types.Tensor, args: List[Types.Tensor], a: List[String], firs
   ]
 
   types = [out, try ir_type(args[0].shape, args[0].dtype), try ir_type(args[1].shape, args[1].dtype)]
-  ok([
-    try fill(0.0, t),
-    try ir_op("stablehlo.scatter", ["%#{first}", a[0], a[1]], types, out, attrs, first + 1, [yielded.block]),
-  ])
+  safe = try clamped(a[0], args[0].shape, args[0].dtype, t.shape[0], first)
+  at = first + safe.size
+  ok(
+    safe +
+    [
+      try fill(0.0, t),
+      try ir_op(
+        "stablehlo.scatter",
+        ["%#{at}", last_index(safe, a[0], first), a[1]],
+        types,
+        out,
+        attrs,
+        at + 1,
+        [yielded.block],
+      ),
+    ],
+  )
 end
 
 # Attention over `[batch, heads, seq, width]` queries, keys and values (the keys and values may have fewer heads,
@@ -1207,7 +1321,54 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int) -> Resul
     ])
   end
 
+  if t.dtype == Types.Dtype.F32 and XlaDevice.half_by_bits?()
+    return bf16_bits(x.shape, name, first) if x.dtype == Types.Dtype.BF16
+    return ok((try f16_bits(x.shape, name, first)).defs) if x.dtype == Types.Dtype.F16
+  end
+
+  if Types.is_float_dtype(x.dtype) and !Types.is_float_dtype(t.dtype)
+    # `sign(x) * floor(|x|)` first, on every device (the CPU truncates anyway): a NeuronCore's convert rounds to
+    # nearest.
+    return ok([
+      try ir_op("stablehlo.sign", [name], [from], from, [], first),
+      try ir_op("stablehlo.abs", [name], [from], from, [], first + 1),
+      try ir_op("stablehlo.floor", ["%#{first + 1}"], [from], from, [], first + 2),
+      try ir_op("stablehlo.multiply", ["%#{first}", "%#{first + 2}"], [from, from], from, [], first + 3),
+      try ir_op("stablehlo.convert", ["%#{first + 3}"], [from], to, [], first + 4),
+    ])
+  end
+
   ok([try ir_op("stablehlo.convert", [name], [from], to, [], first)])
+end
+
+# The indices `name` clamped into `0...rows`: an index outside the rows faults a NeuronCore, where XLA drops it. The
+# program's bound flag (`checked`) still makes the call an error. When the dtype cannot hold `rows - 1`, no index is
+# past the rows and only a negative one is raised to 0 (none for `U8`); no lines when there are no rows. `last_index`
+# names the indices either way. An unchecked program (`Trace.stablehlo`) gets the clamp too: an index outside the rows
+# writes the nearest row there, where XLA would drop it.
+def clamped(name: String, shape: List[Int], dtype: Types.Dtype, rows: Int, first: Int) -> Result[List[String]]
+  return ok([]) if rows < 1
+  index = try ir_type(shape, dtype)
+  if !Types.check_int_range(rows - 1, dtype).ok?
+    return ok([]) if dtype == Types.Dtype.U8
+    return ok([
+      try splat(Types.Values.Int(0), shape, dtype),
+      try ir_op("stablehlo.maximum", [name, "%#{first}"], [index, index], index, [], first + 1),
+    ])
+  end
+
+  scalar = try ir_type([], dtype)
+  ok([
+    try splat(Types.Values.Int(0), [], dtype),
+    try splat(Types.Values.Int(rows - 1), [], dtype),
+    try ir_op("stablehlo.clamp", ["%#{first}", name, "%#{first + 1}"], [scalar, index, scalar], index, [], first + 2),
+  ])
+end
+
+# The indices after `clamped`: its last line, or `name` when it emitted none.
+def last_index(safe: List[String], name: String, first: Int) -> String
+  return name if safe.empty?
+  "%#{first + safe.size - 1}"
 end
 
 # The tensors of `args` joined on a new `axis`: each gets a 1 there, and they are concatenated.

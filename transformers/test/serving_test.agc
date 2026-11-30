@@ -119,7 +119,7 @@ def test_every_real_execution_backend_pairs() -> Result[Void]
   try Test.assert(Generate.pairable(S.REF), "the reference backend does not pair")
   try Test.assert(Generate.pairable(S.GGML), "ggml's CPU does not pair")
   try Test.assert(Generate.pairable(S.VULKAN), "a Vulkan device does not pair")
-  try Test.assert(Generate.pairable(S.XLA), "XLA does not pair")
+  try Test.assert(Generate.pairable(S.xla()), "XLA does not pair")
   try Test.assert(Generate.pairable(S.TORCH), "libtorch does not pair")
   Test.assert(not Generate.pairable(Tensor.Backend.Trace), "Trace pairs")
 end

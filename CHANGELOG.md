@@ -32,6 +32,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- On a NeuronCore, `top_ids` compiles (`chlo.top_k`), `to_dtype` from a float to an integer truncates, an index of `scatter_add` or `set_rows` outside the rows is the usual error, and half weights compute as `F32` (ml#475). In the text of `Trace.stablehlo` those indices are clamped into the rows, so an index outside them writes the nearest row where XLA dropped it.
 - **Breaking:** `Tensor.Device` has a new variant, `Neuron(Int)`, so an exhaustive `case` over it needs its arm (ml#241).
 - `Backend.Xla` runs on an AWS NeuronCore: `AGENTICA_ML_NEURON_PLUGIN` names Neuron's PJRT plugin, `Tensor.xla_device()` gives `Neuron(0)` then, and the site has a guide (ml#241).
 - On ggml a `gather` reads the rows of an `F16` cache that a `set_rows` wrote, widened to `F32`: how a paged cache reads its pool (ml#92).
@@ -70,6 +71,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- Generation runs on `Backend.Xla(Device.Neuron(0))`, batched rows included; `tools/bench_qwen.agc` takes `BATCH=n` (ml#375, ml#476).
 - `Generate` of `pkg/transformers/src/generate_qwen4_exp` generates with Qwen4-Exp over a cache (attention and QSA indexer keys, delta and PLE states, the n-gram context), with the greedy ids of Hugging Face's `generate`; `KvDecoder.Stepper` takes `inputs` the host makes from the ids fed so far (ml#436).
 - `Qwen4Exp` reads the configs Hugging Face accepts (no `layer_types`, no expert sizes, no `indexer_*` fields without indexed layers, an empty `eos_token_id` without PLE, n-gram shards of any sizes), and is tested on XLA and libtorch (ml#466).
 - `Qwen4Exp` (`pkg/transformers/src/qwen4_exp`) loads and runs the text model of a Qwen4-Exp checkpoint (the architecture of Qwen3.8-Flash-Next), with QSA, the hashed n-gram PLE, the hyper-connections and the experts, matching Hugging Face's logits (ml#436).

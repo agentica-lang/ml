@@ -1,5 +1,6 @@
 ## Checks greedy generation with the cache (`generate.agc`) against Hugging Face's
-## `generate` (`test/qwen_golden.py`) on a Qwen3 or Qwen2.5 checkpoint in `float32` on ggml: the ids
+## `generate` (`test/qwen_golden.py`) on a Qwen3 or Qwen2.5 checkpoint in `float32` on ggml or XLA (a NeuronCore under
+## `AGENTICA_ML_NEURON_PLUGIN`): the ids
 ## it adds to each prompt must be the same, and the speed is printed: the first
 ## call (which traces and plans the steps), then a second one with the steps
 ## compiled. Manual (it needs the checkpoint); run from `transformers/`:
@@ -40,7 +41,7 @@ def main() -> Void
 
   backend = Tensor.Backend.Ggml(device)
   if args.size > 2 and args[2] == "xla"
-    backend = Tensor.Backend.Xla(Tensor.Device.Cpu)
+    backend = Tensor.Backend.Xla(Tensor.xla_device())
   end
 
   case run(args[0], args[1], backend)

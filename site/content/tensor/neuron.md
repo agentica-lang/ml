@@ -4,7 +4,7 @@ description: Run Backend.Xla on a NeuronCore of an AWS Inferentia2 or Trainium m
 weight: 3
 ---
 
-`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_NEURON_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation and serving on Neuron (`transformers`, `server`) are not covered yet ([ml#375](https://github.com/agentica-lang/ml/issues/375)). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
+`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_NEURON_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation runs too (see Generation below); serving is not covered yet ([ml#477](https://github.com/agentica-lang/ml/issues/477)). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
 
 ## Set up
 
@@ -66,17 +66,28 @@ TENSOR_REQUIRE_XLA=1 timeout 1800 agentica test --max-steps 10000000 \
   test/resume_test.agc test/checkpoint_test.agc
 ```
 
-`TENSOR_REQUIRE_XLA=1` makes a missing plugin a failure, not a pass. Every test passes; on a NeuronCore the checks listed below are skipped, and `agentica test` counts their tests as passed: it has no skip status for tests yet ([agentica#2060](https://github.com/agentica-lang/agentica/issues/2060)), and the `SKIP` line a skip writes shows only when the test fails.
+`TENSOR_REQUIRE_XLA=1` makes a missing plugin a failure, not a pass. Every test passes. One check is skipped on a NeuronCore and counted as passed, because `agentica test` has no skip status for tests yet ([agentica#2060](https://github.com/agentica-lang/agentica/issues/2060)): the training step of a hundred parameters in `fit_test` compiles in about 35 s, past the 30 s a test gets ([agentica#2057](https://github.com/agentica-lang/agentica/issues/2057)).
 
-## Limits
+## How the program differs on Neuron
 
-These checks fail on a NeuronCore today, so the tests skip them there by name (`neuron_limit?` in `tensor/test/xla_support.agc` and `train/test/support.agc`); [ml#475](https://github.com/agentica-lang/ml/issues/475) tracks the first four:
+The lowering keeps the answers of the CPU on a NeuronCore, where its compiler would change them:
 
-- `to_dtype` from `F32` to `I32` rounds to the nearest integer instead of truncating toward zero.
-- `scatter_add` and `set_rows` with an index outside the rows fail on the device (`NRT_EXEC_OOB`) instead of answering an error that says so. Indices in range work.
-- `top_ids` does not compile.
-- A product or an attention with `BF16` weights is about 1e-3 from `F32`, as if the weight were not widened first.
-- The training step of a hundred parameters in `fit_test` compiles in about 35 s, past the 30 s of a test ([agentica#2057](https://github.com/agentica-lang/agentica/issues/2057)).
+- A half weight (`F16` or `BF16`) that is an operand of a product (`matmul`, `linear`, `batch_matmul`, `expert_matmul`, `attention`), or the input of `to_dtype` to `F32`, is widened to `F32` by its bits. A `convert` there would be folded by the compiler into a product in half precision (about 1e-3 off). The rows of a lookup keep the `convert`. The widening costs time on each run, which is not measured yet ([ml#390](https://github.com/agentica-lang/ml/issues/390)). Under `--auto-cast` other than `none` the products are bf16 anyway, so the program keeps the plain `convert`.
+- `top_ids` is XLA's `TopK` (`chlo.top_k`), not a sort, which this compiler does not build.
+- `to_dtype` from a float to an integer truncates toward zero first, as on the CPU, where a NeuronCore's conversion rounds.
+- The indices of `scatter_add` and `set_rows` are clamped into the rows, so an index outside them is the usual error and not a fault of the device.
+
+## Generation
+
+`transformers` generates on `Backend.Xla(Tensor.xla_device())`, batched rows included (`Generate.step_batch`). From the `transformers` folder, with the variables set:
+
+```sh
+TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 200000000 \
+  test/generate_batch_test.agc test/serving_test.agc test/paged_test.agc
+TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 200000000 --only xla test/generate_test.agc
+```
+
+`tools/bench_qwen.agc DIR xla` times Qwen3 decoding; `BATCH=n` decodes `n` rows at once. On an `inf2.8xlarge` core, with Qwen3-0.6B, `WEIGHTS=bf16`, `NEURON_CC_FLAGS="--auto-cast matmult"`, a 128-token prompt and 64 new tokens, decoding gave 110, 144 and 197 tokens per second for 1, 2 and 4 rows. The first run of each shape compiles for minutes, so on a fresh cache a test can fail with `RUNTIME-TEST-TIMEOUT`; run it again once the cache has the programs.
 
 ## Speed
 

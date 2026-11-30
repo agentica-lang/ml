@@ -95,7 +95,7 @@ def test_step_pair_wrapper_and_batch_preflights() -> Result[Void]
       try over_cap_preflight(dir, backend)
     end
 
-    try Test.assert(Generate.pairable(S.XLA), "XLA does not batch")
+    try Test.assert(Generate.pairable(S.xla()), "XLA does not batch")
     try Test.assert(Generate.pairable(S.TORCH), "libtorch does not batch")
     ok()
   end
@@ -144,9 +144,9 @@ def ten_rows(dir: String, backend: Tensor.Backend, want: List[List[Int]], rounds
   end
 
   for _ in 0...rounds
-    before = GgmlRaw.graph_runs()
+    before = graph_runs()
     made = try Generate.step_batch(g, rows)
-    after = GgmlRaw.graph_runs()
+    after = graph_runs()
     if backend == S.GGML
       try Test.eq(after - before, 1)
     end
@@ -193,9 +193,9 @@ def partial_and_cancelled(dir: String, backend: Tensor.Backend) -> Result[Void]
     Generate.finish(rows[r].cache)
   end
 
-  before = GgmlRaw.graph_runs()
+  before = graph_runs()
   kept = try Generate.step_batch(g, rows.drop(3))
-  after = GgmlRaw.graph_runs()
+  after = graph_runs()
   try Test.eq(after - before, 1)
   for r in 0...kept.size
     try Test.eq([rows[r + 3].id, kept[r].id], want[r + 3].drop(1).take(2))
@@ -251,7 +251,7 @@ end
 def over_cap(dir: String, backend: Tensor.Backend) -> Result[Void]
   all_prompts = PROMPTS + EXTRA
   want = try standalone_prompts(dir, all_prompts, 3)
-  before = GgmlRaw.graph_runs()
+  before = graph_runs()
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
   server = try Serving.start(g, Serving.Limits(max_active: 12, max_pending: 12, max_batch: 10))
@@ -274,7 +274,7 @@ def over_cap(dir: String, backend: Tensor.Backend) -> Result[Void]
 
   try Serving.stop(server)
   runs = (try Serving.stats(server)).pair_runs
-  after = GgmlRaw.graph_runs()
+  after = graph_runs()
   Generate.close(g)
   Qwen3.close_model(m)
   # Twelve prefills, then two rounds of a batch of ten and a batch of two: four shared batch executions. The delta is
@@ -311,7 +311,7 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
     try Test.eq(Generate.batch_width(S.REF), Generate.MAX_BATCH)
     try Test.eq(Generate.batch_width(S.GGML), Generate.MAX_BATCH)
     try Test.eq(Generate.batch_width(S.VULKAN), Generate.MAX_BATCH)
-    try Test.eq(Generate.batch_width(S.XLA), Generate.MAX_BATCH)
+    try Test.eq(Generate.batch_width(S.xla()), Generate.MAX_BATCH)
     try Test.eq(Generate.batch_width(S.TORCH), Generate.MAX_BATCH)
     try Test.eq(Generate.batch_width(Tensor.Backend.Trace), 0)
     m = try Qwen3.open("#{dir}/tiny", S.REF)
@@ -452,9 +452,9 @@ def wide_engine(dir: String, backend: Tensor.Backend, eager: Bool) -> Result[Voi
   end
 
   for _ in 0...2
-    before = GgmlRaw.graph_runs()
+    before = graph_runs()
     made = try Generate.step_batch(g, rows)
-    after = GgmlRaw.graph_runs()
+    after = graph_runs()
     if eager
       try Test.eq(after - before, 0)
     else
@@ -563,4 +563,10 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
   end
 
   ok(out)
+end
+
+## ggml's graph runs so far, 0 where ggml is not built (only ggml's cases count them).
+def graph_runs() -> Int
+  return 0 if !Tensor.available(S.GGML)
+  GgmlRaw.graph_runs()
 end

@@ -166,26 +166,18 @@ end
 
 def test_elementwise_ops_and_dtype_conversions_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  ints = !Support.neuron_limit?("to_dtype from F32 to I32 truncates")
   agrees(
     ->(b: Tensor.Backend) { ok([try wide(b), try positive(b)]) },
     ->(xs: List[Tensor.Tensor]) {
-      out = [
+      ok([
         try Tensor.sigmoid(xs[0]),
         try Tensor.pow(xs[1], xs[0]),
         try Tensor.clamp(xs[0], -1.5, 2.0),
+        try Tensor.to_dtype(xs[0], Tensor.Dtype.I32),
+        try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), Tensor.Dtype.F32),
         try Tensor.to_dtype(xs[0], Tensor.Dtype.Bool),
         try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.Bool), Tensor.Dtype.F32),
-      ]
-
-      return ok(out) if !ints
-      ok(
-        out +
-        [
-          try Tensor.to_dtype(xs[0], Tensor.Dtype.I32),
-          try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), Tensor.Dtype.F32),
-        ],
-      )
+      ])
     },
   )
 end
@@ -354,7 +346,6 @@ def test_scatter_add_matches_the_reference_and_checks_its_indices() -> Result[Vo
     },
   )
 
-  return ok() if Support.neuron_limit?("scatter_add refuses an index outside the rows")
   updates = try Support.floats(Support.uniform(6, 54, 1.0), [2, 3], Support.xla())
   for bad in [[1, 5], [-1, 0]]
     r = Trace.eval(
@@ -367,6 +358,40 @@ def test_scatter_add_matches_the_reference_and_checks_its_indices() -> Result[Vo
   end
 
   ok()
+end
+
+## U8 indices into more rows than U8 holds: no index can be past the rows, so the program clamps nothing and compiles.
+def test_scatter_add_takes_u8_indices_into_more_rows_than_u8_holds() -> Result[Void]
+  return ok() if !try Support.present()
+  agrees(
+    ->(b: Tensor.Backend) {
+      ok([
+        try Tensor.from_list([0, 255, 7].map { |i: Int| Tensor.Values.Int(i) }, [3], Tensor.Dtype.U8, b),
+        try Support.floats(Support.uniform(6, 57, 1.0), [3, 2], b),
+      ])
+    },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.scatter_add(xs[0], xs[1], 300)]) },
+  )
+end
+
+## I8 indices into more rows than I8 holds: only a negative index can be outside them, and it stays the usual error.
+def test_scatter_add_takes_i8_indices_into_more_rows_than_i8_holds() -> Result[Void]
+  return ok() if !try Support.present()
+  try agrees(
+    ->(b: Tensor.Backend) {
+      ok([
+        try Tensor.from_list([0, 127, 7].map { |i: Int| Tensor.Values.Int(i) }, [3], Tensor.Dtype.I8, b),
+        try Support.floats(Support.uniform(6, 58, 1.0), [3, 2], b),
+      ])
+    },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.scatter_add(xs[0], xs[1], 200)]) },
+  )
+
+  bad = try Tensor.from_list([Tensor.Values.Int(-1)], [1], Tensor.Dtype.I8, Support.xla())
+  updates = try Support.floats([1.0, 2.0], [1, 2], Support.xla())
+  r = Trace.eval([bad, updates], ->(xs: List[Tensor.Tensor]) { Tensor.scatter_add(xs[0], xs[1], 200) })
+  try Test.assert(!r.ok?, "scatter_add at -1 of 200 rows ran on XLA")
+  Test.assert(r.message.include?("outside the rows"), r.message)
 end
 
 ## The gradient through attention (its backward is written with `batch_matmul`) and through the embedding gather (whose
@@ -411,16 +436,16 @@ def test_value_and_grad_through_the_new_ops_matches_the_reference() -> Result[Vo
 end
 
 ## The ids of the largest values, the largest first, of a vector and of each row of a matrix; among equal values the
-## lowest index first.
+## lowest index first, `-0.0` equal to `0.0`.
 def test_top_ids_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  return ok() if Support.neuron_limit?("top_ids compiles")
   agrees(
     ->(b: Tensor.Backend) {
       ok([
         try Support.floats(Support.uniform(40, 71, 3.0), [40], b),
         try Support.floats(Support.uniform(3 * 12, 72, 3.0), [3, 12], b),
         try Support.floats([1.0, 3.0, 3.0, 0.0, 3.0], [5], b),
+        try Support.floats([0.0, -0.0, 1.0], [3], b),
       ])
     },
     ->(xs: List[Tensor.Tensor]) {
@@ -430,6 +455,7 @@ def test_top_ids_match_the_reference() -> Result[Void]
         try Tensor.top_ids(xs[1], 4),
         try Tensor.top_ids(xs[1], 12),
         try Tensor.top_ids(xs[2], 3),
+        try Tensor.top_ids(xs[3], 3),
       ])
     },
   )
@@ -452,7 +478,6 @@ def test_set_rows_matches_the_reference_for_ranks_two_to_four() -> Result[Void]
     )
   end
 
-  return ok() if Support.neuron_limit?("set_rows refuses a position outside the rows")
   cache = try Support.floats(Support.uniform(12, 94, 1.0), [4, 3], Support.xla())
   fresh = try Support.floats(Support.uniform(3, 95, 1.0), [1, 3], Support.xla())
   for bad in [[4], [-1]]

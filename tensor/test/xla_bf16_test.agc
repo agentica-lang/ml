@@ -227,7 +227,6 @@ end
 
 def test_a_bf16_weight_computes_as_the_f32_weight_it_holds() -> Result[Void]
   for backend in try bf16_backends()
-    next if backend == Support.xla() and Support.neuron_limit?("a bf16 weight computes as F32")
     try same_weights(backend, 12, [4, 3], 3) do |half, wide|
       shared = try inputs(backend)
       compiled = try Trace.compile(
@@ -251,7 +250,6 @@ end
 ## Grouped-query attention with BF16 keys and values and an `F32` query.
 def test_attention_reads_bf16_keys_and_values() -> Result[Void]
   for backend in try bf16_backends()
-    next if backend == Support.xla() and Support.neuron_limit?("attention computes bf16 keys and values as F32")
     try attention_parity(backend)
   end
 
