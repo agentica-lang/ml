@@ -57,6 +57,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### transformers
 
 - A paged KV cache for Qwen3: `Generate.open_pool(g, blocks, size)` makes one pool for many sequences, and `Generate.step_paged` and `step_paged_logits` step a sequence through its block table with the logits of the contiguous cache exactly, on the reference backend, ggml's CPU engine and Vulkan; a model with recurrent states and `Placement.Kv.Host` are refused (ml#92).
+- `LlamaGguf.open` takes `llama.rope.scaling.type` `default` like `none`, and a `llama.rope.dimension_count` other than the head size is an error (ml#303).
 - `LlamaGguf.open` reads the GGUF files of llama.cpp's converter: the reordered query and key rows and `rope_freqs.weight` (the `llama3` scaling); before, such a file gave wrong ids. **Breaking:** the `llama.rope.scaling.*` keys are no longer read, and a `llama.rope.scaling.type` other than `none` is an error (ml#303).
 - `tools/generate_llama_check.agc` checks the greedy ids of Llama 3.2 1B Instruct against Hugging Face, from safetensors and GGUF, on ggml CPU and Vulkan (ml#303).
 - `Qwen3.open(dir, xla, BF16)` keeps a `bfloat16` checkpoint's big matrices as they are stored, and gives the logits of the same checkpoint read as `F32`. `tools/bench_qwen.agc` takes `xla`; on an RTX 4060 the estimated unique weight storage of Qwen3-0.6B is 1.19 GB against 2.38 GB, at the same decode speed (`benchmarks/README.md`).
