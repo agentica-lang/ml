@@ -26,8 +26,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### hub
 
-- **Breaking:** `weights: BF16` on ggml keeps the big matrices as `F16`, as `weights: F16` does: ggml multiplied a `BF16` weight through an `F32` copy in every step (Llama 3.2 1B ran out of memory). A value beyond 65504 is an error. Torch and XLA keep `BF16` (ml#444).
-- `weights: BF16` keeps the big matrices of a checkpoint as `BF16` weights on ggml, Torch and XLA (`Load.weights_from_env` reads `WEIGHTS=bf16`).
+- `weights: BF16` keeps the big matrices of a checkpoint as `BF16` weights on Torch and XLA, and as `F16` on ggml, as `weights: F16` does, where a value beyond 65504 is an error (ggml would multiply a `BF16` weight through an `F32` copy in every step); `Load.weights_from_env` reads `WEIGHTS=bf16` (ml#444).
 - `Load.max_device_bytes_from_env` reads `AGENTICA_ML_MAX_DEVICE_BYTES` for the tools (ml#331).
 - `Load.held_bytes(c, name, weights)` counts the bytes a weight takes on a ggml device under `weights`, without reading it (ml#331).
 

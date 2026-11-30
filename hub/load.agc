@@ -354,7 +354,9 @@ def held_tensor(c: Hub.Checkpoint, name: String, backend: Tensor.Backend, dtype:
   return Hub.tensor(c, name, backend, dtype) if half.none?
   case Hub.tensor(c, name, backend, half.unwrap!)
     ok(t) -> ok(t)
-    error(e) -> error("#{e.message} (weights: BF16 is held as F16 on ggml)")
+    error(e) ->
+      return error(e.message) if not e.message.include?("outside what F16 holds")
+      error("#{e.message} (weights: BF16 is held as F16 on ggml)")
   end
 end
 

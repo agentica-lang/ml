@@ -314,7 +314,7 @@ def decoder(out):
 
 def half(out):
     """Matrices over and under the 100000 elements that `weights: F16` keeps in 16 bits: one value pattern, in F32,
-    F16 and BF16 (every value is a multiple of 1/16, which all three hold exactly), one with a value beyond F16,
+    F16 and BF16 (every value is a multiple of 1/16, which all three hold exactly), one with a value beyond F16 (in F32 and in BF16),
     an F64 one that stays F32, and the two sides of the threshold (100000 and 99999 elements)."""
     def pattern(n):
         return [((i * 7) % 17 - 8) / 16.0 for i in range(n)]
@@ -325,12 +325,15 @@ def half(out):
     big = pattern(320 * 320)
     huge = list(big)
     huge[5] = 70000.0
+    huge_bf16 = list(big)
+    huge_bf16[5] = 2.0 ** 17
     write(out / "half.safetensors", {
         "big.weight": tensor("F32", [320, 320], big),
         "big.bias": tensor("F32", [320], [0.0] * 320),
         "f16.weight": tensor("F16", [320, 320], big),
         "bf16.weight": tensor("BF16", [320, 320], bf16(big)),
         "huge.weight": tensor("F32", [320, 320], huge),
+        "huge_bf16.weight": tensor("BF16", [320, 320], bf16(huge_bf16)),
         "f64.weight": tensor("F64", [320, 320], big),
         "tok.weight": tensor("F32", [400, 300], pattern(400 * 300)),
         "edge.weight": tensor("F32", [100, 1000], pattern(100 * 1000)),

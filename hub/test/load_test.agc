@@ -333,17 +333,24 @@ def test_bf16_weights_keep_the_big_matrices_bf16_on_xla_and_f16_on_ggml() -> Res
       try Test.eq(Tensor.dtype((try Load.embedding(c, "tok.weight", backend, Tensor.Dtype.BF16)).table), held)
       try Test.eq(Tensor.dtype((try Load.dense(c, "small", backend, Tensor.Dtype.BF16)).w), Tensor.Dtype.F32)
       try Test.eq(Tensor.dtype(try Load.weight(c, "norm.weight", 1, backend)), Tensor.Dtype.F32)
-      huge = Load.dense(c, "huge", backend, Tensor.Dtype.BF16)
-      case backend
-        Tensor.Backend.Ggml(_) ->
-          # a value beyond F16 is an error that names the tensor, the element and why F16
-          try Test.error?(huge)
-          for part in ["huge.weight", "element 5 ", "F16 on ggml"]
-            try Test.assert(error_text(huge).include?(part), "the error lacks #{part}: #{error_text(huge)}")
-          end
+      for name in ["huge", "huge_bf16"]
+        huge = Load.dense(c, name, backend, Tensor.Dtype.BF16)
+        case backend
+          Tensor.Backend.Ggml(_) ->
+            # a value beyond F16 is an error that names the tensor, the element and why F16
+            try Test.error?(huge)
+            for part in ["#{name}.weight", "element 5 ", "(weights: BF16 is held as F16 on ggml)"]
+              try Test.assert(error_text(huge).include?(part), "the error lacks #{part}: #{error_text(huge)}")
+            end
 
-        _ -> try Test.eq(Tensor.dtype((try huge).w), Tensor.Dtype.BF16)
+          _ -> try Test.eq(Tensor.dtype((try huge).w), Tensor.Dtype.BF16)
+        end
       end
+
+      # any other error keeps its own text
+      missing = Load.dense(c, "missing", backend, Tensor.Dtype.BF16)
+      try Test.error?(missing)
+      try Test.assert(not error_text(missing).include?("held as F16"), "the error says: #{error_text(missing)}")
     end
 
     ok()
