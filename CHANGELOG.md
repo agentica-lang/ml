@@ -4,11 +4,22 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
-### asr, vision, whisper
+## [0.8.0] - 2026-12-01
 
-- **Breaking:** asr, vision and whisper ask for Agentica 0.40.0 (ml#302).
+### asr
+
+- **Breaking:** asr asks for Agentica 0.40.0 (ml#302).
+- asr keeps its modules in `src/`; `pkg/asr/NAME` imports are unchanged (ml#302).
+
+### vision
+
+- **Breaking:** vision asks for Agentica 0.40.0 (ml#302).
+- vision keeps its modules in `src/`; `pkg/vision/NAME` imports are unchanged (ml#302).
+
+### whisper
+
+- **Breaking:** whisper asks for Agentica 0.40.0 (ml#302).
 - whisper keeps its modules in `src/`; `pkg/whisper/NAME` imports are unchanged (ml#302).
-- asr and vision keep their modules in `src/`; `pkg/asr/NAME` and `pkg/vision/NAME` imports are unchanged (ml#302).
 
 ### train
 
