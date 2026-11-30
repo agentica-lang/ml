@@ -51,6 +51,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### nn
 
+- `Delta.GatedDeltaNet` takes `sigmoid_gate`, the `output_gate_type: sigmoid` of Qwen4-Exp (ml#436).
 - `NGram` (`pkg/nn/ngram`) computes the hashed n-gram ids of Qwen4-Exp (Qwen3.8-Flash-Next) and embeds them, with the ids of Hugging Face's `Qwen4ExpTextNGramEmbedding` (ml#436).
 - `Nn.Rope` with `inv_freq` takes `neox: false`, which turns the columns `2i` and `2i + 1` together (ml#303).
 - `Paged` (`pkg/nn/paged`) keeps the blocks of a paged KV cache: a pool of blocks with ref counts, a table of blocks per sequence, copy-on-write of a shared block, and the pool rows a step writes and reads; no tensors yet (ml#92).
@@ -66,6 +67,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Qwen4Exp` (`pkg/transformers/src/qwen4_exp`) loads and runs the text model of a Qwen4-Exp checkpoint (the architecture of Qwen3.8-Flash-Next), with QSA, the hashed n-gram PLE, the hyper-connections and the experts, matching Hugging Face's logits (ml#436).
 - Qwen3.8-27B loads with `Qwen3_5.open`: its config is `qwen3_5`, and the fields it adds (`output_gate_type`, the multi-token-prediction fields) change nothing, as in Hugging Face (ml#436).
 - `Serving.Limits(reuse_prefixes: true)` names the full blocks of each sequence that ends, so a later prompt that starts with them prefills only the rest; `Serving.Stats` counts `reused_tokens` and `prefilled_tokens` (ml#422).
 - `Serving.Limits(kv_blocks:, kv_block_size:)` serves every sequence from one paged pool, with the ids of a cache per sequence; a request waits for the blocks it may hold and fails when the pool could never hold it; the server takes `--kv-blocks` and `--kv-block-size` (ml#92).

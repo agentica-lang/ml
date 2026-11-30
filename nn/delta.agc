@@ -9,7 +9,8 @@ import Tensor from "pkg/tensor/tensor"
 ## `qkv`, `z`, `b` and `a` are the projections of the input, stored `[outputs, inputs]` (`out_in`), with no bias.
 ## `conv` is the depthwise convolution over the `qkv` channels, `[channels, taps]` (a checkpoint has `[channels, 1,
 ## taps]`). `dt_bias` and `a_log` are per value head, `norm` is the weight of the gated RMS norm over a value head.
-## Each key head serves `value_heads / key_heads` value heads.
+## Each key head serves `value_heads / key_heads` value heads. With `sigmoid_gate` (Qwen4-Exp's `output_gate_type:
+## sigmoid`) the gated norm gates by `sigmoid(z)` in place of `silu(z)`.
 ## The `eps` of the L2 normalization of the queries and the keys (Hugging Face's `l2norm`).
 L2_EPS = 0.000001
 
@@ -28,6 +29,7 @@ struct GatedDeltaNet
   key_dim: Int
   value_dim: Int
   eps: Float = 0.000001
+  sigmoid_gate: Bool = false
 end
 
 ## What a sequence leaves for the next call: the last `taps - 1` rows of the convolution's input `[taps - 1,
@@ -155,10 +157,17 @@ def causal_conv1d(
 end
 
 ## `weight * rms_norm(x) * silu(z)` over the last axis, both `[rows, width]`: the norm of the output of the layer, which
-## gates by `z` after the norm (the weight is a plain scale, not `1 + weight`).
-def gated_rms_norm(x: Tensor.Tensor, z: Tensor.Tensor, weight: Tensor.Tensor, eps: Float) -> Result[Tensor.Tensor]
+## gates by `z` after the norm (the weight is a plain scale, not `1 + weight`). With `sigmoid` it is `* sigmoid(z)`.
+def gated_rms_norm(
+  x: Tensor.Tensor,
+  z: Tensor.Tensor,
+  weight: Tensor.Tensor,
+  eps: Float,
+  sigmoid: Bool = false,
+) -> Result[Tensor.Tensor]
   shape = Tensor.shape(x)
   normed = try Tensor.mul(try Tensor.rms_norm(x, eps), try Tensor.broadcast_to(weight, shape))
+  return Tensor.mul(normed, try Tensor.sigmoid(z)) if sigmoid
   Tensor.mul(normed, try Tensor.silu(z))
 end
 
@@ -206,6 +215,7 @@ def gated_delta_net(
     try Tensor.reshape(try Nn.dense(p.z, x), rows),
     p.norm,
     p.eps,
+    p.sigmoid_gate,
   )
 
   out = try Nn.dense(p.output, try Tensor.reshape(gated, [tokens, values]))

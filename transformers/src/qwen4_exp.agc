@@ -1,0 +1,854 @@
+## Qwen4-Exp text models for inference (the architecture of Qwen3.8-Flash-Next, ml#436), from a Hugging Face checkpoint,
+## as Hugging Face's `Qwen4ExpForCausalLM` runs them. The residual stream is `hc_count` copies of the hidden state
+## (`Hyper`). Each layer:
+## - adds, on the PLE layers (`ple_layer_ids`, linear layers only), the per-layer embedding of the hashed n-grams of the
+##   tokens (`NGram`, `Ple`);
+## - mixes the copies into the input of its mixer: a Gated DeltaNet (`linear_attention`), or a gated attention whose
+##   keys are cut by QSA (`indexed_attention`; a checkpoint names it `full_attention`), and injects the answer back;
+## - mixes again into a mixture of experts with a sigmoid-gated shared expert, and injects its answer.
+## A last mix gives the hidden state of the head. This is the forward over whole sequences, with no cache. The vision
+## tower and the multi-token-prediction layers of the checkpoint are not read. The norms scale by `1 + weight` (the
+## loader adds the 1), except the gated norm of the delta net.
+##
+## The checkpoint stores one tensor per expert and the n-gram table of a PLE layer in `split_ngram_parts` shards, which
+## the loader stacks and joins. The real n-gram tables are very large (about 90 GiB for Qwen3.8-Flash-Next).
+
+import Hub from "pkg/hub/hub"
+import Load from "pkg/hub/load"
+import Delta from "pkg/nn/delta"
+import Hyper from "pkg/nn/hyper"
+import Moe from "pkg/nn/moe"
+import NGram from "pkg/nn/ngram"
+import Nn from "pkg/nn/nn"
+import Ple from "pkg/nn/ple"
+import Qsa from "pkg/nn/qsa"
+import Tensor from "pkg/tensor/tensor"
+import Trace from "pkg/tensor/trace"
+import Lift from "../lift"
+import Qwen3 from "../qwen3"
+import Source from "../tokenizer/source"
+
+## The prefix of the text weights.
+PREFIX = "model.language_model."
+
+## `config.json` of a checkpoint: the text model is in `text_config`.
+struct Document
+  model_type: String
+  text_config: Text
+  tie_word_embeddings: Optional[Bool]
+end
+
+## The rotary part of the text config, as in Qwen3.5 (`mrope_section` defaults to `[11, 11, 10]`).
+struct Rotary
+  rope_theta: Float
+  partial_rotary_factor: Float = 1.0
+  rope_type: String = "default"
+  mrope_section: Optional[List[Int]] = none
+  mrope_interleaved: Optional[Bool] = none
+end
+
+## The fields of `text_config` that the model reads. `eos` is `eos_token_id` (the first one of a list), which the
+## n-gram hashing reads.
+struct Text
+  model_type: String
+  hidden_size: Int
+  num_hidden_layers: Int
+  num_attention_heads: Int
+  num_key_value_heads: Int
+  head_dim: Int
+  vocab_size: Int
+  max_position_embeddings: Int
+  rms_norm_eps: Float
+  hidden_act: String
+  layer_types: List[String]
+  linear_conv_kernel_dim: Int
+  linear_key_head_dim: Int
+  linear_num_key_heads: Int
+  linear_num_value_heads: Int
+  linear_value_head_dim: Int
+  rope_parameters: Rotary
+  attention_bias: Bool = false
+  attn_output_gate: Bool = true
+  output_gate_type: Optional[String] = none
+  tie_word_embeddings: Optional[Bool]
+  hc_count: Int = 4
+  hc_lowrank: Int = 320
+  ple_layer_ids: Optional[List[Int]] = none
+  ple_embed_dim: Optional[Int] = none
+  ple_conv_kernel_size: Int = 4
+  ngram_size: Int = 3
+  heads_per_ngram: Int = 8
+  ngram_vocab_size_base: Int = 20_000_000
+  make_ngram_vocab_size_divisible_by: Int = 128
+  seed: Int = 1234
+  split_ngram_parts: Int = 512
+  indexer_n_heads: Optional[Int] = none
+  indexer_kv_heads: Optional[Int] = none
+  indexer_head_dim: Optional[Int] = none
+  indexer_budget: Optional[Int] = none
+  indexer_compress_ratio: Optional[Int] = none
+  num_experts: Int = 512
+  num_experts_per_tok: Int = 10
+  moe_intermediate_size: Int
+  shared_expert_intermediate_size: Int
+  norm_topk_prob: Bool = true
+  eos: Int = -1
+end
+
+## The PLE of a layer: the hashing of its n-grams, their table and the layer that adds them to the stream.
+struct PleLayer
+  ngram: NGram.NGram
+  hashing: NGram.Hashing
+  table: Nn.Embedding
+  ple: Ple.Ple
+end
+
+## An indexed attention: the gated attention and the QSA indexer that picks its keys.
+struct Indexed
+  attention: Nn.Attention
+  qsa: Qsa.Qsa
+end
+
+enum Mixer
+  Linear(Delta.GatedDeltaNet)
+  Full(Indexed)
+end
+
+## The mixture of experts of a layer and its shared expert, which `shared_gate` (`[1, width]`) scales by a sigmoid.
+struct Experts
+  moe: Moe.Moe
+  shared: Nn.Mlp
+  shared_gate: Nn.Dense
+end
+
+struct Layer
+  ple: Optional[PleLayer]
+  attention_hyper: Hyper.Hyper
+  mixer: Mixer
+  mlp_hyper: Hyper.Hyper
+  experts: Experts
+end
+
+struct Qwen4Exp
+  config: Text
+  tokens: Nn.Embedding
+  layers: List[Layer]
+  ## The last mix of the copies (a `Hyper` with no `inject`).
+  mixer: Hyper.Hyper
+  ## Whether the head is the embedding table (no `lm_head`).
+  tied: Bool
+  head: Nn.Dense
+  device: Tensor.Backend
+end
+
+## The model in `dir`, which holds `config.json` and `model.safetensors` (or a `model.safetensors.index.json`).
+def open(dir: String, backend: Tensor.Backend) -> Result[Qwen4Exp]
+  load(try Qwen3.checkpoint(dir), try read_config(dir), backend)
+end
+
+## The text config of the model folder `dir`: `full_attention` layers read as `indexed_attention`, `eos_token_id` as one
+## id, and `tie_word_embeddings` of the file (the top level first).
+def read_config(dir: String) -> Result[Text]
+  name = "#{dir}/config.json"
+  text = try Source.within(name, Source.read_text(name))
+  file = try Source.within(name, JSON.decode(text, Document))
+  return error("model_type is #{file.model_type}, not qwen4_exp") if file.model_type != "qwen4_exp"
+  tie = file.tie_word_embeddings
+  if tie.none?
+    tie = file.text_config.tie_word_embeddings
+  end
+
+  kinds = file.text_config.layer_types.map { |k| if_full(k) }
+  ok(file.text_config.with(tie_word_embeddings: tie, layer_types: kinds, eos: try Source.within(name, eos_of(text))))
+end
+
+## An error when `config` is a model this file does not run: the checks of Hugging Face's `validate_architecture`, and
+## the parts of Qwen3.5 this code reads.
+def check_config(config: Text) -> Result[Void]
+  return error("text model_type is #{config.model_type}, not qwen4_exp_text") if config.model_type != "qwen4_exp_text"
+
+  return error("hidden_act #{config.hidden_act} is not supported, only silu") if config.hidden_act != "silu"
+  return error("attention_bias is not supported") if config.attention_bias
+  return error("only an attention with an output gate (attn_output_gate) is supported") if not config.attn_output_gate
+  gate = config.output_gate_type.unwrap_or(config.hidden_act)
+  if gate != "sigmoid" and gate != "silu"
+    return error("output_gate_type #{gate} is not supported, only sigmoid and silu")
+  end
+
+  if config.rope_parameters.rope_type != "default"
+    return error("rope_type #{config.rope_parameters.rope_type} is not supported, only default")
+  end
+
+  if config.rope_parameters.mrope_interleaved == some(false)
+    return error("mrope_interleaved false is not supported, only the interleaved M-RoPE")
+  end
+
+  if config.layer_types.size != config.num_hidden_layers
+    return error("#{config.layer_types.size} layer_types for #{config.num_hidden_layers} layers")
+  end
+
+  for kind in config.layer_types
+    if kind != "linear_attention" and kind != "indexed_attention"
+      return error("layer type #{kind} is not supported, only linear_attention and indexed_attention")
+    end
+  end
+
+  return error("head_dim #{config.head_dim} needs 1 or more") if config.head_dim < 1
+  if config.num_key_value_heads < 1 or config.num_attention_heads % config.num_key_value_heads != 0
+    return error("#{config.num_attention_heads} heads are not a multiple of #{config.num_key_value_heads} key heads")
+  end
+
+  if config.linear_num_key_heads < 1 or config.linear_num_value_heads % config.linear_num_key_heads != 0
+    return error(
+      "#{config.linear_num_value_heads} linear value heads are not a multiple of #{config.linear_num_key_heads} key heads",
+    )
+  end
+
+  if config.linear_key_head_dim != config.linear_value_head_dim
+    return error("linear_key_head_dim and linear_value_head_dim differ, the delta rule needs one width")
+  end
+
+  return error("linear_conv_kernel_dim needs 2 or more") if config.linear_conv_kernel_dim < 2
+  dims = try rotary_dims(config)
+  if dims < 2 or dims > config.head_dim or dims % 2 != 0
+    return error("the rotary width #{dims} is not an even number in 2 to head_dim #{config.head_dim}")
+  end
+
+  return error("hc_count #{config.hc_count} needs 2 or more") if config.hc_count < 2
+  return error("hc_lowrank #{config.hc_lowrank} needs 1 or more") if config.hc_lowrank < 1
+  try check_experts(config)
+  try check_qsa(config, dims)
+  check_ple(config)
+end
+
+## How many columns of each head rope turns: `head_dim * partial_rotary_factor`.
+def rotary_dims(config: Text) -> Result[Int]
+  (config.head_dim.to_f * config.rope_parameters.partial_rotary_factor).to_i
+end
+
+## The model of an open checkpoint, its shapes checked against `config`, its weights `F32` on `backend`.
+def load(c: Hub.Checkpoint, config: Text, backend: Tensor.Backend) -> Result[Qwen4Exp]
+  try check_config(config)
+  tied = config.tie_word_embeddings.unwrap_or(not Hub.has?(c, "lm_head.weight"))
+  table = "#{PREFIX}embed_tokens.weight"
+  tokens = try Load.embedding(c, table, backend)
+  try expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
+  ples = ple_ids(config)
+  layers: List[Layer] = []
+  for i in 0...config.num_hidden_layers
+    at = ples.find_index { |id| id == i + 1 }
+    layers = layers.push(try layer(c, "#{PREFIX}layers.#{i}.", i, at, config, backend))
+  end
+
+  head = Nn.Dense(w: tokens.table, b: none, out_in: true)
+  if not tied
+    head = try Load.dense(c, "lm_head", backend)
+    try expect_shape("lm_head.weight", head.w, [config.vocab_size, config.hidden_size])
+  end
+
+  ok(
+    Qwen4Exp(
+      config: config,
+      tokens: tokens,
+      layers: layers,
+      mixer: try hyper(c, "#{PREFIX}hyper_connection_mixer.", config, false, backend),
+      tied: tied,
+      head: head,
+      device: backend,
+    ),
+  )
+end
+
+## The batch `rows` of token ids (all of one length), through the model: the logits `[batch, seq, vocab_size]`, each
+## position reading the ones before it and itself; with `last`, only the last position's, `[batch, 1, vocab_size]`.
+def run(m: Qwen4Exp, rows: List[List[Int]], last: Bool = false) -> Result[Tensor.Tensor]
+  return error("run needs at least one row") if rows.empty?
+  seq = rows[0].size
+  return error("run needs at least one token") if seq == 0
+  if seq > m.config.max_position_embeddings
+    return error("#{seq} tokens pass max_position_embeddings #{m.config.max_position_embeddings}")
+  end
+
+  ids: List[Tensor.Values] = []
+  for row in rows
+    return error("run needs rows of one length, got #{row.size} and #{seq}") if row.size != seq
+    for id in row
+      return error("token id #{id} is outside 0...#{m.config.vocab_size}") if id < 0 or id >= m.config.vocab_size
+      ids = ids.push(Tensor.Values.Int(id))
+    end
+  end
+
+  args = [try Tensor.from_list(ids, [rows.size, seq], Tensor.Dtype.I32, m.device)]
+  for row in rows
+    for l in m.layers
+      case l.ple
+        some(p) ->
+          args = args.push(
+            try NGram.ids_tensor(try NGram.ngram_ids(p.ngram, p.hashing, NGram.start(p.ngram), row), m.device),
+          )
+        none -> nil
+      end
+    end
+  end
+
+  out = Lift.staged(
+    m,
+    ->(p: Qwen4Exp) { traced(p) },
+    args,
+    ->(p: Qwen4Exp, xs: List[Tensor.Tensor]) { ok([try graph(p, xs, last)]) },
+  )
+
+  Lift.close(args)
+  ok((try out)[0])
+end
+
+## Closes the weights of `m` now. Nothing may use `m` afterwards. The logits that `run` gave belong to the caller.
+def close_model(m: Qwen4Exp) -> Void
+  tensors = [m.tokens.table] + hyper_parts(m.mixer)
+  if not m.tied
+    tensors = tensors + Lift.dense_parts(m.head)
+  end
+
+  for l in m.layers
+    tensors = tensors + layer_parts(l)
+  end
+
+  Lift.close(tensors)
+end
+
+private
+
+struct EosOne
+  text_config: EosOneText
+end
+
+struct EosOneText
+  eos_token_id: Optional[Int]
+end
+
+struct EosMany
+  text_config: EosManyText
+end
+
+struct EosManyText
+  eos_token_id: List[Int]
+end
+
+def if_full(kind: String) -> String
+  return "indexed_attention" if kind == "full_attention"
+  kind
+end
+
+## `eos_token_id` of the text config, one id or the first of a list; -1 when the file has none.
+def eos_of(text: String) -> Result[Int]
+  case JSON.decode(text, EosOne)
+    ok(one) -> return ok(one.text_config.eos_token_id.unwrap_or(-1))
+    error(_) -> nil
+  end
+
+  many = try JSON.decode(text, EosMany)
+  return error("eos_token_id is an empty list") if many.text_config.eos_token_id.empty?
+  ok(many.text_config.eos_token_id[0])
+end
+
+def ple_ids(config: Text) -> List[Int] = config.ple_layer_ids.unwrap_or([]).uniq.sort
+
+def ple_width(config: Text) -> Int = config.ple_embed_dim.unwrap_or(config.hidden_size)
+
+def check_experts(config: Text) -> Result[Void]
+  return error("num_experts #{config.num_experts} needs 1 or more") if config.num_experts < 1
+  if config.num_experts_per_tok < 1 or config.num_experts_per_tok > config.num_experts
+    return error("num_experts_per_tok #{config.num_experts_per_tok} needs 1 to num_experts #{config.num_experts}")
+  end
+
+  if config.moe_intermediate_size < 1 or config.shared_expert_intermediate_size < 1
+    return error("moe_intermediate_size and shared_expert_intermediate_size need 1 or more")
+  end
+
+  ok()
+end
+
+## QSA is on every indexed layer, so its fields are all needed.
+def check_qsa(config: Text, dims: Int) -> Result[Void]
+  fields = [
+    config.indexer_n_heads, config.indexer_kv_heads, config.indexer_head_dim, config.indexer_budget,
+    config.indexer_compress_ratio,
+  ]
+
+  if fields.any? { |f| f.none? }
+    return error("the indexer_* fields of QSA are needed: indexed_attention layers read them")
+  end
+
+  return error("the indexer_* fields of QSA need 1 or more") if fields.any? { |f| f.unwrap! < 1 }
+  return error("QSA needs indexer_kv_heads 1") if config.indexer_kv_heads != some(1)
+  if config.indexer_budget.unwrap! % config.indexer_compress_ratio.unwrap! != 0
+    return error("indexer_budget needs to be a multiple of indexer_compress_ratio")
+  end
+
+  if dims > config.indexer_head_dim.unwrap!
+    return error("the rotary width #{dims} passes indexer_head_dim #{config.indexer_head_dim.unwrap!}")
+  end
+
+  ok()
+end
+
+def check_ple(config: Text) -> Result[Void]
+  ids = ple_ids(config)
+  return ok() if ids.empty?
+  heads = (config.ngram_size - 1) * config.heads_per_ngram
+  if heads < 1 or ple_width(config) < 1 or ple_width(config) % heads != 0
+    return error("ple_embed_dim #{ple_width(config)} needs to be a positive multiple of the #{heads} n-gram heads")
+  end
+
+  for id in ids
+    if id < 1 or id > config.num_hidden_layers
+      return error("ple_layer_ids #{id} is outside 1..#{config.num_hidden_layers}")
+    end
+
+    if config.layer_types[id - 1] != "linear_attention"
+      return error("ple_layer_ids #{id} is not a linear_attention layer: PLE is only on those")
+    end
+  end
+
+  return error("eos_token_id is needed by the PLE layers") if config.eos < 0
+  return error("ple_conv_kernel_size needs 2 or more") if config.ple_conv_kernel_size < 2
+  return error("split_ngram_parts needs 1 or more") if config.split_ngram_parts < 1
+  ok()
+end
+
+def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
+  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
+  ok()
+end
+
+def values_of(t: Tensor.Tensor) -> Result[List[Float]]
+  out: List[Float] = []
+  for v in try Tensor.to_list(t)
+    case v
+      Tensor.Values.Float(f) -> out = out.push(f)
+      _ -> return error("a float tensor holds Float values")
+    end
+  end
+
+  ok(out)
+end
+
+## The values of the weight `name` of `shape`, read on the host.
+def host(c: Hub.Checkpoint, name: String, shape: List[Int]) -> Result[List[Float]]
+  t = try Load.weight(c, name, shape.size, Tensor.Backend.Reference)
+  try expect_shape(name, t, shape)
+  values_of(t)
+end
+
+## An RMS norm of `{prefix}.weight` (`[size]`) applied as `1 + weight`, grouped by `group` when given.
+def centered(
+  c: Hub.Checkpoint,
+  prefix: String,
+  size: Int,
+  eps: Float,
+  backend: Tensor.Backend,
+  group: Optional[Int] = none,
+) -> Result[Nn.LayerNorm]
+  gamma = try Tensor.floats((try host(c, "#{prefix}.weight", [size])).map { |w| 1.0 + w }, [size], backend)
+  zeros = try Tensor.zeros([size], Tensor.Dtype.F32, backend)
+  ok(Nn.LayerNorm(gamma: gamma, beta: zeros, eps: eps, rms: true, group: group))
+end
+
+## `Load.dense` of `{prefix}` with its weight checked to be `shape`.
+def dense(c: Hub.Checkpoint, prefix: String, shape: List[Int], backend: Tensor.Backend) -> Result[Nn.Dense]
+  d = try Load.dense(c, prefix, backend)
+  try expect_shape("#{prefix}.weight", d.w, shape)
+  ok(d)
+end
+
+## A depthwise convolution stored `[channels, 1, taps]`, as `[channels, taps]`.
+def depthwise(
+  c: Hub.Checkpoint,
+  name: String,
+  channels: Int,
+  taps: Int,
+  backend: Tensor.Backend,
+) -> Result[Tensor.Tensor]
+  Tensor.floats(try host(c, name, [channels, 1, taps]), [channels, taps], backend)
+end
+
+def hyper(c: Hub.Checkpoint, p: String, config: Text, inject: Bool, backend: Tensor.Backend) -> Result[Hyper.Hyper]
+  width = config.hidden_size
+  stream = config.hc_count * width
+  injected: Optional[Nn.Dense] = none
+  if inject
+    injected = some(try dense(c, "#{p}block_inject_weight", [config.hc_count, stream], backend))
+  end
+
+  ok(
+    Hyper.Hyper(
+      norm: try centered(c, "#{p}hc_norm", stream, config.rms_norm_eps, backend, some(width)),
+      down: try dense(c, "#{p}input_mix_weight_down", [config.hc_lowrank, stream], backend),
+      up: try dense(c, "#{p}input_mix_weight_up", [stream, config.hc_lowrank], backend),
+      inject: injected,
+      streams: config.hc_count,
+    ),
+  )
+end
+
+## One layer under `p` (`model.language_model.layers.N.`); `at` is its index among the PLE layers, if it is one.
+def layer(
+  c: Hub.Checkpoint,
+  p: String,
+  i: Int,
+  at: Optional[Int],
+  config: Text,
+  backend: Tensor.Backend,
+) -> Result[Layer]
+  ple: Optional[PleLayer] = none
+  case at
+    some(index) -> ple = some(try ple_of(c, "#{p}ple.", index, config, backend))
+    none -> nil
+  end
+
+  linear = config.layer_types[i] == "linear_attention"
+  ok(
+    Layer(
+      ple: ple,
+      attention_hyper: try hyper(c, "#{p}attn_hyper_connection.", config, true, backend),
+      mixer: try mixer_of(c, p, linear, config, backend),
+      mlp_hyper: try hyper(c, "#{p}mlp_hyper_connection.", config, true, backend),
+      experts: try experts(c, "#{p}mlp.", config, backend),
+    ),
+  )
+end
+
+def mixer_of(c: Hub.Checkpoint, p: String, linear: Bool, config: Text, backend: Tensor.Backend) -> Result[Mixer]
+  return ok(Mixer.Linear(try delta(c, "#{p}linear_attn.", config, backend))) if linear
+  ok(Mixer.Full(try indexed(c, "#{p}self_attn.", config, backend)))
+end
+
+def delta(c: Hub.Checkpoint, a: String, config: Text, backend: Tensor.Backend) -> Result[Delta.GatedDeltaNet]
+  width = config.hidden_size
+  keys = config.linear_num_key_heads * config.linear_key_head_dim
+  values = config.linear_num_value_heads * config.linear_value_head_dim
+  channels = 2 * keys + values
+  heads = config.linear_num_value_heads
+  ok(
+    Delta.GatedDeltaNet(
+      qkv: try dense(c, "#{a}in_proj_qkv", [channels, width], backend),
+      z: try dense(c, "#{a}in_proj_z", [values, width], backend),
+      b: try dense(c, "#{a}in_proj_b", [heads, width], backend),
+      a: try dense(c, "#{a}in_proj_a", [heads, width], backend),
+      conv: try depthwise(c, "#{a}conv1d.weight", channels, config.linear_conv_kernel_dim, backend),
+      dt_bias: try Tensor.floats(try host(c, "#{a}dt_bias", [heads]), [heads], backend),
+      a_log: try Tensor.floats(try host(c, "#{a}A_log", [heads]), [heads], backend),
+      norm: try Tensor.floats(
+        try host(c, "#{a}norm.weight", [config.linear_value_head_dim]),
+        [config.linear_value_head_dim],
+        backend,
+      ),
+      output: try dense(c, "#{a}out_proj", [width, values], backend),
+      key_heads: config.linear_num_key_heads,
+      value_heads: heads,
+      key_dim: config.linear_key_head_dim,
+      value_dim: config.linear_value_head_dim,
+      eps: config.rms_norm_eps,
+      sigmoid_gate: config.output_gate_type.unwrap_or(config.hidden_act) == "sigmoid",
+    ),
+  )
+end
+
+def indexed(c: Hub.Checkpoint, a: String, config: Text, backend: Tensor.Backend) -> Result[Indexed]
+  width = config.hidden_size
+  heads = config.num_attention_heads
+  kv = config.num_key_value_heads * config.head_dim
+  eps = config.rms_norm_eps
+  rope = Nn.Rope(
+    base: config.rope_parameters.rope_theta,
+    dims: some(try rotary_dims(config)),
+    sections: some(config.rope_parameters.mrope_section.unwrap_or([11, 11, 10])),
+  )
+
+  index_heads = config.indexer_n_heads.unwrap!
+  index_width = config.indexer_head_dim.unwrap!
+  i = "#{a}indexer."
+  ok(
+    Indexed(
+      attention: Nn.Attention(
+        query: try dense(c, "#{a}q_proj", [2 * heads * config.head_dim, width], backend),
+        key: try dense(c, "#{a}k_proj", [kv, width], backend),
+        value: try dense(c, "#{a}v_proj", [kv, width], backend),
+        output: try dense(c, "#{a}o_proj", [width, heads * config.head_dim], backend),
+        heads: heads,
+        kv_heads: some(config.num_key_value_heads),
+        rope: some(rope),
+        query_norm: some(try centered(c, "#{a}q_norm", config.head_dim, eps, backend)),
+        key_norm: some(try centered(c, "#{a}k_norm", config.head_dim, eps, backend)),
+        gate: true,
+      ),
+      qsa: Qsa.Qsa(
+        index: try dense(c, "#{i}index_qk_proj", [(index_heads + 1) * index_width, width], backend),
+        query_norm: try centered(c, "#{i}q_layernorm", index_width, eps, backend),
+        key_norm: try centered(c, "#{i}k_layernorm", index_width, eps, backend),
+        rope: rope,
+        heads: index_heads,
+        width: index_width,
+        budget: config.indexer_budget.unwrap!,
+        ratio: config.indexer_compress_ratio.unwrap!,
+      ),
+    ),
+  )
+end
+
+## The experts under `p` (`...mlp.`): one `gate_proj`, `up_proj` and `down_proj` per expert, stacked as `Moe` takes them.
+def experts(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.Backend) -> Result[Experts]
+  width = config.hidden_size
+  inner = config.moe_intermediate_size
+  count = config.num_experts
+  gate_up: List[Float] = []
+  down: List[Float] = []
+  for e in 0...count
+    x = "#{p}experts.#{e}."
+    gate_up = (
+      gate_up +
+      try host(c, "#{x}gate_proj.weight", [inner, width]) +
+      try host(c, "#{x}up_proj.weight", [inner, width])
+    )
+
+    down = down + try host(c, "#{x}down_proj.weight", [width, inner])
+  end
+
+  shared = config.shared_expert_intermediate_size
+  s = "#{p}shared_expert."
+  ok(
+    Experts(
+      moe: Moe.Moe(
+        router: try dense(c, "#{p}gate", [count, width], backend),
+        gate_up: try Tensor.floats(gate_up, [count, 2 * inner, width], backend),
+        down: try Tensor.floats(down, [count, width, inner], backend),
+        top_k: config.num_experts_per_tok,
+        activation: Nn.Activation.Silu,
+        normalize: config.norm_topk_prob,
+      ),
+      shared: Nn.Mlp(
+        up: try dense(c, "#{s}up_proj", [shared, width], backend),
+        down: try dense(c, "#{s}down_proj", [width, shared], backend),
+        activation: Nn.Activation.Silu,
+        gate: some(try dense(c, "#{s}gate_proj", [shared, width], backend)),
+      ),
+      shared_gate: try dense(c, "#{p}shared_expert_gate", [1, width], backend),
+    ),
+  )
+end
+
+## The PLE under `p` (`...ple.`), the `index`th PLE layer: its n-gram table is the `split_ngram_parts` shards of
+## `ple_embedding.ngram_embedding`, joined.
+def ple_of(c: Hub.Checkpoint, p: String, index: Int, config: Text, backend: Tensor.Backend) -> Result[PleLayer]
+  width = config.hidden_size
+  stream = config.hc_count * width
+  embed = ple_width(config)
+  n = NGram.NGram(
+    vocab_size: config.vocab_size,
+    ngram_size: config.ngram_size,
+    heads_per_ngram: config.heads_per_ngram,
+    vocab_base: config.ngram_vocab_size_base,
+    divisor: config.make_ngram_vocab_size_divisible_by,
+    seed: config.seed,
+    eos: config.eos,
+    layer: index,
+  )
+
+  h = try NGram.hashing(n)
+  parts = config.split_ngram_parts
+  if h.rows % parts != 0
+    return error("the n-gram table of #{h.rows} rows is not #{parts} equal shards (split_ngram_parts)")
+  end
+
+  column = embed / NGram.heads(n)
+  rows: List[Float] = []
+  for s in 0...parts
+    rows = rows + try host(c, "#{p}ple_embedding.ngram_embedding.shard_#{s}.weight", [h.rows / parts, column])
+  end
+
+  eps = config.rms_norm_eps
+  ok(
+    PleLayer(
+      ngram: n,
+      hashing: h,
+      table: Nn.Embedding(table: try Tensor.floats(rows, [h.rows, column], backend)),
+      ple: Ple.Ple(
+        key: try dense(c, "#{p}key_proj", [stream, embed], backend),
+        value: try dense(c, "#{p}value_proj", [width, embed], backend),
+        key_norm: try centered(c, "#{p}norm_key", stream, eps, backend, some(width)),
+        query_norm: try centered(c, "#{p}norm_query", stream, eps, backend, some(width)),
+        conv_norm: try centered(c, "#{p}norm_conv", stream, eps, backend, some(width)),
+        conv: try depthwise(c, "#{p}conv1d.weight", stream, config.ple_conv_kernel_size, backend),
+        dilation: config.ngram_size,
+        streams: config.hc_count,
+      ),
+    ),
+  )
+end
+
+## One sequence: the stream `[seq, hc_count * width]` through a layer, with the n-gram ids of its PLE.
+def through(m: Qwen4Exp, l: Layer, stream: Tensor.Tensor, grams: Optional[Tensor.Tensor]) -> Result[Tensor.Tensor]
+  backend = Tensor.backend(stream)
+  x = stream
+  case l.ple
+    some(p) ->
+      embedded = try NGram.embed(p.table, try grams.to_result("a PLE layer needs its n-gram ids"))
+      x = try Tensor.add(x, (try Ple.ple(p.ple, x, embedded, try Ple.ple_start(p.ple, backend))).out)
+    none -> nil
+  end
+
+  before = try Hyper.mix(l.attention_hyper, x)
+  mixed = case l.mixer
+    Mixer.Linear(d) -> (try Delta.gated_delta_net(d, before.input, try Delta.delta_start(d, backend))).out
+    Mixer.Full(a) -> try attend(a, before.input)
+  end
+
+  x = try Hyper.inject(x, mixed, before.weights.unwrap!)
+  after = try Hyper.mix(l.mlp_hyper, x)
+  Hyper.inject(x, try experts_of(l.experts, after.input), after.weights.unwrap!)
+end
+
+## The indexed attention of one sequence `x` `[seq, width]`: the gated attention under the QSA mask.
+def attend(a: Indexed, x: Tensor.Tensor) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(x)
+  index = try Qsa.index(a.qsa, x)
+  bias = try Qsa.mask(a.qsa, index.queries, index.keys)
+  rows = try Tensor.reshape(x, [1, shape[0], shape[1]])
+  Tensor.reshape(try Nn.attention(a.attention, rows, rows, mask: some(bias)), shape)
+end
+
+def experts_of(e: Experts, x: Tensor.Tensor) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(x)
+  gate = try Tensor.broadcast_to(try Tensor.sigmoid(try Nn.dense(e.shared_gate, x)), shape)
+  Tensor.add(try Moe.moe(e.moe, x), try Tensor.mul(gate, try Nn.mlp(e.shared, x)))
+end
+
+## `xs` is the ids `[batch, seq]`, then the n-gram ids of each row, a tensor per PLE layer.
+def graph(m: Qwen4Exp, xs: List[Tensor.Tensor], last: Bool) -> Result[Tensor.Tensor]
+  ids = xs[0]
+  shape = Tensor.shape(ids)
+  batch = shape[0]
+  seq = shape[1]
+  width = m.config.hidden_size
+  per_row = m.layers.select { |l| l.ple.some? }.size
+  words = try Nn.embedding(m.tokens, try Tensor.reshape(ids, [batch * seq]))
+  rows: List[Tensor.Tensor] = []
+  for b in 0...batch
+    stream = try Hyper.expand(try Tensor.slice(words, [b * seq, 0], [(b + 1) * seq, width]), m.config.hc_count)
+    next = 1 + b * per_row
+    for l in m.layers
+      grams: Optional[Tensor.Tensor] = none
+      if l.ple.some?
+        grams = some(xs[next])
+        next += 1
+      end
+
+      stream = try through(m, l, stream, grams)
+    end
+
+    h = (try Hyper.mix(m.mixer, stream)).input
+    if last
+      h = try Tensor.slice(h, [seq - 1, 0], [seq, width])
+    end
+
+    rows = rows.push(try Nn.dense(m.head, h))
+  end
+
+  out = try Tensor.concat(rows, 0)
+  Tensor.reshape(out, [batch, Tensor.shape(out)[0] / batch, m.config.vocab_size])
+end
+
+## The tensors of `m` as `Trace` constants (`Lift`).
+def traced(m: Qwen4Exp) -> Qwen4Exp
+  m.with(
+    tokens: Lift.embedding(m.tokens),
+    layers: m.layers.map { |l| traced_layer(l) },
+    mixer: traced_hyper(m.mixer),
+    head: Lift.dense(m.head),
+  )
+end
+
+def traced_hyper(h: Hyper.Hyper) -> Hyper.Hyper
+  h.with(
+    norm: Lift.norm(h.norm),
+    down: Lift.dense(h.down),
+    up: Lift.dense(h.up),
+    inject: h.inject.map { |d| Lift.dense(d) },
+  )
+end
+
+def traced_layer(l: Layer) -> Layer
+  mixer = case l.mixer
+    Mixer.Linear(d) -> Mixer.Linear(Lift.delta(d))
+    Mixer.Full(a) ->
+      q = a.qsa
+      Mixer.Full(
+        Indexed(
+          attention: Lift.attention(a.attention),
+          qsa: q.with(
+            index: Lift.dense(q.index),
+            query_norm: Lift.norm(q.query_norm),
+            key_norm: Lift.norm(q.key_norm),
+          ),
+        ),
+      )
+  end
+
+  ple = l.ple.map do |p|
+    e = p.ple
+    p.with(
+      table: Lift.embedding(p.table),
+      ple: e.with(
+        key: Lift.dense(e.key),
+        value: Lift.dense(e.value),
+        key_norm: Lift.norm(e.key_norm),
+        query_norm: Lift.norm(e.query_norm),
+        conv_norm: Lift.norm(e.conv_norm),
+        conv: Trace.constant(e.conv),
+      ),
+    )
+  end
+
+  x = l.experts
+  l.with(
+    ple: ple,
+    attention_hyper: traced_hyper(l.attention_hyper),
+    mixer: mixer,
+    mlp_hyper: traced_hyper(l.mlp_hyper),
+    experts: x.with(moe: Lift.moe(x.moe), shared: Lift.mlp(x.shared), shared_gate: Lift.dense(x.shared_gate)),
+  )
+end
+
+def hyper_parts(h: Hyper.Hyper) -> List[Tensor.Tensor]
+  out = Lift.norm_parts(h.norm) + Lift.dense_parts(h.down) + Lift.dense_parts(h.up)
+  case h.inject
+    some(d) -> out + Lift.dense_parts(d)
+    none -> out
+  end
+end
+
+def layer_parts(l: Layer) -> List[Tensor.Tensor]
+  out = hyper_parts(l.attention_hyper) + hyper_parts(l.mlp_hyper)
+  out = (
+    out +
+    Lift.moe_parts(l.experts.moe) +
+    Lift.mlp_parts(l.experts.shared) +
+    Lift.dense_parts(l.experts.shared_gate)
+  )
+
+  case l.mixer
+    Mixer.Linear(d) -> out = out + Lift.delta_parts(d)
+    Mixer.Full(a) ->
+      q = a.qsa
+      out = out + Lift.attention_parts(a.attention) + Lift.dense_parts(q.index)
+      out = out + Lift.norm_parts(q.query_norm) + Lift.norm_parts(q.key_norm)
+  end
+
+  case l.ple
+    some(p) ->
+      e = p.ple
+      out = out + [p.table.table, e.conv] + Lift.dense_parts(e.key) + Lift.dense_parts(e.value)
+      out + Lift.norm_parts(e.key_norm) + Lift.norm_parts(e.query_norm) + Lift.norm_parts(e.conv_norm)
+    none -> out
+  end
+end
