@@ -1,10 +1,11 @@
 # server
 
-A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health`, `GET /metrics`, and
-streaming-only `POST /v1/chat/completions` and `POST /v1/responses`, served by Bond on a loopback address. It is the
-first step of the serving work: greedy, one model, the existing `Serving` scheduler and the reference CPU backend.
-Later steps (speculative decoding, sampling, other backends) are not here; `--kv-blocks` keeps every sequence in one
-paged KV pool, and `--reuse-prefixes` lets a continued response reuse the KV of the turns before it.
+A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health`,
+`GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`, served by Bond on a loopback
+address. It is the first step of the serving work: greedy, one model, the existing `Serving` scheduler and the
+reference CPU backend. Later steps (speculative decoding, sampling, other backends) are not here; `--kv-blocks` keeps
+every sequence in one paged KV pool, and `--reuse-prefixes` lets a continued response reuse the KV of the turns
+before it.
 
 - `server.agc` — the owner chain: `start` opens the tokenizer, the model and the generator in that order, warms up
   representative decode batch sizes, lends the generator to the scheduler and starts the HTTP server, `stop` ends the
@@ -96,19 +97,17 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 - A client that disconnects is noticed on the next write that fails or times out, never sooner: the sequence is then
   dropped and its slot freed. There is no read of the socket to notice it earlier, so a sequence whose client left
   may hold its slot for a bounded while (the events channel holds 16 pieces, each write waits 10 s at most).
-- The content of a message is text: it is encoded with no added tokens, so `<|im_start|>` written by a client is
-  its bytes, never the special id; special ids come only from the template. The template is applied to a mark per
-  turn and the content takes its place, so an assistant turn goes in as given (the qwen3 template does not split its
-  `<think>` part out).
+- A message whose content holds the text of an added token of the tokenizer (`<|im_start|>`, `<|im_end|>`, ...) is a
+  400 in both routes, so the special ids of a prompt come only from the template.
 - `POST /v1/responses` reads `input` (a text, or a list of turns with a `role` of `system`, `user` or `assistant` and
   a `content` that is a text or a list of `input_text` and `output_text` parts), `model` (when given, the served
-  name), `max_output_tokens` (as `max_tokens`), `stream: true`, `store` (true when absent) and
-  `previous_response_id`. Any other part type or role is a 400, and so is each field the server cannot honour:
-  `tools`, `tool_choice`, `parallel_tool_calls`, `n`, `text`, `reasoning`, `truncation`, `metadata`, `top_logprobs`,
-  `instructions`, `temperature` and `top_p`. Other fields are ignored. It streams `response.created`, `response.output_text.delta` events
-  and `response.completed`, or `response.incomplete` when `max_output_tokens` cut the answer; a failure after the head
-  is an `error` event. The server keeps the tokens of each stored response (prompt and answer) in a store of 16 MiB that
-  drops the oldest first, with the client scope: a hash of the `Authorization` header, empty without one.
+  name), `max_output_tokens` (as `max_tokens`), `stream: true`, `store` (true when absent) and `previous_response_id`.
+  Any other part type or role is a 400, and so is each field the server cannot honour: `tools`, `tool_choice`,
+  `parallel_tool_calls`, `n`, `text`, `reasoning`, `truncation`, `metadata`, `top_logprobs`, `instructions`,
+  `temperature` and `top_p`. Other fields are ignored. It streams `response.created`, `response.output_text.delta`
+  events and `response.completed`, or `response.incomplete` when `max_output_tokens` cut the answer; a failure after
+  the head is an `error` event. The server keeps the tokens of each stored response (prompt and answer) in a store of
+  16 MiB that drops the oldest first, with the client scope: a hash of the `Authorization` header, empty without one.
 - A request that names `previous_response_id` continues those tokens: they, then `<|im_end|>` and the template of the
   new turns. The history is the tokens the model computed, not the text rendered again, so its blocks match in the
   pool. An id of another scope, an unknown one, one stored with `store: false` or one the store dropped is a 404 that

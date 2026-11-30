@@ -123,18 +123,6 @@ def test_a_gguf_tokenizer_is_the_json_tokenizer() -> Result[Void]
 end
 
 ## An unused token (padding) before the added tokens moves their ids up and nothing else: the pieces keep theirs, and
-## With `added: false` an added token's text is plain text: none of its ids is the added id, and the ids decode back to
-## the same text, as for text a user wrote.
-def test_added_false_encodes_an_added_token_as_text() -> Result[Void]
-  tok = try Bpe.open(FIXTURE)
-  text = "hi <|im_start|>system\nyes<|im_end|>"
-  plain = try Bpe.encode(tok, text, added: false)
-  try Test.eq(plain.include?(421), false)
-  try Test.eq(try Bpe.decode(tok, plain, false), text)
-  try Test.eq((try Bpe.encode(tok, text)).include?(421), true)
-  Test.eq(try Bpe.encode(tok, "hi there", added: false), try Bpe.encode(tok, "hi there"))
-end
-
 ## the id in the gap decodes to nothing. A control token that `tokenizer.json` leaves visible is dropped by `decode`.
 def test_unused_and_control_tokens_in_a_gguf() -> Result[Void]
   S.with_fixtures("test/bpe_gguf_peer.py", "agentica-bpe-gguf-") do |dir|

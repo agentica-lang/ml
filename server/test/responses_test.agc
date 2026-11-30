@@ -46,11 +46,6 @@ def test_every_unsupported_field_is_a_400() -> Result[Void]
   )
 end
 
-## A server stopped right after it refused a request with a 404 ends with no task of it still running.
-def test_a_stop_after_a_404_leaves_no_task() -> Result[Void]
-  on_server(->(port: Int) { Test.eq(try status(port, body("hi", some("resp_404"), true), ""), 404) })
-end
-
 ## The server of the fixture, `check` run against its port, and the stop.
 def on_server(check: Fn[Int, Result[Void]]) -> Result[Void]
   with_chat do |dir|

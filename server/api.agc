@@ -324,7 +324,11 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 
   turns = body.messages.map do |m| Chat.Message(role: m.role, content: m.content) end
-  prompt = try bad_request("the messages do not fit the chat template", templated(api, turns, ""))
+  return Bond.bad_request(special_text(api, turns)) if special_text(api, turns) != ""
+
+  text = try bad_request("the messages do not fit the chat template", Chat.apply(api.model_type, turns))
+  prompt = try bad_request("the prompt is not encodable", Bpe.encode(api.tok, text))
+  return Bond.bad_request("the prompt encodes to no token") if prompt.empty?
 
   if prompt.size + max_tokens > api.max_positions
     return Bond.bad_request(
@@ -395,7 +399,10 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     none -> nil
   end
 
-  prompt = history + try bad_request("the input does not fit the chat template", templated(api, turns, closing))
+  return Bond.bad_request(special_text(api, turns)) if special_text(api, turns) != ""
+
+  text = try bad_request("the input does not fit the chat template", Chat.apply(api.model_type, turns))
+  prompt = history + try bad_request("the prompt is not encodable", Bpe.encode(api.tok, closing + text))
   if prompt.size + max_tokens > api.max_positions
     return Bond.bad_request(
       "the prompt of #{prompt.size} tokens and #{max_tokens} new ones do not fit #{api.max_positions} positions",
@@ -447,32 +454,17 @@ def item_turn(item: JSON.Value) -> Result[Chat.Message]
   ok(Chat.Message(role: role, content: text))
 end
 
-# The ids of the template of `turns` after `closing`: the template's text with its added tokens as their ids, and
-# each turn's content as plain text (`Bpe.encode(added: false)`), so that text a client wrote never becomes a special
-# id. The template is applied to a mark per turn, and the content takes the mark's place.
-def templated(api: Api, turns: List[Chat.Message], closing: String) -> Result[List[Int]]
-  nonce = OpenSSL.Random.hex(8)
-  marked: List[Chat.Message] = []
-  for i in 0...turns.size
-    marked = marked.push(turns[i].with(content: mark(nonce, i)))
+# Why `turns` cannot be encoded as they are: a content that holds the text of an added token of the tokenizer
+# (`<|im_start|>`) would become its id, so a client could write the template's markers. Empty when none does.
+def special_text(api: Api, turns: List[Chat.Message]) -> String
+  for m in turns
+    for a in api.tok.added
+      return "a message holds #{a.content}, the text of a special token" if m.content.include?(a.content)
+    end
   end
 
-  rest = closing + try Chat.apply(api.model_type, marked)
-  ids: List[Int] = []
-  for i in 0...turns.size
-    pieces = rest.split(mark(nonce, i))
-    return error("the template does not hold turn #{i} once") if pieces.size != 2
-    ids = ids + try Bpe.encode(api.tok, pieces[0])
-    ids = ids + try Bpe.encode(api.tok, turns[i].content, added: false)
-    rest = pieces[1]
-  end
-
-  ids = ids + try Bpe.encode(api.tok, rest)
-  return error("the prompt encodes to no token") if ids.empty?
-  ok(ids)
+  ""
 end
-
-def mark(nonce: String, i: Int) -> String = "#{String.from_code(57344)}#{nonce}:#{i}#{String.from_code(57345)}"
 
 # The client scope of a request: a hash of its `Authorization` header, empty without one.
 def scope_of(conn: Bond.Conn) -> String
