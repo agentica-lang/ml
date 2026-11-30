@@ -328,11 +328,41 @@ end
 ## (`native/xla.c`); before the plugin opens, as it is now.
 def compiler_flags(phase: Types.Phase) -> String
   base: Optional[String] = none
+  page: Optional[Int] = none
   if loaded?()
     base = some(XlaRaw.cc_flags())
+    page = some(XlaRaw.scratchpad(0))
   end
 
-  XlaDevice.compiler_flags(phase, base)
+  XlaDevice.compiler_flags(phase, base, page)
+end
+
+## The scratchpad page of Neuron's runtime in MB for programs whose largest aliased buffer (a layer's KV cache, which
+## a step writes in place) holds `bytes`: an aliased buffer larger than the page is copied, not written in place. Before
+## the plugin opens, an unset `NEURON_SCRATCHPAD_PAGE_SIZE` is set to the page `bytes` need when that is over the
+## default; a value the user set wins. An error when the page in effect is smaller than `bytes` need (the plugin opened
+## already, or the user's value), which names the value to set. 0 without the XLA module.
+def scratchpad(bytes: Int) -> Result[Int]
+  return ok(0) if !loaded?()
+  need = XlaDevice.page_for(bytes)
+  ask = 0
+  if need > XlaDevice.DEFAULT_PAGE_MB
+    ask = need
+  end
+
+  page = XlaRaw.scratchpad(ask)
+  if page == 0
+    page = XlaDevice.DEFAULT_PAGE_MB
+  end
+
+  if page < need
+    return error(
+      "the scratchpad page of Neuron's runtime is #{page} MB, less than the #{need} MB a buffer of #{bytes} bytes " +
+      "needs: set NEURON_SCRATCHPAD_PAGE_SIZE=#{need} before the XLA plugin opens",
+    )
+  end
+
+  ok(page)
 end
 
 ## One run of `p` over `args` (the inputs, checked by the caller): a new tensor per output.

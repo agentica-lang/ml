@@ -1,6 +1,6 @@
 ## `Backend.Xla` on several devices of one plugin (ml#477): our CPU plugin, loaded as the override with two host
 ## devices (`AGENTICA_ML_XLA_CPU_DEVICES=2`), serves `Neuron(0)` and `Neuron(1)` as Neuron's plugin serves two
-## NeuronCores. `fixtures/xla_devices_probe.agc` runs in a process of its own, with that environment. Run from
+## NeuronCores: one program serves both devices, compiled once (ml#508). `fixtures/xla_devices_probe.agc` runs in a process of its own, with that environment. Run from
 ## `tensor/`.
 
 import Support from "xla_support"
@@ -18,7 +18,7 @@ def test_each_device_compiles_runs_and_moves_its_own_tensors() -> Result[Void]
       "Neuron(0) Neuron(1)",
       "Xla(Neuron(0)) [Values.Float(2.0), Values.Float(6.0), Values.Float(12.0)]",
       "Xla(Neuron(1)) [Values.Float(2.0), Values.Float(6.0), Values.Float(12.0)]",
-      "compiles 2 then 0",
+      "compiles 1 then 0",
       "moved Xla(Neuron(1)) [Values.Float(1.0), Values.Float(2.0), Values.Float(3.0)]",
       "ran again Xla(Neuron(1)) [Values.Float(2.0), Values.Float(6.0), Values.Float(12.0)]",
       "same device copies 0, Xla(Neuron(0))",
