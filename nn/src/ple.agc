@@ -1,6 +1,6 @@
 ## The per-layer embedding (PLE) of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), as Hugging Face's `Qwen4ExpTextPLELayer`
 ## computes it: what a PLE layer adds to the hyper-connection stream (`nn/hyper.agc`) from the token's hashed n-gram
-## embedding (`nn/ngram.agc`). The embedding gives one value `[width]` and one key per copy of the stream; the key and
+## embedding, an input. The embedding gives one value `[width]` and one key per copy of the stream; the key and
 ## the normed copy give a gate `g` per copy, which scales the value by `sigmoid(sign(g) * sqrt(max(|g|, 1e-6)))`. The
 ## gated values, normed, go through a depthwise convolution dilated by the n-gram size, and its `silu` is added.
 
@@ -12,7 +12,7 @@ import Tensor from "pkg/tensor/tensor"
 ## `key` `[streams * width, embed]` and `value` `[width, embed]` project the n-gram embedding (`Dense`, no bias,
 ## `out_in` as stored); `key_norm`, `query_norm` and `conv_norm` are grouped RMS norms of the stream (`group` the
 ## width); `conv` is the depthwise convolution `[streams * width, taps]` (a checkpoint has `[channels, 1, taps]`), its
-## taps `dilation` rows apart (`ngram_size`).
+## taps `dilation` rows apart (`ngram_size`). There is no padding mask yet: every row is a token.
 struct Ple
   key: Linear.Dense
   value: Linear.Dense
@@ -50,6 +50,10 @@ def ple(p: Ple, x: Tensor.Tensor, embedded: Tensor.Tensor, state: Tensor.Tensor)
   tokens = shape[0]
   width = shape[1] / p.streams
   backend = Tensor.backend(x)
+  for n in [p.key_norm, p.query_norm, p.conv_norm]
+    return error("ple: the norms need group #{width}") if n.group != some(width)
+  end
+
   split = [tokens, p.streams, width]
   key = try Tensor.reshape(try Norm.layer_norm(p.key_norm, try Linear.dense(p.key, embedded)), split)
   query = try Tensor.reshape(try Norm.layer_norm(p.query_norm, x), split)

@@ -43,6 +43,7 @@ def mix(p: Hyper, x: Tensor.Tensor) -> Result[Mixed]
 
   tokens = shape[0]
   width = shape[1] / p.streams
+  return error("hyper: the norm needs group #{width}") if p.norm.group != some(width)
   normed = try Norm.layer_norm(p.norm, x)
   down = try Linear.dense(p.down, normed)
   share = try scaled(down, 1.0 / p.streams.to_f)

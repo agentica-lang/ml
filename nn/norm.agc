@@ -5,10 +5,9 @@ import Tensor from "pkg/tensor/tensor"
 ## The `eps` a fresh `LayerNorm` gets.
 LAYER_NORM_EPS = 0.00001
 
-## `layer_norm` over the last axis, then `* gamma + beta` (both `[width]`).
-## With `rms` it is `rms_norm`, then `* gamma`: `beta` is ignored, so any
-## tensor of the right shape will do (`init_layer_norm` makes zeros). With `group` (an RMS norm only; Qwen4-Exp's
-## `group_size`) each run of `group` columns of the last axis is normed alone.
+## `layer_norm` over the last axis, then `* gamma + beta` (both `[width]`). With `rms` it is `rms_norm`, then `* gamma`:
+## `beta` is ignored, so any tensor of the right shape will do (`init_layer_norm` makes zeros). With `group` (an RMS norm
+## only; Qwen4-Exp's `group_size`) each run of `group` columns of the last axis is normed alone.
 struct LayerNorm
   gamma: Tensor.Tensor
   beta: Tensor.Tensor

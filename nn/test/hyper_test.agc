@@ -164,18 +164,27 @@ def test_ggml_matches_hugging_face() -> Result[Void]
   ok()
 end
 
-def test_a_group_that_does_not_divide_is_an_error() -> Result[Void]
+## A group that does not divide the width, a grouped norm that is not RMS, and a hyper-connection whose norm is not
+## grouped are errors.
+def test_a_bad_group_is_an_error() -> Result[Void]
   c = (try golden()).cases[0]
   p = try hyper_of(c, S.REF)
-  case Nn.layer_norm(p.norm.with(group: some(3)), try matrix(c.x, S.REF))
-    ok(_) -> error("expected an error naming the group")
-    error(e) -> Test.assert(e.message.include?("group"), e.message)
-  end
+  x = try matrix(c.x, S.REF)
+  try failed(Nn.layer_norm(p.norm.with(group: some(3)), x), "group")
+  try failed(Nn.layer_norm(p.norm.with(rms: false), x), "RMS")
+  failed(Hyper.mix(p.with(norm: p.norm.with(group: none)), x), "group")
 end
 
 private
 
 def golden() -> Result[Golden] = JSON.decode(try File.read_text("test/fixtures/hyper_golden.json"), Golden)
+
+def failed[T](result: Result[T], part: String) -> Result[Void]
+  case result
+    ok(_) -> error("expected an error naming #{part}")
+    error(e) -> Test.assert(e.message.include?(part), "the error does not name #{part}: #{e.message}")
+  end
+end
 
 def flat(rows: List[List[Float]]) -> List[Float]
   out: List[Float] = []
