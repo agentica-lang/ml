@@ -7,6 +7,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### asr, vision, whisper
 
 - **Breaking:** asr, vision and whisper ask for Agentica 0.40.0 (ml#302).
+- asr and vision keep their modules in `src/`; `pkg/asr/NAME` and `pkg/vision/NAME` imports are unchanged (ml#302).
 
 ### train
 
@@ -33,6 +34,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### hub
 
 - **Breaking:** hub asks for Agentica 0.40.0 (ml#302).
+- hub keeps its modules in `src/`; `pkg/hub/NAME` imports are unchanged (ml#302).
 - `weights: BF16` keeps the big matrices of a checkpoint as `BF16` weights on Torch and XLA, and as `F16` on ggml, as `weights: F16` does, where a value beyond 65504 is an error (ggml would multiply a `BF16` weight through an `F32` copy in every step); `Load.weights_from_env` reads `WEIGHTS=bf16` (ml#444).
 - `Load.max_device_bytes_from_env` reads `AGENTICA_ML_MAX_DEVICE_BYTES` for the tools (ml#331).
 - `Load.held_bytes(c, name, weights)` counts the bytes a weight takes on a ggml device under `weights`, without reading it (ml#331).

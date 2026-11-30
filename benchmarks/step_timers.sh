@@ -1,7 +1,7 @@
 #!/bin/sh
 # Wall-clock timers for the `ml.*` sections of benchmarks/README.md ("Where a decoder step goes"), which the profile
 # cannot give: it slows the VM, so its microseconds only tell where the time goes. `apply` swaps every
-# `System.Profile.measure` of tensor/src/trace.agc, tensor/src/lower.agc and asr/asr.agc for `Probe.measure`
+# `System.Profile.measure` of tensor/src/trace.agc, tensor/src/lower.agc and asr/src/asr.agc for `Probe.measure`
 # (tensor/src/probe.agc: `Time.monotonic_ns` around the block, added to an ATS), makes asr/tools/bench_step.agc print
 # the totals as `probe NAME NS` lines, and makes `ggml_run` print `tgrun nodes= alloc= compute= finish=` ms to stderr
 # when TG_TIME is set. It edits the working tree: run `revert` before committing.
@@ -15,7 +15,7 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-files="tensor/src/trace.agc tensor/src/lower.agc asr/asr.agc"
+files="tensor/src/trace.agc tensor/src/lower.agc asr/src/asr.agc"
 
 case "${1:-}" in
   apply)
@@ -41,7 +41,7 @@ AGC
     # shellcheck disable=SC2086
     sed -i 's/System\.Profile\.measure(/Probe.measure(/' $files
     sed -i '0,/^import Types from "types"/s//import Probe from "probe"\nimport Types from "types"/' tensor/src/trace.agc tensor/src/lower.agc
-    sed -i '0,/^import Trace from "pkg\/tensor\/trace"/s//import Probe from "pkg\/tensor\/probe"\nimport Trace from "pkg\/tensor\/trace"/' asr/asr.agc
+    sed -i '0,/^import Trace from "pkg\/tensor\/trace"/s//import Probe from "pkg\/tensor\/probe"\nimport Trace from "pkg\/tensor\/trace"/' asr/src/asr.agc
     sed -i '0,/^import Tensor from "pkg\/tensor\/tensor"/s//import Probe from "pkg\/tensor\/probe"\nimport Tensor from "pkg\/tensor\/tensor"/' asr/tools/bench_step.agc
     sed -i 's/^  if count > 0$/  Probe.report()\n  if count > 0/' asr/tools/bench_step.agc
     python3 -I - << 'PY'

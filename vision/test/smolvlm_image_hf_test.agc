@@ -18,7 +18,7 @@ import Lift from "pkg/transformers/lift"
 import Qwen3 from "pkg/transformers/qwen3"
 import SmolVlmVision from "pkg/transformers/smolvlm_vision"
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 ## What passes for a logit or a mean: about 3 times the largest gap measured (2.4e-5 and 2.7e-5 on the CPU, 2.3e-5 and
 ## 3.2e-5 on Vulkan, for logits of about 20 at the top).

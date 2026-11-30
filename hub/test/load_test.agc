@@ -4,8 +4,8 @@
 ## and runs. Where libtorch is not installed, the test asserts that absence
 ## instead (`tensor/README.md`, "CI").
 
-import Hub from "../hub"
-import Load from "../load"
+import Hub from "../src/hub"
+import Load from "../src/load"
 import Nn from "pkg/nn/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

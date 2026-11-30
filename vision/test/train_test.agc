@@ -11,7 +11,7 @@ import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Train from "pkg/train/train"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 PER_CLASS = 4
 EPOCHS = 25

@@ -14,7 +14,7 @@ import Hf from "hf"
 import Image from "pkg/image/image"
 import ResNet from "pkg/transformers/resnet"
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 SHORTER = 256
 MEAN = [0.485, 0.456, 0.406]

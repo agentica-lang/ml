@@ -1,8 +1,8 @@
 ## The rules of greedy decoding on hand-made logits, and the segments over
 ## `fixtures/tokenizer.json`. Run from `asr/`.
 
-import Greedy from "../greedy"
-import Tokenizer from "../tokenizer"
+import Greedy from "../src/greedy"
+import Tokenizer from "../src/tokenizer"
 
 FIXTURE = "test/fixtures/tokenizer.json"
 CLOSE = 0.000000001

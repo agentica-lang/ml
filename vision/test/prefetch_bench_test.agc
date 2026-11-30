@@ -21,7 +21,7 @@ import Data from "pkg/train/data"
 import Image from "pkg/image/image"
 import ResNet from "pkg/transformers/resnet"
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 SIDE = 224
 FILES = 32
