@@ -33,7 +33,7 @@ backend = Tensor.Backend.Xla(Tensor.xla_device())
 x = Tensor.ones([4], Tensor.Dtype.F32, backend).unwrap!
 ```
 
-`Tensor.xla_devices()` lists them all: with `NEURON_RT_VISIBLE_CORES=0-1`, `Neuron(0)` and `Neuron(1)`. A tensor lives on one core, a compiled function runs on the core of its inputs and constants, and `Tensor.to_device` copies a tensor to another core. Two cores in one process have run only with our CPU plugin standing in for Neuron's so far (two host devices, in CI). A core past the last is refused with an error that names `NEURON_RT_VISIBLE_CORES`. While the plugin is Neuron's, `Xla(Device.Cpu)` is not available, and the other way round. A NeuronCore takes one process: two processes cannot share a core.
+`Tensor.xla_devices()` lists them all: with `NEURON_RT_VISIBLE_CORES=0-1`, `Neuron(0)` and `Neuron(1)`. A tensor lives on one core, a compiled function runs on the core of its inputs and constants, and `Tensor.to_device` copies a tensor to another core. A program is compiled once for every core, with no core of its own (a portable PJRT program), and runs on the core of the call ([ml#508](https://github.com/agentica-lang/ml/issues/508)); a plugin that refuses that compiles each program once per core, as before, and so does every process under `AGENTICA_ML_XLA_PORTABLE=0`. A portable program whose run fails switches the process to per-core compiles for the programs it compiles after. Two cores in one process have run only with our CPU plugin standing in for Neuron's so far (two host devices, in CI), and whether Neuron's plugin takes a portable program is not checked on inf2 yet. A core past the last is refused with an error that names `NEURON_RT_VISIBLE_CORES`. While the plugin is Neuron's, `Xla(Device.Cpu)` is not available, and the other way round. A NeuronCore takes one process: two processes cannot share a core.
 
 ## Compiling
 
@@ -53,12 +53,14 @@ The compiler then runs every matrix product of every program it compiles in bf16
 
 ## Flags per program
 
-`NEURON_CC_FLAGS` is the base. A program traced for a phase gets more, as AWS's NxD Inference passes them: `Trace.compile(specs, f, Trace.Phase.Prompt)` adds `--model-type=transformer -O1`, `Trace.Phase.Decode` adds `--model-type=transformer -O2`, and `Trace.Phase.Any`, the default, adds nothing. A flag that `NEURON_CC_FLAGS` already sets (a `-O` level, a `--model-type`) is not added again. `transformers` compiles a prompt as `Prompt` and every step over a cache as `Decode`. To set a phase's flags yourself, which replaces them whole:
+`NEURON_CC_FLAGS` is the base. A program traced for a phase gets more, as AWS's NxD Inference passes them: `Trace.compile(specs, f, Trace.Phase.Prompt)` adds `--model-type=transformer --internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10 -O1`, `Trace.Phase.Decode` adds `--model-type=transformer --internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10 -O2`, and `Trace.Phase.Any`, the default, adds nothing. A flag that `NEURON_CC_FLAGS` already sets (a `-O` level, a `--model-type`, an `--internal-hlo2tensorizer-options`) is not added again. `transformers` compiles a prompt as `Prompt` and every step over a cache as `Decode`. To set a phase's flags yourself, which replaces them whole:
 
 ```sh
 export AGENTICA_ML_NEURON_PROMPT_FLAGS="--auto-cast matmult --model-type=transformer -O1"
 export AGENTICA_ML_NEURON_DECODE_FLAGS="--auto-cast matmult --model-type=transformer -O2"
 ```
+
+Every program, overrides included, also gets `--hbm-scratchpad-page-size=N` when `NEURON_SCRATCHPAD_PAGE_SIZE` is `N` MB, because the runtime runs every program with the page it opened with (512 MB by default). An aliased buffer larger than the page, such as a layer's KV cache that a step writes in place, is copied instead. `Qwen3.open` (and `Qwen3.load`) on a NeuronCore asks for a page that holds one sequence's keys of a layer at every position (`Tensor.xla_scratchpad(bytes)`): before the plugin opens it sets the variable when the default is too small, and after, it fails with the value to set. A value you set wins. A paged pool or a batch of rows holds more than one sequence and is not counted. The new flags change the key of every prompt and decode program in Neuron's compile cache, so the first run after them compiles cold.
 
 The flags are built from `NEURON_CC_FLAGS` as it was when the XLA plugin opened; changing it later in the process is not supported. The same function with other flags is another program, compiled once more. Neuron's compile cache keys a program by a hash of its flags as well. That the plugin reads the flags at each compile, and the speed of each set, are not checked on inf2 yet ([ml#490](https://github.com/agentica-lang/ml/issues/490)).
 

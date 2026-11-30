@@ -170,13 +170,17 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b);
 /* The StableHLO module `text` compiled for `devices`, which today is one device; it must return `outputs` tensors.
    `donated` are the inputs the text aliases to an output (`tf.aliasing_output`): a run gives up those buffers, and
    keeps the others. `flags` are the flags of Neuron's compiler for this program, which a CPU plugin does not read.
-   A program of the same text, flags and devices compiled lately comes from the cache of the process (32 programs),
-   compiled once. */
+   A program of the same text and flags compiled lately comes from the cache of the process (32 programs), compiled
+   once for every device where the plugin compiles portable programs (our CPU plugin), else once per device. */
 an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices, ng_str flags);
 
 /* `NEURON_CC_FLAGS` as it was when the plugin opened, or its current value before the plugin opens: the flags a
    compile puts back after it sets those of its program. */
 an_term xla_cc_flags(an_env *env);
+
+/* The scratchpad page of Neuron's runtime in MB (`NEURON_SCRATCHPAD_PAGE_SIZE`), 0 when unset. Before the plugin
+   opens, an unset variable becomes `mb` when that is positive; after, the page the plugin opened with. */
+an_term xla_scratchpad(an_env *env, int64_t mb);
 
 /* An empty call of `p`. */
 an_term xla_call(an_env *env, struct xla_Program_state *p);
@@ -537,6 +541,13 @@ static an_term xla_native_cc_flags(an_env *env, int argc, const an_term *argv) {
   return xla_cc_flags(env);
 }
 
+static an_term xla_native_scratchpad(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  return xla_scratchpad(env, a0);
+}
+
 static an_term xla_native_call(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   struct xla_Program_state *a0 = xla_Program_get(env, argv[0]);
@@ -584,6 +595,7 @@ static const an_function xla_native_functions[] = {
   {"readback", "(Buffer) -> Result[List[Float]]", xla_native_readback, AN_DIRTY},
   {"compile", "(String, Int, List[Int], List[Int], String) -> Result[Program]", xla_native_compile, AN_DIRTY},
   {"cc_flags", "() -> String", xla_native_cc_flags, AN_SHORT},
+  {"scratchpad", "(Int) -> Int", xla_native_scratchpad, AN_SHORT},
   {"call", "(Program) -> Call", xla_native_call, AN_SHORT},
   {"arg", "(Call, Buffer) -> Result[Void]", xla_native_arg, AN_SHORT},
   {"execute", "(Call) -> Result[List[Buffer]]", xla_native_execute, AN_DIRTY},
@@ -599,5 +611,5 @@ static const an_function xla_native_functions[] = {
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 16, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 17, NULL, 0, xla_native_resources, 3, LOAD)
 #endif
