@@ -86,6 +86,43 @@ def test_the_last_position_alone_is_the_last_row_of_the_logits() -> Result[Void]
   end
 end
 
+## Qwen3.8-27B (ml#436) is a `qwen3_5` checkpoint whose text config adds fields that Hugging Face's `Qwen3_5` code
+## never reads: `output_gate_type` (`swish`; the attention gate stays the sigmoid), the multi-token prediction fields,
+## `full_attention_interval` beside `layer_types`, `mamba_ssm_dtype` and a null `pad_token_id`. The golden with them
+## gives the same logits, and the official config (`fixtures/qwen38_27b_config.json`) reads as the 27B it describes.
+def test_the_fields_of_qwen3_8_27b_change_nothing() -> Result[Void]
+  g = try golden()
+  extra = (
+    "\"attn_output_gate\": true, \"output_gate_type\": \"swish\", \"mtp_use_dedicated_embeddings\": false, " +
+    "\"full_attention_interval\": 4, \"mamba_ssm_dtype\": \"float32\", \"pad_token_id\": null"
+  )
+
+  config = try S.replaced(g.config, "\"attn_output_gate\": true", extra)
+  try with_model(g, config) do |dir|
+    m = try Qwen3_5.open(dir, S.REF)
+    out = try Qwen3_5.run(m, g.rows)
+    try S.expect_close(try S.floats_of(out), g.logits, ABS, REL, "logits")
+    Qwen3_5.close_model(m)
+    ok()
+  end
+
+  dir = "/tmp/agentica-qwen38-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir, 5000)
+  read = official(dir)
+  _ = Path.remove(dir)
+  text = try read
+  try Qwen3_5.check_config(text)
+  try Test.eq([text.num_hidden_layers, text.hidden_size, text.num_attention_heads, text.head_dim], [64, 5120, 24, 256])
+  try Test.eq(text.layer_types.select { |k| k == "full_attention" }.size, 16)
+  Test.eq(try Qwen3_5.rotary_dims(text), 64)
+end
+
+## The text config of the official Qwen3.8-27B `config.json`, written into `dir`.
+def official(dir: String) -> Result[Qwen3_5.Text]
+  try File.write_text("#{dir}/config.json", try File.read_text("test/fixtures/qwen38_27b_config.json"))
+  Qwen3_5.read_config(dir)
+end
+
 ## The delta rule has one width for the keys and the values: a quiet difference would be a wrong result.
 def test_key_and_value_heads_of_another_width_are_an_error() -> Result[Void]
   g = try golden()
