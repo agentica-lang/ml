@@ -82,6 +82,18 @@ def test_a_bad_context_or_token_is_an_error() -> Result[Void]
   failed(NGram.ngram_ids(n, h, NGram.start(n), [-1]), "vocabulary")
 end
 
+## Every config field out of range is an error that names it.
+def test_a_bad_config_is_an_error() -> Result[Void]
+  n = spec((try golden()).cases[0].config)
+  try failed(NGram.hashing(n.with(ngram_size: 1)), "ngram_size")
+  try failed(NGram.hashing(n.with(heads_per_ngram: 0)), "heads_per_ngram")
+  try failed(NGram.hashing(n.with(vocab_size: 0)), "vocab_size")
+  try failed(NGram.hashing(n.with(vocab_base: 1)), "vocab_base")
+  try failed(NGram.hashing(n.with(divisor: 0)), "divisor")
+  try failed(NGram.hashing(n.with(layer: -1)), "layer")
+  failed(NGram.hashing(n.with(eos: n.vocab_size)), "eos")
+end
+
 ## The embedding concatenates the rows of every head, on the reference and on ggml (CPU).
 def test_the_embedding_picks_the_rows_of_every_head() -> Result[Void]
   c = (try golden()).cases[0]
