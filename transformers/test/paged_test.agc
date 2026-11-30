@@ -339,10 +339,11 @@ end
 
 ## A prompt that starts with the 8 tokens of an earlier one reuses its two blocks and feeds the other 3 in one step.
 ## On the reference backend the logits, there and after, are those of the prompt fed whole; on ggml the reused rows are
-## the `F16` of the pool where the whole prompt reads `F32`, so the ids are the same and the logits within `HALF_GAP`.
+## the `F16` of the pool where the whole prompt reads `F32`, so the logits are within `HALF_GAP` and the ids are the
+## same: the prompt leads by far more than that at every step (on llvmpipe the first prompt tried had a near tie).
 def reused_walk(dir: String, backend: Tensor.Backend) -> Result[Void]
-  first = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3]
-  prompt = first.take(8) + [7, 7, 1]
+  first = [1, 5, 2, 7, 3, 4, 9, 2, 5, 3]
+  prompt = first.take(8) + [6, 0, 12]
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
   want_ids = try Generate.generate(g, prompt, 4)
@@ -370,6 +371,14 @@ def reused_walk(dir: String, backend: Tensor.Backend) -> Result[Void]
     rl = rl.push(r.logits)
   end
 
+  # The ids can be compared only where the largest logit leads the next by more than the rounding may move them.
+  for l in wl
+    try Test.assert(
+      margin(l) > 2.0 * HALF_GAP,
+      "the case has a near tie (#{margin(l)}) on #{backend}: pick another prompt",
+    )
+  end
+
   picks = (0...4).map { |i| top(rl[i]) }
   try Test.eq(picks, want_ids)
   if backend == S.REF
@@ -385,6 +394,12 @@ def reused_walk(dir: String, backend: Tensor.Backend) -> Result[Void]
   Generate.close(g)
   Qwen3.close_model(m)
   ok()
+end
+
+## How far the largest logit leads the next one.
+def margin(logits: List[Float]) -> Float
+  s = logits.sort.reverse
+  s[0] - s[1]
 end
 
 ## The first id of the largest logit.
