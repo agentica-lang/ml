@@ -342,6 +342,7 @@ def rollback(cache: Cache, length: Int) -> Result[Cache]
   return ok(cache) if length == cache.length
 
   tensors = cache.keys + cache.values
+  # no model with `Stepper.inputs` reaches here yet: Qwen4-Exp keeps states, refused above
   fed = cache.fed.take(length)
   return ok(cache.with(length: length, fed: fed)) if tensors.empty?
 

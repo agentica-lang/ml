@@ -104,7 +104,9 @@ def mask(
     none -> try Tensor.arange(k_len - q_len, k_len, 1, Tensor.Dtype.I32, backend)
   end
 
-  return error("qsa: query_at is #{Tensor.shape(at)}, needs [#{q_len}]") if Tensor.shape(at) != [q_len]
+  if Tensor.shape(at) != [q_len] or Tensor.dtype(at) != Tensor.Dtype.I32
+    return error("qsa: query_at is #{Tensor.dtype(at)} #{Tensor.shape(at)}, needs I32 [#{q_len}]")
+  end
 
   rows = try Tensor.broadcast_to(try Tensor.reshape(at, [q_len, 1]), square)
   later = try Tensor.lt(rows, try arange(0, k_len, [1, k_len], square, backend))

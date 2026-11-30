@@ -81,21 +81,16 @@ def test_greedy_decoding_gives_the_ids_and_logits_of_hugging_face() -> Result[Vo
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
     try with_model(g, g.config) do |dir|
       m = try Qwen4Exp.open(dir, backend)
-      gen = try Generate.open(m)
-      try Test.eq(try Generate.generate(gen, g.rows[0], g.generated.size), g.generated)
-      cache = Generate.start()
-      fed = g.rows[0]
-      for i in 0...g.generated.size
-        scored = try Generate.step_logits(gen, cache, fed)
-        try S.expect_close(scored.logits, g.scores[i], F32_ABS, F32_REL, "step #{i}")
-        cache = scored.cache
-        fed = [g.generated[i]]
+      gen = Generate.open(m)
+      if not gen.ok?
+        Qwen4Exp.close_model(m)
+        return error(gen.message)
       end
 
-      Generate.finish(cache)
-      Generate.close(gen)
+      decoded = decode(g, gen.unwrap!)
+      Generate.close(gen.unwrap!)
       Qwen4Exp.close_model(m)
-      ok()
+      decoded
     end
   end
 
@@ -164,6 +159,27 @@ def test_the_config_of_qwen3_8_flash_next_reads() -> Result[Void]
 end
 
 private
+
+## The greedy ids of `gen`, then the logits of each step of a cache it closes, against the golden.
+def decode(g: Golden, gen: Generate.Generator) -> Result[Void]
+  try Test.eq(try Generate.generate(gen, g.rows[0], g.generated.size), g.generated)
+  cache = Generate.start()
+  fed = g.rows[0]
+  for i in 0...g.generated.size
+    scored = try Generate.step_logits(gen, cache, fed)
+    cache = scored.cache
+    checked = S.expect_close(scored.logits, g.scores[i], F32_ABS, F32_REL, "step #{i}")
+    if not checked.ok?
+      Generate.finish(cache)
+      return checked
+    end
+
+    fed = [g.generated[i]]
+  end
+
+  Generate.finish(cache)
+  ok()
+end
 
 def golden() -> Result[Golden] = JSON.decode(try File.read_text("test/fixtures/qwen4exp_golden.json"), Golden)
 

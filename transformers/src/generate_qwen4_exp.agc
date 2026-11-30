@@ -186,7 +186,8 @@ def grams(
   width: Int,
   backend: Tensor.Backend,
 ) -> Result[List[Tensor.Tensor]]
-  out: List[Tensor.Tensor] = []
+  span = try Ple.span(ples[0].ple)
+  all: List[List[List[Int]]] = []
   for p in ples
     context = NGram.context(p.ngram, NGram.start(p.ngram), before)
     rows = try NGram.ngram_ids(p.ngram, p.hashing, context, ids)
@@ -195,6 +196,11 @@ def grams(
       rows = rows.push(blank)
     end
 
+    all = all.push(rows)
+  end
+
+  out: List[Tensor.Tensor] = []
+  for rows in all
     made = NGram.ids_tensor(rows, backend)
     if not made.ok?
       Lift.close(out)
@@ -205,7 +211,7 @@ def grams(
   end
 
   return ok(out) if width == 1
-  pad = Delta.padding(ids.size, width, try Ple.span(ples[0].ple), backend)
+  pad = Delta.padding(ids.size, width, span, backend)
   if not pad.ok?
     Lift.close(out)
     return error(pad.message)
