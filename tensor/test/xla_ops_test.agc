@@ -554,6 +554,36 @@ def agrees(
   Support.close(got, want)
 end
 
+## The `ToDevice` arms of the backward rules (`trace.agc`) and of the lowering (`stablehlo.agc`), pinned in order
+## (ml#481): a move to the program's own device has a gradient that passes through, another core of the same kind
+## differentiates but does not lower, and a move to Vulkan has no backward rule.
+def test_to_device_arms_differentiate_and_lower_by_device() -> Result[Void]
+  return ok() if !try Support.present()
+  x = try Support.floats(Support.uniform(6, 98, 1.0), [2, 3], Support.xla())
+  got = try Trace.value_and_grad([x], moved_square(Tensor.xla_device()))
+  want = try Trace.value_and_grad(
+    [try Support.floats(Support.uniform(6, 98, 1.0), [2, 3], Support.REF)],
+    moved_square(Tensor.Device.Cpu),
+  )
+
+  try Support.close([got.value] + got.grads, [want.value] + want.grads)
+  other = Trace.value_and_grad([x], moved_square(Tensor.Device.Neuron(7)))
+  try Test.assert(other.message.include?("cannot lower to_device to Neuron(7)"), other.message)
+  vulkan = Trace.compile(
+    [Trace.spec_of(x)],
+    ->(xs: List[Tensor.Tensor]) {
+      ok(try Trace.gradients(try Tensor.sum(try Tensor.to_device(xs[0], Tensor.Device.Vulkan(0))), [xs[0]]))
+    },
+  )
+
+  Test.assert(vulkan.message.include?("no backward rule across devices"), vulkan.message)
+end
+
+## `sum(to_device(x, device) * x)`, whose gradient is `2x` when the move passes it through.
+def moved_square(device: Tensor.Device) -> Fn[List[Tensor.Tensor], Result[Tensor.Tensor]]
+  ->(xs: List[Tensor.Tensor]) { Tensor.sum(try Tensor.mul(try Tensor.to_device(xs[0], device), xs[0])) }
+end
+
 ## A move to `device`, where the input already is (XLA's device, or `Cpu` for the reference), then the copies.
 def identities(device: Tensor.Device) -> Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]]
   ->(xs: List[Tensor.Tensor]) {

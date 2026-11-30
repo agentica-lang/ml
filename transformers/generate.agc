@@ -604,13 +604,10 @@ def prepared(s: KvDecoder.Stepper[Qwen3.Qwen3], cache: Cache, id: Int) -> Result
   bad = Stepping.check_ids(s.limit, s.vocab, cache.length, [id])
   return error(bad.message) if not bad.ok?
 
-  room = Padded.capacity(cache.length + 1, s.limit)
+  rows = KvDecoder.rows_of(cache)
+  # A rollback keeps the rows of the cache, which can be more than its length needs.
+  room = [Padded.capacity(cache.length + 1, s.limit), rows].max.unwrap!
   fed = try Stepping.inputs([id], cache.length + cache.delta, 1, room, s.backend)
-  rows = 0
-  if not cache.keys.empty?
-    rows = Tensor.shape(cache.keys[0])[2]
-  end
-
   ok(Row(fed: fed, keys: cache.keys, values: cache.values, room: room, rows: rows))
 end
 

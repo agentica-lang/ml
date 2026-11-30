@@ -259,6 +259,12 @@ def open[M](model: M, stepper: Stepper[M], usable: Int = 0) -> Result[Core[M]]
   ok(Core(model: model, stepper: stepper, plans: cell, usable: ids, whole: false))
 end
 
+## The rows the tensors of `cache` hold: its capacity, 0 for an empty cache.
+def rows_of(cache: Cache) -> Int
+  return 0 if cache.keys.empty?
+  Tensor.shape(cache.keys[0])[2]
+end
+
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
 def compiles[M](g: Core[M]) -> Int = counters(g).compiles
 
@@ -789,7 +795,8 @@ def advance[M](
   end
 
   n = ids.size
-  room = Padded.capacity(cache.length + n, s.limit)
+  # A rollback keeps the rows of the cache, which can be more than its length needs.
+  room = [Padded.capacity(cache.length + n, s.limit), rows_of(cache)].max.unwrap!
   # A prompt is padded to the capacity; a later step is `n` tokens (1 for single-token decode).
   width = 1
   if cache.length == 0
@@ -871,11 +878,7 @@ def compiled_step[M](
 ) -> Result[Advanced]
   s = g.stepper
   args = fed + cache.keys + cache.values + cache.states + feed_args(feed)
-  rows = 0
-  if not cache.keys.empty?
-    rows = Tensor.shape(cache.keys[0])[2]
-  end
-
+  rows = rows_of(cache)
   width = Tensor.shape(fed[0])[0]
   keys = Stepping.reaches(width, rows, room, reach, mode)
   tag = feed.tag
