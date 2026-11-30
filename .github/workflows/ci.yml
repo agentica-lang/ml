@@ -430,7 +430,7 @@ jobs:
         working-directory: server
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 10000000 test/replicas_test.agc
+        run: agentica test --max-steps 10000000 test/replicas_test.agc test/xla_serve_test.agc
 
   # The libtorch backend of tensor/ (Backend.Torch) on Ubuntu's own libtorch-dev, the system package: the repository never
   # downloads or vendors libtorch. tools/build-torch.sh finds it, `agentica install` builds the optional native module,
