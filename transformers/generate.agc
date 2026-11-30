@@ -109,6 +109,17 @@ def step_paged_logits(g: Generator, pool: Pool, table: Paged.Table, ids: List[In
   KvDecoder.step_paged_logits(core(g), pool, table, ids)
 end
 
+## Feeds the prompt `ids` to a new sequence of `pool`, reusing the named blocks it starts with and naming its full
+## blocks (`KvDecoder.prefill_paged`).
+def prefill_paged(g: Generator, pool: Pool, ids: List[Int]) -> Result[KvDecoder.PagedPicked]
+  KvDecoder.prefill_paged(core(g), pool, ids)
+end
+
+## `prefill_paged` with the logits of the last token of the prompt (`KvDecoder.prefill_paged_logits`).
+def prefill_paged_logits(g: Generator, pool: Pool, ids: List[Int]) -> Result[KvDecoder.PagedScored]
+  KvDecoder.prefill_paged_logits(core(g), pool, ids)
+end
+
 ## Whether `step_batch` runs on `backend`: every real execution backend — the reference backend, every ggml device
 ## (the CPU engine, a card, and the software Vulkan device Mesa's llvmpipe a CI runner without one has), libtorch CPU
 ## and XLA CPU. The device is the one the model was opened on, and a batch runs on that one: software or card is a

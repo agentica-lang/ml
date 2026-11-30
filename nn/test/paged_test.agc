@@ -173,6 +173,21 @@ def test_a_prompt_reuses_the_published_blocks_it_starts_with() -> Result[Void]
   Test.error?(Paged.publish(named, a.table, [10, 11]))
 end
 
+## A name is the SHA-256 of the name before it, a bar and the block's tokens, so a block of the same tokens after
+## another prefix has another name: a prompt gets the blocks of its own prefix.
+def test_a_name_hashes_the_prefix_up_to_its_block() -> Result[Void]
+  b = try Paged.pool(8, 2)
+  a = try Paged.grow(b, Paged.Table(), 4)
+  first = try Paged.publish(a.blocks, a.table, [1, 2, 3, 4])
+  try Test.eq(first.names[1], "828a6fa939f66d1116bc8e802d678c4d5b23b5c83fef4d8afee231ab6817f168")
+  other = try Paged.grow(first, Paged.Table(), 4)
+  both = try Paged.publish(other.blocks, other.table, [9, 9, 3, 4])
+  try Test.eq(other.table.blocks, [3, 4])
+  try Test.assert(both.names[2] != both.names[4], "the block [3, 4] has one name after two prefixes")
+  try Test.eq((try Paged.reuse(both, [9, 9, 3, 4, 5])).table.blocks, [3, 4])
+  Test.eq((try Paged.reuse(both, [1, 2, 3, 4, 5])).table.blocks, [1, 2])
+end
+
 ## A named block that no table holds is idle: still available to grow, and a prompt that starts with its tokens takes
 ## it back.
 def test_an_idle_block_is_taken_back_by_a_prompt() -> Result[Void]

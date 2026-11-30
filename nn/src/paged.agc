@@ -135,7 +135,8 @@ def release(b: Blocks, t: Table) -> Result[Blocks]
   ok(dropped(b, t.blocks))
 end
 
-## `t` cut to its first `length` tokens: the blocks it no longer needs are released.
+## `t` cut to its first `length` tokens: the blocks it no longer needs are released. The next write into its last
+## block must come through `grow`, which copies that block when it is shared or named.
 def truncate(b: Blocks, t: Table, length: Int) -> Result[Held]
   return error("truncate needs a length in 0..#{t.length}, got #{length}") if length < 0 or length > t.length
   try check(b, t)
@@ -163,6 +164,8 @@ end
 
 ## `b` with the full blocks of `t` named by `tokens`, the tokens `t` holds (one per position): a block named already
 ## keeps its name, which must be the one these tokens give, and a block whose name another block has stays unnamed.
+## Call it after the step has written the tokens' rows. A name covers the tokens only, not the model or the block size:
+## one pool serves one model.
 def publish(b: Blocks, t: Table, tokens: List[Int]) -> Result[Blocks]
   try check(b, t)
   return error("publish needs the #{t.length} tokens of the table, got #{tokens.size}") if tokens.size != t.length
@@ -170,9 +173,10 @@ def publish(b: Blocks, t: Table, tokens: List[Int]) -> Result[Blocks]
   names = b.names
   named = b.named
   name = ""
+  chunks = tokens.each_slice(b.size)
   for i in 0...(t.length / b.size)
     id = t.blocks[i]
-    name = chained(name, tokens.drop(i * b.size).take(b.size))
+    name = chained(name, chunks[i])
     if names[id] != ""
       return error("block #{id} holds other tokens than the ones given for it") if names[id] != name
       next
@@ -197,8 +201,9 @@ def reuse(b: Blocks, tokens: List[Int]) -> Result[Held]
 
   found: List[Int] = []
   name = ""
+  chunks = tokens.each_slice(b.size)
   for i in 0...room
-    name = chained(name, tokens.drop(i * b.size).take(b.size))
+    name = chained(name, chunks[i])
     case b.named.get(name)
       some(id) -> found = found.push(id)
       none -> break
