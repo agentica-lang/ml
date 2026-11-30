@@ -360,6 +360,20 @@ def test_scatter_add_matches_the_reference_and_checks_its_indices() -> Result[Vo
   ok()
 end
 
+## U8 indices into more rows than U8 holds: no index can be past the rows, so the program clamps nothing and compiles.
+def test_scatter_add_takes_u8_indices_into_more_rows_than_u8_holds() -> Result[Void]
+  return ok() if !try Support.present()
+  agrees(
+    ->(b: Tensor.Backend) {
+      ok([
+        try Tensor.from_list([0, 255, 7].map { |i: Int| Tensor.Values.Int(i) }, [3], Tensor.Dtype.U8, b),
+        try Support.floats(Support.uniform(6, 57, 1.0), [3, 2], b),
+      ])
+    },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.scatter_add(xs[0], xs[1], 300)]) },
+  )
+end
+
 ## The gradient through attention (its backward is written with `batch_matmul`) and through the embedding gather (whose
 ## backward is `scatter_add`), compiled by XLA.
 def test_value_and_grad_through_attention_and_an_embedding_matches_the_reference() -> Result[Void]

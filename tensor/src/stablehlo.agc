@@ -754,7 +754,7 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
     [
       try ir_op(
         "stablehlo.reshape",
-        ["%#{at - 1}"],
+        [last_index(safe, a[2], first)],
         [try ir_type(args[2].shape, args[2].dtype)],
         entry.args[1].type,
         [],
@@ -962,7 +962,15 @@ def scatter_add(t: Types.Tensor, args: List[Types.Tensor], a: List[String], firs
     safe +
     [
       try fill(0.0, t),
-      try ir_op("stablehlo.scatter", ["%#{at}", "%#{at - 1}", a[1]], types, out, attrs, at + 1, [yielded.block]),
+      try ir_op(
+        "stablehlo.scatter",
+        ["%#{at}", last_index(safe, a[0], first), a[1]],
+        types,
+        out,
+        attrs,
+        at + 1,
+        [yielded.block],
+      ),
     ],
   )
 end
@@ -1277,8 +1285,14 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int) -> Resul
     ])
   end
 
+  if t.dtype == Types.Dtype.F32 and XlaDevice.half_by_bits?()
+    return bf16_bits(x.shape, name, first) if x.dtype == Types.Dtype.BF16
+    return ok((try f16_bits(x.shape, name, first)).defs) if x.dtype == Types.Dtype.F16
+  end
+
   if Types.is_float_dtype(x.dtype) and !Types.is_float_dtype(t.dtype)
-    # `sign(x) * floor(|x|)` first: a NeuronCore's convert rounds to nearest
+    # `sign(x) * floor(|x|)` first, on every device (the CPU truncates anyway): a NeuronCore's convert rounds
+    # to nearest
     return ok([
       try ir_op("stablehlo.sign", [name], [from], from, [], first),
       try ir_op("stablehlo.abs", [name], [from], from, [], first + 1),
@@ -1292,8 +1306,10 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int) -> Resul
 end
 
 # The indices `name` clamped into `0...rows`: an index outside the rows faults a NeuronCore, where XLA drops it. The
-# program's bound flag (`checked`) still makes the call an error.
+# program's bound flag (`checked`) still makes the call an error. No lines when there are no rows or when the dtype
+# cannot hold `rows - 1`, so no index of it is past the rows; `last_index` names the indices either way.
 def clamped(name: String, shape: List[Int], dtype: Types.Dtype, rows: Int, first: Int) -> Result[List[String]]
+  return ok([]) if rows < 1 or !Types.check_int_range(rows - 1, dtype).ok?
   index = try ir_type(shape, dtype)
   scalar = try ir_type([], dtype)
   ok([
@@ -1301,6 +1317,12 @@ def clamped(name: String, shape: List[Int], dtype: Types.Dtype, rows: Int, first
     try splat(Types.Values.Int(rows - 1), [], dtype),
     try ir_op("stablehlo.clamp", ["%#{first}", name, "%#{first + 1}"], [scalar, index, scalar], index, [], first + 2),
   ])
+end
+
+# The indices after `clamped`: its last line, or `name` when it emitted none.
+def last_index(safe: List[String], name: String, first: Int) -> String
+  return name if safe.empty?
+  "%#{first + safe.size - 1}"
 end
 
 # The tensors of `args` joined on a new `axis`: each gets a 1 there, and they are concatenated.

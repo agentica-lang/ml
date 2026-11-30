@@ -276,8 +276,9 @@ def test_a_bf16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
   )
 end
 
-## The text of `set_rows` on a rank-2 cache: the positions clamped into the rows (an index outside them faults a NeuronCore) and made a column, the rows moved to the scatter layout, and one
-## scatter that replaces the rows. This golden is the one the emitter must keep when it builds the scatter with `agc-ir`.
+## The text of `set_rows` on a rank-2 cache: the positions clamped into the rows (an index outside them faults a
+## NeuronCore) and made a column, the rows moved to the scatter layout, and one scatter that replaces the rows. This
+## golden is the one the emitter must keep when it builds the scatter with `agc-ir`.
 def test_set_rows_text_of_rank_two_is_a_scatter_of_the_rows() -> Result[Void]
   m = try Trace.stablehlo(
     [spec([4, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.F32), spec([2], Tensor.Dtype.I32)],
