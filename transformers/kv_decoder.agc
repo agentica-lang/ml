@@ -32,6 +32,7 @@
 ## one task at a time, and `close` ends it before the weights its graphs read are freed.
 
 import Padded from "pkg/nn/kv"
+import Paged from "pkg/nn/paged"
 import Delta from "pkg/nn/delta"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
@@ -61,6 +62,17 @@ struct Request
   rotary: Optional[Tensor.Tensor] = none
   ## The image rows of a prompt with images (`spliced`).
   splice: Optional[Splice] = none
+  ## The pool rows of a step over a paged cache (`step_paged`): the keys and values of `xs` are then the pool's.
+  pages: Optional[Pages] = none
+end
+
+## Where a step over a paged cache writes and reads: `slots` (`I32` `[width]`) are the pool rows of the new tokens, and
+## `rows` (`I32` `[reach]`) the pool rows the attention reads, in the order of the positions. With `Request.in_place`
+## they are the rows after the write; without it they are the rows of the tokens before the step (none for a prompt),
+## and the new rows join them in `F32`, as a contiguous step that is not in place reads them.
+struct Pages
+  slots: Tensor.Tensor
+  rows: Optional[Tensor.Tensor]
 end
 
 ## The rows of the images of a prompt: `at` (`[n]`, `I32`) the prompt rows that are image tokens, and the `n` rows
@@ -140,6 +152,9 @@ struct Stepper[M]
   ## model with one position per token (`false`) is given no `rotary`, and a `Sight` for it must be a plain one
   ## (`plain_sight`): any other layout is an error.
   rotated: Bool = true
+  ## The `[kv_heads, head_dim]` of the keys and values of a layer, for a paged cache (`open_pool`); empty for a model
+  ## that has no paged cache.
+  kv_shape: List[Int] = []
   traced: Fn[M, M]
   stepped: Fn[M, Request, Result[List[Tensor.Tensor]]]
 end
@@ -181,6 +196,31 @@ end
 struct Scored
   logits: List[Float]
   cache: Cache
+end
+
+## The paged cache of many sequences (ml#92): per layer the keys and the values of every block,
+## `[blocks * size, kv_heads * head_dim]` (`F16` on ggml, as a contiguous cache is kept, `F32` elsewhere), and the
+## bookkeeping of its blocks (`Paged.Blocks`). A sequence is a `Paged.Table` of it. A step writes the new rows into the
+## pool and reads its sequence's rows through its table; on ggml it writes them into these very tensors, so a pool that
+## was stepped is dead: use the one the step gives.
+struct Pool
+  keys: List[Tensor.Tensor]
+  values: List[Tensor.Tensor]
+  blocks: Paged.Blocks
+end
+
+## What `step_paged` gives: the id picked after the last token fed, the pool and the sequence's table after the step.
+struct PagedPicked
+  id: Int
+  pool: Pool
+  table: Paged.Table
+end
+
+## What `step_paged_logits` gives: the logits after the last token fed, `[vocab]`, the pool and the table.
+struct PagedScored
+  logits: List[Float]
+  pool: Pool
+  table: Paged.Table
 end
 
 ## The `Core` of `model`. `usable` is how many ids it may answer (see `Core.usable`); the whole vocabulary when it is 0.
@@ -386,6 +426,11 @@ def attend_cached(
   req: Request,
 ) -> Result[Attended]
   heads = try Nn.project(a, x, x, some(req.rotary.unwrap_or(reading.positions)), axes: reading.axes)
+  case req.pages
+    some(p) -> return attend_paged(a, heads, old.unwrap!, p, reading, req)
+    none -> nil
+  end
+
   key = heads.key
   value = heads.value
   if req.in_place
@@ -423,7 +468,100 @@ def generate[M](
   Stepping.generate(decoder(g, start(sight)), ids, max_new, stop, sampling)
 end
 
+## A pool of `blocks` blocks of `size` tokens for the sequences of `g` (`Pool`), the zero block included
+## (`Paged.pool`): zeros, in `F16` on ggml and `F32` elsewhere, on the backend of the model. Only a model whose `Stepper`
+## gives its `kv_shape`, keeps no states and keeps its cache on the device has one: the pool is written where it is,
+## and a pool on the host would be copied whole at every step.
+def open_pool[M](g: Core[M], blocks: Int, size: Int = 16) -> Result[Pool]
+  s = g.stepper
+  try pageable(s)
+  made = try Paged.pool(blocks, size)
+  shape = [blocks * size, s.kv_shape[0] * s.kv_shape[1]]
+  zero = try Tensor.zeros(shape, Tensor.Dtype.F32, s.backend)
+  if not Stepping.half_cache?(s.backend)
+    tensors: List[Tensor.Tensor] = [zero]
+    for _ in 1...(2 * s.layers)
+      t = Tensor.zeros(shape, Tensor.Dtype.F32, s.backend)
+      if not t.ok?
+        Lift.close(tensors)
+        return error(t.message)
+      end
+
+      tensors = tensors.push(t.unwrap!)
+    end
+
+    return ok(Pool(keys: tensors.take(s.layers), values: tensors.drop(s.layers), blocks: made))
+  end
+
+  # ggml makes an F16 tensor only as the output of a graph.
+  halves = Trace.eval_many(
+    [zero],
+    ->(xs: List[Tensor.Tensor]) {
+      out: List[Tensor.Tensor] = []
+      for _ in 0...(2 * s.layers)
+        out = out.push(try Tensor.to_dtype(xs[0], Tensor.Dtype.F16))
+      end
+
+      ok(out)
+    },
+    keep: false,
+  )
+
+  Lift.close([zero])
+  made_halves = try halves
+  ok(Pool(keys: made_halves.take(s.layers), values: made_halves.drop(s.layers), blocks: made))
+end
+
+## Feeds `ids` to the sequence `table` of `pool`, as `step` feeds a cache: a prompt of any length when the table is
+## empty, one id after that. The tokens, and the logits under them, are those of `step` over a contiguous cache: the
+## rows a step reads are the same rows in the same order, kept in the same dtype. An error before the step runs (bad
+## ids, out of blocks) leaves `pool` and `table` as they were; once it runs the pool is dead, even when it fails (as a
+## cache is on ggml). A table whose last block is shared (`Paged.fork`) is refused: copy-on-write comes with prefix
+## reuse.
+def step_paged[M](g: Core[M], pool: Pool, table: Paged.Table, ids: List[Int]) -> Result[PagedPicked]
+  s = try advance_paged(g, pool, table, ids, Stepping.Head.Pick)
+  found = Stepping.chosen(s.head, g.usable)
+  if not found.ok?
+    close_pool(s.pool)
+  end
+
+  ok(PagedPicked(id: try found, pool: s.pool, table: s.table))
+end
+
+## `step_paged` with the logits of the last token fed, `[vocab]`, in place of the pick.
+def step_paged_logits[M](g: Core[M], pool: Pool, table: Paged.Table, ids: List[Int]) -> Result[PagedScored]
+  s = try advance_paged(g, pool, table, ids, Stepping.Head.Logits)
+  logits: List[Float] = []
+  for v in s.head
+    case v
+      Tensor.Values.Float(f) -> logits = logits.push(f)
+      _ ->
+        close_pool(s.pool)
+        return error("the logits are floats")
+    end
+  end
+
+  ok(PagedScored(logits: logits, pool: s.pool, table: s.table))
+end
+
+## The pool after the sequence `table` is done: its blocks are free again for other sequences (`Paged.release`).
+def release_paged(pool: Pool, table: Paged.Table) -> Result[Pool]
+  ok(pool.with(blocks: try Paged.release(pool.blocks, table)))
+end
+
+## Closes the tensors of `pool`; every sequence of it ends.
+def close_pool(pool: Pool) -> Void
+  Lift.close(pool.keys + pool.values)
+end
+
 private
+
+## What one step over a paged cache gives: the last row of the head, the pool and the table after it.
+struct PagedStep
+  head: List[Tensor.Values]
+  pool: Pool
+  table: Paged.Table
+end
 
 ## What one step gives: the last row of the head (the logits, the pick as one float, or the candidates) and the cache
 ## after it.
@@ -844,4 +982,276 @@ def eager_step[M](
   end
 
   ran
+end
+
+## An error unless `s` can keep a paged cache: no states, a `kv_shape`, and the cache on the device.
+def pageable[M](s: Stepper[M]) -> Result[Void]
+  return error("a paged cache holds keys and values only: this model keeps recurrent states") if s.states > 0
+  if s.kv_shape.size != 2
+    return error("a paged cache needs the kv_shape of the model's Stepper, which this model does not give")
+  end
+
+  case s.kv
+    Placement.Kv.Host ->
+      error("a paged cache is written where it is: Placement.Kv.Host would copy the pool at every step")
+    Placement.Kv.Device -> ok()
+  end
+end
+
+## The step of `ids` after `table` over `pool`. It reads the rows a contiguous `step` reads, in its dtype: a step that
+## `step` runs in place (on ggml, one token in the same capacity) reads the rows after the write, kept as the pool
+## keeps them, over the same `reach`; any other step reads the rows before it, widened to `F32`, and the new rows in
+## `F32`, over the whole capacity. A prompt is padded to its capacity as in `step`: its table grows by the padded
+## width, so that every row of the step has a slot of its own, and is cut to the prompt after the step.
+def advance_paged[M](
+  g: Core[M],
+  pool: Pool,
+  table: Paged.Table,
+  ids: List[Int],
+  mode: Stepping.Head,
+) -> Result[PagedStep]
+  s = g.stepper
+  try pageable(s)
+  length = table.length
+  try Stepping.check_ids(s.limit, s.vocab, length, ids)
+  n = ids.size
+  room = Padded.capacity(length + n, s.limit)
+  width = 1
+  if length == 0
+    width = room
+  end
+
+  in_place = case s.backend
+    Tensor.Backend.Ggml(_) -> length > 0 and Padded.capacity(length, s.limit) == room
+    _ -> false
+  end
+
+  reach = room
+  if in_place and not g.whole
+    reach = Padded.reach(length + n, room)
+  end
+
+  grown = try Paged.grow(pool.blocks, table, width)
+  if not grown.copies.empty?
+    return error("step_paged does not copy a block: the last block of this table is shared (Paged.fork) and not full")
+  end
+
+  slots = try Paged.slots(grown.blocks, grown.table, length, width)
+  read: List[Int] = []
+  if in_place
+    read = try Paged.rows(grown.blocks, grown.table, reach)
+  elsif length > 0
+    read = try Paged.rows(grown.blocks, table, room)
+  end
+
+  after = grown.table
+  blocks = grown.blocks
+  if length == 0
+    cut = try Paged.truncate(grown.blocks, grown.table, n)
+    after = cut.table
+    blocks = cut.blocks
+  end
+
+  fed = try Stepping.inputs(ids, length, width, room, s.backend)
+  made = pages_of(slots, read, s.backend)
+  if not made.ok?
+    Lift.close(fed)
+    return error(made.message)
+  end
+
+  pages = made.unwrap!
+  own = [pages.slots] + pages.rows.map { |r| [r] }.unwrap_or([])
+  outs = case s.backend
+    Tensor.Backend.Ggml(_) -> compiled_paged(g, pool, fed + own, pages.rows.some?, room, reach, mode, in_place)
+    Tensor.Backend.Xla(_) -> compiled_paged(g, pool, fed + own, pages.rows.some?, room, reach, mode, in_place)
+    _ -> eager_paged(g, pool, fed, pages, room, mode)
+  end
+
+  Lift.close(fed + own)
+  # On ggml the step writes the pool's own tensors, which are the ones it gives; elsewhere it gives new ones. A step
+  # that failed is done with the pool either way (a tensor closed twice is fine).
+  written = case s.backend
+    Tensor.Backend.Ggml(_) -> true
+    _ -> false
+  end
+
+  if not written or not outs.ok?
+    close_pool(pool)
+  end
+
+  r = try outs
+  kept = pool.with(keys: r.take(s.layers), values: r.drop(s.layers).take(s.layers), blocks: blocks)
+  head = Tensor.to_list(r[2 * s.layers])
+  Lift.close([r[2 * s.layers]])
+  if not head.ok?
+    close_pool(kept)
+    return error(head.message)
+  end
+
+  ok(PagedStep(head: head.unwrap!, pool: kept, table: after))
+end
+
+## The `Pages` of a step: its `slots` and the rows it reads (none when `read` is empty) as `I32` tensors on `backend`.
+def pages_of(slots: List[Int], read: List[Int], backend: Tensor.Backend) -> Result[Pages]
+  at = try Tensor.from_list(slots.map { |i| Tensor.Values.Int(i) }, [slots.size], Tensor.Dtype.I32, backend)
+  return ok(Pages(slots: at, rows: none)) if read.empty?
+  rows = Tensor.from_list(read.map { |i| Tensor.Values.Int(i) }, [read.size], Tensor.Dtype.I32, backend)
+  if not rows.ok?
+    Lift.close([at])
+    return error(rows.message)
+  end
+
+  ok(Pages(slots: at, rows: some(rows.unwrap!)))
+end
+
+## One step over a paged cache as a compiled function on `Ggml` or `Xla`: its inputs are `fed`, the pool, then the
+## slots and (with `reads`) the rows. The outputs are the keys and the values of the pool, then the head: the keys and
+## values come first so that the caller finds them by count. Each (width, pool, room, reach, mode) is one graph.
+def compiled_paged[M](
+  g: Core[M],
+  pool: Pool,
+  fed: List[Tensor.Tensor],
+  reads: Bool,
+  room: Int,
+  reach: Int,
+  mode: Stepping.Head,
+  in_place: Bool,
+) -> Result[List[Tensor.Tensor]]
+  s = g.stepper
+  layers = s.layers
+  inputs = fed.take(3)
+  args = inputs + pool.keys + pool.values + fed.drop(3)
+  width = Tensor.shape(fed[0])[0]
+  rows = Tensor.shape(pool.keys[0])[0]
+  key = "paged #{in_place} " + Stepping.plan_key(width, rows, room, reach, mode)
+  plan = try Stepping.planned(
+    g.plans,
+    key,
+    [],
+    [],
+    args.map { |t| Trace.spec_of(t) },
+    ->(xs: List[Tensor.Tensor]) {
+      cut = 3 + 2 * layers
+      read: Optional[Tensor.Tensor] = none
+      if reads
+        read = some(xs[cut + 1])
+      end
+
+      outs = try s.stepped.call(
+        s.traced.call(g.model),
+        Request(
+          usable: g.usable,
+          xs: xs.take(cut),
+          room: room,
+          reach: reach,
+          mode: mode,
+          in_place: in_place,
+          compiled: Stepping.half_cache?(s.backend),
+          pages: some(Pages(slots: xs[cut], rows: read)),
+        ),
+      )
+
+      try counted(s, outs)
+      ok(outs.drop(1) + [outs[0]])
+    },
+  )
+
+  Trace.run(plan, args)
+end
+
+## The same step, run now in an arena that keeps the new pool and the head alone, in the order of `compiled_paged`.
+def eager_paged[M](
+  g: Core[M],
+  pool: Pool,
+  fed: List[Tensor.Tensor],
+  pages: Pages,
+  room: Int,
+  mode: Stepping.Head,
+) -> Result[List[Tensor.Tensor]]
+  s = g.stepper
+  ran: Result[List[Tensor.Tensor]] = Native.arena do
+    outs = try s.stepped.call(
+      g.model,
+      Request(
+        usable: g.usable,
+        xs: fed + pool.keys + pool.values,
+        room: room,
+        reach: room,
+        mode: mode,
+        in_place: false,
+        compiled: false,
+        pages: some(pages),
+      ),
+    )
+
+    try counted(s, outs)
+    ok(outs.drop(1) + [outs[0]])
+  end
+
+  ran
+end
+
+## The attention of `attend_cached` over a paged cache: the new keys and values of `heads` are written into the pools
+## `old` at `p.slots`, and the query attends over the rows `p.rows` names, as `attend_cached` reads a contiguous cache
+## (see `advance_paged`). The keys and values it gives are the pools.
+def attend_paged(
+  a: Nn.Attention,
+  heads: Nn.Heads,
+  old: Kv,
+  p: Pages,
+  reading: Reading,
+  req: Request,
+) -> Result[Attended]
+  shape = Tensor.shape(heads.key)
+  key_pool = try Tensor.set_rows(old.key, try flat_rows(heads.key), p.slots)
+  value_pool = try Tensor.set_rows(old.value, try flat_rows(heads.value), p.slots)
+  key = heads.key
+  value = heads.value
+  if req.in_place
+    rows = p.rows.unwrap!
+    key = try Stepping.cached(try gathered(key_pool, rows, shape), req.compiled)
+    value = try Stepping.cached(try gathered(value_pool, rows, shape), req.compiled)
+  else
+    before_key: Optional[Tensor.Tensor] = none
+    before_value: Optional[Tensor.Tensor] = none
+    case p.rows
+      some(rows) ->
+        before_key = some(try gathered(key_pool, rows, shape))
+        before_value = some(try gathered(value_pool, rows, shape))
+      none -> nil
+    end
+
+    key = try Padded.written(before_key, heads.key, reading.spread.unwrap!, 2)
+    value = try Padded.written(before_value, heads.value, reading.spread.unwrap!, 2)
+  end
+
+  seen = try Nn.attend(
+    a,
+    heads.query,
+    try Padded.reached(key, req.reach),
+    try Padded.reached(value, req.reach),
+    some(reading.mask),
+    gate: heads.gate,
+  )
+
+  ok(Attended(answer: seen, key: key_pool, value: value_pool))
+end
+
+## The heads `t` (`[1, kv_heads, width, head_dim]`) as the rows of a pool: `[width, kv_heads * head_dim]`.
+def flat_rows(t: Tensor.Tensor) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(t)
+  Tensor.reshape(try Tensor.permute(t, [0, 2, 1, 3]), [shape[2], shape[1] * shape[3]])
+end
+
+## The rows `rows` (`[reach]`) of a pool as the heads of a cache, `[1, kv_heads, reach, head_dim]` in `F32`; `shape` is
+## the one of the new heads.
+def gathered(pool: Tensor.Tensor, rows: Tensor.Tensor, shape: List[Int]) -> Result[Tensor.Tensor]
+  reach = Tensor.shape(rows)[0]
+  picked = try Tensor.gather(pool, rows)
+  if Tensor.dtype(picked) != Tensor.Dtype.F32
+    picked = try Tensor.to_dtype(picked, Tensor.Dtype.F32)
+  end
+
+  split = try Tensor.reshape(picked, [reach, shape[1], shape[3]])
+  Tensor.reshape(try Tensor.permute(split, [1, 0, 2]), [1, shape[1], reach, shape[3]])
 end
