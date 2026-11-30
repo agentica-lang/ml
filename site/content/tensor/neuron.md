@@ -18,22 +18,22 @@ export NEURON_CC_FLAGS=""
 ```
 
 - `PATH` must hold the environment's `bin`: the plugin runs the Neuron compiler, `neuronx-cc`, from there.
-- `AGENTICA_ML_NEURON_PLUGIN` is the Neuron plugin's file. Set and not empty, it replaces our CPU plugin for the whole process and the device becomes `Neuron(0)`, and `tools/install_xla.agc` is not needed. Empty or unset, the backend loads the CPU plugin.
-- `NEURON_RT_VISIBLE_CORES` picks the NeuronCore, here the first. A process uses one core.
+- `AGENTICA_ML_NEURON_PLUGIN` is the Neuron plugin's file. Set and not empty, it replaces our CPU plugin for the whole process and the devices become `Neuron(0)` and up, and `tools/install_xla.agc` is not needed. Empty or unset, the backend loads the CPU plugin.
+- `NEURON_RT_VISIBLE_CORES` picks the NeuronCores of the process, here the first; `0-1` gives it both.
 - `NEURON_CC_FLAGS` passes options to the compiler (see bf16 below).
 
 The folder of the environment changes with the AMI; `ls /opt` shows it.
 
 ## The device
 
-Under `AGENTICA_ML_NEURON_PLUGIN` the backend is `Backend.Xla(Device.Neuron(0))`: core 0 of the ones `NEURON_RT_VISIBLE_CORES` shows, so `NEURON_RT_VISIBLE_CORES=1` puts `Neuron(0)` on the second core. `Tensor.xla_device()` gives the device of this process, `Neuron(0)` or `Cpu`, so a program that does not hard-code it runs on both:
+Under `AGENTICA_ML_NEURON_PLUGIN` the backend is `Backend.Xla(Device.Neuron(i))`: core `i` of the ones `NEURON_RT_VISIBLE_CORES` shows, so `NEURON_RT_VISIBLE_CORES=1` puts `Neuron(0)` on the second core. `Tensor.xla_device()` gives the first device of this process, `Neuron(0)` or `Cpu`, so a program that does not hard-code it runs on both:
 
 ```agentica
 backend = Tensor.Backend.Xla(Tensor.xla_device())
 x = Tensor.ones([4], Tensor.Dtype.F32, backend).unwrap!
 ```
 
-While the plugin is Neuron's, `Xla(Device.Cpu)` is not available, and the other way round; `Neuron(1)` and up are refused with an error that names `NEURON_RT_VISIBLE_CORES`. To use both cores, run two processes, one per core.
+`Tensor.xla_devices()` lists them all: with `NEURON_RT_VISIBLE_CORES=0-1`, `Neuron(0)` and `Neuron(1)`. A tensor lives on one core, a compiled function runs on the core of its inputs and constants, and `Tensor.to_device` copies a tensor to another core. Two cores in one process have run only with our CPU plugin standing in for Neuron's so far (two host devices, in CI). A core past the last is refused with an error that names `NEURON_RT_VISIBLE_CORES`. While the plugin is Neuron's, `Xla(Device.Cpu)` is not available, and the other way round. A NeuronCore takes one process: two processes cannot share a core.
 
 ## Compiling
 

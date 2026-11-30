@@ -56,7 +56,7 @@ def xla_backends() -> Result[List[Tensor.Backend]]
   ok([])
 end
 
-## `Backend.Xla` on the device its plugin serves: `Cpu`, or `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN`.
+## `Backend.Xla` on the first device its plugin serves: `Cpu`, or `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN`.
 def xla() -> Tensor.Backend = Tensor.Backend.Xla(Tensor.xla_device())
 
 ## The libtorch backend when it is built, none when it is not, and an error when it is required

@@ -16,6 +16,15 @@ def device() -> Types.Device
   Types.Device.Cpu
 end
 
+## The host devices to ask a CPU plugin for (`AGENTICA_ML_XLA_CPU_DEVICES`), 0 for its default: with our CPU plugin
+## as the override, a test runs `Neuron(0)` and `Neuron(1)` on one machine.
+def cpu_devices() -> Int
+  case env("AGENTICA_ML_XLA_CPU_DEVICES").to_i
+    ok(n) -> [n, 0].max.unwrap!
+    error(_) -> 0
+  end
+end
+
 ## Whether a half weight must be widened to `F32` by its bits (`stablehlo.agc`): on a NeuronCore, unless
 ## `NEURON_CC_FLAGS` asks the compiler to cast products to a half type (`--auto-cast` other than `none`), which makes
 ## the exact widening a cost that buys nothing. `AGENTICA_ML_HALF_BITS=1` turns it on for any device, so the CPU tests

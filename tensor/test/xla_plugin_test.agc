@@ -27,13 +27,11 @@ def test_the_plugin_path_needs_the_module_then_takes_the_override() -> Result[Vo
   Test.eq(try Xla.pick_plugin(true, "", "/opt/x/libneuronpjrt.so"), "/opt/x/libneuronpjrt.so")
 end
 
-## A NeuronCore without the override, or another core than the first, is refused by name.
-def test_a_neuron_core_needs_the_override_and_is_the_first() -> Result[Void]
+## A NeuronCore without the override is refused by name.
+def test_a_neuron_core_needs_the_override() -> Result[Void]
   return ok() if Tensor.xla_device() != Tensor.Device.Cpu
   zero = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Neuron(0)))
   try Test.assert(zero.message.include?("AGENTICA_ML_NEURON_PLUGIN"), zero.message)
-  one = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Neuron(1)))
-  try Test.assert(one.message.include?("NEURON_RT_VISIBLE_CORES"), one.message)
   Test.assert(
     !Tensor.available(Tensor.Backend.Xla(Tensor.Device.Neuron(0))),
     "Neuron(0) is available without its plugin",

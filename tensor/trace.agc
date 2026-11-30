@@ -159,7 +159,7 @@ def evaluate(
 ) -> Result[List[Types.Tensor]]
   case backend
     Types.Backend.Ggml(device) -> return Lower.evaluate(outs, env, device, keep)
-    Types.Backend.Xla(_) -> return xla_evaluate(outs, env)
+    Types.Backend.Xla(device) -> return xla_evaluate(outs, env, device)
     _ -> nil
   end
 
@@ -308,9 +308,9 @@ def compile(specs: List[Spec], f: Fn[List[Types.Tensor], Result[List[Types.Tenso
           xla: none,
         ),
       )
-    Types.Backend.Xla(_) ->
-      m = try Stablehlo.emit(inputs, outs, true, true)
-      p = try Xla.compile(m.text, m.constants, outs, m.donated, m.checked)
+    Types.Backend.Xla(device) ->
+      m = try Stablehlo.emit(inputs, outs, true, true, some(device))
+      p = try Xla.compile(m.text, m.constants, outs, m.donated, m.checked, [device])
       ok(Compiled(specs: specs, inputs: [], outs: [], backend: backend, program: none, pin: none, xla: some(p)))
     _ -> ok(Compiled(specs: specs, inputs: inputs, outs: outs, backend: backend, program: none, pin: none, xla: none))
   end
@@ -554,17 +554,21 @@ end
 
 private
 
-## `evaluate` on XLA: the graph as one StableHLO program, compiled for this call and run once. Its inputs are the
-## nodes of `env` that `outs` reach, in node order.
-def xla_evaluate(outs: List[Types.Tensor], env: Map[Ref, Types.Tensor]) -> Result[List[Types.Tensor]]
+## `evaluate` on XLA: the graph as one StableHLO program, compiled for this call and run once on `device`. Its inputs
+## are the nodes of `env` that `outs` reach, in node order.
+def xla_evaluate(
+  outs: List[Types.Tensor],
+  env: Map[Ref, Types.Tensor],
+  device: Types.Device,
+) -> Result[List[Types.Tensor]]
   positions: Map[Ref, Int] = {}
   for id in env.keys
     positions = positions.put(id, positions.size)
   end
 
   inputs = (try Lower.walk(outs, positions)).select { |t| env.has_key?(Graph.id_of(t)) }
-  m = try Stablehlo.emit(inputs, outs, false, true)
-  p = try Xla.compile(m.text, m.constants, outs, [], m.checked)
+  m = try Stablehlo.emit(inputs, outs, false, true, some(device))
+  p = try Xla.compile(m.text, m.constants, outs, [], m.checked, [device])
   values = Xla.execute(p, inputs.map { |t| env[Graph.id_of(t)] })
   Native.close(p.program)
   values
@@ -724,10 +728,10 @@ def vjp(t: Types.Tensor, n: Types.Node, ct: Types.Tensor, i: Int) -> Result[Opti
     Types.Op.Reshape -> part(Tensor.reshape(ct, x.shape))
     Types.Op.Copy -> ok(some(ct))
     Types.Op.Contiguous -> ok(some(ct))
-    # A backend that computes serves one device, `Cpu` or XLA's `Neuron(0)`,
-    # so a move there stays on its device.
+    # A compiled program runs on one device, `Cpu` or a NeuronCore, so a move
+    # there stays on its device.
     Types.Op.ToDevice(Types.Device.Cpu) -> ok(some(ct))
-    Types.Op.ToDevice(Types.Device.Neuron(0)) -> ok(some(ct))
+    Types.Op.ToDevice(Types.Device.Neuron(_)) -> ok(some(ct))
     Types.Op.ToDevice(_) -> error("to_device has no backward rule across devices yet")
     Types.Op.Eq -> ok(none)
     Types.Op.Argmax(_, _) -> ok(none)

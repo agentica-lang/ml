@@ -4,8 +4,9 @@
    plugin speaks, vendored with its notice: the header is PJRT 0.81 and a plugin may speak a later minor (0.117 in the
    release xla-c9276de87e15), which `load_plugin` accepts.
 
-   One client and its first device serve the process. A buffer and a program are refcounted, so a run (`Call`) holds
-   what it reads even when its handle is closed meanwhile. */
+   One client serves the process, with every device it can address; a `device` argument is an index into them. A
+   buffer lives on one device, and a program is compiled for one and runs there. A buffer and a program are
+   refcounted, so a run (`Call`) holds what it reads even when its handle is closed meanwhile. */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -35,18 +36,22 @@ static const size_t SIZES[DT_COUNT] = {4, 8, 4, 8, 2, 1, 1, 1, 2, 2};
 #define MAX_RANK 16
 
 /* Set once by `xla_open`, under `open_lock`; `api` is published last (release), so a reader that sees it sees the
-   client and the device. */
+   client and the devices. */
 CC_LOCK_LEVEL(1) static pthread_mutex_t open_lock = PTHREAD_MUTEX_INITIALIZER;
 static const PJRT_Api *api; /* atomic */
 static PJRT_Client *client;
-static PJRT_Device *device;
+static PJRT_Device **devices; /* the addressable devices, `ndevices` of them */
+static int64_t *device_ids;   /* the global id of each, for a device assignment */
+static size_t ndevices;
 static char *opened_path;
+static int64_t opened_cpu_devices;
 static const PJRT_Api *initialized; /* the plugin whose Plugin_Initialize ran, under `open_lock` */
 static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
 
 struct buffer {
   int refs; /* atomic */
   PJRT_Buffer *b;
+  int64_t device;
 };
 
 /* A compiled program. The cache holds one count while it lists it, and each `Program` and `Call` one more. */
@@ -54,6 +59,7 @@ struct program {
   int refs; /* atomic */
   PJRT_LoadedExecutable *exe;
   size_t outputs;
+  int64_t device;
   char *text; /* the key, with `len` bytes */
   size_t len;
   int64_t *donated; /* the inputs the program updates in place, `ndonated` of them */
@@ -99,6 +105,17 @@ static void message_of(const PJRT_Api *a, PJRT_Error *err, char *out, size_t siz
 
 static an_term failed(an_env *env, const char *message) { return an_error(env, message, strlen(message)); }
 
+/* Whether the plugin is loaded and `d` indexes one of its devices; else false, with the error term in `failure`. */
+static bool device_ok(an_env *env, int64_t d, an_term *failure) {
+  char text[96];
+
+  if (loaded() == NULL) return *failure = failed(env, "the XLA plugin is not loaded"), false;
+  if (d >= 0 && (uint64_t)d < ndevices) return true;
+  snprintf(text, sizeof text, "no XLA device %lld: the plugin serves %zu", (long long)d, ndevices);
+  *failure = failed(env, text);
+  return false;
+}
+
 /* The error of a PJRT call, `what: message`. */
 static an_term pjrt_failed(an_env *env, PJRT_Error *err, const char *what) {
   char text[1024], line[1200];
@@ -121,25 +138,32 @@ static PJRT_Error *await_event(PJRT_Event *ev) {
   return err;
 }
 
-static void buffer_release(struct buffer *b) {
-  if (b == NULL || __atomic_sub_fetch(&b->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
-  PJRT_Buffer_Destroy_Args d = {.struct_size = PJRT_Buffer_Destroy_Args_STRUCT_SIZE, .buffer = b->b};
-  PJRT_Error *err = loaded()->PJRT_Buffer_Destroy(&d);
+/* Destroys the PJRT buffer `pb`; a failure has nothing left to tell. */
+static void buffer_drop(const PJRT_Api *a, PJRT_Buffer *pb) {
+  PJRT_Buffer_Destroy_Args d = {.struct_size = PJRT_Buffer_Destroy_Args_STRUCT_SIZE, .buffer = pb};
+  PJRT_Error *err = a->PJRT_Buffer_Destroy(&d);
+
   if (err != NULL) {
     char ignored[8];
-    message_of(loaded(), err, ignored, sizeof ignored);
+    message_of(a, err, ignored, sizeof ignored);
   }
+}
+
+static void buffer_release(struct buffer *b) {
+  if (b == NULL || __atomic_sub_fetch(&b->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
+  buffer_drop(loaded(), b->b);
   free(b);
   __atomic_sub_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
 }
 
-/* A new buffer of one count over `pb`, or NULL. */
-static struct buffer *buffer_new(PJRT_Buffer *pb) {
+/* A new buffer of one count over `pb`, on the device of index `device`, or NULL. */
+static struct buffer *buffer_new(PJRT_Buffer *pb, int64_t device) {
   struct buffer *b = (struct buffer *)malloc(sizeof *b);
 
   if (b == NULL) return NULL;
   b->refs = 1;
   b->b = pb;
+  b->device = device;
   __atomic_add_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
   return b;
 }
@@ -158,12 +182,12 @@ static void program_release(struct program *p) {
   free(p);
 }
 
-/* The listed program of `text` and `outputs` under `cache_lock`, moved to the front, or NULL. */
-static struct program *cache_lookup(const char *text, size_t len, size_t outputs) {
+/* The listed program of `text`, `outputs` and `device` under `cache_lock`, moved to the front, or NULL. */
+static struct program *cache_lookup(const char *text, size_t len, size_t outputs, int64_t device) {
   struct program **at, *p;
 
   for (at = &cache_head; (p = *at) != NULL; at = &p->next) {
-    if (p->len == len && p->outputs == outputs && memcmp(p->text, text, len) == 0) {
+    if (p->len == len && p->outputs == outputs && p->device == device && memcmp(p->text, text, len) == 0) {
       *at = p->next;
       p->next = cache_head;
       cache_head = p;
@@ -173,12 +197,12 @@ static struct program *cache_lookup(const char *text, size_t len, size_t outputs
   return NULL;
 }
 
-/* The cached program of `text` and `outputs` with one more count, or NULL. */
-static struct program *cache_find(const char *text, size_t len, size_t outputs) {
+/* The cached program of `text`, `outputs` and `device` with one more count, or NULL. */
+static struct program *cache_find(const char *text, size_t len, size_t outputs, int64_t device) {
   struct program *p;
 
   pthread_mutex_lock(&cache_lock);
-  p = cache_lookup(text, len, outputs);
+  p = cache_lookup(text, len, outputs, device);
   if (p != NULL) __atomic_add_fetch(&p->refs, 1, __ATOMIC_RELAXED);
   pthread_mutex_unlock(&cache_lock);
   return p;
@@ -192,7 +216,7 @@ static struct program *cache_add(struct program *p) {
   struct program **at, **oldest, *listed, *gone = NULL;
 
   pthread_mutex_lock(&cache_lock);
-  listed = cache_lookup(p->text, p->len, p->outputs);
+  listed = cache_lookup(p->text, p->len, p->outputs, p->device);
   if (listed != NULL) {
     __atomic_add_fetch(&listed->refs, 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&cache_lock);
@@ -264,12 +288,69 @@ an_term xla_arch(an_env *env) {
 #endif
 }
 
-/* Loads the plugin and makes the client; a message in `why` on failure, which leaves nothing loaded. */
-static bool load_plugin(const char *path, char *why, size_t size) {
+/* Destroys `c`, a client that did not come to serve. */
+static void client_drop(const PJRT_Api *a, PJRT_Client *c) {
+  PJRT_Client_Destroy_Args cd = {.struct_size = PJRT_Client_Destroy_Args_STRUCT_SIZE, .client = c};
+  PJRT_Error *dropped = a->PJRT_Client_Destroy(&cd);
+
+  if (dropped != NULL) {
+    char ignored[8];
+    message_of(a, dropped, ignored, sizeof ignored);
+  }
+}
+
+/* The addressable devices of `c` and their global ids, copied into `devices` and `device_ids`: NULL, or the error of
+   the plugin. `problem` says why there are none when the plugin did not fail. */
+static PJRT_Error *list_devices(const PJRT_Api *a, PJRT_Client *c, const char **problem) {
+  PJRT_Error *err;
+  size_t i, n;
+
+  PJRT_Client_AddressableDevices_Args ad = {.struct_size = PJRT_Client_AddressableDevices_Args_STRUCT_SIZE,
+                                            .client = c};
+  err = a->PJRT_Client_AddressableDevices(&ad);
+  if (err != NULL) return err;
+  n = ad.num_addressable_devices;
+  if (n == 0) return *problem = "has no device", NULL;
+  devices = (PJRT_Device **)malloc(n * sizeof *devices);
+  device_ids = (int64_t *)malloc(n * sizeof *device_ids);
+  if (devices == NULL || device_ids == NULL) {
+    free(devices);
+    free(device_ids);
+    devices = NULL;
+    device_ids = NULL;
+    return *problem = "did not start: out of memory", NULL;
+  }
+  for (i = 0; i < n && err == NULL; i++) {
+    devices[i] = ad.addressable_devices[i];
+    PJRT_Device_GetDescription_Args gd = {.struct_size = PJRT_Device_GetDescription_Args_STRUCT_SIZE,
+                                          .device = devices[i]};
+    err = a->PJRT_Device_GetDescription(&gd);
+    if (err == NULL) {
+      PJRT_DeviceDescription_Id_Args id = {.struct_size = PJRT_DeviceDescription_Id_Args_STRUCT_SIZE,
+                                           .device_description = gd.device_description};
+      err = a->PJRT_DeviceDescription_Id(&id);
+      device_ids[i] = id.id;
+    }
+  }
+  if (err != NULL) {
+    free(devices);
+    free(device_ids);
+    devices = NULL;
+    device_ids = NULL;
+    return err;
+  }
+  ndevices = n;
+  return NULL;
+}
+
+/* Loads the plugin and makes the client, with `cpu_devices` host devices when above 0; a message in `why` on failure,
+   which leaves nothing loaded. */
+static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t size) {
   void *lib;
   const PJRT_Api *(*get_api)(void);
   const PJRT_Api *a;
   PJRT_Error *err = NULL;
+  const char *problem = NULL;
 
 #if defined(__x86_64__)
   /* The plugin is built for AVX: loading it on a CPU without would end the process (SIGILL). */
@@ -302,27 +383,27 @@ static bool load_plugin(const char *path, char *why, size_t size) {
     if (err == NULL) initialized = a;
   }
   if (err == NULL) {
-    /* Use the plugin's default options: cpu_device_count is CPU-only, and we use only the first device anyway. */
-    PJRT_Client_Create_Args cc = {.struct_size = PJRT_Client_Create_Args_STRUCT_SIZE};
+    /* The plugin's default options, but for `cpu_device_count` when asked: only a CPU plugin knows it. */
+    PJRT_NamedValue count = {.struct_size = PJRT_NamedValue_STRUCT_SIZE,
+                             .name = "cpu_device_count",
+                             .name_size = 16,
+                             .type = PJRT_NamedValue_kInt64,
+                             .int64_value = cpu_devices,
+                             .value_size = 1};
+    PJRT_Client_Create_Args cc = {.struct_size = PJRT_Client_Create_Args_STRUCT_SIZE,
+                                  .create_options = cpu_devices > 0 ? &count : NULL,
+                                  .num_options = cpu_devices > 0 ? 1 : 0};
     err = a->PJRT_Client_Create(&cc);
     if (err == NULL) {
-      PJRT_Client_AddressableDevices_Args ad = {.struct_size = PJRT_Client_AddressableDevices_Args_STRUCT_SIZE,
-                                                .client = cc.client};
-      err = a->PJRT_Client_AddressableDevices(&ad);
-      if (err == NULL && ad.num_addressable_devices > 0) {
+      err = list_devices(a, cc.client, &problem);
+      if (err == NULL && problem == NULL) {
         client = cc.client;
-        device = ad.addressable_devices[0];
         __atomic_store_n(&api, a, __ATOMIC_RELEASE);
         return true;
       }
-      PJRT_Client_Destroy_Args cd = {.struct_size = PJRT_Client_Destroy_Args_STRUCT_SIZE, .client = cc.client};
-      PJRT_Error *dropped = a->PJRT_Client_Destroy(&cd);
-      if (dropped != NULL) {
-        char ignored[8];
-        message_of(a, dropped, ignored, sizeof ignored);
-      }
+      client_drop(a, cc.client);
       if (err == NULL) {
-        snprintf(why, size, "the XLA plugin %s has no device", path);
+        snprintf(why, size, "the XLA plugin %s %s", path, problem);
         return false;
       }
     }
@@ -336,28 +417,38 @@ static bool load_plugin(const char *path, char *why, size_t size) {
   return false;
 }
 
-an_term xla_open(an_env *env, ng_str path) {
+an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
   char why[1400], *copy;
   bool ok;
 
+  if (cpu_devices < 0) cpu_devices = 0;
   copy = (char *)malloc(path.len + 1);
   if (copy == NULL) return failed(env, "out of memory");
   memcpy(copy, path.data, path.len);
   copy[path.len] = '\0';
   pthread_mutex_lock(&open_lock);
   if (opened_path != NULL) {
-    ok = strcmp(opened_path, copy) == 0;
-    if (!ok) snprintf(why, sizeof why, "the XLA plugin %s is loaded already, not %s", opened_path, copy);
+    ok = strcmp(opened_path, copy) == 0 && opened_cpu_devices == cpu_devices;
+    if (!ok) {
+      snprintf(why, sizeof why, "the XLA plugin %s (%lld CPU devices asked) is loaded already, not %s (%lld)",
+               opened_path, (long long)opened_cpu_devices, copy, (long long)cpu_devices);
+    }
     free(copy);
   } else {
-    ok = load_plugin(copy, why, sizeof why);
-    if (ok) opened_path = copy;
-    else free(copy);
+    ok = load_plugin(copy, cpu_devices, why, sizeof why);
+    if (ok) {
+      opened_path = copy;
+      opened_cpu_devices = cpu_devices;
+    } else {
+      free(copy);
+    }
   }
   pthread_mutex_unlock(&open_lock);
   if (!ok) return failed(env, why);
   return xla_result_Void_ok(env, an_void(env));
 }
+
+an_term xla_devices(an_env *env) { return an_int(env, loaded() != NULL ? (int64_t)ndevices : 0); }
 
 /* The dimensions of `shape` into `dims`, their element count into `count`; an error term on failure. */
 static bool dims_of(an_env *env, xla_list_Int *shape, int64_t *dims, size_t *rank, int64_t *count, an_term *failure) {
@@ -471,8 +562,8 @@ static double load(const void *bytes, int dtype, int64_t i) {
   }
 }
 
-/* A new buffer resource from the host `bytes`. */
-static an_term put(an_env *env, const void *bytes, int dtype, const int64_t *dims, size_t rank) {
+/* A new buffer resource on the device of index `device` from the host `bytes`. */
+static an_term put(an_env *env, const void *bytes, int dtype, const int64_t *dims, size_t rank, int64_t device) {
   const PJRT_Api *a = loaded();
   struct xla_Buffer_state *state;
   struct buffer *b;
@@ -487,29 +578,19 @@ static an_term put(an_env *env, const void *bytes, int dtype, const int64_t *dim
       .dims = dims,
       .num_dims = rank,
       .host_buffer_semantics = PJRT_HostBufferSemantics_kImmutableOnlyDuringCall,
-      .device = device,
+      .device = devices[device],
   };
   err = a->PJRT_Client_BufferFromHostBuffer(&args);
   if (err == NULL) err = await_event(args.done_with_host_buffer);
   if (err != NULL) {
     if (args.buffer != NULL) {
-      PJRT_Buffer_Destroy_Args d = {.struct_size = PJRT_Buffer_Destroy_Args_STRUCT_SIZE, .buffer = args.buffer};
-      PJRT_Error *ignored = a->PJRT_Buffer_Destroy(&d);
-      if (ignored != NULL) {
-        char text[8];
-        message_of(a, ignored, text, sizeof text);
-      }
+      buffer_drop(a, args.buffer);
     }
     return pjrt_failed(env, err, "the upload failed");
   }
-  b = buffer_new(args.buffer);
+  b = buffer_new(args.buffer, device);
   if (b == NULL) {
-    PJRT_Buffer_Destroy_Args d = {.struct_size = PJRT_Buffer_Destroy_Args_STRUCT_SIZE, .buffer = args.buffer};
-    PJRT_Error *ignored = a->PJRT_Buffer_Destroy(&d);
-    if (ignored != NULL) {
-      char text[8];
-      message_of(a, ignored, text, sizeof text);
-    }
+    buffer_drop(a, args.buffer);
     return failed(env, "out of memory");
   }
   state = xla_Buffer_new(env, &term);
@@ -520,7 +601,7 @@ static an_term put(an_env *env, const void *bytes, int dtype, const int64_t *dim
 /* Host memory for `count` elements of `dtype`, or NULL. */
 static void *host(int64_t count, int dtype) { return malloc((size_t)(count > 0 ? count : 1) * SIZES[dtype]); }
 
-an_term xla_upload(an_env *env, xla_list_Int shape, xla_list_Float data, int64_t dtype) {
+an_term xla_upload(an_env *env, xla_list_Int shape, xla_list_Float data, int64_t dtype, int64_t device) {
   int64_t dims[MAX_RANK], count, i = 0;
   size_t rank;
   double x;
@@ -528,7 +609,7 @@ an_term xla_upload(an_env *env, xla_list_Int shape, xla_list_Float data, int64_t
   void *bytes;
   an_term failure, out;
 
-  if (loaded() == NULL) return failed(env, "the XLA plugin is not loaded");
+  if (!device_ok(env, device, &failure)) return failure;
   if (dtype < 0 || dtype >= DT_COUNT) return failed(env, "an unknown dtype code");
   if (!dims_of(env, &shape, dims, &rank, &count, &failure)) return failure;
   if ((int64_t)data.len != count) return failed(env, "the values do not match the shape");
@@ -539,7 +620,7 @@ an_term xla_upload(an_env *env, xla_list_Int shape, xla_list_Float data, int64_t
     free(bytes);
     return an_void(env);
   }
-  out = put(env, bytes, (int)dtype, dims, rank);
+  out = put(env, bytes, (int)dtype, dims, rank, device);
   free(bytes);
   return out;
 }
@@ -561,7 +642,7 @@ static bool range_in_file(const char *path, size_t path_len, int64_t offset, int
    holds (a float format or the blocks of a quantized one): widened straight into the host buffer, with no list in
    between. The file is checked against the range and `data` against the length of the shape before a value is read. */
 static an_term loaded_floats(an_env *env, xla_list_Int *shape, const char *path, size_t path_len, int64_t offset,
-                             const uint8_t *data, size_t len, int64_t format, int64_t dtype) {
+                             const uint8_t *data, size_t len, int64_t format, int64_t dtype, int64_t device) {
   int64_t dims[MAX_RANK], count, i;
   size_t rank;
   char why[FF_PATH_MAX + 160];
@@ -570,7 +651,7 @@ static an_term loaded_floats(an_env *env, xla_list_Int *shape, const char *path,
   int64_t need;
   bool read;
 
-  if (loaded() == NULL) return failed(env, "the XLA plugin is not loaded");
+  if (!device_ok(env, device, &failure)) return failure;
   if (dtype != DT_F32 && dtype != DT_F16 && dtype != DT_BF16) return failed(env, "a file is read as F32, F16 or BF16");
   if (!dims_of(env, shape, dims, &rank, &count, &failure)) return failure;
   if (dtype == DT_BF16) {
@@ -578,7 +659,7 @@ static an_term loaded_floats(an_env *env, xla_list_Int *shape, const char *path,
     if (words == NULL) return failed(env, "out of memory");
     read = path != NULL ? ff_read_bf16(path, path_len, offset, count, format, words, 1, why, sizeof why)
                         : ff_bf16_from_bytes(data, len, count, format, words, why, sizeof why);
-    out = read ? put(env, words, DT_BF16, dims, rank) : failed(env, why);
+    out = read ? put(env, words, DT_BF16, dims, rank, device) : failed(env, why);
     free(words);
     return out;
   }
@@ -613,38 +694,67 @@ static an_term loaded_floats(an_env *env, xla_list_Int *shape, const char *path,
       halves[i] = half_bits(values[i]);
     }
     free(values);
-    out = put(env, halves, DT_F16, dims, rank);
+    out = put(env, halves, DT_F16, dims, rank, device);
     free(halves);
     return out;
   }
-  out = put(env, values, DT_F32, dims, rank);
+  out = put(env, values, DT_F32, dims, rank, device);
   free(values);
   return out;
 }
 
-an_term xla_load(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, int64_t format, int64_t dtype) {
-  return loaded_floats(env, &shape, path.data, path.len, offset, NULL, 0, format, dtype);
+an_term xla_load(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, int64_t format, int64_t dtype,
+                 int64_t device) {
+  return loaded_floats(env, &shape, path.data, path.len, offset, NULL, 0, format, dtype, device);
 }
 
-an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t format, int64_t dtype) {
-  return loaded_floats(env, &shape, NULL, 0, 0, data.data, data.len, format, dtype);
+an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t format, int64_t dtype, int64_t device) {
+  return loaded_floats(env, &shape, NULL, 0, 0, data.data, data.len, format, dtype, device);
 }
 
-an_term xla_filled(an_env *env, xla_list_Int shape, double value, int64_t dtype) {
+an_term xla_filled(an_env *env, xla_list_Int shape, double value, int64_t dtype, int64_t device) {
   int64_t dims[MAX_RANK], count, i;
   size_t rank;
   void *bytes;
   an_term failure, out;
 
-  if (loaded() == NULL) return failed(env, "the XLA plugin is not loaded");
+  if (!device_ok(env, device, &failure)) return failure;
   if (dtype < 0 || dtype >= DT_COUNT) return failed(env, "an unknown dtype code");
   if (!dims_of(env, &shape, dims, &rank, &count, &failure)) return failure;
   bytes = host(count, (int)dtype);
   if (bytes == NULL) return failed(env, "out of memory");
   for (i = 0; i < count; i++) store(bytes, (int)dtype, i, value);
-  out = put(env, bytes, (int)dtype, dims, rank);
+  out = put(env, bytes, (int)dtype, dims, rank, device);
   free(bytes);
   return out;
+}
+
+an_term xla_copy(an_env *env, struct xla_Buffer_state *b, int64_t device) {
+  const PJRT_Api *a = loaded();
+  struct buffer *moved;
+  an_term failure, term;
+  PJRT_Error *err;
+
+  if (!device_ok(env, device, &failure)) return failure;
+  if (b->buffer == NULL) return failed(env, "a copy of a closed buffer");
+  if (b->buffer->device == device) return failed(env, "a copy onto the device the buffer is on");
+  PJRT_Buffer_CopyToDevice_Args cp = {.struct_size = PJRT_Buffer_CopyToDevice_Args_STRUCT_SIZE,
+                                      .buffer = b->buffer->b,
+                                      .dst_device = devices[device]};
+  err = a->PJRT_Buffer_CopyToDevice(&cp);
+  if (err != NULL) return pjrt_failed(env, err, "the copy failed");
+  /* Waited for, as an upload is: the source may be closed as soon as this returns. */
+  PJRT_Buffer_ReadyEvent_Args re = {.struct_size = PJRT_Buffer_ReadyEvent_Args_STRUCT_SIZE, .buffer = cp.dst_buffer};
+  err = a->PJRT_Buffer_ReadyEvent(&re);
+  if (err == NULL) err = await_event(re.event);
+  moved = err == NULL ? buffer_new(cp.dst_buffer, device) : NULL;
+  if (moved == NULL) {
+    buffer_drop(a, cp.dst_buffer);
+    if (err != NULL) return pjrt_failed(env, err, "the copy failed");
+    return failed(env, "out of memory");
+  }
+  xla_Buffer_new(env, &term)->buffer = moved;
+  return xla_result_Buffer_ok(env, term);
 }
 
 an_term xla_readback(an_env *env, struct xla_Buffer_state *b) {
@@ -685,11 +795,45 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b) {
   return xla_result_list_Float_ok(env, xla_list_Float_end(env, &out));
 }
 
-/* A new program of `text` compiled by the plugin, or NULL with the error term in `failure`. */
-static struct program *compile_text(an_env *env, ng_str text, size_t outputs, an_term *failure) {
-  /* xla.CompileOptionsProto { executable_build_options (3) { num_replicas (4): 1, num_partitions (5): 1 } }: the
-     plugin aborts on an empty one. */
-  static const char options[] = {0x1a, 0x04, 0x20, 0x01, 0x28, 0x01};
+/* The serialized xla.CompileOptionsProto of a program on the device of global id `id`, into `out` (32 bytes are
+   enough); its length. The plugin aborts on an empty one:
+   executable_build_options (3) { num_replicas (4): 1, num_partitions (5): 1,
+     device_assignment (9) { replica_count (1): 1, computation_count (2): 1,
+       computation_devices (3) { replica_device_ids (1): [id] } } } */
+static size_t compile_options(int64_t id, uint8_t *out) {
+  uint8_t varint[10];
+  size_t n = 0, k = 0, i;
+  uint64_t v = (uint64_t)id;
+
+  do {
+    varint[n++] = (uint8_t)((v & 0x7F) | (v > 0x7F ? 0x80 : 0));
+    v >>= 7;
+  } while (v != 0);
+  out[k++] = 0x1a;
+  out[k++] = (uint8_t)(14 + n); /* executable_build_options */
+  out[k++] = 0x20;
+  out[k++] = 0x01;
+  out[k++] = 0x28;
+  out[k++] = 0x01;
+  out[k++] = 0x4a;
+  out[k++] = (uint8_t)(8 + n); /* device_assignment */
+  out[k++] = 0x08;
+  out[k++] = 0x01;
+  out[k++] = 0x10;
+  out[k++] = 0x01;
+  out[k++] = 0x1a;
+  out[k++] = (uint8_t)(2 + n); /* computation_devices */
+  out[k++] = 0x0a;
+  out[k++] = (uint8_t)n; /* replica_device_ids, packed */
+  for (i = 0; i < n; i++) out[k++] = varint[i];
+  return k;
+}
+
+/* A new program of `text` compiled by the plugin for the device of index `device`, or NULL with the error term in
+   `failure`. */
+static struct program *compile_text(an_env *env, ng_str text, size_t outputs, int64_t device, an_term *failure) {
+  uint8_t options[32];
+  size_t options_size = compile_options(device_ids[device], options);
   const PJRT_Api *a = loaded();
   struct program *p;
   size_t got;
@@ -703,8 +847,8 @@ static struct program *compile_text(an_env *env, ng_str text, size_t outputs, an
   PJRT_Client_Compile_Args cc = {.struct_size = PJRT_Client_Compile_Args_STRUCT_SIZE,
                                  .client = client,
                                  .program = &program,
-                                 .compile_options = options,
-                                 .compile_options_size = sizeof options};
+                                 .compile_options = (const char *)options,
+                                 .compile_options_size = options_size};
   err = a->PJRT_Client_Compile(&cc);
   if (err != NULL) return *failure = pjrt_failed(env, err, "XLA did not compile the program"), NULL;
   p = (struct program *)calloc(1, sizeof *p);
@@ -723,6 +867,7 @@ static struct program *compile_text(an_env *env, ng_str text, size_t outputs, an
   p->refs = 1;
   p->exe = cc.executable;
   p->outputs = outputs;
+  p->device = device;
   memcpy(p->text, text.data, text.len);
   p->len = text.len;
   __atomic_add_fetch(&compiled_count, 1, __ATOMIC_RELAXED);
@@ -753,14 +898,17 @@ static struct program *compile_text(an_env *env, ng_str text, size_t outputs, an
   return p;
 }
 
-an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated) {
+an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices) {
   struct program *p;
-  int64_t *inputs, x;
+  int64_t *inputs, x, device = 0;
   size_t n = 0;
   int code;
   an_term term, failure;
 
   if (loaded() == NULL) return failed(env, "the XLA plugin is not loaded");
+  if (devices.len != 1) return failed(env, "a program runs on one device");
+  if (xla_list_Int_next(env, &devices, &device) < 0) return an_void(env);
+  if (!device_ok(env, device, &failure)) return failure;
   inputs = (int64_t *)malloc((donated.len ? donated.len : 1) * sizeof *inputs);
   if (inputs == NULL) return failed(env, "out of memory");
   while ((code = xla_list_Int_next(env, &donated, &x)) == 1) inputs[n++] = x;
@@ -768,9 +916,9 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
     free(inputs);
     return an_void(env);
   }
-  p = cache_find(text.data, text.len, (size_t)outputs);
+  p = cache_find(text.data, text.len, (size_t)outputs, device);
   if (p == NULL) {
-    p = compile_text(env, text, (size_t)outputs, &failure);
+    p = compile_text(env, text, (size_t)outputs, device, &failure);
     if (p == NULL) {
       free(inputs);
       return failure;
@@ -826,10 +974,16 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   int64_t *kept;
   size_t i, j, n, nkept = 0;
   bool short_of_memory = false, donated;
+  int64_t device;
   an_term term;
 
   if (c->ran) return failed(env, "a call runs once");
   if (c->program == NULL) return failed(env, "the program of the call is closed");
+  for (i = 0; i < c->count; i++) {
+    if (c->args[i]->device != c->program->device) {
+      return failed(env, "an argument of the run is on another device than its program");
+    }
+  }
   n = c->program->outputs;
   args = (PJRT_Buffer **)malloc((c->count ? c->count : 1) * sizeof *args);
   outs = (PJRT_Buffer **)calloc(n ? n : 1, sizeof *outs);
@@ -864,6 +1018,7 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   free(args);
   free(kept);
   if (err == NULL) err = await_event(done[0]);
+  device = c->program->device;
   call_clear(c);
   c->ran = true;
   xla_list_Buffer_begin(env, &list, n);
@@ -871,14 +1026,9 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
     struct buffer *b;
 
     if (outs[i] == NULL) continue;
-    b = buffer_new(outs[i]);
+    b = buffer_new(outs[i], device);
     if (b == NULL) {
-      PJRT_Buffer_Destroy_Args d = {.struct_size = PJRT_Buffer_Destroy_Args_STRUCT_SIZE, .buffer = outs[i]};
-      PJRT_Error *ignored = a->PJRT_Buffer_Destroy(&d);
-      if (ignored != NULL) {
-        char text[8];
-        message_of(a, ignored, text, sizeof text);
-      }
+      buffer_drop(a, outs[i]);
       short_of_memory = true;
       continue;
     }

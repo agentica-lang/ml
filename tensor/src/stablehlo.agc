@@ -35,14 +35,17 @@ end
 ## With `donate`, the moments an `adam_step` updates in place (`Lower.adam_moments`) are aliased to their outputs
 ## (`tf.aliasing_output`), so XLA writes the new moment over the old one: a run consumes those inputs. With `checked`,
 ## a program with a `gather` or a `scatter_add` also answers whether one of its indices is outside the rows
-## (`Module.checked`), which XLA would clamp or drop: the caller makes that the error the other backends give.
+## (`Module.checked`), which XLA would clamp or drop: the caller makes that the error the other backends give. The
+## program runs on `device` (`XlaDevice.device()` when none), the one target a traced `to_device` may name.
 def emit(
   inputs: List[Types.Tensor],
   outs: List[Types.Tensor],
   donate: Bool = false,
   checked: Bool = false,
+  device: Optional[Types.Device] = none,
 ) -> Result[Module]
   return error("a StableHLO program needs at least one output") if outs.empty?
+  on = device.unwrap_or(XlaDevice.device())
   positions: Map[Ref, Int] = {}
   names: Map[Ref, String] = {}
   for i in 0...inputs.size
@@ -102,7 +105,7 @@ def emit(
           _ -> nil
         end
 
-        defs = try define(t, wn, wide.names, next)
+        defs = try define(t, wn, wide.names, next, on)
         for i in 0...defs.size
           body = body.push(numbered(next + i, defs[i]))
         end
@@ -305,7 +308,7 @@ def converts?(op: Types.Op) -> Bool
 end
 
 # One text per SSA value of the node `t`, the first named `%first`; none means the node is its first argument.
-def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int) -> Result[List[String]]
+def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Types.Device) -> Result[List[String]]
   out = try ir_type(t.shape, t.dtype)
   ins = try ir_types(n.args)
   case n.op
@@ -313,9 +316,9 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int) -> Resul
     Types.Op.Copy -> ok([])
     Types.Op.Contiguous -> ok([])
     Types.Op.ToDevice(device) ->
-      return ok([]) if device == XlaDevice.device()
+      return ok([]) if device == on
       error(
-        "XLA runs on Cpu or Neuron(0), here #{Types.device_name(XlaDevice.device())}; cannot lower to_device to " +
+        "a compiled XLA program runs on one device, here #{Types.device_name(on)}; cannot lower to_device to " +
         "#{Types.device_name(device)}",
       )
     Types.Op.Add -> elementwise("add", a, out, first)

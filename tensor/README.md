@@ -332,8 +332,8 @@ release has Linux x86_64 and aarch64 only (CI runs x86_64; aarch64 is
 untested); on any other system, and before the install,
 `Tensor.available(Backend.Xla(Device.Cpu))` is `false` and an op answers an
 error that names the install step. On AWS Inferentia2 and Trainium,
-`AGENTICA_ML_NEURON_PLUGIN` loads Neuron's plugin instead and the device is
-`Device.Neuron(0)`: see the site's "XLA on AWS Neuron" page
+`AGENTICA_ML_NEURON_PLUGIN` loads Neuron's plugin instead and the devices are
+`Device.Neuron(i)`, one per NeuronCore: see the site's "XLA on AWS Neuron" page
 (`site/content/tensor/neuron.md`).
 
 What runs: `Trace.compile` emits the function as StableHLO (`Trace.stablehlo`,

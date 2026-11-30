@@ -9,7 +9,7 @@ REF = Tensor.Backend.Reference
 ## The largest gap allowed, relative to the largest reference value of a tensor.
 TOL = 0.000001
 
-## `Backend.Xla` on the device the plugin serves: `Cpu`, or `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN`.
+## `Backend.Xla` on the first device the plugin serves: `Cpu`, or `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN`.
 def xla() -> Tensor.Backend = Tensor.Backend.Xla(Tensor.xla_device())
 
 ## True when the plugin is there; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.

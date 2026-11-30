@@ -62,7 +62,7 @@ def test_xla_preserves_signaling_nan_bits_when_loading_bf16() -> Result[Void]
         }
       }
     MLIR
-    program = try Xla.compile(text, [], [output], [], false)
+    program = try Xla.compile(text, [], [output], [], false, [Tensor.xla_device()])
     got = (try Xla.execute(program, [input]))[0]
     Test.eq(try Tensor.to_list(got), [Tensor.Values.Int(32641), Tensor.Values.Int(-127)])
   end
