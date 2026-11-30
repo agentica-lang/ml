@@ -62,7 +62,6 @@ def cos_sin(
 ) -> Result[List[Tensor.Tensor]]
   freqs = try r.inv_freq.to_result("cos_sin needs a Rope with inv_freq")
   return error("a Rope with inv_freq takes no zero_tail and no sections") if r.zero_tail.some? or r.sections.some?
-  return error("a Rope with inv_freq requires neox: true") if not r.neox
   return error("inv_freq must be nonempty") if freqs.empty?
   pos_shape = Tensor.shape(positions)
   return error("cos_sin needs rank-1 positions, got #{pos_shape}") if pos_shape.size != 1
@@ -242,7 +241,6 @@ def rotate_freqs(
   axes: List[Tensor.Tensor],
 ) -> Result[Tensor.Tensor]
   return error("a Rope with inv_freq takes no zero_tail and no sections") if r.zero_tail.some? or r.sections.some?
-  return error("a Rope with inv_freq requires neox: true") if not r.neox
   shape = Tensor.shape(x)
   batch = shape[0]
   heads = shape[1]
@@ -268,14 +266,40 @@ def rotate_freqs(
   return error("cos_sin axes must have 2 tensors, got #{tables.size}") if tables.size != 2
   cos = try Tensor.broadcast_to(tables[0], [batch, heads, seq, half])
   sin = try Tensor.broadcast_to(tables[1], [batch, heads, seq, half])
-  x1 = try Tensor.slice(x, [0, 0, 0, 0], [batch, heads, seq, half])
-  x2 = try Tensor.slice(x, [0, 0, 0, half], [batch, heads, seq, dims])
-  y1 = try Tensor.sub(try Tensor.mul(x1, cos), try Tensor.mul(x2, sin))
-  y2 = try Tensor.add(try Tensor.mul(x2, cos), try Tensor.mul(x1, sin))
-  if dims < width
-    tail = try Tensor.slice(x, [0, 0, 0, dims], [batch, heads, seq, width])
-    return Tensor.concat([y1, y2, tail], 3)
+  parts = try paired(r.neox, x, dims)
+  y1 = try Tensor.sub(try Tensor.mul(parts[0], cos), try Tensor.mul(parts[1], sin))
+  y2 = try Tensor.add(try Tensor.mul(parts[1], cos), try Tensor.mul(parts[0], sin))
+  y = try unpaired(r.neox, y1, y2)
+  return ok(y) if dims == width
+  Tensor.concat([y, try Tensor.slice(x, [0, 0, 0, dims], [batch, heads, seq, width])], 3)
+end
+
+## The two columns of each turned pair of `x` (`[batch, heads, seq, width]`) over its first `dims` columns, as
+## `[batch, heads, seq, dims / 2]` each: the columns `i` and `i + dims / 2` (neox), or `2i` and `2i + 1` (llama.cpp's
+## layout of a Llama GGUF).
+def paired(neox: Bool, x: Tensor.Tensor, dims: Int) -> Result[List[Tensor.Tensor]]
+  shape = Tensor.shape(x)
+  half = dims / 2
+  lead = [shape[0], shape[1], shape[2]]
+  if neox
+    return ok([
+      try Tensor.slice(x, [0, 0, 0, 0], lead.push(half)),
+      try Tensor.slice(x, [0, 0, 0, half], lead.push(dims)),
+    ])
   end
 
-  Tensor.concat([y1, y2], 3)
+  rows = [shape[0] * shape[1], shape[2], half]
+  pairs = try Tensor.reshape(try Tensor.slice(x, [0, 0, 0, 0], lead.push(dims)), rows.push(2))
+  first = try Tensor.reshape(try Tensor.slice(pairs, [0, 0, 0, 0], rows.push(1)), lead.push(half))
+  second = try Tensor.reshape(try Tensor.slice(pairs, [0, 0, 0, 1], rows.push(2)), lead.push(half))
+  ok([first, second])
+end
+
+## The inverse of `paired`: `[batch, heads, seq, dims]` from the turned columns `a` and `b`.
+def unpaired(neox: Bool, a: Tensor.Tensor, b: Tensor.Tensor) -> Result[Tensor.Tensor]
+  return Tensor.concat([a, b], 3) if neox
+  shape = Tensor.shape(a)
+  rows = [shape[0] * shape[1], shape[2], shape[3], 1]
+  joined = try Tensor.concat([try Tensor.reshape(a, rows), try Tensor.reshape(b, rows)], 3)
+  Tensor.reshape(joined, [shape[0], shape[1], shape[2], shape[3] * 2])
 end

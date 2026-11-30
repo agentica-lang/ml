@@ -50,10 +50,13 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### nn
 
+- `Nn.Rope` with `inv_freq` takes `neox: false`, which turns the columns `2i` and `2i + 1` together (ml#303).
 - `Paged` (`pkg/nn/paged`) keeps the blocks of a paged KV cache: a pool of blocks with ref counts, a table of blocks per sequence, copy-on-write of a shared block, and the pool rows a step writes and reads; no tensors yet (ml#92).
 
 ### transformers
 
+- `LlamaGguf.open` reads the GGUF files of llama.cpp's converter: the reordered query and key rows and `rope_freqs.weight` (the `llama3` scaling); before, such a file gave wrong ids. **Breaking:** the `llama.rope.scaling.*` keys are no longer read, and a `llama.rope.scaling.type` other than `none` is an error (ml#303).
+- `tools/generate_llama_check.agc` checks the greedy ids of Llama 3.2 1B Instruct against Hugging Face, from safetensors and GGUF, on ggml CPU and Vulkan (ml#303).
 - `Qwen3.open(dir, xla, BF16)` keeps a `bfloat16` checkpoint's big matrices as they are stored, and gives the logits of the same checkpoint read as `F32`. `tools/bench_qwen.agc` takes `xla`; on an RTX 4060 the estimated unique weight storage of Qwen3-0.6B is 1.19 GB against 2.38 GB, at the same decode speed (`benchmarks/README.md`).
 - `tools/minilm_finetune.agc` takes `torch`, which fine-tunes MiniLM on libtorch, every weight (ml#203, ml#394).
 - `WordPiece` reads a tokenizer file with a fixed padding (`"strategy": {"Fixed": 128}`) as the padding to the longest, so `sentence-transformers/all-MiniLM-L6-v2` opens; no tokenizer here pads (ml#377).

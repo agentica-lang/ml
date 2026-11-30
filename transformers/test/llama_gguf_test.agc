@@ -1,4 +1,5 @@
-## `LlamaGguf.open` using `GgufWrite` over `llama_peer.py` fixtures: parity with `Llama.open` and the peer on
+## `LlamaGguf.open` using `GgufWrite` over `llama_peer.py` fixtures, written as llama.cpp's converter does (the query
+## and key rows reordered for its rope, and `rope_freqs.weight` for a `llama3` model): parity with `Llama.open` and the peer on
 ## `Reference`, `Ggml`, and `Xla`, `GenerateLlama` generation, tied vs untied `output.weight`, optional biases and
 ## defaulted metadata, and invalid metadata / tensor shape errors. Run from `transformers/`.
 
@@ -104,9 +105,8 @@ def test_llama_gguf_invalid_metadata_and_shapes_are_refused() -> Result[Void]
   with_peer do |dir|
     hf = "#{dir}/llama3_tied"
     config = try Llama.with_defaults(try Llama.read_config(hf))
-    c = try Hub.open("#{hf}/model.safetensors")
     base_fields = fields_of(config, false, false)
-    base_outs = try outs_of(c, config)
+    base_outs = try outs_of(hf, config)
 
     # Wrong architecture
     bad_arch = replace_field(base_fields, "general.architecture", GgufWrite.Meta.Text("qwen3"))
@@ -124,9 +124,14 @@ def test_llama_gguf_invalid_metadata_and_shapes_are_refused() -> Result[Void]
     try S.expect_error(LlamaGguf.open("#{dir}/bad_theta.gguf", S.REF), "rope_theta")
 
     # Unsupported rope_scaling type
-    bad_scale = replace_field(base_fields, "llama.rope.scaling.type", GgufWrite.Meta.Text("yarn"))
+    bad_scale = base_fields.push(field("llama.rope.scaling.type", GgufWrite.Meta.Text("yarn")))
     try GgufWrite.write("#{dir}/bad_scale.gguf", bad_scale, base_outs)
-    try S.expect_error(LlamaGguf.open("#{dir}/bad_scale.gguf", S.REF), "rope_scaling")
+    try S.expect_error(LlamaGguf.open("#{dir}/bad_scale.gguf", S.REF), "rope.scaling.type")
+
+    # rope_freqs.weight of the wrong size
+    bad_freqs = replace_source(base_outs, "rope_freqs.weight", "blk.0.attn_norm.weight")
+    try GgufWrite.write("#{dir}/bad_freqs.gguf", base_fields, bad_freqs)
+    try S.expect_error(LlamaGguf.open("#{dir}/bad_freqs.gguf", S.REF), "rope_freqs.weight")
 
     # Mismatched key_length and value_length
     bad_vlen = replace_field(base_fields, "llama.attention.value_length", GgufWrite.Meta.U32(4))
@@ -202,8 +207,7 @@ def write_llama_gguf(
   omit_key_len: Bool = false,
 ) -> Result[Void]
   config = try Llama.with_defaults(try Llama.read_config(hf_dir))
-  c = try Hub.open("#{hf_dir}/model.safetensors")
-  GgufWrite.write(out, fields_of(config, omit_kv_heads, omit_key_len), try outs_of(c, config))
+  GgufWrite.write(out, fields_of(config, omit_kv_heads, omit_key_len), try outs_of(hf_dir, config))
 end
 
 def field(name: String, value: GgufWrite.Meta) -> GgufWrite.Field = GgufWrite.Field(key: name, value: value)
@@ -230,42 +234,14 @@ def fields_of(config: Llama.Config, omit_kv_heads: Bool, omit_key_len: Bool) -> 
     fields = fields.push(field("llama.attention.value_length", GgufWrite.Meta.U32(config.head_dim)))
   end
 
-  case config.rope_scaling
-    some(s) ->
-      fields = fields.push(field("llama.rope.scaling.type", GgufWrite.Meta.Text(s.rope_type.unwrap_or("default"))))
-
-      if s.factor.some?
-        fields = fields.push(field("llama.rope.scaling.factor", GgufWrite.Meta.F32(s.factor.unwrap!)))
-      end
-
-      if s.low_freq_factor.some?
-        fields = fields.push(
-          field("llama.rope.scaling.low_freq_factor", GgufWrite.Meta.F32(s.low_freq_factor.unwrap!)),
-        )
-      end
-
-      if s.high_freq_factor.some?
-        fields = fields.push(
-          field("llama.rope.scaling.high_freq_factor", GgufWrite.Meta.F32(s.high_freq_factor.unwrap!)),
-        )
-      end
-
-      if s.original_max_position_embeddings.some?
-        fields = fields.push(
-          field(
-            "llama.rope.scaling.original_context_length",
-            GgufWrite.Meta.U32(s.original_max_position_embeddings.unwrap!),
-          ),
-        )
-      end
-
-    none -> nil
-  end
-
   fields
 end
 
-def outs_of(c: Hub.Checkpoint, config: Llama.Config) -> Result[List[GgufWrite.Out]]
+## The tensors of `hf_dir` under their GGUF names; the query and key projections and `rope_freqs.weight` come from
+## `llama_cpp.safetensors`, in llama.cpp's layout.
+def outs_of(hf_dir: String, config: Llama.Config) -> Result[List[GgufWrite.Out]]
+  c = try Hub.open("#{hf_dir}/model.safetensors")
+  moved = try Hub.open("#{hf_dir}/llama_cpp.safetensors")
   pairs = [["model.embed_tokens.weight", "token_embd.weight"]]
   for i in 0...config.num_hidden_layers
     hf_p = "model.layers.#{i}."
@@ -301,8 +277,18 @@ def outs_of(c: Hub.Checkpoint, config: Llama.Config) -> Result[List[GgufWrite.Ou
   end
 
   out: List[GgufWrite.Out] = []
+  if Hub.has?(moved, "rope_freqs.weight")
+    source = try Hub.source(moved, "rope_freqs.weight")
+    out = out.push(GgufWrite.Out(name: "rope_freqs.weight", source: source, format: Tensor.FloatFormat.F32))
+  end
+
   for pair in pairs
-    source = try Hub.source(c, pair[0])
+    from = c
+    if Hub.has?(moved, pair[0])
+      from = moved
+    end
+
+    source = try Hub.source(from, pair[0])
     out = out.push(GgufWrite.Out(name: pair[1], source: source, format: Tensor.FloatFormat.F32))
   end
 
