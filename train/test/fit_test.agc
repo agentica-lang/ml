@@ -81,6 +81,7 @@ end
 def test_a_step_of_a_hundred_parameters_runs_on_ggml_and_xla() -> Result[Void]
   want = try many(S.REF)
   for backend in try S.compiled_backends()
+    next if S.neuron_limit?(backend, "a hundred-parameter step compiles within 30 s", "agentica#2057")
     got = try many(backend)
     try S.expect_close(got.history, want.history, 0.000001, 0.00001, "loss history on #{backend}")
     for i in [0, 57, 99]

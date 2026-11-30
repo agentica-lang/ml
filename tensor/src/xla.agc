@@ -16,6 +16,7 @@
 import FileRange from "file_range"
 import Reference from "reference"
 import Types from "types"
+import XlaDevice from "xla_device"
 import XlaRaw from "xla_native"
 
 ## The release of agentica-lang/ml that holds the plugins: `xla-` and the first 12 characters of the openxla/xla commit
@@ -108,12 +109,25 @@ end
 ## The folder of the plugin `p` in the cache, named by its sha256.
 def plugin_dir(p: Plugin) -> Result[String] = Path.join([try cache_dir(), p.sha256])
 
-## Where the plugin of this machine is once installed.
-def plugin_path() -> Result[String] = Path.join([try plugin_dir(try plugin()), FILE])
+## The plugin the backend loads: Neuron's, when `AGENTICA_ML_NEURON_PLUGIN` names it, else ours, where
+## `tools/install_xla.agc` puts it.
+def plugin_path() -> Result[String] = pick_plugin(loaded?(), loaded_message(), XlaDevice.plugin_override())
 
-## True when `device` can hold XLA tensors here: the module is built, the device is the CPU, and the plugin loads.
+## `plugin_path` from what it reads: whether the native module is `loaded` (`why` it is not), and the override's file
+## (`given`, "" for none). Without the module there is no plugin to load, override or not.
+def pick_plugin(loaded: Bool, why: String, given: String) -> Result[String]
+  return error("the XLA backend needs its native module, which is not built (#{why})") if !loaded
+  return ok(given) if not given.empty?
+  Path.join([try plugin_dir(try plugin()), FILE])
+end
+
+## The one device the XLA backend serves in this process (`XlaDevice.device`).
+def device() -> Types.Device = XlaDevice.device()
+
+## True when `device` can hold XLA tensors here: the module is built, the device is the one the plugin serves
+## (`device()`), and the plugin loads.
 def available(device: Types.Device) -> Bool
-  return false if device != Types.Device.Cpu
+  return false if device != device()
   usable("available").ok?
 end
 
@@ -225,9 +239,9 @@ def append_file(t: Types.Tensor, path: String) -> Result[Void]
   Reference.append_file(try Reference.from_list(try to_list(t), t.shape, t.dtype), path)
 end
 
-## `t` on `device`: the CPU is the only device, so `t` itself.
+## `t` on `device`: the backend serves one device, so `t` itself.
 def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
-  _ = try cpu(device, "to_device")
+  _ = try served(device, "to_device")
   ok(t)
 end
 
@@ -315,6 +329,13 @@ def open_at(path: String, op: String) -> Result[Bool]
   case XlaRaw.open(path)
     ok(_) -> ok(true)
     error(e) ->
+      if path == XlaDevice.plugin_override()
+        return error(
+          "#{op}: backend not available (#{e.message}): check the file #{XlaDevice.PLUGIN_ENV} names and that " +
+          "PATH holds neuronx-cc",
+        )
+      end
+
       error(
         "#{op}: backend not available (#{e.message}): run `agentica tools/install_xla.agc` in tensor/ " +
         "(tensor/README.md, \"The XLA backend\")",
@@ -351,7 +372,7 @@ def run_call(program: XlaRaw.Program, args: List[Types.Tensor]) -> Result[List[X
 end
 
 def tensor_of(shape: List[Int], dtype: Types.Dtype, h: XlaRaw.Buffer) -> Types.Tensor
-  Types.Tensor(shape: shape, dtype: dtype, backend: Types.Backend.Xla(Types.Device.Cpu), handle: Types.Handle.Xla(h))
+  Types.Tensor(shape: shape, dtype: dtype, backend: Types.Backend.Xla(device()), handle: Types.Handle.Xla(h))
 end
 
 ## The reference tensor `t` as an XLA tensor.
@@ -378,16 +399,25 @@ def file_dtype(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[I
   ready(device, dtype, op)
 end
 
-## The plugin is loaded, the device is the CPU, and the dtype's code for the native calls.
+## The plugin is loaded, the device is the one it serves, and the dtype's code for the native calls.
 def ready(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[Int]
-  _ = try cpu(device, op)
+  _ = try served(device, op)
   _ = try usable(op)
   code_of(dtype, op)
 end
 
-def cpu(device: Types.Device, op: String) -> Result[Bool]
-  return ok(true) if device == Types.Device.Cpu
-  error("#{op}: the XLA backend runs on the CPU only, got #{Types.device_name(device)}")
+def served(device: Types.Device, op: String) -> Result[Bool]
+  return ok(true) if device == device()
+  case device
+    Types.Device.Neuron(0) ->
+      error("#{op}: Neuron(0) needs #{XlaDevice.PLUGIN_ENV}, the path of Neuron's libneuronpjrt.so")
+    Types.Device.Neuron(i) ->
+      error(
+        "#{op}: the XLA backend serves one NeuronCore, Neuron(0): pick it with NEURON_RT_VISIBLE_CORES, got Neuron(#{i})",
+      )
+    Types.Device.Cpu -> error("#{op}: #{XlaDevice.PLUGIN_ENV} is set, so the XLA backend serves Neuron(0), not Cpu")
+    Types.Device.Vulkan(i) -> error("#{op}: the XLA backend runs on Cpu or Neuron(0), got Vulkan(#{i})")
+  end
 end
 
 ## The dtype codes of `native/xla.c`.

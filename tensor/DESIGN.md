@@ -44,7 +44,7 @@ without them, see §1).
 
 ```text
 Dtype   = F32 | F16 | BF16 | F64 | I8 | I16 | I32 | I64 | U8 | Bool | Q8_0 | Q4_K | Q6_K   # the last three: quantized weights of ggml only (§7)
-Device  = Cpu | Vulkan(Int)                                    # enum; Vulkan(i): ggml's device i
+Device  = Cpu | Vulkan(Int) | Neuron(Int)                      # enum; Vulkan(i): ggml's device i
 Shape   = List[Int]                                            # static ints, row-major C-order
 Values  = Float(Float) | Int(Int) | Bool(Bool)                 # enum, dtype-tagged
 Backend = Reference | Torch(Device) | Trace | Ggml(Device) | Xla(Device)   # enum, see §7, §10
@@ -53,11 +53,12 @@ Handle  = Native(TensorHandle) | Plain(Data) | Traced(Node)
 Tensor  = { shape: Shape, dtype: Dtype, backend: Backend, handle: Handle }
 ```
 
-- `Device` names where a backend computes: `Cpu`, or `Vulkan(i)`, the Vulkan
-  device `i` in ggml's numbering. `Backend.Torch(Device)`, `Backend.Ggml(Device)`
-  and every backend function take the device explicitly (§4). `Torch` and
-  `Reference` serve `Cpu` only and answer `error` for `Vulkan`; `Xla` has
-  `Cpu` only (§7); `Ggml` serves both.
+- `Device` names where a backend computes: `Cpu`, `Vulkan(i)`, the Vulkan
+  device `i` in ggml's numbering, or `Neuron(i)`, an AWS NeuronCore.
+  `Backend.Torch(Device)`, `Backend.Ggml(Device)` and every backend function
+  take the device explicitly (§4). `Torch` and `Reference` serve `Cpu` only;
+  `Ggml` serves `Cpu` and `Vulkan`; `Xla` serves one device per process, `Cpu`
+  or, under `AGENTICA_ML_NEURON_PLUGIN`, `Neuron(0)` (§7).
 - `Tensor` values are **immutable**; every op returns a new `Tensor`.
   A training step returns new parameters.
 - `handle` is `Native(TensorHandle)` on the libtorch backend (a
@@ -292,8 +293,10 @@ Tensor.backend(t) -> Backend                      # no native call
   other in the same process. A backend value carries its device
   (`Backend.Torch(Device.Cpu)`);
   `Backend.Reference` has none. Batch lives in the shape, not in a global
-  either. The one process-wide setting is `Tensor.vulkan_fp16` (on by default),
-  because ggml fixes it per process (§7).
+  either. The process-wide settings are `Tensor.vulkan_fp16` (on by default),
+  because ggml fixes it per process, and `AGENTICA_ML_NEURON_PLUGIN`, because
+  XLA loads one PJRT plugin per process and that plugin decides its device
+  (§7).
 - Backend-module functions take the device as an explicit first argument
   (`Torch.matmul(device, a, b)`): dispatch unpacks it from the backend value
   (§7) and the tensor keeps no second copy of it.
@@ -702,7 +705,7 @@ end
   `F32` and `I32`; `Bool`, `I8`, `I16` and `U8` are stored as `F32` (exact for
   them), `F64`, `I64` and a rank above 4 are refused, and `F16` and the quantized
   dtypes are stored only as a half or quantized weight (§7).
-- **`Xla` is compiled-only too, on the CPU.** It runs a trace through XLA,
+- **`Xla` is compiled-only too, on the CPU or a NeuronCore.** It runs a trace through XLA,
   loaded at run time: `native/xla.c` opens the PJRT plugin with `dlopen` and
   calls `GetPjrtApi`, so nothing of XLA is linked or built here. The plugin is
   our own build of openxla/xla at the commit in `tensor/xla-commit` (Linux
@@ -723,8 +726,12 @@ end
   `stop_grad` through, and every other primitive answers
   `Xla.compiled_only(op)`. `Trace.compile` emits the function as StableHLO
   (§12) and compiles it once; `Trace.run` runs it, with the constants after the
-  inputs. Only `Device.Cpu` exists: the device keeps the shape of the other
-  backends, so a GPU plugin is not a breaking change. A compiled program goes
+  inputs. The process loads one plugin and serves its first device: our CPU
+  plugin serves `Device.Cpu`, and AWS's Neuron plugin, named by
+  `AGENTICA_ML_NEURON_PLUGIN` (`src/xla_device.agc`), serves `Device.Neuron(0)`,
+  the first core `NEURON_RT_VISIBLE_CORES` shows. The eager calls and the
+  lowering of `to_device` refuse every other device. The site page
+  `tensor/neuron` is the guide. A compiled program goes
   in a cache of the process keyed by its text (32 programs, the least recently
   used one that nobody holds leaves first), so `evaluate`, which compiles for
   each call, compiles a retraced function once, and `Trace.close` lets go of

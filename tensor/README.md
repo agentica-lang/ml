@@ -57,7 +57,7 @@ answers whether this machine has it, and the dispatch arm answers
   traced graph lowered to one ggml graph, with the structural cache.
 - `tools/build-engine.sh` — builds ggml (CPU, or CPU + Vulkan) into a cache
   shared by every worktree and prints its exports; CI runs it.
-- `src/xla.agc`, `src/xla_native.agc`, `native/xla.c` — the XLA backend (CPU):
+- `src/xla.agc`, `src/xla_device.agc`, `src/xla_native.agc`, `native/xla.c` — the XLA backend (CPU, or a NeuronCore):
   XLA's PJRT plugin loaded with `dlopen`, a `Trace.compile` emitted as
   StableHLO and compiled once; see "The XLA backend" below.
   `native/pjrt_c_api.h` is the PJRT header, vendored with its notice.
@@ -331,7 +331,10 @@ keeps it in `${AGENTICA_ML_CACHE:-~/.cache/agentica-ml}/xla/<sha256>/`. The
 release has Linux x86_64 and aarch64 only (CI runs x86_64; aarch64 is
 untested); on any other system, and before the install,
 `Tensor.available(Backend.Xla(Device.Cpu))` is `false` and an op answers an
-error that names the install step. Only the CPU device exists.
+error that names the install step. On AWS Inferentia2 and Trainium,
+`AGENTICA_ML_NEURON_PLUGIN` loads Neuron's plugin instead and the device is
+`Device.Neuron(0)`: see the site's "XLA on AWS Neuron" page
+(`site/content/tensor/neuron.md`).
 
 What runs: `Trace.compile` emits the function as StableHLO (`Trace.stablehlo`,
 `DESIGN.md` §12) and XLA compiles it once; `Trace.run` runs it. `Trace.eval`,

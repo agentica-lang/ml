@@ -13,7 +13,6 @@ import Trace from "../trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
-XLA = Tensor.Backend.Xla(Tensor.Device.Cpu)
 
 ## Three padding bytes, then 3 F32 (1.5, -2.25, 0.0) at 3, 5 F16 (1.0, -2.0,
 ## 0.5, the smallest subnormal, 65504.0) at 15, and 3 BF16 (1.0, -3.0, 0.5) at 25.
@@ -24,7 +23,7 @@ BYTES = [
 private
 
 def backends() -> List[Tensor.Backend]
-  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, XLA]
+  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, Tensor.Backend.Xla(Tensor.xla_device())]
   all.select { |b: Tensor.Backend| Tensor.available(b) }
 end
 
@@ -166,7 +165,10 @@ end
 ## With `TENSOR_REQUIRE_XLA` the XLA backend is among those the tests above run on, so they cannot drop it silently.
 def test_xla_is_among_the_backends_when_it_is_required() -> Result[Void]
   return ok() if System.env("TENSOR_REQUIRE_XLA") != ok("1")
-  Test.assert(backends().include?(XLA), "TENSOR_REQUIRE_XLA is set and the XLA backend is not in backends()")
+  Test.assert(
+    backends().include?(Tensor.Backend.Xla(Tensor.xla_device())),
+    "TENSOR_REQUIRE_XLA is set and the XLA backend is not in backends()",
+  )
 end
 
 def test_a_bad_range_is_an_error_on_each_backend() -> Result[Void]
