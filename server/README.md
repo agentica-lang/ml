@@ -27,8 +27,19 @@ agentica server.agc --model /tmp/agentica-chat-XXXXXXXX/chat --port 8080 --max-a
 ```
 
 `--model` is a folder with `config.json`, `model.safetensors` and `tokenizer.json`; `--name` is the model name in
-the chunks (`qwen3` by default), `--host` is `127.0.0.1` or `localhost` (anything else is refused before anything
-loads), and `--port 0` picks a free one, printed at startup.
+the chunks (`qwen3` by default), `--host` is `127.0.0.1` or `localhost` by default (another host needs a key or
+`--no-auth`, see below), and `--port 0` picks a free one, printed at startup.
+
+Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
+
+- Reached directly, with a key: `ML_API_KEY=... agentica server.agc --model DIR --host 0.0.0.0 --api-key-env
+  ML_API_KEY`. The key comes from the environment variable that `--api-key-env` names, never from the command line;
+  a variable that is not set, or an empty key, stops the start. Every route, `/health` and `/metrics` included, then
+  needs `Authorization: Bearer <key>` (the scheme in any case); anything else is a 401 with `WWW-Authenticate: Bearer`
+  and an OpenAI-shaped error whose `code` is `invalid_api_key`. The digests of the keys are compared in constant time.
+- Behind a proxy, with no key: on loopback (the default) nothing more is needed; on another host `--no-auth` says
+  that the network in front of the server is trusted. Without a key or `--no-auth` such a host is refused before
+  anything loads, and `--no-auth` with a key is refused too.
 
 `--max-active` is how many sequences step at once (1 or more), `--max-batch` how many of the decode-ready ones share
 one graph (1 to 10), `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's
@@ -113,10 +124,10 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   pool. An id of another scope, an unknown one, one stored with `store: false` or one the store dropped is a 404 that
   says nothing of it; the id is a lookup key, not proof. Whether the pool still holds the blocks changes what is
   computed, never the answer. Only the qwen3 template continues; other models are a 400.
-- No authentication: the server listens on loopback only and refuses any other host. The scope of a response is not
-  authentication either: it only keeps clients with different `Authorization` headers apart. Every client without
-  the header shares the empty scope. An entry too big for the store (over half of it) is not stored, so continuing
-  it is a 404, and any client can push the others' responses out of the store by making new ones.
+- Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
+  only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
+  scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client
+  can push the others' responses out of the store by making new ones.
 - `GET /metrics` returns JSON from `Serving.stats`: `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
   `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,

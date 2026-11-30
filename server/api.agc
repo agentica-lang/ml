@@ -104,6 +104,7 @@ struct Api
   counters: ATS[String, Int]
   answer_timeout_ms: Int = ANSWER_TIMEOUT_MS
   responses: Optional[Cache.Store] = none
+  api_key: Optional[String] = none
 end
 
 ## What the next delta owes the stream: the text to emit now, the text sent so far (holding back the trailing run of
@@ -126,10 +127,16 @@ def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int]
   ids
 end
 
-## The routes: `GET /health`, `GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`.
+## The routes: `GET /health`, `GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`;
+## with `api_key`, each behind the check of `authorized`.
 def app(api: Api) -> Bond.App
+  routes = Bond.app()
+  if api.api_key.some?
+    routes = Bond.before(routes, ->(conn) { authorized(api, conn) })
+  end
+
   (
-    Bond.app()
+    routes
     |> Bond.get("/health", &health)
     |> Bond.get("/metrics", ->(conn) { metrics(api, conn) })
     |> Bond.post("/v1/chat/completions", ->(conn) { chat(api, conn) })
@@ -280,6 +287,30 @@ def held_tail(text: String) -> Int
   end
 
   n
+end
+
+# The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case); otherwise a 401 that asks
+# for a bearer token.
+# The digests of the two keys are compared, in constant time, so neither the time nor the length tells the key.
+def authorized(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  header = Bond.request_header(conn, "authorization").unwrap_or("")
+  given = ""
+  if header.length > 7 and header.slice(0, 7).downcase == "bearer "
+    given = header.slice(7, header.length - 7)
+  end
+
+  want = api.api_key.unwrap_or("")
+  same = OpenSSL.HMAC.secure_compare(OpenSSL.Digest.sha256(given.bytes), OpenSSL.Digest.sha256(want.bytes))
+  return ok(conn) if same and not given.empty?
+
+  failure = JSON.from({
+    "error": {
+      "message": "a valid API key is needed: Authorization: Bearer <key>", "type": "invalid_request_error",
+      "code": "invalid_api_key",
+    },
+  })
+
+  ok(Bond.halt_json(Bond.header(conn, "WWW-Authenticate", "Bearer"), 401, failure))
 end
 
 def health(conn: Bond.Conn) -> Result[Bond.Conn] = ok(Bond.json(conn, 200, JSON.from({"status": "ok"})))
