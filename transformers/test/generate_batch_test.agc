@@ -238,8 +238,8 @@ def cancelled_reuse(dir: String, backend: Tensor.Backend) -> Result[Void]
   end
 
   try Test.eq(try collect(replacement), want_new)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   try Test.assert(runs > 0, "the reused run shared no decode graph")
   Generate.close(g)
   Qwen3.close_model(m)
@@ -272,8 +272,8 @@ def over_cap(dir: String, backend: Tensor.Backend) -> Result[Void]
     try Test.eq(try collect(chans[r]), want[r])
   end
 
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   after = GgmlRaw.graph_runs()
   Generate.close(g)
   Qwen3.close_model(m)
@@ -490,8 +490,8 @@ def wide_engine(dir: String, backend: Tensor.Backend, eager: Bool) -> Result[Voi
     got = got.push(try collect(ch))
   end
 
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   Generate.close(g)
   Qwen3.close_model(m)
   for r in 0...got.size

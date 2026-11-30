@@ -782,8 +782,8 @@ def wide_xla(dir: String, backend: Tensor.Backend) -> Result[Void]
     got = got.push(try collect(ch))
   end
 
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   Generate.close(g)
   Qwen3.close_model(m)
   for r in 0...got.size

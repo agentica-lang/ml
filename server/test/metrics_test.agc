@@ -33,9 +33,7 @@ def test_metrics_endpoint_handles_initial_completion_and_stop() -> Result[Void]
     streamed = try complete(port, "hi", 2)
     try Test.eq(streamed.payloads.last, "[DONE]")
 
-    after_res = try HTTP.get_response("http://127.0.0.1:#{port}/metrics")
-    try Test.eq(after_res.status, 200)
-    after = try JSON.decode(try HTTP.text(after_res.body, after_res.headers), Serving.Stats)
+    after = try settled(port, 1)
     try Test.eq(after.pending_requests, 0)
     try Test.eq(after.active_requests, 0)
     try Test.eq(after.completed_requests, 1)
@@ -78,9 +76,7 @@ def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result
     try Task.await(stream_a.done)
     try Test.eq(rest_a.last, "[DONE]")
 
-    after_res = try HTTP.get_response("http://127.0.0.1:#{port}/metrics")
-    try Test.eq(after_res.status, 200)
-    after = try JSON.decode(try HTTP.text(after_res.body, after_res.headers), Serving.Stats)
+    after = try settled(port, 1)
     try Test.eq(after.pending_requests, 0)
     try Test.eq(after.active_requests, 0)
     try Test.eq(after.completed_requests, 1)
@@ -113,9 +109,7 @@ def test_metrics_endpoint_tracks_client_disconnect_and_cleans_pending() -> Resul
     streamed_d = try complete(port, "hi", 1)
     try Test.eq(streamed_d.payloads.last, "[DONE]")
 
-    after_res = try HTTP.get_response("http://127.0.0.1:#{port}/metrics")
-    try Test.eq(after_res.status, 200)
-    after = try JSON.decode(try HTTP.text(after_res.body, after_res.headers), Serving.Stats)
+    after = try settled(port, 1)
     try Test.eq(after.pending_requests, 0)
     try Test.eq(after.active_requests, 0)
     try Test.eq(after.disconnected_requests, 1)
@@ -130,6 +124,23 @@ private
 struct Taken
   lines: List[String]
   rest: Bytes
+end
+
+## The `/metrics` counts once the scheduler has published the round that ended the last of `completed` requests: it
+## publishes after a round, so a read right after `[DONE]` may miss it. Errors after `WAIT_MS`.
+def settled(port: Int, completed: Int) -> Result[Serving.Stats]
+  deadline = Time.monotonic_ms() + WAIT_MS
+  while true
+    res = try HTTP.get_response("http://127.0.0.1:#{port}/metrics")
+    try Test.eq(res.status, 200)
+    stats = try JSON.decode(try HTTP.text(res.body, res.headers), Serving.Stats)
+    return ok(stats) if stats.completed_requests >= completed and stats.active_requests == 0
+    return error("the metrics did not settle in #{WAIT_MS}ms: #{stats}") if Time.monotonic_ms() > deadline
+    pause: Channel[Int] = Channel.new(1)
+    _ = pause.recv(5)
+  end
+
+  error("unreachable")
 end
 
 def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]

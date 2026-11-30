@@ -310,8 +310,8 @@ def paired(dir: String, backend: Tensor.Backend, want_a: List[Int], want_b: List
   try Serving.submit(server, [4, 4, 9, 2, 7, 1], 8, [], b_ch)
   got_a = try collect(a_ch)
   got_b = try collect(b_ch)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   # Two prefills, the paired shapes and A's single tails: no round compiles its graph twice.
   try check_compiles(backend, Generate.compiles(g), 9)
   Generate.close(g)
@@ -335,8 +335,8 @@ def joining(dir: String, backend: Tensor.Backend, want_a: List[Int], want_b: Lis
   try Serving.submit(server, [4, 4, 9, 2, 7, 1], 5, [], b_ch)
   got_a = [first_a, second_a] + try collect(a_ch)
   got_b = try collect(b_ch)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   try check_compiles(backend, Generate.compiles(g), 9)
   Generate.close(g)
   Qwen3.close_model(m)
@@ -366,8 +366,8 @@ def cancelled_pair(dir: String, backend: Tensor.Backend, want_b: List[Int], want
   try Serving.submit(server, [1, 2, 3], 4, [], c_ch)
   got_b = [first_b, second_b] + try collect(b_ch)
   got_c = try collect(c_ch)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   try check_compiles(backend, Generate.compiles(g), 8)
   Generate.close(g)
   Qwen3.close_model(m)
@@ -389,8 +389,8 @@ def default_two_rows(dir: String, backend: Tensor.Backend, want_a: List[Int], wa
   try Serving.submit(server, [4, 4, 9, 2, 7, 1], 3, [], b_ch)
   got_a = try collect(a_ch)
   got_b = try collect(b_ch)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   Generate.close(g)
   Qwen3.close_model(m)
   try Test.eq(got_a, want_a)
@@ -410,8 +410,8 @@ def singleton_rows(dir: String, backend: Tensor.Backend, want_a: List[Int], want
   try Serving.submit(server, [4, 4, 9, 2, 7, 1], 3, [], b_ch)
   got_a = try collect(a_ch)
   got_b = try collect(b_ch)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   Generate.close(g)
   Qwen3.close_model(m)
   try Test.eq(got_a, want_a)
@@ -427,8 +427,8 @@ def solo(dir: String, backend: Tensor.Backend, want: List[Int]) -> Result[Void]
   ch: Channel[Serving.Event] = Channel.new(32)
   try Serving.submit(server, [2, 7, 1], 5, [], ch)
   got = try collect(ch)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   try check_compiles(backend, Generate.compiles(g), 3)
   Generate.close(g)
   Qwen3.close_model(m)
@@ -462,8 +462,8 @@ def stopped_pair(dir: String, backend: Tensor.Backend, want_a: List[Int], want_b
   try Serving.submit(server, [4, 4, 9, 2, 7, 1], 5, [], b_ch)
   got_a = try collect(a_ch)
   got_b = try collect(b_ch)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   try check_compiles(backend, Generate.compiles(g), 8)
   Generate.close(g)
   Qwen3.close_model(m)
