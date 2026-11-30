@@ -121,14 +121,6 @@ def test_the_budget_is_the_free_memory_less_the_reserve_up_to_the_cap() -> Resul
   ok()
 end
 
-def test_bf16_head_widening_counts_even_when_the_table_is_shared() -> Result[Void]
-  tied = sizes(true).with(head_widen: 200 * MB)
-  try Test.eq(Placement.fit(tied, 339 * MB), 0)
-  try Test.eq(Placement.fit(tied, 340 * MB), 1)
-  try Test.eq(Placement.fit(tied, 739 * MB), 4)
-  Test.eq(Placement.fit(tied, 740 * MB), 5)
-end
-
 ## A checkpoint of two blocks (the second twice the first), a table of 10 x 4 and a norm, with a head of its own when
 ## `tied` is false, and a block `10` that the second must not count.
 def with_checkpoint(tied: Bool, body: Fn[Hub.Checkpoint, Result[Void]]) -> Result[Void]
