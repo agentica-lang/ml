@@ -805,15 +805,6 @@ def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]
   result
 end
 
-def with_server(body: Fn[Live, Result[Void]]) -> Result[Void]
-  with_chat do |dir|
-    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
-    result = body.call(Live(dir: dir, port: Server.local_port(running)))
-    try Server.stop(running)
-    result
-  end
-end
-
 # The running server with `limits` instead of the defaults, and its scheduler: the body reads `Serving.stats` while the
 # run is idle, before the stop ends it.
 def with_running(limits: Serving.Limits, body: Fn[Live, Serving.Server, Result[Void]]) -> Result[Void]
