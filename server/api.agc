@@ -138,13 +138,11 @@ def app(api: Api) -> Bond.App
     routes = Bond.before(routes, ->(conn) { authorized(api, conn) })
   end
 
-  (
-    routes
+  routes
     |> Bond.get("/health", &health)
     |> Bond.get("/metrics", ->(conn) { metrics(api, conn) })
     |> Bond.post("/v1/chat/completions", ->(conn) { chat(api, conn) })
     |> Bond.post("/v1/responses", ->(conn) { responses(api, conn) })
-  )
 end
 
 ## The text the decoded `generated` adds after `sent`: `final` flushes everything, otherwise the trailing run of

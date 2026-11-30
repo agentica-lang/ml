@@ -130,11 +130,9 @@ def test_a_metric_emits_an_event_per_epoch() -> Result[Void]
   )
 
   errors = Loop.Metric(name: "mse", count: 2, batch: ->(i) { pair(i) }, observe: &squared_errors, reduce: &Loop.mean)
-  done = (
-    Loop.trainer(&linear, try weights(), adam(), run: "loop")
+  done = Loop.trainer(&linear, try weights(), adam(), run: "loop")
     |> Loop.metric(errors)
     |> try Loop.run(loader, epochs: EPOCHS)
-  )
 
   try Telemetry.flush()
   try Telemetry.stop()
