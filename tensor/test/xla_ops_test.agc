@@ -374,6 +374,26 @@ def test_scatter_add_takes_u8_indices_into_more_rows_than_u8_holds() -> Result[V
   )
 end
 
+## I8 indices into more rows than I8 holds: only a negative index can be outside them, and it stays the usual error.
+def test_scatter_add_takes_i8_indices_into_more_rows_than_i8_holds() -> Result[Void]
+  return ok() if !try Support.present()
+  try agrees(
+    ->(b: Tensor.Backend) {
+      ok([
+        try Tensor.from_list([0, 127, 7].map { |i: Int| Tensor.Values.Int(i) }, [3], Tensor.Dtype.I8, b),
+        try Support.floats(Support.uniform(6, 58, 1.0), [3, 2], b),
+      ])
+    },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.scatter_add(xs[0], xs[1], 200)]) },
+  )
+
+  bad = try Tensor.from_list([Tensor.Values.Int(-1)], [1], Tensor.Dtype.I8, Support.xla())
+  updates = try Support.floats([1.0, 2.0], [1, 2], Support.xla())
+  r = Trace.eval([bad, updates], ->(xs: List[Tensor.Tensor]) { Tensor.scatter_add(xs[0], xs[1], 200) })
+  try Test.assert(!r.ok?, "scatter_add at -1 of 200 rows ran on XLA")
+  Test.assert(r.message.include?("outside the rows"), r.message)
+end
+
 ## The gradient through attention (its backward is written with `batch_matmul`) and through the embedding gather (whose
 ## backward is `scatter_add`), compiled by XLA.
 def test_value_and_grad_through_attention_and_an_embedding_matches_the_reference() -> Result[Void]

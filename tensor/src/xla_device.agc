@@ -19,7 +19,8 @@ end
 ## Whether a half weight must be widened to `F32` by its bits (`stablehlo.agc`): on a NeuronCore, unless
 ## `NEURON_CC_FLAGS` asks the compiler to cast products to a half type (`--auto-cast` other than `none`), which makes
 ## the exact widening a cost that buys nothing. `AGENTICA_ML_HALF_BITS=1` turns it on for any device, so the CPU tests
-## check the widening (`xla_half_bits_test.agc`).
+## check the widening (`xla_half_bits_test.agc`). With no `--auto-cast` the plugin's compile keeps `F32` products (measured
+## on inf2: the `F32` tests match the CPU within 1e-6, and `--auto-cast matmult` decodes Qwen3 faster), so that is `none`.
 def half_by_bits?() -> Bool
   return true if env("AGENTICA_ML_HALF_BITS") == "1"
   return false if device() == Types.Device.Cpu

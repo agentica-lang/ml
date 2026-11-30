@@ -212,9 +212,8 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int) -> 
   ok(out)
 end
 
-# A `BF16` tensor widened to `F32` by its bits, its 16 bits moved to the top of an `I32`: exact, and a
-# NeuronCore, whose
-# compiler turns a `convert` that feeds a product into a product in `BF16` (about 1e-3 off), keeps it `F32`.
+# A `BF16` tensor widened to `F32` by its bits, its 16 bits moved to the top of an `I32`: exact, and a NeuronCore,
+# whose compiler turns a `convert` that feeds a product into a product in `BF16` (about 1e-3 off), keeps it `F32`.
 def bf16_bits(shape: List[Int], name: String, first: Int) -> Result[List[String]]
   half = try ir_type(shape, Types.Dtype.BF16)
   short = try ir_type(shape, Types.Dtype.I16)
@@ -1291,8 +1290,8 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int) -> Resul
   end
 
   if Types.is_float_dtype(x.dtype) and !Types.is_float_dtype(t.dtype)
-    # `sign(x) * floor(|x|)` first, on every device (the CPU truncates anyway): a NeuronCore's convert rounds
-    # to nearest
+    # `sign(x) * floor(|x|)` first, on every device (the CPU truncates anyway): a NeuronCore's convert rounds to
+    # nearest.
     return ok([
       try ir_op("stablehlo.sign", [name], [from], from, [], first),
       try ir_op("stablehlo.abs", [name], [from], from, [], first + 1),
@@ -1306,11 +1305,21 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int) -> Resul
 end
 
 # The indices `name` clamped into `0...rows`: an index outside the rows faults a NeuronCore, where XLA drops it. The
-# program's bound flag (`checked`) still makes the call an error. No lines when there are no rows or when the dtype
-# cannot hold `rows - 1`, so no index of it is past the rows; `last_index` names the indices either way.
+# program's bound flag (`checked`) still makes the call an error. When the dtype cannot hold `rows - 1`, no index is
+# past the rows and only a negative one is raised to 0 (none for `U8`); no lines when there are no rows. `last_index`
+# names the indices either way. An unchecked program (`Trace.stablehlo`) gets the clamp too: an index outside the rows
+# writes the nearest row there, where XLA would drop it.
 def clamped(name: String, shape: List[Int], dtype: Types.Dtype, rows: Int, first: Int) -> Result[List[String]]
-  return ok([]) if rows < 1 or !Types.check_int_range(rows - 1, dtype).ok?
+  return ok([]) if rows < 1
   index = try ir_type(shape, dtype)
+  if !Types.check_int_range(rows - 1, dtype).ok?
+    return ok([]) if dtype == Types.Dtype.U8
+    return ok([
+      try splat(Types.Values.Int(0), shape, dtype),
+      try ir_op("stablehlo.maximum", [name, "%#{first}"], [index, index], index, [], first + 1),
+    ])
+  end
+
   scalar = try ir_type([], dtype)
   ok([
     try splat(Types.Values.Int(0), [], dtype),
