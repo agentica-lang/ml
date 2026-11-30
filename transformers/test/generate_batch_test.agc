@@ -95,7 +95,7 @@ def test_step_pair_wrapper_and_batch_preflights() -> Result[Void]
       try over_cap_preflight(dir, backend)
     end
 
-    try Test.assert(Generate.pairable(S.XLA), "XLA does not batch")
+    try Test.assert(Generate.pairable(S.xla()), "XLA does not batch")
     try Test.assert(Generate.pairable(S.TORCH), "libtorch does not batch")
     ok()
   end
@@ -311,7 +311,7 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
     try Test.eq(Generate.batch_width(S.REF), Generate.MAX_BATCH)
     try Test.eq(Generate.batch_width(S.GGML), Generate.MAX_BATCH)
     try Test.eq(Generate.batch_width(S.VULKAN), Generate.MAX_BATCH)
-    try Test.eq(Generate.batch_width(S.XLA), Generate.MAX_BATCH)
+    try Test.eq(Generate.batch_width(S.xla()), Generate.MAX_BATCH)
     try Test.eq(Generate.batch_width(S.TORCH), Generate.MAX_BATCH)
     try Test.eq(Generate.batch_width(Tensor.Backend.Trace), 0)
     m = try Qwen3.open("#{dir}/tiny", S.REF)

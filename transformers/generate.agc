@@ -146,7 +146,7 @@ end
 
 ## Whether `step_batch` runs on `backend`: every real execution backend — the reference backend, every ggml device
 ## (the CPU engine, a card, and the software Vulkan device Mesa's llvmpipe a CI runner without one has), libtorch CPU
-## and XLA CPU. The device is the one the model was opened on, and a batch runs on that one: software or card is a
+## and XLA on the device its plugin serves (the CPU, or a NeuronCore). The device is the one the model was opened on, and a batch runs on that one: software or card is a
 ## property of the device, named in its log, never a path this code takes. `Trace` does not execute a model, so it is
 ## not here and its rows would step alone. `step_batch` asks this of its backend first, before it reads any cache: a
 ## backend left out is refused with every cache still the caller's, so a direct caller keeps its rows and a scheduler
@@ -156,13 +156,13 @@ def pairable(backend: Tensor.Backend) -> Bool
     Tensor.Backend.Reference -> true
     Tensor.Backend.Ggml(_) -> true
     Tensor.Backend.Torch(Tensor.Device.Cpu) -> true
-    Tensor.Backend.Xla(Tensor.Device.Cpu) -> true
+    Tensor.Backend.Xla(device) -> device == Tensor.xla_device()
     _ -> false
   end
 end
 
 ## The widest batch `step_batch` runs on `backend`: `MAX_BATCH` on every real execution backend — the reference
-## backend, every ggml device, libtorch CPU and XLA CPU — and 0 where a model does not execute (`Trace`). `step_batch`
+## backend, every ggml device, libtorch CPU and XLA on its device — and 0 where a model does not execute (`Trace`). `step_batch`
 ## refuses a wider batch before it reads any cache, and `serving.agc` clamps its groups to `Limits.max_batch` and this.
 def batch_width(backend: Tensor.Backend) -> Int
   if pairable(backend)
