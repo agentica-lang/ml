@@ -124,7 +124,7 @@ def packed?(dtype: Types.Dtype) -> Bool = Types.is_packed_dtype(dtype)
 ## The backend of `t`: a field read, no backend call.
 def backend(t: Types.Tensor) -> Types.Backend = t.backend
 
-## The device of `Backend.Xla` in this process: `Neuron(0)` when `AGENTICA_ML_XLA_PLUGIN` names Neuron's plugin (the
+## The device of `Backend.Xla` in this process: `Neuron(0)` when `AGENTICA_ML_NEURON_PLUGIN` names Neuron's plugin (the
 ## first NeuronCore `NEURON_RT_VISIBLE_CORES` shows), else `Cpu`.
 def xla_device() -> Types.Device = Xla.device()
 
@@ -133,7 +133,7 @@ def xla_device() -> Types.Device = Xla.device()
 ## `agentica.toml`), `Ggml` when the native ggml module is built and, for
 ## `Vulkan(i)`, ggml sees that device, `Xla(Cpu)` when the XLA plugin loads
 ## (`tools/install_xla.agc`), or `Xla(Neuron(0))` when the plugin of
-## `AGENTICA_ML_XLA_PLUGIN` loads (`xla_device`). A caller that needs to work on both asks
+## `AGENTICA_ML_NEURON_PLUGIN` loads (`xla_device`). A caller that needs to work on both asks
 ## this instead of catching the `error("backend not available")` an op would
 ## answer. `Trace` is never available: it records ops and computes nothing
 ## (`trace.agc`).

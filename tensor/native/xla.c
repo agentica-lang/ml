@@ -1,4 +1,5 @@
-/* The thin C layer of `src/xla_native.agc`: XLA on the CPU through the PJRT C API of a plugin loaded with `dlopen`
+/* The thin C layer of `src/xla_native.agc`: XLA through the PJRT C API of a plugin loaded with `dlopen`, our CPU
+   plugin or AWS Neuron's (`src/xla_device.agc`)
    (`tensor/DESIGN.md` §7). Nothing of XLA is linked at build time; `pjrt_c_api.h` is the header of the API the
    plugin speaks, vendored with its notice: the header is PJRT 0.81 and a plugin may speak a later minor (0.117 in the
    release xla-c9276de87e15), which `load_plugin` accepts.

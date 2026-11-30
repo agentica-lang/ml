@@ -25,7 +25,7 @@ private
 
 def install() -> Result[String]
   p = try Xla.plugin()
-  # the CPU plugin's place in the cache, whatever AGENTICA_ML_XLA_PLUGIN names
+  # the CPU plugin's place in the cache, whatever AGENTICA_ML_NEURON_PLUGIN names
   path = try Path.join([try Xla.plugin_dir(p), Xla.FILE])
   return ok(path) if File.stat(path).ok?
   client = try HTTP.client()

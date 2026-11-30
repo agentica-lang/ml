@@ -471,11 +471,7 @@ def test_identity_ops_match_the_reference_and_unsupported_xla_device_is_rejected
   try agrees(
     ->(b: Tensor.Backend) { ok([try Support.floats(Support.uniform(24, 96, 1.0), [2, 3, 4], b)]) },
     ->(xs: List[Tensor.Tensor]) {
-      # on a NeuronCore the XLA program lives on `Neuron(0)`, which the reference cannot move to
-      on_cpu = xs[0]
-      if Tensor.xla_device() == Tensor.Device.Cpu
-        on_cpu = try Tensor.to_device(xs[0], Tensor.Device.Cpu)
-      end
+      on_cpu = try Tensor.to_device(xs[0], home(xs[0]))
 
       copied = try Tensor.copy(on_cpu)
       contiguous = try Tensor.contiguous(copied)
@@ -533,6 +529,14 @@ def agrees(
   got = try Trace.run(compiled, inputs)
   want = try f.call(try make.call(Support.REF))
   Support.close(got, want)
+end
+
+## The device `t` lives on: the one XLA serves, `Cpu` for the reference.
+def home(t: Tensor.Tensor) -> Tensor.Device
+  case t.backend
+    Tensor.Backend.Xla(device) -> device
+    _ -> Tensor.Device.Cpu
+  end
 end
 
 ## Values of both signs, past the clamp and past the rounding of a conversion, with zeros.

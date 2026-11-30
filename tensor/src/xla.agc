@@ -109,11 +109,14 @@ end
 ## The folder of the plugin `p` in the cache, named by its sha256.
 def plugin_dir(p: Plugin) -> Result[String] = Path.join([try cache_dir(), p.sha256])
 
-## The plugin the backend loads: Neuron's, when `AGENTICA_ML_XLA_PLUGIN` names it, else ours, where
+## The plugin the backend loads: Neuron's, when `AGENTICA_ML_NEURON_PLUGIN` names it, else ours, where
 ## `tools/install_xla.agc` puts it.
-def plugin_path() -> Result[String]
-  return error("the XLA backend needs its native module, which is not built (#{loaded_message()})") if !loaded?()
-  given = XlaDevice.plugin_override()
+def plugin_path() -> Result[String] = pick_plugin(loaded?(), loaded_message(), XlaDevice.plugin_override())
+
+## `plugin_path` from what it reads: whether the native module is `loaded` (`why` it is not), and the override's file
+## (`given`, "" for none). Without the module there is no plugin to load, override or not.
+def pick_plugin(loaded: Bool, why: String, given: String) -> Result[String]
+  return error("the XLA backend needs its native module, which is not built (#{why})") if !loaded
   return ok(given) if not given.empty?
   Path.join([try plugin_dir(try plugin()), FILE])
 end

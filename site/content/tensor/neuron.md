@@ -4,7 +4,7 @@ description: Run Backend.Xla on a NeuronCore of an AWS Inferentia2 or Trainium m
 weight: 3
 ---
 
-`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_XLA_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation and serving on Neuron (`transformers`, `server`) are not covered yet ([ml#375](https://github.com/agentica-lang/ml/issues/375)). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
+`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_NEURON_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation and serving on Neuron (`transformers`, `server`) are not covered yet ([ml#375](https://github.com/agentica-lang/ml/issues/375)). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
 
 ## Set up
 
@@ -12,13 +12,13 @@ Start the machine from an AWS Deep Learning AMI Neuron (Ubuntu 24.04). It has th
 
 ```sh
 export PATH=/opt/aws_neuronx_venv_jax_0_10/bin:$PATH
-export AGENTICA_ML_XLA_PLUGIN=/opt/aws_neuronx_venv_jax_0_10/lib/python3.12/site-packages/libneuronxla/libneuronpjrt.so
+export AGENTICA_ML_NEURON_PLUGIN=/opt/aws_neuronx_venv_jax_0_10/lib/python3.12/site-packages/libneuronxla/libneuronpjrt.so
 export NEURON_RT_VISIBLE_CORES=0
 export NEURON_CC_FLAGS=""
 ```
 
 - `PATH` must hold the environment's `bin`: the plugin runs the Neuron compiler, `neuronx-cc`, from there.
-- `AGENTICA_ML_XLA_PLUGIN` is the Neuron plugin's file. Set and not empty, it replaces our CPU plugin for the whole process and the device becomes `Neuron(0)`, and `tools/install_xla.agc` is not needed. Empty or unset, the backend loads the CPU plugin.
+- `AGENTICA_ML_NEURON_PLUGIN` is the Neuron plugin's file. Set and not empty, it replaces our CPU plugin for the whole process and the device becomes `Neuron(0)`, and `tools/install_xla.agc` is not needed. Empty or unset, the backend loads the CPU plugin.
 - `NEURON_RT_VISIBLE_CORES` picks the NeuronCore, here the first. A process uses one core.
 - `NEURON_CC_FLAGS` passes options to the compiler (see bf16 below).
 
@@ -26,7 +26,7 @@ The folder of the environment changes with the AMI; `ls /opt` shows it.
 
 ## The device
 
-Under `AGENTICA_ML_XLA_PLUGIN` the backend is `Backend.Xla(Device.Neuron(0))`: core 0 of the ones `NEURON_RT_VISIBLE_CORES` shows, so `NEURON_RT_VISIBLE_CORES=1` puts `Neuron(0)` on the second core. `Tensor.xla_device()` gives the device of this process, `Neuron(0)` or `Cpu`, so a program that does not hard-code it runs on both:
+Under `AGENTICA_ML_NEURON_PLUGIN` the backend is `Backend.Xla(Device.Neuron(0))`: core 0 of the ones `NEURON_RT_VISIBLE_CORES` shows, so `NEURON_RT_VISIBLE_CORES=1` puts `Neuron(0)` on the second core. `Tensor.xla_device()` gives the device of this process, `Neuron(0)` or `Cpu`, so a program that does not hard-code it runs on both:
 
 ```agentica
 backend = Tensor.Backend.Xla(Tensor.xla_device())
@@ -43,7 +43,7 @@ Each traced function is compiled by `neuronx-cc` when it first runs, which is sl
 
 ## bf16
 
-By default the compiler keeps `F32` (`--auto-cast none`), so the answers match the CPU within 1e-6. For bf16 products, which are faster on a NeuronCore, set:
+With `NEURON_CC_FLAGS` empty, the answers of the tests matched the CPU within 1e-6. For bf16 products, which are faster on a NeuronCore, set:
 
 ```sh
 export NEURON_CC_FLAGS="--auto-cast matmult"
@@ -66,11 +66,11 @@ TENSOR_REQUIRE_XLA=1 timeout 1800 agentica test --max-steps 10000000 \
   test/resume_test.agc test/checkpoint_test.agc
 ```
 
-`TENSOR_REQUIRE_XLA=1` makes a missing plugin a failure, not a pass. Every test passes; on a NeuronCore the checks listed below are skipped, and `agentica test` counts their tests as passed (it shows no output of a test that passes).
+`TENSOR_REQUIRE_XLA=1` makes a missing plugin a failure, not a pass. Every test passes; on a NeuronCore the checks listed below are skipped, and `agentica test` counts their tests as passed: it has no skip status for tests yet ([agentica#2060](https://github.com/agentica-lang/agentica/issues/2060)), and the `SKIP` line a skip writes shows only when the test fails.
 
 ## Limits
 
-These checks fail on a NeuronCore today, so the tests skip them there by name (`neuron_limit?` in `tensor/test/xla_support.agc` and `train/test/support.agc`); [ml#475](https://github.com/agentica-lang/ml/issues/475) tracks them:
+These checks fail on a NeuronCore today, so the tests skip them there by name (`neuron_limit?` in `tensor/test/xla_support.agc` and `train/test/support.agc`); [ml#475](https://github.com/agentica-lang/ml/issues/475) tracks the first four:
 
 - `to_dtype` from `F32` to `I32` rounds to the nearest integer instead of truncating toward zero.
 - `scatter_add` and `set_rows` with an index outside the rows fail on the device (`NRT_EXEC_OOB`) instead of answering an error that says so. Indices in range work.

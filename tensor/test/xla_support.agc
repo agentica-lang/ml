@@ -9,7 +9,7 @@ REF = Tensor.Backend.Reference
 ## The largest gap allowed, relative to the largest reference value of a tensor.
 TOL = 0.000001
 
-## `Backend.Xla` on the device the plugin serves: `Cpu`, or `Neuron(0)` under `AGENTICA_ML_XLA_PLUGIN`.
+## `Backend.Xla` on the device the plugin serves: `Cpu`, or `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN`.
 def xla() -> Tensor.Backend = Tensor.Backend.Xla(Tensor.xla_device())
 
 ## True when the plugin is there; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
@@ -21,8 +21,9 @@ def present() -> Result[Bool]
   error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
 end
 
-## True, with a `SKIP` line on stderr, when the plugin serves a NeuronCore, which fails `what` today (ml#475): the
-## Neuron run skips that check by name and every other run keeps it.
+## True when the plugin serves a NeuronCore, which fails `what` today (ml#475): the Neuron run skips that check by
+## name and every other run keeps it. The skipped test counts as passed, and its `SKIP` line on stderr shows only when
+## the test fails (`agentica test` has no skip status for tests yet: agentica#2060).
 def neuron_limit?(what: String) -> Bool
   case Tensor.xla_device()
     Tensor.Device.Neuron(_) ->

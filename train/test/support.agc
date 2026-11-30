@@ -35,12 +35,13 @@ def xla_backends() -> Result[List[Tensor.Backend]]
   ok([])
 end
 
-## True, with a `SKIP` line on stderr, when `backend` is XLA on a NeuronCore, which fails `what` today (ml#475): the
-## Neuron run skips that check by name and every other run keeps it.
-def neuron_limit?(backend: Tensor.Backend, what: String) -> Bool
+## True when `backend` is XLA on a NeuronCore, which fails `what` today for the reason `issue` tracks: the Neuron run
+## skips that check by name and every other run keeps it. The skipped test counts as passed, and its `SKIP` line on
+## stderr shows only when the test fails (`agentica test` has no skip status for tests yet: agentica#2060).
+def neuron_limit?(backend: Tensor.Backend, what: String, issue: String) -> Bool
   case backend
     Tensor.Backend.Xla(Tensor.Device.Neuron(_)) ->
-      IO.warn("SKIP on Neuron (ml#475): #{what}")
+      IO.warn("SKIP on Neuron (#{issue}): #{what}")
       true
     _ -> false
   end

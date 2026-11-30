@@ -77,7 +77,7 @@ A tensor has a shape, a dtype (its number type, such as `F32`, a 32-bit float) a
 | `Backend.Ggml(Device.Cpu)` | ggml on the CPU | the ggml module (optional) |
 | `Backend.Ggml(Device.Vulkan(i))` | ggml on Vulkan device `i`, counted over the devices that are not a CPU | a ggml build with Vulkan |
 | `Backend.Xla(Device.Cpu)` | XLA on the CPU, a compiled function at a time | the XLA plugin, installed below (Linux x86_64 and aarch64) |
-| `Backend.Xla(Device.Neuron(0))` | XLA on an AWS NeuronCore, a compiled function at a time | Neuron's plugin, named by `AGENTICA_ML_XLA_PLUGIN` ([XLA on AWS Neuron](neuron.md)) |
+| `Backend.Xla(Device.Neuron(0))` | XLA on an AWS NeuronCore, a compiled function at a time | Neuron's plugin, named by `AGENTICA_ML_NEURON_PLUGIN` ([XLA on AWS Neuron](neuron.md)) |
 | `Backend.Trace` | nothing: it records a graph of the ops, see below | nothing |
 
 A device is where the values are computed. `Reference` and `Torch` serve `Device.Cpu` only, and `Device.Neuron` is for `Xla` only.
