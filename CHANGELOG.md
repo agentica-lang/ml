@@ -55,6 +55,7 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Nn.Rope` with `inv_freq` takes `neox: false`, which turns the columns `2i` and `2i + 1` together (ml#303).
 - `Paged` (`pkg/nn/paged`) keeps the blocks of a paged KV cache: a pool of blocks with ref counts, a table of blocks per sequence, copy-on-write of a shared block, and the pool rows a step writes and reads; no tensors yet (ml#92).
 - `Paged.publish` names the full blocks of a table by a hash of their tokens and `Paged.reuse` gives a new prompt the named blocks it starts with; a named block no table holds stays idle until a block is needed, the least recently idle first, and is copied before a write (ml#92).
+- `Qsa` (`pkg/nn/qsa`) is the token selection of the indexed attention of Qwen4-Exp (Qwen3.8-Flash-Next): the mask of the keys each query reads, as Hugging Face's `Qwen4ExpTextQSAIndexer` selects them (ml#436).
 
 ### server
 
