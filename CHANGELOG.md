@@ -66,6 +66,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- `--backend xla` serves a replica per device of the XLA plugin, each NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`, and the requests go round them in turn; `Server.start` takes the `backends`, and `/metrics` sums the replicas and lists each under `replicas` (ml#477).
 - `--api-key-env NAME` turns on an API key from the environment: every route needs `Authorization: Bearer <key>`, compared in constant time, and anything else is a 401; a host that is not loopback needs the key or `--no-auth` (ml#457).
 - A message whose content holds the text of a special token of the tokenizer, such as `<|im_start|>`, is a 400 in both routes (ml#422).
 - `POST /v1/responses` streams an answer in the Responses API shape, and `previous_response_id` continues the stored tokens of a response of the same client; with `--kv-blocks` and the new `--reuse-prefixes` the continuation reuses the KV of the turns before it (ml#422).

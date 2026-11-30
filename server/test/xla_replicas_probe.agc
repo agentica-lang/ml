@@ -1,0 +1,38 @@
+## Serves the chat fixture at `ARGV[0]` with a replica per XLA device and two concurrent requests, then prints the
+## replicas and what each answered (`replicas_test.agc`). Run from `server/`, with the plugin's environment.
+
+import Server from "../server"
+import Replicas from "replicas_support"
+import Serving from "pkg/transformers/serving"
+import Types from "pkg/tensor/src/types"
+
+def main() -> Void
+  case probe(System.args()[0])
+    ok(lines) -> puts(lines.join("\n"))
+    error(e) -> puts("error: #{e.message}")
+  end
+end
+
+def probe(dir: String) -> Result[List[String]]
+  backends = Server.xla_backends()
+  limits = Serving.Limits(max_active: 1, max_batch: 1)
+  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends)
+  port = Server.local_port(running)
+  tasks = [Task.spawn(&Replicas.answer, port), Task.spawn(&Replicas.answer, port)]
+  texts: List[String] = []
+  for t in tasks
+    texts = texts.push(try Task.await(t))
+  end
+
+  seen = try Replicas.settled(port, 2)
+  try Server.stop(running)
+  same = "texts #{texts}"
+  if texts[0] == texts[1] and !texts[0].empty?
+    same = "same text"
+  end
+
+  ok([
+    "replicas #{backends.map { |b| Types.backend_name(b) }.join(" ")}",
+    "completed #{seen.replicas.map { |s| s.completed_requests.to_s }.join(" ")}, #{same}",
+  ])
+end

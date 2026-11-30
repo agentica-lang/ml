@@ -420,6 +420,17 @@ jobs:
           TENSOR_REQUIRE_XLA: '1'
         run: agentica test --max-steps 200000000 --only "bf16 weights" test/qwen3_test.agc
 
+      # The server with a replica per XLA device: our CPU plugin as the override with two host devices.
+      - name: Install the locked dependencies of server
+        working-directory: server
+        run: agentica install
+
+      - name: Test the server replicas on XLA
+        working-directory: server
+        env:
+          TENSOR_REQUIRE_XLA: '1'
+        run: agentica test --max-steps 1000000000 test/replicas_test.agc
+
   # The libtorch backend of tensor/ (Backend.Torch) on Ubuntu's own libtorch-dev, the system package: the repository never
   # downloads or vendors libtorch. tools/build-torch.sh finds it, `agentica install` builds the optional native module,
   # and TENSOR_REQUIRE_TORCH=1 makes a module that did not build fail the torch tests instead of passing them as absent.

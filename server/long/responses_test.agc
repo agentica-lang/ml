@@ -67,7 +67,7 @@ def conversation(dir: String, limits: Serving.Limits) -> Result[Run]
   port = Server.local_port(running)
   turns = talk(port)
   try Server.stop(running)
-  stats = try Serving.stats(running.serving)
+  stats = try Serving.stats(running.replicas[0].serving)
   texts = try turns
   ok(Run(texts: texts, reused: stats.reused_tokens))
 end
