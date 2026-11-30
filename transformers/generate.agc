@@ -38,6 +38,8 @@ type Scored = KvDecoder.Scored
 
 type Pool = KvDecoder.Pool
 
+type Table = Paged.Table
+
 ## The two rows of the compatibility wrapper `step_pair`: the id after each cache, and the cache after the step.
 struct Paired
   a: Stepping.Picked[Cache]
@@ -134,6 +136,14 @@ def prefill_paged_logits(g: Generator, pool: Pool, ids: List[Int]) -> Result[KvD
   KvDecoder.prefill_paged_logits(core(g), pool, ids)
 end
 
+## `KvDecoder.release_paged`: the blocks of `table` back to `pool`.
+def release_paged(pool: Pool, table: Paged.Table) -> Result[Pool] = KvDecoder.release_paged(pool, table)
+
+## `KvDecoder.close_pool`: the tensors of `pool` closed; every sequence of it ends.
+def close_pool(pool: Pool) -> Void
+  KvDecoder.close_pool(pool)
+end
+
 ## Whether `step_batch` runs on `backend`: every real execution backend — the reference backend, every ggml device
 ## (the CPU engine, a card, and the software Vulkan device Mesa's llvmpipe a CI runner without one has), libtorch CPU
 ## and XLA CPU. The device is the one the model was opened on, and a batch runs on that one: software or card is a
@@ -181,8 +191,8 @@ def batch_limit(g: Generator) -> Int = batch_width(core(g).stepper.backend)
 ## reference backend or libtorch the same forward runs eagerly in an arena, vectorized over the rows and not promised as
 ## one kernel. The caches the step takes are dead afterwards, even when the step fails, as with `step`, and each cache
 ## it gives is the tensors of that row alone. `rows` is at most `batch_limit(g)`: `MAX_BATCH` on every real execution
-## backend, so the caller's `Limits.max_batch` is what decides a served run. A wider batch, paged KV with physical
-## slots, token budgets, chunked prefill and batching on another device are not here (ml#92), and a prompt, a row that
+## backend, so the caller's `Limits.max_batch` is what decides a served run. A wider batch, token budgets, chunked
+## prefill and batching on another device are not here (a paged cache is `step_batch_paged`), and a prompt, a row that
 ## decodes alone and the pick of one row stay in `step`. A generator whose backend does not execute a model (`Trace`)
 ## refuses the step before any cache is read, so that refusal leaves every cache to its caller; every other error, of a
 ## batch the backend accepted, consumes every cache as a failed `step` does. A ggml device batches as the device it is:
@@ -305,6 +315,21 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
   ok(out)
 end
 
+## An error unless `ids` may follow `length` tokens in a step of `g`: the check `step` and `step_paged` make before
+## they run, which a caller of a paged step makes first to tell a bad request from a step that failed.
+def check_ids(g: Generator, length: Int, ids: List[Int]) -> Result[Void]
+  s = core(g).stepper
+  Stepping.check_ids(s.limit, s.vocab, length, ids)
+end
+
+## The most blocks of `size` tokens a sequence of a `prompt`-token prompt and `max_new` new ids holds in a pool of `g`:
+## the padded capacity of its prompt while the prompt runs, then its tokens, within the positions of the model.
+def paged_blocks(g: Generator, prompt: Int, max_new: Int, size: Int) -> Int
+  limit = core(g).stepper.limit
+  tokens = [Padded.capacity(prompt, limit), [prompt + max_new, limit].min.unwrap!].max.unwrap!
+  Paged.blocks_for(tokens, size)
+end
+
 ## `step_batch` over a paged cache: one greedy decode step of the sequences `rows` of `pool` in one graph, on the
 ## backends of the paged cache (ggml and the reference backend). Each row writes its new key and value into its own slot
 ## of the pool, and its attention reads its own tokens through its table, the zero block up to the room of the batch:
@@ -316,6 +341,10 @@ def step_batch_paged(g: Generator, pool: Pool, rows: List[PagedRow]) -> Result[P
   c = core(g)
   s = c.stepper
   width = batch_limit(g)
+  if width < 1
+    return error("step_batch_paged batches on a real execution backend only: this #{s.backend} steps its rows alone")
+  end
+
   return error("step_batch_paged batches at most #{width} rows on this backend, got #{rows.size}") if rows.size > width
 
   return error("step_batch_paged steps at least one decode") if rows.empty?

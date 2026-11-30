@@ -99,12 +99,18 @@ end
 ## Each width runs a 1-token decode step over caches prefilled with a 1-token prompt `[0]` at the initial padded
 ## capacity (`min(8, max_position_embeddings)`). Warming these representative shapes exercises/compiles those decode
 ## plans up front, without guaranteeing a cached plan for every prompt length, larger cache bucket, or intermediate
-## batch width. Any caches created during warm-up are finished on both success and failure.
+## batch width. Any caches created during warm-up are finished on both success and failure. With `limits.kv_blocks`
+## the same steps run over a pool of that size (`step_paged`, `step_batch_paged`), opened for the warm-up and closed
+## after it, up to the widths whose sequences fit in it.
 def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warmup]
   try Serving.check_limits(limits)
   max_width = warmup_width(generator, limits)
   targets = warmup_widths(max_width)
   before = Generate.compiles(generator)
+  if limits.kv_blocks > 0
+    widths = try warmup_paged(generator, limits, targets)
+    return ok(Warmup(widths: widths, compiles: Generate.compiles(generator) - before))
+  end
 
   caches: List[Generate.Cache] = []
   for _ in 0...max_width
@@ -149,7 +155,8 @@ def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warm
 end
 
 ## The command line: `--model`, `--name`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
-## `--max-pending` and `--max-queue-wait-ms`, each with the default a run uses when it is absent.
+## `--max-pending`, `--max-queue-wait-ms`, `--kv-blocks` and `--kv-block-size`, each with the default a run uses when it
+## is absent.
 def parser() -> OP.Parser
   defaults = Serving.Limits()
   OP.new(
@@ -190,6 +197,18 @@ def parser() -> OP.Parser
         default: "#{defaults.max_queue_wait_ms}",
         help: "milliseconds a request may wait in the queue before expiring, 1 to #{Serving.MAX_QUEUE_WAIT_MS}",
       ),
+      Opt(
+        name: "kv-blocks",
+        kind: Kind.Int,
+        default: "#{defaults.kv_blocks}",
+        help: "blocks of one paged KV pool for every sequence, 2 or more; 0 keeps a cache per sequence",
+      ),
+      Opt(
+        name: "kv-block-size",
+        kind: Kind.Int,
+        default: "#{defaults.kv_block_size}",
+        help: "tokens per block of the paged KV pool, 1 or more",
+      ),
     ],
   )
 end
@@ -216,7 +235,7 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
 end
 
 ## The command line: `server.agc --model DIR [--name NAME] [--host HOST] [--port PORT] [--max-active N]
-## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS]`.
+## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -225,6 +244,8 @@ def main() -> Void
     max_batch: OP.int(options, "max-batch"),
     max_pending: OP.int(options, "max-pending"),
     max_queue_wait_ms: OP.int(options, "max-queue-wait-ms"),
+    kv_blocks: OP.int(options, "kv-blocks"),
+    kv_block_size: OP.int(options, "kv-block-size"),
   )
 
   running = start(
@@ -272,6 +293,57 @@ def warmup_widths(max_width: Int) -> List[Int]
   end
 
   widths
+end
+
+## The warm-up over a pool of `limits.kv_blocks`: for each width of `targets` whose sequences fit in the pool, as many
+## 1-token prompts, one decode step over them, and their blocks released. The pool is closed either way.
+def warmup_paged(generator: Generate.Generator, limits: Serving.Limits, targets: List[Int]) -> Result[List[Int]]
+  size = limits.kv_block_size
+  usable = limits.kv_blocks - 1
+  prompt = Generate.paged_blocks(generator, 1, 0, size)
+  stepped = Generate.paged_blocks(generator, 1, 1, size)
+  widths = targets.select { |w| w * stepped <= usable and (w - 1) * stepped + prompt <= usable }
+  return ok([]) if widths.empty?
+  pool = try Generate.open_pool(generator, limits.kv_blocks, size)
+  for w in widths
+    case warmed_width(generator, pool, w)
+      ok(p) -> pool = p
+      error(e) ->
+        Generate.close_pool(pool)
+        return error(e.message)
+    end
+  end
+
+  Generate.close_pool(pool)
+  ok(widths)
+end
+
+## `w` sequences of the prompt `[0]` in `pool`, one decode step over them (`step_paged` for one, `step_batch_paged`
+## for more), and their blocks released.
+def warmed_width(generator: Generate.Generator, pool: Generate.Pool, w: Int) -> Result[Generate.Pool]
+  rows: List[Generate.PagedRow] = []
+  for _ in 0...w
+    p = try Generate.prefill_paged(generator, pool, [0])
+    pool = p.pool
+    rows = rows.push(Generate.PagedRow(table: p.table, id: 0))
+  end
+
+  tables: List[Generate.Table] = []
+  if w == 1
+    one = try Generate.step_paged(generator, pool, rows[0].table, [0])
+    pool = one.pool
+    tables = [one.table]
+  else
+    many = try Generate.step_batch_paged(generator, pool, rows)
+    pool = many.pool
+    tables = many.tables
+  end
+
+  for t in tables
+    pool = try Generate.release_paged(pool, t)
+  end
+
+  ok(pool)
 end
 
 def finish_all(caches: List[Generate.Cache]) -> Void

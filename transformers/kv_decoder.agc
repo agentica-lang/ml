@@ -234,13 +234,12 @@ struct Forked
 end
 
 ## The pages of one decode step of many sequences over one pool (`batch_pages`, for `Generate.step_batch_paged`): the
-## pool after the copies of `Paged.grow`, each table one token longer, the room of each row and of the batch (the
-## largest), the slot each row writes (`[n]`, `I32`), and the rows each reads (`[n * room]`, `I32`): its tokens before
+## pool after the copies of `Paged.grow`, each table one token longer, the room of the batch (the largest of the
+## rows), the slot each row writes (`[n]`, `I32`), and the rows each reads (`[n * room]`, `I32`): its tokens before
 ## the step, then the zero block up to the room of the batch, as a contiguous batch pads each cache with zeros.
 struct BatchPages
   pool: Pool
   tables: List[Paged.Table]
-  rooms: List[Int]
   room: Int
   slots: Tensor.Tensor
   rows: Tensor.Tensor
@@ -616,9 +615,11 @@ def close_pool(pool: Pool) -> Void
 end
 
 ## The pages of one decode step of `tables`, one new token each, over `pool` (see `BatchPages`). Every table holds a
-## prompt already. A last block that is shared or named and not full is copied first, as in `step_paged`. An error
-## before the copies (an empty table, out of blocks) leaves `pool` as it was; once they run, the pool given is dead,
-## even when they fail: use the one this gives.
+## prompt already, and the tables are distinct sequences (a fork is one of its own). A table given twice is refused
+## when its last block has fewer holders than the rows that end in it; this is best effort: a table given twice beside
+## a fork of it outside the batch has two holders and passes. A last block that is shared or named and not full is
+## copied first, as in `step_paged`. An error before the copies (an empty table, a table twice, out of blocks) leaves
+## `pool` as it was; once they run, the pool given is dead, even when they fail: use the one this gives.
 def batch_pages[M](g: Core[M], pool: Pool, tables: List[Paged.Table]) -> Result[BatchPages]
   s = g.stepper
   try pageable(s)
@@ -629,6 +630,13 @@ def batch_pages[M](g: Core[M], pool: Pool, tables: List[Paged.Table]) -> Result[
   end
 
   room = rooms.max.unwrap!
+  lasts = tables.map { |t| t.blocks.last }
+  for b in lasts
+    if lasts.count { |x| x == b } > pool.blocks.refs[b]
+      return error("a paged batch steps distinct sequences: a table is given twice")
+    end
+  end
+
   blocks = pool.blocks
   copies: List[Paged.Copy] = []
   grown: List[Paged.Table] = []
@@ -656,7 +664,6 @@ def batch_pages[M](g: Core[M], pool: Pool, tables: List[Paged.Table]) -> Result[
     BatchPages(
       pool: copied.unwrap!.with(blocks: blocks),
       tables: grown,
-      rooms: rooms,
       room: room,
       slots: pages.slots,
       rows: pages.rows.unwrap!,

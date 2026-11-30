@@ -6,11 +6,11 @@
 ## alone like the first scheduler. What a round picks — which rows, how long each is, where each one is — stays the
 ## scheduler's; the storage is the dense per-row cache it hands over; and `Generate.step_batch` runs one forward over
 ## the batch and demultiplexes it by row: the model's projections, attention and MLP see the rows as one batch, each
-## row with its own
-## positions, mask and slice of the cache, so batching changes no token. New requests join at round boundaries and each
-## sequence hears its tokens on its own reply channel. No HTTP, no sampling, no paged KV: a prompt runs as one step;
-## there is no chunked prefill. Out of scope here, for ml#92: paged KV and physical slots, token budgets, and chunked
-## prefill.
+## row with its own positions, mask and slice of the cache, so batching changes no token. New requests join at round
+## boundaries and each sequence hears its tokens on its own reply channel. With `Limits.kv_blocks` the sequences live in
+## one paged pool instead (ml#92): a prompt runs through `Generate.step_paged`, a batch through
+## `Generate.step_batch_paged`, which give the ids of `step` and `step_batch`, and a request is admitted when its blocks
+## are free. No HTTP, no sampling: a prompt runs as one step; there is no chunked prefill and no token budget.
 ##
 ## The contract, which the shape of the code keeps:
 ##
@@ -19,7 +19,10 @@
 ##   the server running and the generator with the scheduler (retry the stop).
 ## - One cache per live sequence, owned by the scheduler and finished exactly once: when the sequence completes, is
 ##   cancelled, loses its consumer, or the server stops. A failing step has already consumed the cache it was given
-##   (`Generate.step`), so the scheduler drops that sequence without finishing anything.
+##   (`Generate.step`), so the scheduler drops that sequence without finishing anything. Over a pool, a sequence that
+##   ends gives its blocks back at the end of the round; a request whose ids cannot run fails alone (they are checked
+##   before the step), and a step that fails after it ran has lost the pool: every active sequence fails and a new
+##   pool takes its place.
 ## - Bounded queues. At most `Limits.max_active` sequences step, at most `Limits.max_pending` more wait (0 to
 ##   `MAX_PENDING`), and the inbox holds at most `max_pending + 1` commands: `submit` fails fast with `saturated`
 ##   instead of waiting.
@@ -35,7 +38,8 @@
 ##   with a retriable `busy` error that leaves the server running.
 
 import Generate from "generate"
-import Stepping from "stepping"
+import KvDecoder from "kv_decoder"
+import Paged from "pkg/nn/paged"
 
 ## How long the idle scheduler waits for a command before looking again. A command wakes the wait at once.
 IDLE_WAIT_MS = 30000
@@ -59,12 +63,18 @@ MAX_PENDING = 1_048_575
 ## waits at most `max_queue_wait_ms` ms before admission (`DEFAULT_MAX_QUEUE_WAIT_MS` by default). The width actually
 ## used is clamped to the active rows, so a `max_batch` wider than `max_active` still starts; `max_batch: 1` steps
 ## every row alone. A caller that names none of them gets two active, four pending, two per batch and 30 s in the queue
-## (`check_limits` is what a run accepts).
+## (`check_limits` is what a run accepts). `kv_blocks` above 0 keeps every sequence in one paged pool of that many
+## blocks of `kv_block_size` tokens (`Generate.open_pool`, ggml and the reference backend) in place of a cache each: a
+## request is admitted when the blocks it may hold (`Generate.paged_blocks`) are free of the ones the active sequences
+## may hold, waits in the queue while they are not, and fails when the pool could never hold it. 0 keeps a cache per
+## sequence.
 struct Limits
   max_active: Int = 2
   max_pending: Int = 4
   max_batch: Int = 2
   max_queue_wait_ms: Int = DEFAULT_MAX_QUEUE_WAIT_MS
+  kv_blocks: Int = 0
+  kv_block_size: Int = 16
 end
 
 ## What a request hears: every new id in turn, then the end, or the reason it ended. `Done` carries no ids: the tokens
@@ -149,9 +159,19 @@ struct Stats
 end
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
-## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` is the first thing it runs.
+## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` is the first thing it runs;
+## with `kv_blocks` the pool is opened next (on a backend that batches, `Generate.pairs`), and the scheduler closes it
+## when it ends.
 def start(g: Generate.Generator, limits: Limits) -> Result[Server]
   try check_limits(limits)
+
+  pool: Optional[Generate.Pool] = none
+  if limits.kv_blocks > 0
+    # A pool is stepped in batches (`step_paged` alone for one row): the rounds without batches keep caches.
+    return error("serving: kv_blocks needs a backend that batches, not #{g.model.device}") if not Generate.pairs(g)
+
+    pool = some(try Generate.open_pool(g, limits.kv_blocks, limits.kv_block_size))
+  end
 
   width = [limits.max_batch, Generate.batch_limit(g)].min.unwrap!
   inbox: Channel[Command] = Channel.new(limits.max_pending + 1)
@@ -162,7 +182,10 @@ def start(g: Generate.Generator, limits: Limits) -> Result[Server]
   ok(
     Server(
       inbox: inbox,
-      task: Task.spawn(&serve, Args(g: g, limits: limits, batch_width: width, inbox: inbox, metrics: metrics)),
+      task: Task.spawn(
+        &serve,
+        Args(g: g, limits: limits, batch_width: width, inbox: inbox, metrics: metrics, pool: pool),
+      ),
       limits: limits,
       metrics: metrics,
       inbox_rejected: inbox_rejected,
@@ -195,6 +218,12 @@ def check_limits(limits: Limits) -> Result[Void]
   if limits.max_queue_wait_ms > MAX_QUEUE_WAIT_MS
     return error("serving: max_queue_wait_ms is #{limits.max_queue_wait_ms}, at most #{MAX_QUEUE_WAIT_MS}")
   end
+
+  if limits.kv_blocks < 0 or limits.kv_blocks == 1
+    return error("serving: kv_blocks is #{limits.kv_blocks}, needs 0 (a cache per sequence) or 2 or more")
+  end
+
+  return error("serving: kv_block_size is #{limits.kv_block_size}, needs 1 or more") if limits.kv_block_size < 1
 
   ok()
 end
@@ -288,13 +317,18 @@ struct Args
   batch_width: Int
   inbox: Channel[Command]
   metrics: Channel[Stats]
+  ## The pool of `Limits.kv_blocks`, none for a cache per sequence.
+  pool: Optional[Generate.Pool] = none
 end
 
-## A live sequence: what it asked, the cache after its last step, the ids so far, the last id fed, whether the
-## prompt has run, and its submission timestamp (monotonic ms).
+## A live sequence: what it asked, the cache after its last step (empty over a pool), its table of the pool (empty
+## without one) and the blocks it may hold, the ids so far, the last id fed, whether the prompt has run, and its
+## submission timestamp (monotonic ms).
 struct Live
   want: Submit
   cache: Generate.Cache
+  table: Paged.Table
+  need: Int = 0
   ids: List[Int]
   last: Int
   fed: Bool
@@ -309,51 +343,77 @@ struct Queued
 end
 
 ## The sequences of the run: the ones stepping, the ones waiting, whether the stop (or a closed inbox) ended admission,
-## where the next round starts its batches, and the cumulative serving metrics.
+## where the next round starts its batches, and the cumulative serving metrics. Over a pool: the pool, the tables of
+## the sequences that ended and are not released yet, and why the pool was lost when a step failed and a new one could
+## not be opened.
 struct State
   active: List[Live]
   pending: List[Queued]
   stopped: Bool
   cursor: Int = 0
   stats: Stats
+  pool: Optional[Generate.Pool] = none
+  ended: List[Paged.Table] = []
+  broken: Optional[String] = none
 end
 
-## What one batch of a round leaves: the sequences after settling every row, how many of the batch ended, and updated
-## stats.
+## What one batch of a round leaves: the sequences after settling every row, how many of the batch ended, updated
+## stats, the pool and the tables of the rows that ended, and the error of a step that lost the pool.
 struct Batched
   active: List[Live]
   removed: Int
   stats: Stats
+  pool: Optional[Generate.Pool] = none
+  ended: List[Paged.Table] = []
+  lost: Optional[String] = none
 end
 
 ## What settling one row of a step leaves: the sequences, where the scan goes on (`next` is the row itself when the
-## row was dropped, the one after it otherwise), whether it was removed, and updated stats.
+## row was dropped, the one after it otherwise), whether it was removed, updated stats, and the table of a removed row.
 struct Settled
   active: List[Live]
   next: Int
   removed: Bool
   stats: Stats
+  ended: List[Paged.Table] = []
+end
+
+## What a step of some rows gives: the id after each row, its cache (empty over a pool) and its table (empty without
+## one), and the pool after the step.
+struct Moved
+  ids: List[Int]
+  caches: List[Generate.Cache]
+  tables: List[Paged.Table]
+  pool: Optional[Generate.Pool]
 end
 
 def serve(a: Args) -> Result[Void]
-  st = State(active: [], pending: [], stopped: false, stats: Stats())
+  st = State(active: [], pending: [], stopped: false, stats: Stats(), pool: a.pool)
   while true
     if not st.pending.empty?
       st = expire(st)
     end
 
-    st = drain(a, st)
+    st = reclaim(drain(a, st))
     st = admit(a, st)
     st = sync_counts(st)
     publish_stats(a, st.stats)
-    if st.stopped
+    if st.stopped or st.broken.some?
       # No new admission: closing the inbox turns a submit racing the stop into a `closed` error instead of an
       # unanswered `ok`, and the final drain fails what is already buffered (a close keeps buffered values).
       a.inbox.close
-      st = drain(a, st)
+      st = drain(a, halt(st.active, st.pending, true, st.stats).with(pool: st.pool, broken: st.broken))
       st = sync_counts(st)
       publish_stats(a, st.stats)
-      return ok()
+      case st.pool
+        some(p) -> KvDecoder.close_pool(p)
+        none -> nil
+      end
+
+      case st.broken
+        some(why) -> return error(why)
+        none -> return ok()
+      end
     end
 
     if st.active.empty? and st.pending.empty?
@@ -363,12 +423,30 @@ def serve(a: Args) -> Result[Void]
       next
     end
 
-    st = round(a, st)
+    st = reclaim(round(a, st))
     st = sync_counts(st)
     publish_stats(a, st.stats)
   end
 
   ok()
+end
+
+## The tables of the sequences that ended, released from the pool. A release that fails is a bug of the bookkeeping:
+## the pool is lost.
+def reclaim(st: State) -> State
+  case st.pool
+    none -> st.with(ended: [])
+    some(p) ->
+      pool = p
+      for t in st.ended
+        case KvDecoder.release_paged(pool, t)
+          ok(q) -> pool = q
+          error(e) -> return st.with(ended: [], broken: some("serving: the pool is lost: #{e.message}"))
+        end
+      end
+
+      st.with(pool: some(pool), ended: [])
+  end
 end
 
 ## Takes every waiting command without blocking: requests run now, wait, or fail saturated; cancels end their sequence;
@@ -378,6 +456,7 @@ def drain(a: Args, st: State) -> State
   pending = st.pending
   stopped = st.stopped
   stats = st.stats
+  ended = st.ended
   going = true
   while going
     case a.inbox.recv(0)
@@ -387,6 +466,7 @@ def drain(a: Args, st: State) -> State
         pending = next_state.pending
         stopped = next_state.stopped
         stats = next_state.stats
+        ended = ended + next_state.ended
       error(_) ->
         if a.inbox.closed?
           cleared = halt(active, pending, true, stats)
@@ -400,7 +480,7 @@ def drain(a: Args, st: State) -> State
     end
   end
 
-  st.with(active: active, pending: pending, stopped: stopped, stats: stats)
+  st.with(active: active, pending: pending, stopped: stopped, stats: stats, ended: ended)
 end
 
 ## One command taken from the inbox.
@@ -453,8 +533,23 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
     started = now
   end
 
+  need = needed(a, s)
+  if need > a.limits.kv_blocks - 1 and a.limits.kv_blocks > 0
+    _ = s.reply.send(
+      Event.Failed("serving: the request may hold #{need} blocks, the pool has #{a.limits.kv_blocks - 1}"),
+      0,
+    )
+
+    return State(
+      active: active,
+      pending: pending,
+      stopped: stopped,
+      stats: stats.with(failed_requests: stats.failed_requests + 1),
+    )
+  end
+
   deadline = started + a.limits.max_queue_wait_ms
-  if active.size < a.limits.max_active and pending.empty?
+  if active.size < a.limits.max_active and pending.empty? and fits(a, active, need)
     if now >= deadline
       _ = s.reply.send(Event.Failed("serving: queue wait expired"), 0)
       return State(
@@ -471,7 +566,7 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
       total_queue_wait_ms: stats.total_queue_wait_ms + wait_ms,
     )
 
-    return State(active: active.push(fresh(s, started)), pending: pending, stopped: stopped, stats: next_stats)
+    return State(active: active.push(fresh(s, started, need)), pending: pending, stopped: stopped, stats: next_stats)
   end
 
   if pending.size < a.limits.max_pending
@@ -502,9 +597,35 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
   )
 end
 
-## The live sequence of a request: an empty cache, nothing fed yet.
-def fresh(s: Submit, started_ms: Int) -> Live
-  Live(want: s, cache: Generate.start(), ids: [], last: 0, fed: false, started_ms: started_ms)
+## The live sequence of a request: an empty cache and table, nothing fed yet, and the blocks it may hold.
+def fresh(s: Submit, started_ms: Int, need: Int) -> Live
+  Live(
+    want: s,
+    cache: Generate.start(),
+    table: Paged.Table(),
+    need: need,
+    ids: [],
+    last: 0,
+    fed: false,
+    started_ms: started_ms,
+  )
+end
+
+## The blocks the sequence of `s` may hold in the pool of the run, 0 without one.
+def needed(a: Args, s: Submit) -> Int
+  return 0 if a.limits.kv_blocks == 0
+  Generate.paged_blocks(a.g, s.prompt.size, s.max_new, a.limits.kv_block_size)
+end
+
+## Whether a sequence that may hold `need` blocks fits beside the blocks the `active` ones may hold.
+def fits(a: Args, active: List[Live], need: Int) -> Bool
+  return true if a.limits.kv_blocks == 0
+  held = 0
+  for live in active
+    held += live.need
+  end
+
+  held + need <= a.limits.kv_blocks - 1
 end
 
 ## The end of the sequence on `addr` (the first live match, and every waiting match; channels are one request's
@@ -520,6 +641,7 @@ def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], s
         pending: pending,
         stopped: stopped,
         stats: stats.with(cancelled_requests: stats.cancelled_requests + 1),
+        ended: [active[i].table],
       )
     end
   end
@@ -590,6 +712,12 @@ def admit(a: Args, st: State) -> State
     break if pending.empty?
 
     q = pending[0]
+    need = needed(a, q.want)
+    if now < q.deadline_ms and not fits(a, active, need)
+      # The head waits for the blocks of the sequences that end: admission stays in order.
+      break
+    end
+
     pending = pending.drop(1)
     if now >= q.deadline_ms
       _ = q.want.reply.send(Event.Failed("serving: queue wait expired"), 0)
@@ -601,7 +729,7 @@ def admit(a: Args, st: State) -> State
         total_queue_wait_ms: stats.total_queue_wait_ms + wait_ms,
       )
 
-      active = active.push(fresh(q.want, q.started_ms))
+      active = active.push(fresh(q.want, q.started_ms, need))
     end
   end
 
@@ -623,6 +751,8 @@ end
 def round(a: Args, st: State) -> State
   active = st.active
   stats = st.stats
+  pool = st.pool
+  ended = st.ended
   i = 0
   while i < active.size
     if active[i].fed
@@ -632,20 +762,26 @@ def round(a: Args, st: State) -> State
 
     r = active[i]
     t0 = Time.monotonic_ms()
-    case Generate.step(a.g, r.cache, r.want.prompt)
+    case prefill(a, pool, r)
       ok(p) ->
         t1 = Time.monotonic_ms()
         prefill_ms = [t1 - t0, 0].max.unwrap!
+        pool = p.pool
         stats = stats.with(
           prefill_requests: stats.prefill_requests + 1,
           total_prefill_ms: stats.total_prefill_ms + prefill_ms,
         )
 
-        settled = settle_row(r, p, i, active, stats, t1)
+        settled = settle_row(r, p, 0, i, active, stats, t1)
         active = settled.active
         i = settled.next
         stats = settled.stats
+        ended = ended + settled.ended
       error(e) ->
+        if pool.some? and Generate.check_ids(a.g, 0, r.want.prompt).ok?
+          return lost(a, st.with(active: active, stats: stats, pool: pool, ended: ended), e.message)
+        end
+
         active = fail_row(r, e.message, i, active)
         stats = stats.with(failed_requests: stats.failed_requests + 1)
     end
@@ -659,8 +795,8 @@ def round(a: Args, st: State) -> State
   end
 
   # Only where the backend batches: every row whose prompt ran is in a batch (every active row after the loop above).
-  # A batch of two or more uses `step_batch`; a lone row or an inevitable remainder of one uses the
-  # old `Generate.step`.
+  # A batch of two or more uses `step_batch` (`step_batch_paged` over a pool); a lone row or an inevitable remainder of
+  # one uses the old `Generate.step` (`step_paged`).
   if Generate.pairs(a.g) and !active.empty?
     start = st.cursor % active.size
     active = active.drop(start) + active.take(start)
@@ -672,13 +808,20 @@ def round(a: Args, st: State) -> State
         indices = indices.push(base + k)
       end
 
-      batched = batch_rows(a, active, indices, stats)
+      batched = batch_rows(a, pool, active, indices, stats)
       active = batched.active
       stats = batched.stats
+      pool = batched.pool
+      ended = ended + batched.ended
+      case batched.lost
+        some(why) -> return lost(a, st.with(active: active, stats: stats, pool: pool, ended: ended), why)
+        none -> nil
+      end
+
       base = base + take - batched.removed
     end
 
-    return st.with(active: active, cursor: st.cursor + a.batch_width, stats: stats)
+    return st.with(active: active, cursor: st.cursor + a.batch_width, stats: stats, pool: pool, ended: ended)
   end
 
   off = 0
@@ -690,7 +833,8 @@ def round(a: Args, st: State) -> State
         t1 = Time.monotonic_ms()
         decode_ms = [t1 - t0, 0].max.unwrap!
         stats = stats.with(decode_steps: stats.decode_steps + 1, total_decode_ms: stats.total_decode_ms + decode_ms)
-        settled = settle_row(r, p, t - off, active, stats, t1)
+        moved = Moved(ids: [p.id], caches: [p.cache], tables: [r.table], pool: pool)
+        settled = settle_row(r, moved, 0, t - off, active, stats, t1)
         active = settled.active
         stats = settled.stats
         if settled.removed
@@ -704,22 +848,53 @@ def round(a: Args, st: State) -> State
     end
   end
 
-  st.with(active: active, stats: stats)
+  st.with(active: active, stats: stats, pool: pool, ended: ended)
 end
 
-## Settles the row `r` at `i` with the pick `p` of its step: a stop id ends the sequence without ever becoming a token,
-## `max_new` ids end it after its last token, and a slow or gone consumer ends it without stalling the rest.
-def settle_row(
-  r: Live,
-  p: Stepping.Picked[Generate.Cache],
-  i: Int,
-  active: List[Live],
-  stats: Stats,
-  step_end_ms: Int,
-) -> Settled
-  ids = r.ids.push(p.id)
-  if r.want.stop.include?(p.id)
-    Generate.finish(p.cache)
+## The prompt of `r` run alone: `Generate.step` over its cache, or `step_paged` over its table of `pool`. The ids are
+## checked first, so that over a pool an error of the step itself is one that lost the pool.
+def prefill(a: Args, pool: Optional[Generate.Pool], r: Live) -> Result[Moved]
+  case pool
+    none ->
+      p = try Generate.step(a.g, r.cache, r.want.prompt)
+      ok(Moved(ids: [p.id], caches: [p.cache], tables: [r.table], pool: none))
+    some(q) ->
+      try Generate.check_ids(a.g, 0, r.want.prompt)
+      p = try Generate.step_paged(a.g, q, r.table, r.want.prompt)
+      ok(Moved(ids: [p.id], caches: [Generate.start()], tables: [p.table], pool: some(p.pool)))
+  end
+end
+
+## A step over the pool failed after it ran: the pool is dead, and so is every sequence of it. Every active sequence
+## fails with `why`, the pool is closed and a new one takes its place; when one cannot be opened the run ends
+## (`State.broken`).
+def lost(a: Args, st: State, why: String) -> State
+  for live in st.active
+    _ = live.want.reply.send(Event.Failed(why), 0)
+  end
+
+  case st.pool
+    some(p) -> Generate.close_pool(p)
+    none -> nil
+  end
+
+  stats = st.stats.with(failed_requests: st.stats.failed_requests + st.active.size)
+  case Generate.open_pool(a.g, a.limits.kv_blocks, a.limits.kv_block_size)
+    ok(p) -> st.with(active: [], stats: stats, pool: some(p), ended: [])
+    error(e) ->
+      st.with(active: [], stats: stats, pool: none, ended: [], broken: some("serving: the pool is lost: #{e.message}"))
+  end
+end
+
+## Settles the row `r` at `i` with the pick `k` of the step `m`: a stop id ends the sequence without ever becoming a
+## token, `max_new` ids end it after its last token, and a slow or gone consumer ends it without stalling the rest. A
+## sequence that ends finishes its cache and gives its table back (`Settled.ended`).
+def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Stats, step_end_ms: Int) -> Settled
+  id = m.ids[k]
+  cache = m.caches[k]
+  ids = r.ids.push(id)
+  if r.want.stop.include?(id)
+    Generate.finish(cache)
     sent = r.want.reply.send(Event.Done, 0)
     next_stats = stats
     if sent.ok?
@@ -728,12 +903,18 @@ def settle_row(
       next_stats = stats.with(disconnected_requests: stats.disconnected_requests + 1)
     end
 
-    return Settled(active: active.take(i) + active.drop(i + 1), next: i, removed: true, stats: next_stats)
+    return Settled(
+      active: active.take(i) + active.drop(i + 1),
+      next: i,
+      removed: true,
+      stats: next_stats,
+      ended: [m.tables[k]],
+    )
   end
 
   if ids.size >= r.want.max_new
-    Generate.finish(p.cache)
-    kept = r.want.reply.send(Event.Token(p.id), 0)
+    Generate.finish(cache)
+    kept = r.want.reply.send(Event.Token(id), 0)
     next_stats = stats
     if kept.ok?
       next_stats = record_token(next_stats, r, step_end_ms)
@@ -747,26 +928,33 @@ def settle_row(
       next_stats = next_stats.with(disconnected_requests: next_stats.disconnected_requests + 1)
     end
 
-    return Settled(active: active.take(i) + active.drop(i + 1), next: i, removed: true, stats: next_stats)
+    return Settled(
+      active: active.take(i) + active.drop(i + 1),
+      next: i,
+      removed: true,
+      stats: next_stats,
+      ended: [m.tables[k]],
+    )
   end
 
-  sent = r.want.reply.send(Event.Token(p.id), 0)
+  sent = r.want.reply.send(Event.Token(id), 0)
   if sent.ok?
     next_stats = record_token(stats, r, step_end_ms)
     return Settled(
-      active: active.set(i, r.with(cache: p.cache, ids: ids, last: p.id, fed: true)),
+      active: active.set(i, r.with(cache: cache, table: m.tables[k], ids: ids, last: id, fed: true)),
       next: i + 1,
       removed: false,
       stats: next_stats,
     )
   end
 
-  Generate.finish(p.cache)
+  Generate.finish(cache)
   Settled(
     active: active.take(i) + active.drop(i + 1),
     next: i,
     removed: true,
     stats: stats.with(disconnected_requests: stats.disconnected_requests + 1),
+    ended: [m.tables[k]],
   )
 end
 
@@ -790,47 +978,46 @@ end
 
 ## One decode step of the rows at `indices`, on a backend `Generate.pairs` accepts: each row settles its own pick on
 ## its own channel, so a slow or gone consumer ends only its row and its peers run on. A lone row is the old
-## `Generate.step`; two or more share one `Generate.step_batch`. A failing step consumed every cache it was given, so
-## every row of it fails.
-def batch_rows(a: Args, active: List[Live], indices: List[Int], stats: Stats) -> Batched
-  if indices.size == 1
-    idx = indices[0]
-    r = active[idx]
-    t0 = Time.monotonic_ms()
-    case Generate.step(a.g, r.cache, [r.last])
-      ok(p) ->
-        t1 = Time.monotonic_ms()
-        decode_ms = [t1 - t0, 0].max.unwrap!
-        next_stats = stats.with(
-          decode_steps: stats.decode_steps + 1,
-          total_decode_ms: stats.total_decode_ms + decode_ms,
-        )
-
-        settled = settle_row(r, p, idx, active, next_stats, t1)
-        removed = 0
-        if settled.removed
-          removed = 1
-        end
-
-        return Batched(active: settled.active, removed: removed, stats: settled.stats)
-      error(e) ->
-        return Batched(
-          active: fail_row(r, e.message, idx, active),
-          removed: 1,
-          stats: stats.with(failed_requests: stats.failed_requests + 1),
-        )
+## `Generate.step` (`step_paged` over a pool); two or more share one `Generate.step_batch` (`step_batch_paged`). A
+## failing step consumed every cache it was given, so every row of it fails; over a pool it lost the pool
+## (`Batched.lost`), after a row whose id cannot follow its tokens failed alone.
+def batch_rows(a: Args, pool: Optional[Generate.Pool], active: List[Live], indices: List[Int], stats: Stats) -> Batched
+  if pool.some?
+    kept: List[Int] = []
+    dropped = active
+    ended: List[Paged.Table] = []
+    off = 0
+    for idx in indices
+      r = dropped[idx - off]
+      case Generate.check_ids(a.g, r.table.length, [r.last])
+        ok(_) -> kept = kept.push(idx - off)
+        error(e) ->
+          dropped = fail_row(r, e.message, idx - off, dropped)
+          ended = ended.push(r.table)
+          off += 1
+      end
     end
+
+    failed = stats.with(failed_requests: stats.failed_requests + off)
+    return Batched(active: dropped, removed: off, stats: failed, pool: pool, ended: ended) if kept.empty?
+    b = stepped_rows(a, pool, dropped, kept, failed)
+    return b.with(removed: b.removed + off, ended: ended + b.ended)
   end
 
-  reqs: List[Generate.BatchRow] = []
-  for i in indices
-    r = active[i]
-    reqs = reqs.push(Generate.BatchRow(cache: r.cache, id: r.last))
-  end
+  stepped_rows(a, pool, active, indices, stats)
+end
 
+## The decode step of the rows at `indices` (see `batch_rows`).
+def stepped_rows(
+  a: Args,
+  pool: Optional[Generate.Pool],
+  active: List[Live],
+  indices: List[Int],
+  stats: Stats,
+) -> Batched
   t0 = Time.monotonic_ms()
-  case Generate.step_batch(a.g, reqs)
-    ok(picks) ->
+  case decode(a, pool, active, indices)
+    ok(m) ->
       t1 = Time.monotonic_ms()
       decode_ms = [t1 - t0, 0].max.unwrap!
       # A shared batch of two or more rows, one backend execution where the backend compiles it.
@@ -845,19 +1032,24 @@ def batch_rows(a: Args, active: List[Live], indices: List[Int], stats: Stats) ->
         total_decode_ms: stats.total_decode_ms + decode_ms,
       )
 
+      live = active
+      ended: List[Paged.Table] = []
       off = 0
       for k in 0...indices.size
         idx = indices[k] - off
-        settled = settle_row(active[idx], picks[k], idx, active, next_stats, t1)
-        active = settled.active
+        settled = settle_row(live[idx], m, k, idx, live, next_stats, t1)
+        live = settled.active
         next_stats = settled.stats
+        ended = ended + settled.ended
         if settled.removed
           off += 1
         end
       end
 
-      Batched(active: active, removed: off, stats: next_stats)
+      Batched(active: live, removed: off, stats: next_stats, pool: m.pool, ended: ended)
     error(e) ->
+      return Batched(active: active, removed: 0, stats: stats, pool: pool, lost: some(e.message)) if pool.some?
+
       dropped = active
       for k in 0...indices.size
         idx = indices[k] - k
@@ -869,6 +1061,37 @@ def batch_rows(a: Args, active: List[Live], indices: List[Int], stats: Stats) ->
         removed: indices.size,
         stats: stats.with(failed_requests: stats.failed_requests + indices.size),
       )
+  end
+end
+
+## The step of the rows at `indices`: over their caches, `Generate.step` for one and `step_batch` for more; over
+## `pool`, `step_paged` for one and `step_batch_paged` for more.
+def decode(a: Args, pool: Optional[Generate.Pool], active: List[Live], indices: List[Int]) -> Result[Moved]
+  rows = indices.map { |i| active[i] }
+  case pool
+    none ->
+      if rows.size == 1
+        p = try Generate.step(a.g, rows[0].cache, [rows[0].last])
+        return ok(Moved(ids: [p.id], caches: [p.cache], tables: [rows[0].table], pool: none))
+      end
+
+      picks = try Generate.step_batch(a.g, rows.map { |r| Generate.BatchRow(cache: r.cache, id: r.last) })
+      ok(
+        Moved(
+          ids: picks.map { |p| p.id },
+          caches: picks.map { |p| p.cache },
+          tables: rows.map { |r| r.table },
+          pool: none,
+        ),
+      )
+    some(q) ->
+      if rows.size == 1
+        p = try Generate.step_paged(a.g, q, rows[0].table, [rows[0].last])
+        return ok(Moved(ids: [p.id], caches: [Generate.start()], tables: [p.table], pool: some(p.pool)))
+      end
+
+      b = try Generate.step_batch_paged(a.g, q, rows.map { |r| Generate.PagedRow(table: r.table, id: r.last) })
+      ok(Moved(ids: b.ids, caches: rows.map { |_r| Generate.start() }, tables: b.tables, pool: some(b.pool)))
   end
 end
 
@@ -905,9 +1128,14 @@ end
 ## Nothing to step: waits for the next command, which wakes the wait at once.
 def idle(a: Args, st: State) -> State
   case a.inbox.recv(IDLE_WAIT_MS)
-    ok(cmd) -> ingest(a, cmd, st.active, st.pending, st.stopped, st.stats)
+    ok(cmd) ->
+      r = ingest(a, cmd, st.active, st.pending, st.stopped, st.stats)
+      st.with(active: r.active, pending: r.pending, stopped: r.stopped, stats: r.stats, ended: st.ended + r.ended)
     error(_) ->
-      return halt(st.active, st.pending, true, st.stats) if a.inbox.closed?
+      if a.inbox.closed?
+        r = halt(st.active, st.pending, true, st.stats)
+        return st.with(active: r.active, pending: r.pending, stopped: r.stopped, stats: r.stats)
+      end
 
       st
   end

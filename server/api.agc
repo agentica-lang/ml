@@ -307,9 +307,8 @@ def stream_answer(
       case first
         Serving.Event.Failed(message) ->
           reply.close
-          if message.include?("saturated") or message.include?("stopped") or message.include?("queue wait expired")
-            return ok(Bond.halt(conn, 503, message))
-          end
+          capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has"]
+          return ok(Bond.halt(conn, 503, message)) if capacity.any? { |c| message.include?(c) }
 
           return ok(Bond.halt(conn, 500, message))
         _ -> nil

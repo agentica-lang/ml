@@ -117,9 +117,13 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   its own tokens, then the zero block up to the room of the batch, widened to
   `F32`, as `step_batch` reads caches padded with zeros, so its ids are those of
   `step_batch` (the tests also step each sequence after the batches and compare
-  the logits with its contiguous cache, exactly). The server does not use it
-  yet. An error before a step runs (bad ids, out of blocks) leaves the pool;
-  once it runs, the pool it was given is dead, as a cache is.
+  the logits with its contiguous cache, exactly). `serving.agc` uses it with
+  `Limits.kv_blocks`: a prompt through `step_paged`, a batch through
+  `step_batch_paged`, so the served ids are those of a cache per sequence, and a
+  request is admitted when the blocks it may hold (`Generate.paged_blocks`: its
+  padded prompt, then its tokens) are free. An error before a step runs (bad
+  ids, out of blocks) leaves the pool; once it runs, the pool it was given is
+  dead, as a cache is.
 - `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
   and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
   The width used is clamped to `Generate.batch_width` of the backend (10 on every real execution backend: reference,

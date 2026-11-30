@@ -57,6 +57,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Serving.Limits(kv_blocks:, kv_block_size:)` serves every sequence from one paged pool, with the ids of a cache per sequence; a request waits for the blocks it may hold and fails when the pool could never hold it; the server takes `--kv-blocks` and `--kv-block-size` (ml#92).
 - `Generate.step_batch_paged` decodes many sequences of one pool in one graph, with the ids of `step_batch` over their contiguous caches, on the reference backend, ggml's CPU engine and Vulkan (ml#92).
 - `Generate.prefill_paged` reuses the published blocks a prompt starts with and feeds the rest in one step; `KvDecoder.fork_paged` shares a sequence, a shared or published block is copied before a write, and a paged cache on XLA or libtorch is refused until it is tested (ml#92).
 - A paged KV cache for Qwen3: `Generate.open_pool(g, blocks, size)` makes one pool for many sequences, and `Generate.step_paged` and `step_paged_logits` step a sequence through its block table with the logits of the contiguous cache exactly, on the reference backend, ggml's CPU engine and Vulkan; a model with recurrent states and `Placement.Kv.Host` are refused (ml#92).
