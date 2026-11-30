@@ -1,8 +1,8 @@
-## `Qsa`, the token selection of the indexed attention of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), against an
-## independent Python copy of Hugging Face's `Qwen4ExpTextQSAIndexer` (`qsa_golden.py`, `fixtures/qsa_golden.json`):
-## the keys each query reads for three tiny indexers (blocks of 2, 3 and 4, one to three heads) and one whose positions
-## jump in the middle, on the reference and on ggml (CPU); the last rows again from a cache of earlier keys, with M-RoPE positions; and the attention the mask
-## gates. Run from `nn/`.
+## `Qsa`, the token selection of the indexed attention of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), against an independent
+## Python copy of Hugging Face's `Qwen4ExpTextQSAIndexer` (`qsa_golden.py`, `fixtures/qsa_golden.json`): the keys each
+## query reads for three tiny indexers (blocks of 2, 3 and 4, one to three heads) and one whose positions jump in the
+## middle, on the reference and on ggml (CPU); the last rows again from a cache of earlier keys, with M-RoPE positions;
+## and the attention the mask gates. Run from `nn/`.
 
 import Nn from "../nn"
 import Qsa from "../qsa"
@@ -151,17 +151,22 @@ def test_a_budget_off_the_blocks_is_an_error() -> Result[Void]
 end
 
 ## Queries or keys in another dtype than `F32` are refused by name.
-def test_half_queries_are_an_error() -> Result[Void]
+def test_half_queries_or_keys_are_an_error() -> Result[Void]
   c = (try golden()).cases[0]
   p = try indexer(c, S.REF)
   i = try Qsa.index(p, try S.f32(flat(c.x), [c.seq, c.hidden_size]))
-  case Qsa.mask(p, try Tensor.to_dtype(i.queries, Tensor.Dtype.F16), i.keys)
+  try half(Qsa.mask(p, try Tensor.to_dtype(i.queries, Tensor.Dtype.F16), i.keys))
+  half(Qsa.mask(p, i.queries, try Tensor.to_dtype(i.keys, Tensor.Dtype.F16)))
+end
+
+private
+
+def half(r: Result[Tensor.Tensor]) -> Result[Void]
+  case r
     ok(_) -> error("expected an error naming F32")
     error(e) -> Test.assert(e.message.include?("qsa: ") and e.message.include?("F32"), e.message)
   end
 end
-
-private
 
 def golden() -> Result[Golden] = JSON.decode(try File.read_text("test/fixtures/qsa_golden.json"), Golden)
 

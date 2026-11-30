@@ -1,12 +1,13 @@
 """Writes `test/fixtures/qsa_golden.json`: the QSA token selection of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), for
 `test/qsa_test.agc` to compare with `nn/qsa.agc`. An independent model in plain Python: a line-for-line copy of
 `Qwen4ExpTextQSAIndexer` (its `forward` without a cache and `_select_tokens`, one row, the causal mask) of Hugging
-Face's `models/qwen4_exp/modular_qwen4_exp.py` (transformers 5.22.2), with the `Qwen3_5RMSNorm` (`1 +
-weight`) and the rotary embedding of a text prompt (every M-RoPE axis at the same position, so the plain one over the
-first `rotary` columns, `rotate_half` pairs). The tokens are at `0...seq`, except in the last case, whose positions
-jump by 5 in the middle (as after the image of a prompt), so the positions of the keys change what a query reads. It also writes the attention that the selection gates: softmax of `q
-k^T / sqrt(head)` over the selected keys. Each case takes the first seed whose scores have no tie at the cut (where
-`topk` may pick either; `relu` makes ties at 0 common) and whose selection drops a key. Standard library only. From `nn/`:
+Face's `models/qwen4_exp/modular_qwen4_exp.py` (transformers 5.22.2), with the `Qwen3_5RMSNorm` (`1 + weight`) and the
+rotary embedding of a text prompt (every M-RoPE axis at the same position, so the plain one over the first `rotary`
+columns, `rotate_half` pairs). The tokens are at `0...seq`, except in the last case, whose positions jump by 5 in the
+middle (as after the image of a prompt), so the positions of the keys change what a query reads. It also writes the
+attention that the selection gates: softmax of `q k^T / sqrt(head)` over the selected keys. Each case takes the first
+seed whose scores have no tie at the cut (where `topk` may pick either; `relu` makes ties at 0 common) and whose
+selection drops a key. Standard library only. From `nn/`:
 
     python3 -I test/qsa_golden.py > test/fixtures/qsa_golden.json
 """

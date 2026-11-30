@@ -100,11 +100,11 @@ def test_a_bad_config_is_an_error() -> Result[Void]
   failed(NGram.hashing(n.with(eos: n.vocab_size)), "eos")
 end
 
-## A `Hashing` made for another `NGram` is refused, not read out of range.
+## A `Hashing` of another shape than its `NGram` is refused, not read out of range.
 def test_the_hashing_of_another_ngram_is_an_error() -> Result[Void]
   n = spec((try golden()).cases[0].config)
   other = try NGram.hashing(n.with(ngram_size: n.ngram_size + 1))
-  failed(NGram.ngram_ids(n, other, NGram.start(n), [1, 2]), "hashing")
+  failed(NGram.ngram_ids(n, other, NGram.start(n), [1, 2]), "multipliers")
 end
 
 ## The embedding concatenates the rows of every head, on the reference and on ggml (CPU).
