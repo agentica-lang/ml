@@ -58,7 +58,9 @@ end
 def check_step_picks_and_rollback(dir: String, backend: Tensor.Backend) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F32)
   g = try Generate.open(m)
-  prompt = [1, 2, 3, 4, 5]
+  # Six tokens fill 6 of 8 rows: the 3-token step grows the cache to 16 rows, and the rollback to 7 tokens goes back
+  # under 8, where the next step must keep the 16 rows (ml#478).
+  prompt = [1, 2, 3, 4, 5, 6]
 
   # Sequential baseline: prefill, then 3 greedy steps.
   s0 = try Generate.step(g, Generate.start(), prompt)

@@ -711,6 +711,11 @@ struct Feed
   tag: String
 end
 
+def rows_of(cache: Cache) -> Int
+  return 0 if cache.keys.empty?
+  Tensor.shape(cache.keys[0])[2]
+end
+
 def truncated_all(xs: List[Tensor.Tensor], length: Int) -> Result[List[Tensor.Tensor]]
   out: List[Tensor.Tensor] = []
   for x in xs
@@ -784,7 +789,8 @@ def advance[M](
   end
 
   n = ids.size
-  room = Padded.capacity(cache.length + n, s.limit)
+  # A rollback keeps the rows of the cache, which can be more than its length needs.
+  room = [Padded.capacity(cache.length + n, s.limit), rows_of(cache)].max.unwrap!
   # A prompt is padded to the capacity; a later step is `n` tokens (1 for single-token decode).
   width = 1
   if cache.length == 0
