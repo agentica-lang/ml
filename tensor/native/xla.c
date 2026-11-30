@@ -421,6 +421,7 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
   char why[1400], *copy;
   bool ok;
 
+  if (cpu_devices < 0) cpu_devices = 0;
   copy = (char *)malloc(path.len + 1);
   if (copy == NULL) return failed(env, "out of memory");
   memcpy(copy, path.data, path.len);
@@ -799,31 +800,31 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b) {
    executable_build_options (3) { num_replicas (4): 1, num_partitions (5): 1,
      device_assignment (9) { replica_count (1): 1, computation_count (2): 1,
        computation_devices (3) { replica_device_ids (1): [id] } } } */
-static size_t compile_options(int64_t id, char *out) {
-  char varint[10];
+static size_t compile_options(int64_t id, uint8_t *out) {
+  uint8_t varint[10];
   size_t n = 0, k = 0, i;
   uint64_t v = (uint64_t)id;
 
   do {
-    varint[n++] = (char)((v & 0x7F) | (v > 0x7F ? 0x80 : 0));
+    varint[n++] = (uint8_t)((v & 0x7F) | (v > 0x7F ? 0x80 : 0));
     v >>= 7;
   } while (v != 0);
   out[k++] = 0x1a;
-  out[k++] = (char)(14 + n); /* executable_build_options */
+  out[k++] = (uint8_t)(14 + n); /* executable_build_options */
   out[k++] = 0x20;
   out[k++] = 0x01;
   out[k++] = 0x28;
   out[k++] = 0x01;
   out[k++] = 0x4a;
-  out[k++] = (char)(8 + n); /* device_assignment */
+  out[k++] = (uint8_t)(8 + n); /* device_assignment */
   out[k++] = 0x08;
   out[k++] = 0x01;
   out[k++] = 0x10;
   out[k++] = 0x01;
   out[k++] = 0x1a;
-  out[k++] = (char)(2 + n); /* computation_devices */
+  out[k++] = (uint8_t)(2 + n); /* computation_devices */
   out[k++] = 0x0a;
-  out[k++] = (char)n; /* replica_device_ids, packed */
+  out[k++] = (uint8_t)n; /* replica_device_ids, packed */
   for (i = 0; i < n; i++) out[k++] = varint[i];
   return k;
 }
@@ -831,7 +832,7 @@ static size_t compile_options(int64_t id, char *out) {
 /* A new program of `text` compiled by the plugin for the device of index `device`, or NULL with the error term in
    `failure`. */
 static struct program *compile_text(an_env *env, ng_str text, size_t outputs, int64_t device, an_term *failure) {
-  char options[32];
+  uint8_t options[32];
   size_t options_size = compile_options(device_ids[device], options);
   const PJRT_Api *a = loaded();
   struct program *p;
@@ -846,7 +847,7 @@ static struct program *compile_text(an_env *env, ng_str text, size_t outputs, in
   PJRT_Client_Compile_Args cc = {.struct_size = PJRT_Client_Compile_Args_STRUCT_SIZE,
                                  .client = client,
                                  .program = &program,
-                                 .compile_options = options,
+                                 .compile_options = (const char *)options,
                                  .compile_options_size = options_size};
   err = a->PJRT_Client_Compile(&cc);
   if (err != NULL) return *failure = pjrt_failed(env, err, "XLA did not compile the program"), NULL;
