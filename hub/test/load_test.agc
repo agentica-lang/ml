@@ -308,27 +308,42 @@ def test_f16_weights_keep_the_big_matrices_half_on_ggml() -> Result[Void]
   end
 end
 
-def test_bf16_weights_keep_the_big_matrices_bf16_on_ggml_and_xla() -> Result[Void]
+## `weights: BF16` keeps the big matrices `BF16` on XLA, and `F16` on ggml: ggml would multiply a `BF16` weight through
+## an `F32` copy of it in every graph (or round the activations to `BF16`), so the load turns it into `F16` once.
+def test_bf16_weights_keep_the_big_matrices_bf16_on_xla_and_f16_on_ggml() -> Result[Void]
   S.with_fixtures("half") do |dir|
     c = try Hub.open("#{dir}/half.safetensors")
     sums = try S.floats(try JSON.get(try S.json(dir, "half.json"), "sums"))
     for backend in try S.ggml_backends() + try S.xla_backends()
+      held = Tensor.Dtype.BF16
+      case backend
+        Tensor.Backend.Ggml(_) -> held = Tensor.Dtype.F16
+        _ -> nil
+      end
+
       bf16 = try Load.dense(c, "bf16", backend, Tensor.Dtype.BF16)
-      try Test.eq(Tensor.dtype(bf16.w), Tensor.Dtype.BF16)
+      try Test.eq(Tensor.dtype(bf16.w), held)
       try Test.eq(Tensor.shape(bf16.w), [320, 320])
       try Test.assert(bf16.b.none?, "bf16.bias was not expected")
       try Test.eq(try row_sums(bf16.w, backend), sums)
       big = try Load.dense(c, "big", backend, Tensor.Dtype.BF16)
-      try Test.eq(Tensor.dtype(big.w), Tensor.Dtype.BF16)
+      try Test.eq(Tensor.dtype(big.w), held)
       try Test.eq(Tensor.dtype(big.b.unwrap!), Tensor.Dtype.F32)
       try Test.eq(try row_sums(big.w, backend), sums)
-      try Test.eq(
-        Tensor.dtype((try Load.embedding(c, "tok.weight", backend, Tensor.Dtype.BF16)).table),
-        Tensor.Dtype.BF16,
-      )
-
+      try Test.eq(Tensor.dtype((try Load.embedding(c, "tok.weight", backend, Tensor.Dtype.BF16)).table), held)
       try Test.eq(Tensor.dtype((try Load.dense(c, "small", backend, Tensor.Dtype.BF16)).w), Tensor.Dtype.F32)
       try Test.eq(Tensor.dtype(try Load.weight(c, "norm.weight", 1, backend)), Tensor.Dtype.F32)
+      huge = Load.dense(c, "huge", backend, Tensor.Dtype.BF16)
+      case backend
+        Tensor.Backend.Ggml(_) ->
+          # a value beyond F16 is an error that names the tensor, the element and why F16
+          try Test.error?(huge)
+          for part in ["huge.weight", "element 5 ", "F16 on ggml"]
+            try Test.assert(error_text(huge).include?(part), "the error lacks #{part}: #{error_text(huge)}")
+          end
+
+        _ -> try Test.eq(Tensor.dtype((try huge).w), Tensor.Dtype.BF16)
+      end
     end
 
     ok()

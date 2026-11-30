@@ -566,7 +566,8 @@ end
   `from_file(..., dtype: BF16)`. A `BF16` file read as `BF16` keeps the stored values, including signed zero,
   infinities and NaNs. On ggml and Torch the loader copies those words directly. Their F32 products widen BF16
   weights during compute, and an embedding reads the selected rows before widening. These conversions can
-  allocate F32 temporaries. On XLA, any other source (`from_list`, an `F32` or `F16` file) rounds to nearest even once from the
+  allocate F32 temporaries; for that reason `hub`'s `weights: BF16` keeps the matrices of a model `F16` on ggml
+  (ml#444). On XLA, any other source (`from_list`, an `F32` or `F16` file) rounds to nearest even once from the
   double, and a value beyond 3.3895313892515355e38, an infinity included, is an error naming its element; a NaN stays.
   On the CUDA plugin, Qwen3-0.6B's decode step fuses the converts of its block matrices into the loops that read
   them, but converts the tied head (the token table) into an `F32` buffer of 622 MB on every step before the cuBLAS

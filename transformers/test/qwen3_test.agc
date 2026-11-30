@@ -217,7 +217,7 @@ def test_f16_weights_keep_the_big_matrices_half_and_the_logits_close() -> Result
 end
 
 ## `weights: BF16` keeps the table (the tied head too) and the big MLP matrices of a `bfloat16` checkpoint in `BF16` on
-## ggml, Torch and XLA, with logits compared to the same checkpoint read as `F32`.
+## Torch and XLA and in `F16` on ggml (`Load.matrix`), with logits compared to the same checkpoint read as `F32`.
 def test_bf16_weights_keep_the_file_values() -> Result[Void]
   with_peer do |dir|
     refused = Qwen3.open("#{dir}/half_bf16", S.REF, Tensor.Dtype.BF16)
@@ -228,13 +228,18 @@ def test_bf16_weights_keep_the_file_values() -> Result[Void]
       half = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
       whole = try Qwen3.open("#{dir}/half_bf16", backend)
       block = half.stack.blocks[0]
-      try Test.eq(Tensor.dtype(half.tokens.table), Tensor.Dtype.BF16)
-      try Test.eq(Tensor.dtype(half.head.w), Tensor.Dtype.BF16)
-      try Test.eq(Tensor.dtype(block.mlp.up.w), Tensor.Dtype.BF16)
+      held = bf16_held(backend)
+      try Test.eq(Tensor.dtype(half.tokens.table), held)
+      try Test.eq(Tensor.dtype(half.head.w), held)
+      try Test.eq(Tensor.dtype(block.mlp.up.w), held)
       try Test.eq(Tensor.dtype(block.attention.query.w), Tensor.Dtype.F32)
       got = try S.floats_of(try Qwen3.run(half, rows))
       want = try S.floats_of(try Qwen3.run(whole, rows))
-      try S.expect_close(got, want, F32_ABS, F32_REL, "BF16 against the same weights in F32")
+      if held == Tensor.Dtype.F16
+        try S.expect_close(got, want, HALF_ABS, HALF_REL, "BF16 held as F16 against the same weights in F32")
+      else
+        try S.expect_close(got, want, F32_ABS, F32_REL, "BF16 against the same weights in F32")
+      end
     end
 
     ok()
@@ -247,9 +252,10 @@ def test_bf16_weights_match_f16_and_f32_greedy_ids() -> Result[Void]
     prompt = [1, 5, 2, 7, 3, 12]
     for backend in try S.ggml_backends() + try S.xla_backends()
       bf16_m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
-      try Test.eq(Tensor.dtype(bf16_m.tokens.table), Tensor.Dtype.BF16)
-      try Test.eq(Tensor.dtype(bf16_m.head.w), Tensor.Dtype.BF16)
-      try Test.eq(Tensor.dtype(bf16_m.stack.blocks[0].mlp.up.w), Tensor.Dtype.BF16)
+      held = bf16_held(backend)
+      try Test.eq(Tensor.dtype(bf16_m.tokens.table), held)
+      try Test.eq(Tensor.dtype(bf16_m.head.w), held)
+      try Test.eq(Tensor.dtype(bf16_m.stack.blocks[0].mlp.up.w), held)
       bf16_g = try Generate.open(bf16_m)
       bf16_ids = try Generate.generate(bf16_g, prompt, 5)
       Generate.close(bf16_g)
@@ -630,4 +636,12 @@ def matches(dir: String, folder: String, backend: Tensor.Backend, abs: Float, re
   got = try Qwen3.run(m, try ids(dir))
   try Test.eq(Tensor.shape(got), [2, 6, 13])
   S.expect_close(try S.floats_of(got), try S.flat(try JSON.get(try expected(dir), folder)), abs, rel, folder)
+end
+
+## The dtype `weights: BF16` keeps a big matrix in on `backend`: `F16` on ggml, `BF16` elsewhere.
+def bf16_held(backend: Tensor.Backend) -> Tensor.Dtype
+  case backend
+    Tensor.Backend.Ggml(_) -> Tensor.Dtype.F16
+    _ -> Tensor.Dtype.BF16
+  end
 end

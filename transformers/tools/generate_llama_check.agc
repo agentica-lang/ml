@@ -8,9 +8,9 @@
 ##
 ##   WEIGHTS=f16 agentica tools/generate_llama_check.agc MODEL test/fixtures/llama32_1b_check_golden.json [cpu|vulkan]
 ##
-## `WEIGHTS=f16` takes 3.2 GB at the peak (`F32` needs 4.9 GB for the weights alone; `bf16` casts each matrix to `F32`
-## inside every step's graph, about 1 GB more for the head). `VULKAN_FP16=0` is the default of the check. On a shared
-## machine run it under a memory cap (`systemd-run --user --scope -q -p MemoryMax=4G agentica ...`).
+## `WEIGHTS=f16` (or `bf16`, which ggml holds as `F16`) takes 3.2 GB at the peak (`F32` needs 4.9 GB for the weights
+## alone). `VULKAN_FP16=0` is the default of the check. On a shared machine run it under a memory cap
+## (`systemd-run --user --scope -q -p MemoryMax=4G agentica ...`).
 
 import GenerateLlama from "../src/generate_llama"
 import Llama from "../src/llama"

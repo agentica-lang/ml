@@ -87,7 +87,8 @@ def test_a_cache_in_host_memory_is_not_counted_on_the_card() -> Result[Void]
   end
 end
 
-def test_bf16_placement_reserves_capacity_for_the_head_and_block_conversions() -> Result[Void]
+## On ggml a BF16 matrix is held as F16 (`Load.matrix`): 2 bytes a value and no F32 copy, the same room as F16.
+def test_bf16_placement_counts_the_f16_matrices_it_holds() -> Result[Void]
   with_model do |dir|
     tensors = {
       "model.embed_tokens.weight": try Tensor.zeros([400, 256], F32, Tensor.Backend.Reference),
@@ -98,7 +99,7 @@ def test_bf16_placement_reserves_capacity_for_the_head_and_block_conversions() -
     try Write.write("#{dir}/model.safetensors", tensors)
     c = try Qwen3.checkpoint(dir)
     config = (try Qwen3.read_config(dir)).with(num_hidden_layers: 1)
-    needed = 400 * 256 * 6 * 2 + 32
+    needed = 400 * 256 * 2 * 2 + 32
     try Test.eq(try Qwen3.layers_within(c, config, Tensor.Dtype.BF16, needed - 1, 0, Placement.Kv.Host), 0)
     Test.eq(try Qwen3.layers_within(c, config, Tensor.Dtype.BF16, needed, 0, Placement.Kv.Host), 1)
   end

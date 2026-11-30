@@ -11,8 +11,8 @@
 ## per value at load (`Tensor.from_file`, `tensor/DESIGN.md` §7). Everything
 ## else stays `F32`, and so does a matrix under `HALF_MIN_ELEMENTS`, where
 ## halving gains nothing. Any other backend answers an error naming the option.
-## `weights: BF16` keeps the same matrices in `BF16` on ggml, Torch and XLA: a `bfloat16` checkpoint's words as they
-## are, an `F32` or `F16` one rounded once.
+## `weights: BF16` keeps the same matrices in `BF16` on Torch and XLA: a `bfloat16` checkpoint's words as they are, an
+## `F32` or `F16` one rounded once. On ggml they are `F16`, as under `weights: F16` (`held_tensor`).
 ##
 ## With `weights: Q8_0` a rank-2 weight that the file stores as Q8_0 (a GGUF file) is kept as its blocks on the ggml
 ## backend, about a quarter of the memory of `F32` (`tensor/DESIGN.md` §7); everything else stays `F32` (a Q8_0
@@ -270,13 +270,6 @@ def held_bytes(c: Hub.Checkpoint, name: String, weights: Tensor.Dtype) -> Result
   end
 end
 
-def bf16_widen_bytes(c: Hub.Checkpoint, name: String, weights: Tensor.Dtype) -> Result[Int]
-  return ok(0) if weights != Tensor.Dtype.BF16
-  shape = try Hub.shape(c, name)
-  return ok(0) if try held_dtype(c, name, shape.size, weights) != Tensor.Dtype.BF16
-  ok(shape[0] * shape[1] * 4)
-end
-
 private
 
 ## The weight `name` of `rank`: `F32`, or `F16` or `BF16` when `weights` asks for it, it is a float file of rank 2 and it has
@@ -291,7 +284,8 @@ def matrix(
 ) -> Result[Tensor.Tensor]
   _ = try checked(weights, backend)
   dtype = try held_dtype(c, name, rank, weights)
-  t = try Hub.tensor(c, name, backend, dtype)
+  t = try held_tensor(c, name, backend, dtype)
+
   shape = Tensor.shape(t)
   return error("#{name}: needs rank #{rank}, got #{shape}") if shape.size != rank
   return ok(t) if Tensor.packed?(Tensor.dtype(t))
@@ -352,6 +346,26 @@ def kept(weights: Tensor.Dtype, stored: String) -> Tensor.Dtype
   return Tensor.Dtype.Q6_K if weights == Tensor.Dtype.Q4_K and stored == "Q6_K"
 
   Tensor.Dtype.F32
+end
+
+## The tensor `name` in `dtype`, or in `F16` for a `BF16` weight on ggml (`on_ggml`).
+def held_tensor(c: Hub.Checkpoint, name: String, backend: Tensor.Backend, dtype: Tensor.Dtype) -> Result[Tensor.Tensor]
+  half = on_ggml(dtype, backend)
+  return Hub.tensor(c, name, backend, dtype) if half.none?
+  case Hub.tensor(c, name, backend, half.unwrap!)
+    ok(t) -> ok(t)
+    error(e) -> error("#{e.message} (weights: BF16 is held as F16 on ggml)")
+  end
+end
+
+## `F16` for a `BF16` weight on ggml, which would multiply it through an `F32` copy in every graph (or round the
+## activations to `BF16`); `none` otherwise.
+def on_ggml(dtype: Tensor.Dtype, backend: Tensor.Backend) -> Optional[Tensor.Dtype]
+  return none if dtype != Tensor.Dtype.BF16
+  case backend
+    Tensor.Backend.Ggml(_) -> some(Tensor.Dtype.F16)
+    _ -> none
+  end
 end
 
 ## `weights` is an `F32`, `F16`, `BF16`, `Q8_0` or `Q4_K` request that this backend can keep.
