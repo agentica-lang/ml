@@ -136,7 +136,9 @@ end
 
 ## Two simultaneous clients, both open before either is read (`cohort`): each content is the standalone greedy text of
 ## the prompt they share, and the scheduler ran a decode round of both rows (`Serving.stats`), so they advanced
-## together. The order in which the client's tasks read the two streams is not the server's, so it is not tested.
+## together. The order in which the client's tasks read the two streams is not the server's, so it is not tested. Both
+## requests are written before either head is awaited, so the second reaches the scheduler while the first decodes, as
+## in the ten-client test.
 def test_two_clients_advance_together() -> Result[Void]
   with_running(Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4)) do |live, serving|
     streams = try cohort(live, 2, 4)
@@ -301,10 +303,11 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
 end
 
 ## A client that leaves after one delta neither stalls the next one nor leaks its slot: the next client streams to
-## `[DONE]` and matches the standalone greedy text, and two clients opened after that advance together, which needs
-## both scheduler slots, so the dropped sequence freed its own.
+## `[DONE]` and matches the standalone greedy text, and two clients opened after that share a decode round (the count of
+## `Serving.stats` rises past the single streams before them), which needs both scheduler slots, so the dropped
+## sequence freed its own.
 def test_disconnect_neither_stalls_nor_leaks() -> Result[Void]
-  with_server do |live|
+  with_running(Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4)) do |live, serving|
     leaving = try HTTP.start("http://127.0.0.1:#{live.port}")
     head = try HTTP.send_request(
       leaving,
@@ -328,10 +331,12 @@ def test_disconnect_neither_stalls_nor_leaks() -> Result[Void]
     peer_text = try join_text(try decode_chunks(Streamed(payloads: peer_rest)))
     want = try standalone(live.dir, "hi", 6)
     try Test.eq(peer_text, want)
+    before = (try Serving.stats(serving)).pair_runs
     for stream in try cohort(live, 2, 6)
       try Test.eq(try join_text(try decode_chunks(Streamed(payloads: stream.payloads))), want)
     end
 
+    try Test.assert((try Serving.stats(serving)).pair_runs > before, "the dropped sequence kept its slot")
     ok()
   end
 end
