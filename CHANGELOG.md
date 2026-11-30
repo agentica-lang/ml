@@ -73,6 +73,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- Fix: speculative decoding no longer fails with `add needs two tensors of one shape` when a verification step grew the KV cache and a rejected draft rolled it back under the old capacity (ml#478).
 - Generation runs on `Backend.Xla(Device.Neuron(0))`, batched rows included; `tools/bench_qwen.agc` takes `BATCH=n` (ml#375, ml#476).
 - `Generate` of `pkg/transformers/src/generate_qwen4_exp` generates with Qwen4-Exp over a cache (attention and QSA indexer keys, delta and PLE states, the n-gram context), with the greedy ids of Hugging Face's `generate`; `KvDecoder.Stepper` takes `inputs` the host makes from the ids fed so far (ml#436).
 - `Qwen4Exp` reads the configs Hugging Face accepts (no `layer_types`, no expert sizes, no `indexer_*` fields without indexed layers, an empty `eos_token_id` without PLE, n-gram shards of any sizes), and is tested on XLA and libtorch (ml#466).
