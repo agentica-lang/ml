@@ -17,7 +17,6 @@ import Tensor from "tensor"
 import Types from "src/types"
 import Windows from "src/windows"
 import Xla from "src/xla"
-import XlaDevice from "src/xla_device"
 
 export Stablehlo.Module
 export Types.Phase
@@ -329,7 +328,7 @@ end
 ## Traces `f` once over inputs of `specs` (the backend of a spec is not read) and writes the traced outputs as one
 ## StableHLO program (`src/stablehlo.agc`). Its arguments are the inputs, then what `f` reads through `constant`: the
 ## tensors of those constants are in the module's `constants`, in argument order. The text and `Module.flags` are
-## those of a program of `phase` (`compile`), from `NEURON_CC_FLAGS` and the variables of `src/xla_device.agc`.
+## those of a program of `phase` (`compile`, `Xla.compiler_flags`).
 def stablehlo(
   specs: List[Spec],
   f: Fn[List[Types.Tensor], Result[List[Types.Tensor]]],
@@ -337,7 +336,7 @@ def stablehlo(
 ) -> Result[Stablehlo.Module]
   return error("a StableHLO program needs at least one input") if specs.empty?
   inputs = specs.map { |s| Graph.record(Types.Op.Input, [], s.shape, s.dtype) }
-  Stablehlo.emit(inputs, try unfused(inputs, try f.call(inputs)), flags: some(XlaDevice.compiler_flags(phase)))
+  Stablehlo.emit(inputs, try unfused(inputs, try f.call(inputs)), flags: some(Xla.compiler_flags(phase)))
 end
 
 ## `outs` with each `adam_step` node written as the ops of `Tensor.adam_composed`, which StableHLO has an emitter for;

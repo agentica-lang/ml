@@ -59,9 +59,10 @@ static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
 static char *opened_cc_flags;
 static bool opened_cc_flags_set; /* the variable was there, maybe empty: else a compile unsets it after */
 static bool sets_cc_flags;
-/* Held over the whole of a compile that sets the variable (minutes on Neuron), so two compiles never see each other's
-   flags: such compiles run one at a time. */
-CC_LOCK_LEVEL(3) static pthread_mutex_t cc_flags_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Held over the whole of every compile while `sets_cc_flags` (minutes on Neuron): for reading by a compile with the
+   opened flags, for writing by one that sets the variable, so no compile sees another's flags. Compiles with the
+   opened flags run together; one that sets the variable runs alone. */
+CC_LOCK_LEVEL(3) static pthread_rwlock_t cc_flags_lock = PTHREAD_RWLOCK_INITIALIZER;
 
 struct buffer {
   int refs; /* atomic */
@@ -436,11 +437,11 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
                                             .client = cc.client};
         PJRT_Error *unnamed = a->PJRT_Client_PlatformName(&pn);
         if (unnamed != NULL) {
-          char ignored[8];
+          char ignored[1];
           message_of(a, unnamed, ignored, sizeof ignored);
           pn.platform_name = NULL;
         }
-        /* An unnamed plugin is taken as Neuron's: the variable is set, which a plugin that does not read it ignores */
+        /* An unnamed plugin is taken as Neuron's: a plugin that does not read the variable ignores it. */
         const char *forced = getenv("AGENTICA_ML_XLA_CC_FLAGS");
         sets_cc_flags = pn.platform_name == NULL || pn.platform_name_size != 3 ||
                         memcmp(pn.platform_name, "cpu", 3) != 0 || (forced != NULL && strcmp(forced, "1") == 0);
@@ -921,15 +922,19 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
                                  .program = &program,
                                  .compile_options = (const char *)options,
                                  .compile_options_size = options_size};
-  if (sets_cc_flags && (strlen(opened_cc_flags) != k->flags.len ||
-                        memcmp(opened_cc_flags, k->flags.data, k->flags.len) != 0)) {
+  if (sets_cc_flags && strlen(opened_cc_flags) == k->flags.len &&
+      memcmp(opened_cc_flags, k->flags.data, k->flags.len) == 0) {
+    pthread_rwlock_rdlock(&cc_flags_lock);
+    err = a->PJRT_Client_Compile(&cc);
+    pthread_rwlock_unlock(&cc_flags_lock);
+  } else if (sets_cc_flags) {
     char *flags = (char *)malloc(k->flags.len + 1);
     if (flags == NULL) return *failure = failed(env, "out of memory"), NULL;
     memcpy(flags, k->flags.data, k->flags.len);
     flags[k->flags.len] = '\0';
-    pthread_mutex_lock(&cc_flags_lock);
+    pthread_rwlock_wrlock(&cc_flags_lock);
     if (setenv("NEURON_CC_FLAGS", flags, 1) != 0) {
-      pthread_mutex_unlock(&cc_flags_lock);
+      pthread_rwlock_unlock(&cc_flags_lock);
       free(flags);
       return *failure = failed(env, "cannot set NEURON_CC_FLAGS for the compile"), NULL;
     }
@@ -939,7 +944,7 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
     } else {
       (void)unsetenv("NEURON_CC_FLAGS");
     }
-    pthread_mutex_unlock(&cc_flags_lock);
+    pthread_rwlock_unlock(&cc_flags_lock);
     free(flags);
   } else {
     err = a->PJRT_Client_Compile(&cc);
@@ -1012,6 +1017,7 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
 
   if (loaded() == NULL) return failed(env, "the XLA plugin is not loaded");
   if (devices.len != 1) return failed(env, "a program runs on one device");
+  if (flags.len > 0 && memchr(flags.data, '\0', flags.len) != NULL) return failed(env, "the compiler flags hold a NUL");
   if (xla_list_Int_next(env, &devices, &device) < 0) return an_void(env);
   if (!device_ok(env, device, &failure)) return failure;
   inputs = (int64_t *)malloc((donated.len ? donated.len : 1) * sizeof *inputs);

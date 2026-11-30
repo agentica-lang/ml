@@ -880,7 +880,9 @@ def compiled_step[M](
   rows = rows_of(cache)
   width = Tensor.shape(fed[0])[0]
   keys = Stepping.reaches(width, rows, room, reach, mode)
-  tag = feed.tag
+  phase = phase_of(cache)
+  # the phase is part of the key: a prompt and a step of one shape are two programs where the flags differ
+  tag = feed.tag + " #{phase}"
   plan = try Stepping.planned(
     g.plans,
     keys.key + tag,
@@ -905,7 +907,7 @@ def compiled_step[M](
         ),
       )
     },
-    phase_of(cache),
+    phase,
   )
 
   outs = try Trace.run(plan, args)
