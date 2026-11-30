@@ -137,6 +137,8 @@ Init.uniform(shape, limit, seed, backend), Init.glorot_uniform(shape, seed, back
 
 Padded (kv.agc)   the padded KV cache that the decoding models share: capacity, reach, reached,
                   padded_mask (with a `window` for a sliding-window layer), spread_of, written
+Paged (src/paged.agc)  the blocks of a paged KV cache, no tensors: pool, grow,
+                  fork, release, truncate, slots, rows
 ```
 
 Every function returns `Result`; the checks are `tensor/`'s, plus the few
@@ -184,6 +186,16 @@ that are the layer's own (rank of `positional`, table length, heads).
   `memory_positions` for cross-attention), and `attend` takes the heads or a
   cache of them.
   `attention` is their composition.
+- **A paged cache is bookkeeping first.** `Paged` (ml#92) keeps the blocks of
+  many sequences in one pool: a ref count per block, a free list and a table
+  of blocks per sequence, as plain values. The token at position `p` is the
+  row `blocks[p / size] * size + p % size` of a pool whose rows are the
+  blocks in order, so a step writes its new rows at `slots` and reads its
+  `rows`. Block 0 is never given out: its rows stay zero, and the padding of
+  a reach reads it. A block that two tables share (`fork`) is copied before
+  one of them writes into it (`grow` answers the `Copy`). Out of blocks is an
+  error, and the inputs are unchanged. The tensors of the pool are the
+  decoder's.
 - **Attention is `Tensor.attention`.** `attention` splits the projections into
   heads with `reshape` and `permute`, applies the query and key norms, then
   `rope` (positions `0...seq` of each input, so a cross-attention gets rope
