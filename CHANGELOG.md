@@ -55,6 +55,10 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Paged` (`pkg/nn/paged`) keeps the blocks of a paged KV cache: a pool of blocks with ref counts, a table of blocks per sequence, copy-on-write of a shared block, and the pool rows a step writes and reads; no tensors yet (ml#92).
 - `Paged.publish` names the full blocks of a table by a hash of their tokens and `Paged.reuse` gives a new prompt the named blocks it starts with; a named block no table holds stays idle until a block is needed, the least recently idle first, and is copied before a write (ml#92).
 
+### server
+
+- `POST /v1/responses` streams an answer in the Responses API shape, and `previous_response_id` continues the stored tokens of a response of the same client; with `--kv-blocks` and the new `--reuse-prefixes` the continuation reuses the KV of the turns before it (ml#422).
+
 ### transformers
 
 - `Serving.Limits(reuse_prefixes: true)` names the full blocks of each sequence that ends, so a later prompt that starts with them prefills only the rest; `Serving.Stats` counts `reused_tokens` and `prefilled_tokens` (ml#422).

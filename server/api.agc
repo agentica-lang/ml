@@ -1,6 +1,7 @@
 ## The OpenAI-shaped chat API of the `server` package (ml#90): `GET /health` and
 ## streaming-only `POST /v1/chat/completions` over the transformers scheduler (`Serving`), with the Qwen3 chat
-## template (`Chat`) and the byte-level BPE tokenizer (`Bpe`). No sampling, no non-streaming answer: anything but
+## template (`Chat`) and the byte-level BPE tokenizer (`Bpe`). Streaming-only `POST /v1/responses` (ml#422) answers
+## the same way and keeps each response's tokens, so a request that names `previous_response_id` continues them. No sampling, no non-streaming answer: anything but
 ## greedy streaming is a bounded 400, and a queue with no room is a 503, never a wait.
 ##
 ## The shape of the code keeps the contract:
@@ -25,6 +26,12 @@
 ##   sequence (finishing its cache and freeing the slot). There is no read of the socket to notice it sooner, so a
 ##   sequence whose client left may hold its slot for a bounded while: the events channel holds 16 pieces and every
 ##   send waits `EVENT_SEND_TIMEOUT_MS` at most.
+## - A response is a lookup key, never proof. The store keeps, per response id, the client scope (a hash of the
+##   `Authorization` header, empty without one) and the tokens of its prompt and answer; a continuation of another
+##   scope, of an unknown id or of one the bounded store dropped is a 404 that names no history. The continuation is
+##   those tokens, then `<|im_end|>\n` and the template of the new turns: the history is the tokens the model computed,
+##   not a new rendering of the text, so with `Limits.reuse_prefixes` its full blocks are found in the pool by their
+##   tokens. Whether the pool still holds them only changes how much is computed, never the answer.
 ## - An answer that ends before its first token still ends honestly. When the first pick is a stop id, the scheduler
 ##   sends `Done` alone (`Serving` never turns a stop id into a token); the relay settles the stream there: the role
 ##   chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`, with no wait for an event that never comes.
@@ -33,6 +40,7 @@ import Bond from "pkg/bond/bond"
 import Serving from "pkg/transformers/serving"
 import Chat from "pkg/transformers/chat"
 import Bpe from "pkg/transformers/tokenizer/bpe"
+import Cache from "std/cache"
 
 ## How many tokens a request gets when it names none, and the most it may name: the reply channel holds the whole
 ## answer (`Serving` never waits on it), so the cap also bounds that channel.
@@ -51,6 +59,13 @@ EVENT_SEND_TIMEOUT_MS = 10_000
 ## The replacement character `Bpe.decode` writes for bytes that are not complete UTF-8 yet: held back, never edited.
 REPLACEMENT = String.from_code(65533)
 
+## The bytes the store of responses may hold, keys and tokens counted as `Cache.memory` counts them.
+RESPONSES_BYTES = 16 * 1024 * 1024
+
+## The text that closes the assistant turn of a stored response before the turns of its continuation: the stop id
+## never becomes a token, so the stored answer has no end of its own.
+TURN_END = "<|im_end|>\n"
+
 ## The stop words of a chat answer, as added tokens of the tokenizer: the end of the assistant's turn, and the end
 ## of the text. Absent tokens are absent stops.
 STOP_WORDS = ["<|im_end|>", "<|endoftext|>"]
@@ -68,6 +83,7 @@ struct Api
   max_max_tokens: Int
   counters: ATS[String, Int]
   answer_timeout_ms: Int = ANSWER_TIMEOUT_MS
+  responses: Optional[Cache.Store] = none
 end
 
 ## What the next delta owes the stream: the text to emit now, the text sent so far (holding back the trailing run of
@@ -90,13 +106,14 @@ def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int]
   ids
 end
 
-## The routes: `GET /health`, `GET /metrics`, and streaming-only `POST /v1/chat/completions`.
+## The routes: `GET /health`, `GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`.
 def app(api: Api) -> Bond.App
   (
     Bond.app()
     |> Bond.get("/health", &health)
     |> Bond.get("/metrics", ->(conn) { metrics(api, conn) })
-    |> Bond.post("/v1/chat/completions") do |conn| chat(api, conn) end
+    |> Bond.post("/v1/chat/completions", ->(conn) { chat(api, conn) })
+    |> Bond.post("/v1/responses", ->(conn) { responses(api, conn) })
   )
 end
 
@@ -156,6 +173,34 @@ struct ChatRequest
   stop: Optional[List[String]] = none
 end
 
+# What `POST /v1/responses` reads beside `input` (a text, one user turn, or a list of turns whose content is a text,
+# read from the parsed body): `previous_response_id` the response it continues, and `store: false` keeps the response
+# out of the store. The sampling knobs and `instructions` are read only to be refused; other fields are ignored.
+struct ResponsesRequest
+  previous_response_id: Optional[String] = none
+  max_output_tokens: Optional[Int] = none
+  stream: Optional[Bool] = none
+  store: Optional[Bool] = none
+  instructions: Optional[String] = none
+  temperature: Optional[Float] = none
+  top_p: Optional[Float] = none
+end
+
+# What the store keeps of a response: the client scope it belongs to, and its tokens (the prompt, then the answer).
+struct Stored
+  scope: String
+  tokens: List[Int]
+end
+
+# What a Responses answer carries beyond a chat one: its prompt, its scope, whether it is stored, and the response it
+# continues.
+struct Turn
+  prompt: List[Int]
+  scope: String
+  store: Bool
+  previous: Optional[String]
+end
+
 struct Usage
   prompt_tokens: Int
   completion_tokens: Int
@@ -201,6 +246,8 @@ struct Pump
   prompt_tokens: Int
   max_tokens: Int
   settled: Bool = false
+  turn: Optional[Turn] = none
+  responses: Optional[Cache.Store] = none
 end
 
 # How many of `text`'s trailing characters are replacement characters: what the bytes of a character whose remaining
@@ -277,6 +324,126 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   stream_answer(api, conn, reply, prompt.size, max_tokens, wants_usage(body))
 end
 
+# `POST /v1/responses`: the checks of `chat`, then the prompt, new or after the stored tokens of
+# `previous_response_id` (only in the same client scope, and only for the ChatML template of qwen3).
+def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  body = try Bond.json_body(conn, ResponsesRequest.codec)
+  return Bond.bad_request("stream must be true: this server only streams") if body.stream != some(true)
+
+  return Bond.bad_request("temperature is not supported: this server is greedy") if body.temperature.some?
+
+  return Bond.bad_request("top_p is not supported: this server is greedy") if body.top_p.some?
+
+  return Bond.bad_request("instructions are not supported: send a system turn in input") if body.instructions.some?
+
+  max_tokens = body.max_output_tokens.unwrap_or(api.default_max_tokens)
+  return Bond.bad_request("max_output_tokens is #{max_tokens}, needs at least 1") if max_tokens < 1
+
+  if max_tokens > api.max_max_tokens
+    return Bond.bad_request("max_output_tokens is #{max_tokens}, at most #{api.max_max_tokens}")
+  end
+
+  parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
+  turns = try input_turns(parsed)
+  chars = 0
+  for m in turns
+    chars += m.content.length
+  end
+
+  return Bond.bad_request("the input holds no text") if chars == 0
+
+  if chars > MAX_PROMPT_CHARS
+    return Bond.bad_request("the input holds #{chars} characters, at most #{MAX_PROMPT_CHARS}")
+  end
+
+  scope = scope_of(conn)
+  history: List[Int] = []
+  closing = ""
+  case body.previous_response_id
+    some(id) ->
+      if api.model_type != "qwen3"
+        return Bond.bad_request("previous_response_id needs the qwen3 template, the model is #{api.model_type}")
+      end
+
+      case stored(api, id, scope)
+        some(found) -> history = found.tokens
+        none -> return ok(Bond.halt(conn, 404, "previous_response_id names no response of this client"))
+      end
+
+      closing = TURN_END
+    none -> nil
+  end
+
+  text = try bad_request("the input does not fit the chat template", Chat.apply(api.model_type, turns))
+  prompt = history + try bad_request("the prompt is not encodable", Bpe.encode(api.tok, closing + text))
+  if prompt.size + max_tokens > api.max_positions
+    return Bond.bad_request(
+      "the prompt of #{prompt.size} tokens and #{max_tokens} new ones do not fit #{api.max_positions} positions",
+    )
+  end
+
+  reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
+  case Serving.submit(api.serving, prompt, max_tokens, api.stop, reply)
+    ok(_) -> nil
+    error(e) -> return ok(Bond.halt(conn, 503, e.message))
+  end
+
+  turn = Turn(prompt: prompt, scope: scope, store: body.store.unwrap_or(true), previous: body.previous_response_id)
+  stream_answer(api, conn, reply, prompt.size, max_tokens, false, some(turn))
+end
+
+# The turns of the `input` of `body`: a text is one user turn; a list holds turns with a role and a text content.
+def input_turns(body: JSON.Value) -> Result[List[Chat.Message]]
+  input = try bad_request("input is missing", body.get("input"))
+  return ok([Chat.Message(role: "user", content: try input.string)]) if input.kind == "string"
+
+  return Bond.bad_request("input is a text or a list of turns") if input.kind != "array"
+
+  turns: List[Chat.Message] = []
+  for item in try input.list
+    turn = item_turn(item)
+    return Bond.bad_request("a turn of input has a role and a text content") if not turn.ok?
+    turns = turns.push(turn.unwrap!)
+  end
+
+  return Bond.bad_request("input holds no turn") if turns.empty?
+  ok(turns)
+end
+
+def item_turn(item: JSON.Value) -> Result[Chat.Message]
+  role = try (try item.get("role")).string
+  content = try (try item.get("content")).string
+  ok(Chat.Message(role: role, content: content))
+end
+
+# The client scope of a request: a hash of its `Authorization` header, empty without one.
+def scope_of(conn: Bond.Conn) -> String
+  case Bond.request_header(conn, "authorization")
+    ok(value) -> OpenSSL.Digest.sha256_hexdigest(value.bytes)
+    error(_) -> ""
+  end
+end
+
+# The stored response `id` when it belongs to `scope`. A response of another scope is as absent as an unknown one.
+def stored(api: Api, id: String, scope: String) -> Optional[Stored]
+  case api.responses
+    some(store) ->
+      case Cache.get(store, id)
+        some(text) ->
+          case JSON.decode(text, Stored)
+            ok(found) -> return some(found) if found.scope == scope
+            error(_) -> nil
+          end
+
+        none -> nil
+      end
+
+    none -> nil
+  end
+
+  none
+end
+
 # `Chat.apply` and `Bpe.encode` fail with their own reasons; the route reports them as the bad input they are.
 def bad_request[T](message: String, result: Result[T]) -> Result[T]
   case result
@@ -301,6 +468,7 @@ def stream_answer(
   prompt_tokens: Int,
   max_tokens: Int,
   include_usage: Bool,
+  turn: Optional[Turn] = none,
 ) -> Result[Bond.Conn]
   case reply.recv(api.answer_timeout_ms)
     ok(first) ->
@@ -315,18 +483,25 @@ def stream_answer(
       end
 
       events: Channel[Bytes] = Channel.new(16)
+      id = "chatcmpl-#{api.counters.add("requests", 1)}"
+      if turn.some?
+        id = "resp_#{OpenSSL.Random.hex(16)}"
+      end
+
       pump = Pump(
         tok: api.tok,
         reply: reply,
         events: events,
         generated: [],
         sent: "",
-        id: "chatcmpl-#{api.counters.add("requests", 1)}",
+        id: id,
         created: Time.now_ms() / 1000,
         model: api.model_name,
         include_usage: include_usage,
         prompt_tokens: prompt_tokens,
         max_tokens: max_tokens,
+        turn: turn,
+        responses: api.responses,
       )
 
       # Owning: the task owns `reply` and `events`, so a crash of the pump closes them and the response ends.
@@ -355,7 +530,7 @@ end
 # freeing the slot — and closes the stream: the next write would fail the same way, so this is where a disconnect
 # is observed.
 def pump_events(pump: Pump) -> Void
-  if send_chunk(pump, Delta(role: JSON.Field.Value("assistant"), content: JSON.Field.Value("")), JSON.Field.Null)
+  if opened(pump)
     relay(pump)
   end
 
@@ -370,9 +545,7 @@ def relay(pump: Pump) -> Void
     case emit_text(pump.tok, sent, generated, false)
       ok(owed) ->
         sent = owed.sent
-        if not owed.emit.empty? and not send_chunk(pump, Delta(content: JSON.Field.Value(owed.emit)), JSON.Field.Null)
-          return
-        end
+        return if not owed.emit.empty? and not send_text(pump, owed.emit)
 
       error(e) ->
         send_error(pump, e.message)
@@ -396,12 +569,7 @@ def relay(pump: Pump) -> Void
             case emit_text(pump.tok, sent, generated, false)
               ok(owed) ->
                 sent = owed.sent
-                if (
-                  not owed.emit.empty? and
-                  not send_chunk(pump, Delta(content: JSON.Field.Value(owed.emit)), JSON.Field.Null)
-                )
-                  return
-                end
+                return if not owed.emit.empty? and not send_text(pump, owed.emit)
 
               error(e) ->
                 send_error(pump, e.message)
@@ -431,11 +599,9 @@ end
 def settle(pump: Pump, sent: String, generated: List[Int]) -> Void
   case emit_text(pump.tok, sent, generated, true)
     ok(owed) ->
-      if not owed.emit.empty? and not send_chunk(pump, Delta(content: JSON.Field.Value(owed.emit)), JSON.Field.Null)
-        return
-      end
+      return if not owed.emit.empty? and not send_text(pump, owed.emit)
 
-      finish(pump, owed.count, reason(pump, owed.count))
+      finish(pump, generated, owed.sent, reason(pump, owed.count))
     error(e) -> send_error(pump, e.message)
   end
 end
@@ -448,7 +614,16 @@ def reason(pump: Pump, completion_tokens: Int) -> String
   "stop"
 end
 
-def finish(pump: Pump, completion_tokens: Int, reason: String) -> Void
+def finish(pump: Pump, generated: List[Int], text: String, reason: String) -> Void
+  completion_tokens = generated.size
+  case pump.turn
+    some(turn) ->
+      kept(pump, turn, generated)
+      _ = send_response(pump, text, completion_tokens, reason)
+      return
+    none -> nil
+  end
+
   return if not send_chunk(pump, Delta(), JSON.Field.Value(reason))
 
   return if pump.include_usage and not send_usage(pump, completion_tokens)
@@ -490,6 +665,113 @@ def send_usage(pump: Pump, completion_tokens: Int) -> Bool
 end
 
 def send_error(pump: Pump, message: String) -> Void
+  if pump.turn.some?
+    failure = JSON.from({"type": "error", "code": "server_error", "message": message})
+    _ = pump.events.send(Bond.sse_event(JSON.encode(failure), "error"), EVENT_SEND_TIMEOUT_MS)
+    return
+  end
+
   failure = JSON.from({"error": {"message": message, "type": "server_error"}})
   _ = pump.events.send(Bond.sse_event(JSON.encode(failure)), EVENT_SEND_TIMEOUT_MS)
+end
+
+# The first event: the role chunk of a chat answer, or `response.created`.
+def opened(pump: Pump) -> Bool
+  return send_event(pump, "response.created", {"response": response(pump, "in_progress", [], none)}) if pump.turn.some?
+
+  send_chunk(pump, Delta(role: JSON.Field.Value("assistant"), content: JSON.Field.Value("")), JSON.Field.Null)
+end
+
+# One piece of the answer's text.
+def send_text(pump: Pump, text: String) -> Bool
+  if pump.turn.some?
+    piece = {
+      "item_id": JSON.from(item_id(pump)),
+      "output_index": JSON.from(0),
+      "content_index": JSON.from(0),
+      "delta": JSON.from(text),
+    }
+
+    return send_event(pump, "response.output_text.delta", piece)
+  end
+
+  send_chunk(pump, Delta(content: JSON.Field.Value(text)), JSON.Field.Null)
+end
+
+# The last event of a response: `response.completed`, or `response.incomplete` when the budget cut the answer, with
+# the whole text and the usage.
+def send_response(pump: Pump, text: String, completion_tokens: Int, reason: String) -> Bool
+  status = "completed"
+  if reason == "length"
+    status = "incomplete"
+  end
+
+  usage = {
+    "input_tokens": JSON.from(pump.prompt_tokens),
+    "output_tokens": JSON.from(completion_tokens),
+    "total_tokens": JSON.from(pump.prompt_tokens + completion_tokens),
+  }
+
+  message = {
+    "type": JSON.from("message"),
+    "id": JSON.from(item_id(pump)),
+    "status": JSON.from(status),
+    "role": JSON.from("assistant"),
+    "content": JSON.from([{"type": JSON.from("output_text"), "text": JSON.from(text), "annotations": JSON.array([])}]),
+  }
+
+  body = response(pump, status, [JSON.object(message)], some(JSON.object(usage)))
+  send_event(pump, "response.#{status}", {"response": body})
+end
+
+# The response object of the events: its id, its status, its output and, at the end, its usage.
+def response(pump: Pump, status: String, output: List[JSON.Value], usage: Optional[JSON.Value]) -> JSON.Value
+  previous = JSON.null()
+  store = false
+  case pump.turn
+    some(turn) ->
+      store = turn.store
+      case turn.previous
+        some(id) -> previous = JSON.from(id)
+        none -> nil
+      end
+
+    none -> nil
+  end
+
+  fields = {
+    "id": JSON.from(pump.id),
+    "object": JSON.from("response"),
+    "created_at": JSON.from(pump.created),
+    "status": JSON.from(status),
+    "model": JSON.from(pump.model),
+    "output": JSON.array(output),
+    "previous_response_id": previous,
+    "store": JSON.from(store),
+    "usage": usage.unwrap_or(JSON.null()),
+  }
+
+  if status == "incomplete"
+    fields = fields.put("incomplete_details", JSON.from({"reason": "max_output_tokens"}))
+  end
+
+  JSON.object(fields)
+end
+
+def item_id(pump: Pump) -> String = "msg_#{pump.id.slice(5, pump.id.length - 5)}"
+
+# One event of a response: its type as the SSE event name and in the body.
+def send_event(pump: Pump, kind: String, fields: Map[String, JSON.Value]) -> Bool
+  event = JSON.object(fields.put("type", JSON.from(kind)))
+  pump.events.send(Bond.sse_event(JSON.encode(event), kind), EVENT_SEND_TIMEOUT_MS).ok?
+end
+
+# Keeps the tokens of a finished response in the store (unless `store: false`), before the last event goes out: a
+# client that continues it as soon as it hears that event finds it.
+def kept(pump: Pump, turn: Turn, generated: List[Int]) -> Void
+  return if not turn.store
+  case pump.responses
+    some(store) -> Cache.put(store, pump.id, JSON.encode(Stored(scope: turn.scope, tokens: turn.prompt + generated)))
+    none -> nil
+  end
 end
