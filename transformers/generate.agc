@@ -50,6 +50,20 @@ struct BatchRow
   id: Int
 end
 
+## A row of a paged batch: a sequence of the pool that holds a prompt already, and the id to feed after it.
+struct PagedRow
+  table: Paged.Table
+  id: Int
+end
+
+## What `step_batch_paged` gives: the id picked for each row, in row order, the pool after the step and each row's
+## table after it.
+struct PagedBatch
+  ids: List[Int]
+  pool: Pool
+  tables: List[Paged.Table]
+end
+
 ## The generator of `m`. `usable` is how many ids it may answer (see `Generator.usable`); the whole vocabulary when it
 ## is 0.
 def open(m: Qwen3.Qwen3, usable: Int = 0, kv: Placement.Kv = Placement.Kv.Device) -> Result[Generator]
@@ -291,6 +305,91 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
   ok(out)
 end
 
+## `step_batch` over a paged cache: one greedy decode step of the sequences `rows` of `pool` in one graph, on the
+## backends of the paged cache (ggml and the reference backend). Each row writes its new key and value into its own slot
+## of the pool, and its attention reads its own tokens through its table, the zero block up to the room of the batch:
+## the same rows, in the same dtype, as `step_batch` reads from the caches of the same sequences, so the ids are those
+## of `step_batch`. A last block that is shared or named and not full is copied first (`KvDecoder.batch_pages`). An
+## error before the step runs (bad ids, an empty table, out of blocks, a batch too wide) leaves `pool` as it was; once
+## the step runs the pool given is dead, even when it fails: use the one the step gives.
+def step_batch_paged(g: Generator, pool: Pool, rows: List[PagedRow]) -> Result[PagedBatch]
+  c = core(g)
+  s = c.stepper
+  width = batch_limit(g)
+  return error("step_batch_paged batches at most #{width} rows on this backend, got #{rows.size}") if rows.size > width
+
+  return error("step_batch_paged steps at least one decode") if rows.empty?
+
+  for r in rows
+    try Stepping.check_ids(s.limit, s.vocab, r.table.length, [r.id])
+  end
+
+  rooms = rows.map { |r| Padded.capacity(r.table.length + 1, s.limit) }
+  fed: List[Tensor.Tensor] = []
+  for i in 0...rows.size
+    made = Stepping.inputs([rows[i].id], rows[i].table.length, 1, rooms[i], s.backend)
+    if not made.ok?
+      Lift.close(fed)
+      return error(made.message)
+    end
+
+    fed = fed + made.unwrap!
+  end
+
+  paged = KvDecoder.batch_pages(c, pool, rows.map { |r| r.table })
+  if not paged.ok?
+    Lift.close(fed)
+    return error(paged.message)
+  end
+
+  p = paged.unwrap!
+  n = rows.size
+  layers = s.layers
+  args = fed + p.pool.keys + p.pool.values + [p.slots, p.rows]
+  outs = case s.backend
+    Tensor.Backend.Ggml(_) -> compiled_batch_paged(c, args, n, p.room)
+    _ ->
+      ran: Result[List[Tensor.Tensor]] = Native.arena do
+        paged_batch_over(c.model, args, n, layers, c.usable, false)
+      end
+
+      ran
+  end
+
+  Lift.close(fed + [p.slots, p.rows])
+  # On ggml the step writes the pool's own tensors, which are the ones it gives; elsewhere it gives new ones.
+  written = case s.backend
+    Tensor.Backend.Ggml(_) -> true
+    _ -> false
+  end
+
+  if not written or not outs.ok?
+    KvDecoder.close_pool(p.pool)
+  end
+
+  found = try outs
+  kept = p.pool.with(keys: found.drop(n).take(layers), values: found.drop(n + layers).take(layers))
+  ids: List[Int] = []
+  for r in 0...n
+    head = Tensor.to_list(found[r])
+    id = case head
+      ok(h) -> Stepping.chosen(h, c.usable)
+      error(e) -> error(e.message)
+    end
+
+    if not id.ok?
+      Lift.close(found.take(n))
+      KvDecoder.close_pool(kept)
+      return error(id.message)
+    end
+
+    ids = ids.push(id.unwrap!)
+  end
+
+  Lift.close(found.take(n))
+  ok(PagedBatch(ids: ids, pool: kept, tables: p.tables))
+end
+
 ## One greedy decode step for two sequences in one graph: `step_batch` of the two `BatchRow`s, kept for the callers of
 ## the first paired step. The refusal of a backend that does not execute a model (`Trace`) leaves both caches with the
 ## caller, as it did.
@@ -340,6 +439,21 @@ struct Row
   values: List[Tensor.Tensor]
   room: Int
   rows: Int
+end
+
+## What a batch forward starts from: the embedded rows `[n, 1, d]`, the rows' additive mask `[n, 1, 1, room]` and the
+## one-hot of their positions over the room (`batch_spread`).
+struct BatchStart
+  hidden: Tensor.Tensor
+  mask: Tensor.Tensor
+  spread: Tensor.Tensor
+end
+
+## The new rows' query, key and value heads, each `[n, heads, 1, head_dim]`, turned by the rows' positions.
+struct BatchHeads
+  query: Tensor.Tensor
+  key: Tensor.Tensor
+  value: Tensor.Tensor
 end
 
 def core(g: Generator) -> KvDecoder.Core[Qwen3.Qwen3]
@@ -586,45 +700,148 @@ def padded_to(t: Tensor.Tensor, room: Int) -> Result[Tensor.Tensor]
   Tensor.concat([t, gap], 2)
 end
 
+## One paged batch step on ggml: one compiled graph over the rows' inputs, the pool and the pages, kept in the plans of
+## `c`. The rows' rooms change only the rows read, so the graph is one per batch width, room of the batch and pool.
+def compiled_batch_paged(
+  c: KvDecoder.Core[Qwen3.Qwen3],
+  args: List[Tensor.Tensor],
+  n: Int,
+  room: Int,
+) -> Result[List[Tensor.Tensor]]
+  s = c.stepper
+  pool_rows = Tensor.shape(args[3 * n])[0]
+  plan = try Stepping.planned(
+    c.plans,
+    "paged batch #{n} #{room} #{pool_rows}",
+    [],
+    [],
+    args.map { |t| Trace.spec_of(t) },
+    ->(xs: List[Tensor.Tensor]) { paged_batch_over(s.traced.call(c.model), xs, n, s.layers, c.usable, true) },
+  )
+
+  Trace.run(plan, args)
+end
+
+## One forward of a paged batch. `xs` are each row's ids, position and pick (`Stepping.inputs` of one id), the keys and
+## the values of the pool per layer, the slot each row writes `[n]` and the rows each reads `[n * room]`. Each layer
+## writes the rows' new keys and values into the pool (`set_rows`), reads each row's rows from what it wrote, widened to
+## `F32` (the rows past the row's tokens are the zero block's), and adds the new key in `F32` at the row's position, as
+## `batch_layer` writes into a cache padded with zeros. The outputs are the picks `[1]` in row order, then the keys and
+## the values of the pool.
+def paged_batch_over(
+  m: Qwen3.Qwen3,
+  xs: List[Tensor.Tensor],
+  n: Int,
+  layers: Int,
+  usable: Int,
+  compiled: Bool,
+) -> Result[List[Tensor.Tensor]]
+  ids: List[Tensor.Tensor] = []
+  positions: List[Tensor.Tensor] = []
+  picks: List[Tensor.Tensor] = []
+  for r in 0...n
+    ids = ids.push(xs[3 * r])
+    positions = positions.push(xs[3 * r + 1])
+    picks = picks.push(xs[3 * r + 2])
+  end
+
+  keys_in = xs.drop(3 * n).take(layers)
+  values_in = xs.drop(3 * n + layers).take(layers)
+  slots = xs[3 * n + 2 * layers]
+  rows = xs[3 * n + 2 * layers + 1]
+  room = Tensor.shape(rows)[0] / n
+  at = try Tensor.concat(positions, 0)
+  start = try batch_start(m, try Tensor.concat(ids, 0), at, room)
+  h = start.hidden
+  keys_out: List[Tensor.Tensor] = []
+  values_out: List[Tensor.Tensor] = []
+  for i in 0...layers
+    b = m.stack.blocks[i]
+    x = try Nn.layer_norm(b.norm1, h)
+    heads = try batch_heads(b.attention, x, at)
+    key_pool = try Tensor.set_rows(keys_in[i], try pool_rows(heads.key), slots)
+    value_pool = try Tensor.set_rows(values_in[i], try pool_rows(heads.value), slots)
+    shape = [n, Tensor.shape(heads.key)[1], room, Tensor.shape(heads.key)[3]]
+    wide = try Tensor.broadcast_to(start.spread, shape)
+    key = try Tensor.add(
+      try read_rows(key_pool, rows, shape),
+      try Tensor.mul(wide, try Tensor.broadcast_to(heads.key, shape)),
+    )
+
+    value = try Tensor.add(
+      try read_rows(value_pool, rows, shape),
+      try Tensor.mul(wide, try Tensor.broadcast_to(heads.value, shape)),
+    )
+
+    h = try batch_rest(b, h, heads.query, key, value, start.mask)
+    keys_out = keys_out.push(key_pool)
+    values_out = values_out.push(value_pool)
+  end
+
+  out = try batch_head(m, h, try Tensor.concat(picks, 0), usable)
+  ok(out + keys_out + values_out)
+end
+
+## The new keys or values of a batch `[n, kv_heads, 1, head_dim]` as rows of a pool, `[n, kv_heads * head_dim]`.
+def pool_rows(t: Tensor.Tensor) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(t)
+  Tensor.reshape(t, [shape[0], shape[1] * shape[3]])
+end
+
+## The rows `rows` `[n * room]` of a pool as the batch's cache `[n, kv_heads, room, head_dim]` (`shape`), in `F32`.
+def read_rows(pool: Tensor.Tensor, rows: Tensor.Tensor, shape: List[Int]) -> Result[Tensor.Tensor]
+  picked = try as_f32(try Tensor.gather(pool, rows))
+  split = try Tensor.reshape(picked, [shape[0], shape[2], shape[1], shape[3]])
+  Tensor.permute(split, [0, 2, 1, 3])
+end
+
 ## One forward over the batch. `xs` are the ids `[n]`, their positions `[n]` and the picks `[n, 1]`, then per layer
 ## the keys and the values of the batch's cache `[n, kv_heads, room, head_dim]` (each row its own tokens: the rows past
 ## its length are zero, and a row never reads the keys of another). The outputs are the picks `[1]` in row order, then
 ## per layer the keys and the values of the batch's cache.
 def batched(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], usable: Int, compiled: Bool) -> Result[List[Tensor.Tensor]]
   layers = m.config.num_hidden_layers
-  d = m.config.hidden_size
-  tokens = xs[0]
   positions = xs[1]
-  pick = xs[2]
-  n = Tensor.shape(tokens)[0]
   room = Tensor.shape(xs[3])[2]
   keys_in = xs.drop(3).take(layers)
   values_in = xs.drop(3 + layers).take(layers)
-  h = try Tensor.reshape(try Nn.embedding(m.tokens, tokens), [n, 1, d])
-  mask = try Tensor.reshape(
-    try Padded.padded_mask(Padded.Slots(positions: positions, capacity: room), Tensor.dtype(h)),
-    [n, 1, 1, room],
-  )
-
-  spread = try batch_spread(positions, room, Tensor.dtype(h))
+  start = try batch_start(m, xs[0], positions, room)
+  h = start.hidden
   keys_out: List[Tensor.Tensor] = []
   values_out: List[Tensor.Tensor] = []
   for i in 0...layers
-    r = try batch_layer(m.stack.blocks[i], h, keys_in[i], values_in[i], spread, mask, positions)
+    r = try batch_layer(m.stack.blocks[i], h, keys_in[i], values_in[i], start.spread, start.mask, positions)
     h = r.hidden
     keys_out = keys_out.push(r.key)
     values_out = values_out.push(r.value)
   end
 
+  heads = try batch_head(m, h, xs[2], usable)
+  ok(heads + keys_out + values_out)
+end
+
+def batch_start(m: Qwen3.Qwen3, tokens: Tensor.Tensor, positions: Tensor.Tensor, room: Int) -> Result[BatchStart]
+  n = Tensor.shape(tokens)[0]
+  h = try Tensor.reshape(try Nn.embedding(m.tokens, tokens), [n, 1, m.config.hidden_size])
+  mask = try Tensor.reshape(
+    try Padded.padded_mask(Padded.Slots(positions: positions, capacity: room), Tensor.dtype(h)),
+    [n, 1, 1, room],
+  )
+
+  ok(BatchStart(hidden: h, mask: mask, spread: try batch_spread(positions, room, Tensor.dtype(h))))
+end
+
+## The picks `[1]` of the rows in row order: the row each `pick` `[n, 1]` names of the last hidden `h`, normed, through
+## the head.
+def batch_head(m: Qwen3.Qwen3, h: Tensor.Tensor, pick: Tensor.Tensor, usable: Int) -> Result[List[Tensor.Tensor]]
+  n = Tensor.shape(h)[0]
   last = try Tensor.batch_matmul(try Tensor.reshape(pick, [n, 1, 1]), h)
   case m.stack.final_norm
     some(norm) -> last = try Nn.layer_norm(norm, last)
     none -> nil
   end
 
-  logits = try Tensor.reshape(try Nn.dense(m.head, last), [n, m.config.vocab_size])
-  heads = try batch_picks(logits, usable)
-  ok(heads + keys_out + values_out)
+  batch_picks(try Tensor.reshape(try Nn.dense(m.head, last), [n, m.config.vocab_size]), usable)
 end
 
 ## One block of the batch over the new rows `h` `[n, 1, d]`, as `Nn.encoder_block` with `norm_first`, the batch's cache in
@@ -640,8 +857,17 @@ def batch_layer(
   mask: Tensor.Tensor,
   positions: Tensor.Tensor,
 ) -> Result[KvDecoder.Layer]
-  x = try Nn.layer_norm(b.norm1, h)
-  a = b.attention
+  heads = try batch_heads(b.attention, try Nn.layer_norm(b.norm1, h), positions)
+  shape = Tensor.shape(old_keys)
+  wide = try Tensor.broadcast_to(spread, shape)
+  key = try Tensor.add(try as_f32(old_keys), try Tensor.mul(wide, try Tensor.broadcast_to(heads.key, shape)))
+  value = try Tensor.add(try as_f32(old_values), try Tensor.mul(wide, try Tensor.broadcast_to(heads.value, shape)))
+  out = try batch_rest(b, h, heads.query, key, value, mask)
+  ok(KvDecoder.Layer(hidden: out, key: key, value: value))
+end
+
+## The heads of the normed rows `x` `[n, 1, d]` of one attention.
+def batch_heads(a: Nn.Attention, x: Tensor.Tensor, positions: Tensor.Tensor) -> Result[BatchHeads]
   q = try split_heads(try Nn.dense(a.query, x), a.heads, a.query_norm)
   kv_heads = a.kv_heads.unwrap_or(a.heads)
   k = try split_heads(try Nn.dense(a.key, x), kv_heads, a.key_norm)
@@ -653,14 +879,22 @@ def batch_layer(
     none -> nil
   end
 
-  shape = Tensor.shape(old_keys)
-  wide = try Tensor.broadcast_to(spread, shape)
-  key = try Tensor.add(try as_f32(old_keys), try Tensor.mul(wide, try Tensor.broadcast_to(k, shape)))
-  value = try Tensor.add(try as_f32(old_values), try Tensor.mul(wide, try Tensor.broadcast_to(v, shape)))
-  seen = try Nn.attend(a, q, key, value, some(mask))
+  ok(BatchHeads(query: q, key: k, value: v))
+end
+
+## The rest of a block after its cache is written: the query attends over `key` and `value` under `mask`, then the
+## residual and the MLP.
+def batch_rest(
+  b: Nn.EncoderBlock,
+  h: Tensor.Tensor,
+  query: Tensor.Tensor,
+  key: Tensor.Tensor,
+  value: Tensor.Tensor,
+  mask: Tensor.Tensor,
+) -> Result[Tensor.Tensor]
+  seen = try Nn.attend(b.attention, query, key, value, some(mask))
   mid = try Tensor.add(h, seen)
-  out = try Tensor.add(mid, try Nn.mlp(b.mlp, try Nn.layer_norm(b.norm2, mid)))
-  ok(KvDecoder.Layer(hidden: out, key: key, value: value))
+  Tensor.add(mid, try Nn.mlp(b.mlp, try Nn.layer_norm(b.norm2, mid)))
 end
 
 ## `[batch, 1, heads * head_width]` to `[batch, heads, 1, head_width]`: the heads split by head, each head normed

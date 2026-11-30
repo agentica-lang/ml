@@ -1,0 +1,117 @@
+## Decode steps of many sequences of one pool in one graph (`Generate.step_batch_paged`, ml#92) against `step_batch`
+## over their contiguous caches, with the tiny Qwen3 of `qwen_peer.py`, on the reference backend and ggml's CPU engine;
+## `vulkan_paged_test.agc` runs the walk on a Vulkan device. Run from `transformers/`.
+
+import Generate from "../generate"
+import KvDecoder from "../kv_decoder"
+import P from "paged_test"
+import Paged from "pkg/nn/paged"
+import Qwen3 from "../qwen3"
+import S from "support"
+import Tensor from "pkg/tensor/tensor"
+
+## Decode steps of three sequences in one batch over one pool (`Generate.step_batch_paged`) against `step_batch` over
+## their contiguous caches: a sequence of 3 tokens, one of 7 that crosses the capacity of 8, and a fork of the second
+## whose shared last block is not full, so the first batch copies it. The ids of every round are those of `step_batch`,
+## and a step of each sequence after the rounds gives the logits of its contiguous cache: the pool holds the rows the
+## caches hold.
+def batch_walk(dir: String, backend: Tensor.Backend, rounds: Int) -> Result[Void]
+  prompts = [[1, 5, 2], [4, 4, 9, 2, 7, 1, 5], [4, 4, 9, 2, 7, 1, 5]]
+  m = try Qwen3.open("#{dir}/tiny", backend)
+  g = try Generate.open(m)
+  a = try Generate.step_paged(g, try Generate.open_pool(g, P.BLOCKS, P.SIZE), Paged.Table(), prompts[0])
+  b = try Generate.step_paged(g, a.pool, Paged.Table(), prompts[1])
+  f = try KvDecoder.fork_paged(b.pool, b.table)
+  pool = f.pool
+  tables = [a.table, b.table, f.table]
+  last = [a.id, b.id, 3]
+  caches: List[Generate.Cache] = []
+  for i in 0...3
+    c = try Generate.step(g, Generate.start(), prompts[i])
+    try Test.eq(c.id, [a.id, b.id, b.id][i])
+    caches = caches.push(c.cache)
+  end
+
+  for _ in 0...rounds
+    paged = try Generate.step_batch_paged(
+      g,
+      pool,
+      (0...3).map { |i| Generate.PagedRow(table: tables[i], id: last[i]) },
+    )
+
+    plain = try Generate.step_batch(g, (0...3).map { |i| Generate.BatchRow(cache: caches[i], id: last[i]) })
+    try Test.eq(paged.ids, plain.map { |p| p.id })
+    pool = paged.pool
+    tables = paged.tables
+    caches = plain.map { |p| p.cache }
+    last = paged.ids
+  end
+
+  try Test.eq(tables[1].blocks.take(1), tables[2].blocks.take(1))
+  try Test.assert(tables[1].blocks[1] != tables[2].blocks[1], "the shared last block was not copied")
+  for i in 0...3
+    p = try Generate.step_paged_logits(g, pool, tables[i], [last[i]])
+    c = try Generate.step_logits(g, caches[i], [last[i]])
+    try Test.eq(p.logits, c.logits)
+    pool = p.pool
+    tables = tables.set(i, p.table)
+    Generate.finish(c.cache)
+  end
+
+  for t in tables
+    pool = try KvDecoder.release_paged(pool, t)
+  end
+
+  try Test.eq(Paged.available(pool.blocks), P.BLOCKS - 1)
+  KvDecoder.close_pool(pool)
+  Generate.close(g)
+  Qwen3.close_model(m)
+  ok()
+end
+
+def test_a_paged_batch_gives_the_ids_of_the_contiguous_batch() -> Result[Void]
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      for backend in try P.cpu_backends()
+        rounds = 4
+        if backend == S.REF
+          rounds = 2
+        end
+
+        try batch_walk(dir, backend, rounds)
+      end
+
+      ok()
+    },
+  )
+end
+
+## A paged batch that runs out of blocks is refused before it runs: the pool is the caller's still, and a narrower
+## batch steps on it. An empty table is refused the same way.
+def test_a_paged_batch_out_of_blocks_leaves_the_pool() -> Result[Void]
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      m = try Qwen3.open("#{dir}/tiny", S.REF)
+      g = try Generate.open(m)
+      a = try Generate.step_paged(g, try Generate.open_pool(g, 3, P.SIZE), Paged.Table(), [1, 5, 2, 7])
+      f = try KvDecoder.fork_paged(a.pool, a.table)
+      rows = [Generate.PagedRow(table: a.table, id: a.id), Generate.PagedRow(table: f.table, id: 3)]
+      try S.expect_error(Generate.step_batch_paged(g, f.pool, rows), "out of blocks")
+      try S.expect_error(
+        Generate.step_batch_paged(g, f.pool, [Generate.PagedRow(table: Paged.Table(), id: 1)]),
+        "table is empty",
+      )
+
+      one = try Generate.step_batch_paged(g, f.pool, rows.take(1))
+      try Test.eq(one.ids, try Generate.generate(g, [1, 5, 2, 7, a.id], 1))
+      KvDecoder.close_pool(one.pool)
+      Generate.close(g)
+      Qwen3.close_model(m)
+      ok()
+    },
+  )
+end
