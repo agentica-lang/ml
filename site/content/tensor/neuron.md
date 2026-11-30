@@ -4,7 +4,7 @@ description: Run Backend.Xla on a NeuronCore of an AWS Inferentia2 or Trainium m
 weight: 3
 ---
 
-`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_NEURON_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation and the chat server run too (see Generation and Serve on Neuron below). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
+`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_NEURON_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation runs too (see Generation below), and the chat server is written for it, its run on the cores pending (see Serve on Neuron below). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
 
 ## Set up
 
@@ -91,7 +91,7 @@ TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 200000000 --only xla
 
 ## Serve on Neuron
 
-The chat server of the `server` package (its README has the routes and the options) serves a Qwen3 model on the NeuronCores with `--backend xla`: one replica per core that `NEURON_RT_VISIBLE_CORES` shows, each a copy of the model with its own scheduler, and the requests go round them in turn. A NeuronCore takes one process, so one server process holds both cores. From the `server` folder, with the variables set and both cores visible:
+The chat server of the `server` package (its README has the routes and the options) is meant to serve a Qwen3 model on the NeuronCores with `--backend xla`: one replica per core that `NEURON_RT_VISIBLE_CORES` shows, each a copy of the model with its own scheduler, and the requests go round them in turn. A NeuronCore takes one process, so one server process holds both cores. From the `server` folder, with the variables set and both cores visible:
 
 ```sh
 export NEURON_RT_VISIBLE_CORES=0-1
@@ -110,7 +110,7 @@ On an `inf2.xlarge`: the start time, the stream and the answers of both cores ar
 `GET /metrics` sums the replicas and lists each one under `replicas`, so `completed_requests` there shows that both cores answered. `test/xla_serve_test.agc` checks the routes on the cores against the reference backend:
 
 ```sh
-TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 10000000 test/xla_serve_test.agc
+NEURON_CC_FLAGS="" TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 10000000 test/xla_serve_test.agc
 ```
 
 ## Speed

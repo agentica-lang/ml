@@ -1,7 +1,8 @@
-## Helpers of `replicas_test.agc` and `xla_replicas_probe.agc` (not a test file itself): the chat fixture, one
-## streamed answer, and the settled `/metrics` with each replica's counts.
+## Helpers of `replicas_test.agc`, `xla_serve_test.agc` and `xla_replicas_probe.agc` (not a test file itself): the chat
+## fixture, the streamed answers, the settled `/metrics` with each replica's counts, and whether XLA is there.
 
 import Serving from "pkg/transformers/serving"
+import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
 
 WAIT_MS = 180_000
@@ -111,13 +112,21 @@ def response_text(raw: String) -> String
   out
 end
 
+## True when the XLA plugin serves `device`; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
+def xla_present(device: Tensor.Device) -> Result[Bool]
+  return ok(true) if Tensor.available(Tensor.Backend.Xla(device))
+  flag = System.env("TENSOR_REQUIRE_XLA")
+  return ok(false) if !flag.ok? or flag.unwrap! == ""
+  error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
+end
+
+private
+
 def delta_of(line: String) -> Result[String]
   event = try JSON.parse(line.slice(6, line.length - 6))
   return error("another event") if try (try event.get("type")).string != "response.output_text.delta"
   (try event.get("delta")).string
 end
-
-private
 
 ## The `content` of the delta of one `data:` line, "" when it has none.
 def contents(line: String) -> String
