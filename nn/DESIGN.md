@@ -144,8 +144,8 @@ Init.uniform(shape, limit, seed, backend), Init.glorot_uniform(shape, seed, back
 Padded (kv.agc)   the padded KV cache that the decoding models share: capacity, reach, reached,
                   padded_mask (with a `window` for a sliding-window layer), spread_of, written
 Paged (paged.agc) the blocks of a paged KV cache, no tensors: pool, grow, fork,
-                  release, truncate, slots, rows (a table of this pool only;
-                  never reuse a released table)
+                  release, truncate, slots, rows, publish, reuse, available
+                  (a table of this pool only; never reuse a released table)
 ```
 
 Every function returns `Result`; the checks are `tensor/`'s, plus the few
@@ -207,6 +207,19 @@ that are the layer's own (rank of `positional`, table length, heads).
   to another table, a stale table that names it looks live. Each operation
   costs the blocks of its table, not of the pool. The tensors of the pool
   are the decoder's.
+- **Prefix reuse names full blocks by their tokens.** `publish` names each
+  full block of a table by a hash chain: the SHA-256 of the name of the block
+  before it and the block's own tokens, so a name stands for every token up
+  to the end of its block, and two prompts share a block only when they
+  share all of that prefix. `reuse` gives a prompt the longest run of named
+  blocks it starts with, and always leaves at least one token, since a step
+  needs one to answer. A named block is never written again: `grow` copies
+  it first, as it copies a shared one. A named block that no table holds is
+  idle: available, but kept with its name until a block is needed and none
+  is free; then the least recently idle one is taken and loses its name. The
+  idle blocks are a list through two arrays from block 0, so each change is
+  a few writes. A release drops the last block of a table first, so a
+  prefix's later blocks go before its first ones, which more prompts share.
 - **Attention is `Tensor.attention`.** `attention` splits the projections into
   heads with `reshape` and `permute`, applies the query and key norms, then
   `rope` (positions `0...seq` of each input, so a cross-attention gets rope
