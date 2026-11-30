@@ -4,7 +4,7 @@ description: Run Backend.Xla on a NeuronCore of an AWS Inferentia2 or Trainium m
 weight: 3
 ---
 
-`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_XLA_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
+`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_XLA_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation and serving on Neuron (`transformers`, `server`) are not covered yet ([ml#375](https://github.com/agentica-lang/ml/issues/375)). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
 
 ## Set up
 

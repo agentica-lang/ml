@@ -112,6 +112,7 @@ def plugin_dir(p: Plugin) -> Result[String] = Path.join([try cache_dir(), p.sha2
 ## The plugin the backend loads: Neuron's, when `AGENTICA_ML_XLA_PLUGIN` names it, else ours, where
 ## `tools/install_xla.agc` puts it.
 def plugin_path() -> Result[String]
+  return error("the XLA backend needs its native module, which is not built (#{loaded_message()})") if !loaded?()
   given = XlaDevice.plugin_override()
   return ok(given) if not given.empty?
   Path.join([try plugin_dir(try plugin()), FILE])
@@ -325,7 +326,7 @@ def open_at(path: String, op: String) -> Result[Bool]
   case XlaRaw.open(path)
     ok(_) -> ok(true)
     error(e) ->
-      if not XlaDevice.plugin_override().empty?
+      if path == XlaDevice.plugin_override()
         return error(
           "#{op}: backend not available (#{e.message}): check the file #{XlaDevice.PLUGIN_ENV} names and that " +
           "PATH holds neuronx-cc",
