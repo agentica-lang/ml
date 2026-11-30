@@ -3,11 +3,11 @@
 ## normalized one of a padded batch match the peer's forward in doubles, on the reference and on ggml. Run from
 ## `transformers/`.
 
-import DistilBert from "../distilbert"
-import Lift from "../lift"
+import DistilBert from "../src/distilbert"
+import Lift from "../src/lift"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 ## The reference computes in doubles, as the peer does.
 ABS = 0.000000001

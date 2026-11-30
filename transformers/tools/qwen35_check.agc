@@ -6,10 +6,10 @@
 ##   python -I test/qwen35_check_golden.py MODEL_DIR > GOLDEN.json
 ##   agentica tools/qwen35_check.agc MODEL_DIR GOLDEN.json [cpu|vulkan]
 
-import Qwen3_5 from "../qwen3_5"
+import Qwen3_5 from "../src/qwen3_5"
 import Load from "pkg/hub/load"
-import Lift from "../lift"
-import Source from "../tokenizer/source"
+import Lift from "../src/lift"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The gap that passes: `float32` through 24 layers, logits of about 10 to 30.

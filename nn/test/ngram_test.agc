@@ -5,8 +5,8 @@
 ## and in a row, whole and in two chunks (the second after its context); and the rows those ids pick from a table, on
 ## the reference and on ggml (CPU). Run from `nn/`.
 
-import NGram from "../ngram"
-import Nn from "../nn"
+import NGram from "../src/ngram"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

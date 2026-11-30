@@ -13,10 +13,10 @@
 ## passes. `VULKAN_FP16=1` runs Vulkan's `mul_mat` in fp16, which this gap does not hold. On a shared machine run it as
 ## `flock LOCK systemd-run --user --scope -q -p MemoryMax=5G agentica ...`.
 
-import Lfm3 from "../lfm3"
+import Lfm3 from "../src/lfm3"
 import Load from "pkg/hub/load"
-import Lift from "../lift"
-import Source from "../tokenizer/source"
+import Lift from "../src/lift"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The gap that passes: `float32` through 24 layers.

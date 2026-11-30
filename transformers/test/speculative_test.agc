@@ -1,13 +1,13 @@
 ## N-gram speculative decoding tests: draft matching, multi-token verification, KV rollback, and exact greedy parity
 ## with `Generate.generate` across Reference, ggml, and XLA. Run from `transformers/`.
 
-import Generate from "../generate"
-import KvDecoder from "../kv_decoder"
+import Generate from "../src/generate"
+import KvDecoder from "../src/kv_decoder"
 import Padded from "pkg/nn/kv"
-import Qwen3 from "../qwen3"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Speculative from "../speculative"
-import Stepping from "../stepping"
+import Speculative from "../src/speculative"
+import Stepping from "../src/stepping"
 import Tensor from "pkg/tensor/tensor"
 
 private

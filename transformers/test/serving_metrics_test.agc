@@ -1,10 +1,10 @@
 ## Serving scheduler metrics tests: queue wait, prefill, decode, TTFT, throughput, pending cleanup,
 ## cancellation, rejection, disconnect, expiration, and stopped-server stats. Run from `transformers/`.
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Serving from "../serving"
+import Serving from "../src/serving"
 
 TIMEOUT_MS = 30000
 

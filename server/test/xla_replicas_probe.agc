@@ -4,7 +4,7 @@
 import Server from "../server"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
-import Types from "pkg/tensor/src/types"
+import Types from "pkg/tensor/types"
 
 def main() -> Void
   case probe(System.args()[0])

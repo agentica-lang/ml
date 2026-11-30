@@ -14,7 +14,7 @@ Qwen3.8-Flash-Next) has its forward and generation with a cache (ml#436).
 
 ## Generation
 
-`kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/kv.agc`; each model keeps its own
+`kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/src/kv.agc`; each model keeps its own
 forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
 `generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper` (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their
 `Generator`, `stepped` and `layer`. `Request.compiled` tells `stepped` that the step is traced for ggml: Qwen3 keeps
@@ -87,7 +87,7 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   pool: `KvDecoder.open_pool(g, blocks, size)` (`Generate.open_pool`) makes,
   per layer, `[blocks * size, kv_heads * head_dim]` zeros (`F16` on ggml,
   `F32` elsewhere), and a sequence is a `Paged.Table` of its blocks
-  (`nn/paged.agc`). `step_paged` and `step_paged_logits` feed a sequence as
+  (`nn/src/paged.agc`). `step_paged` and `step_paged_logits` feed a sequence as
   `step` feeds a cache: the step writes its rows into the pool with
   `set_rows` (in place on ggml) at the rows of its table, and the attention
   reads the sequence's rows with a `gather`. It reads the rows `step` reads
@@ -1195,7 +1195,7 @@ over the temperature, the `top_k` largest, then the ids whose mass before them
 is under `top_p`, a softmax over what is left and a draw by inverse CDF; with
 the window of 256, `top_p` is measured against the mass of those 256, not of the
 whole vocabulary. The generator is Park-Miller's minimal standard (as
-`nn/init.agc`), started from the seed with three states skipped (a small seed
+`nn/src/init.agc`), started from the seed with three states skipped (a small seed
 would give a first draw near 0, which is the largest id), so a seed gives the
 same ids up to the float noise of each backend; a seed is from 0 to 2147483645
 and a temperature is 0 or at least 1e-6. `generate` checks the `Sampling`

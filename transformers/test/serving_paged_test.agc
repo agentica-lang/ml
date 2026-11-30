@@ -4,12 +4,12 @@
 ## one the pool could never hold fails, and a bad request fails alone. On the reference backend and ggml's CPU engine;
 ## `vulkan_paged_test.agc` serves on a Vulkan device. Run from `transformers/`.
 
-import Generate from "../generate"
+import Generate from "../src/generate"
 import Nn from "pkg/nn/nn"
 import Padded from "pkg/nn/kv"
-import Qwen3 from "../qwen3"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Serving from "../serving"
+import Serving from "../src/serving"
 import Tensor from "pkg/tensor/tensor"
 
 ## How long a wait for an event may take. The bound only fails a stuck run.

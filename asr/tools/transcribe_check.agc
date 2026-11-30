@@ -22,9 +22,9 @@
 import Asr from "../asr"
 import Binary from "std/binary"
 import Load from "pkg/hub/load"
-import Lower from "pkg/tensor/src/lower"
+import Lower from "pkg/tensor/lower"
 import Tensor from "pkg/tensor/tensor"
-import Xla from "pkg/tensor/src/xla"
+import Xla from "pkg/tensor/xla"
 import Tokenizer from "../tokenizer"
 
 GOLDEN = "test/fixtures/transcribe_golden.json"

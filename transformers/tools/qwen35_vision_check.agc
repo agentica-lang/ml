@@ -5,10 +5,10 @@
 ##   python -I test/qwen35_vision_check_golden.py MODEL_DIR > GOLDEN.json
 ##   agentica tools/qwen35_vision_check.agc MODEL_DIR GOLDEN.json [cpu|vulkan]
 
-import Lift from "../lift"
+import Lift from "../src/lift"
 import Load from "pkg/hub/load"
-import Qwen3_5Vision from "../qwen3_5_vision"
-import Source from "../tokenizer/source"
+import Qwen3_5Vision from "../src/qwen3_5_vision"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The gap that passes: about twice the largest measured (2.4e-5 on CPU), `float32` through 12 blocks.

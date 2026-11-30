@@ -6,17 +6,17 @@
 ## `transformers/`.
 
 import Data from "pkg/train/data"
-import DistilBert from "../distilbert"
-import Lift from "../lift"
+import DistilBert from "../src/distilbert"
+import Lift from "../src/lift"
 import Lora from "pkg/train/lora"
 import Loss from "pkg/train/loss"
 import Optim from "pkg/train/optim"
-import Qwen3 from "../qwen3"
+import Qwen3 from "../src/qwen3"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Train from "pkg/train/train"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 ## The reference computes in doubles, the peer in `F32`, and the adapter moves the outputs by about 2.
 ABS = 0.0001

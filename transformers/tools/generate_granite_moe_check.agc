@@ -9,10 +9,10 @@
 ##
 ## `VULKAN_FP16=0` is the default of the check, and `AGENTICA_ML_LAYERS_ON_DEVICE=n` runs the layers from the `n`th on on the CPU.
 
-import Generate from "../generate_granite_moe"
-import GraniteMoe from "../granite_moe"
+import Generate from "../src/generate_granite_moe"
+import GraniteMoe from "../src/granite_moe"
 import Load from "pkg/hub/load"
-import Source from "../tokenizer/source"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The end id of the model, `<|end_of_text|>`.

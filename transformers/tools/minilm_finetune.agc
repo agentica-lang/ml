@@ -12,15 +12,15 @@
 ## It trains every weight (AdamW, no weight decay, no dropout, `F32`) on PAIRS of its eight pairs (default all), all of
 ## them in each step, so the loss must fall.
 
-import Bert from "../bert"
+import Bert from "../src/bert"
 import Data from "pkg/train/data"
-import Lift from "../lift"
+import Lift from "../src/lift"
 import Optim from "pkg/train/optim"
 import Params from "pkg/train/params"
-import Sentence from "../sentence"
+import Sentence from "../src/sentence"
 import Tensor from "pkg/tensor/tensor"
 import Train from "pkg/train/train"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 MAX_LENGTH = 16
 DEFAULT_STEPS = 6

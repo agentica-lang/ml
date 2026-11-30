@@ -9,8 +9,8 @@
 ## model is
 ## 6.9 GB).
 
-import Generate from "../generate_lfm3"
-import Lfm3 from "../lfm3"
+import Generate from "../src/generate_lfm3"
+import Lfm3 from "../src/lfm3"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
 

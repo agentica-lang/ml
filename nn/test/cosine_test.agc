@@ -3,7 +3,7 @@
 ## `(cosine - score)^2` for the scores 0.2, 0.9 and 0.4, on the reference, against a central difference, and on
 ## libtorch and ggml in `F32`.
 
-import Nn from "../nn"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

@@ -9,7 +9,7 @@ import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Train from "../train"
 import Write from "pkg/hub/safetensors_write"
-import Xla from "pkg/tensor/src/xla"
+import Xla from "pkg/tensor/xla"
 
 INPUTS = [1.0, 2.0, -1.0, 0.5, 0.25, -2.0, 1.5, 1.0]
 TARGETS = [0.5, -1.0, 2.0, 1.0]

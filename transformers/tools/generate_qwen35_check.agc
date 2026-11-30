@@ -10,10 +10,10 @@
 ## (`Generator.usable`): the ids must be the same. `VULKAN_FP16=0` is the default of the check, and
 ## `AGENTICA_ML_LAYERS_ON_DEVICE=n` runs the layers from the `n`th on on the CPU.
 
-import Generate from "../generate_qwen35"
-import Qwen3_5 from "../qwen3_5"
+import Generate from "../src/generate_qwen35"
+import Qwen3_5 from "../src/qwen3_5"
 import Load from "pkg/hub/load"
-import Source from "../tokenizer/source"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The end ids of the chat model: `<|im_end|>` and `<|endoftext|>`.

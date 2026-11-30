@@ -5,12 +5,12 @@
 
 import Data from "../data"
 import Loss from "../loss"
-import Lower from "pkg/tensor/src/lower"
+import Lower from "pkg/tensor/lower"
 import Optim from "../optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Train from "../train"
-import Xla from "pkg/tensor/src/xla"
+import Xla from "pkg/tensor/xla"
 
 ## The reference computes in doubles and the peer in `F32`.
 ABS = 0.00001

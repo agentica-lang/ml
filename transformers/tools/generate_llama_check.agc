@@ -16,7 +16,7 @@ import GenerateLlama from "../src/generate_llama"
 import Llama from "../src/llama"
 import LlamaGguf from "../src/llama_gguf"
 import Load from "pkg/hub/load"
-import Source from "../tokenizer/source"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 TOLERANCE = 0.03

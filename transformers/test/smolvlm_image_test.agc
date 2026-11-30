@@ -5,11 +5,11 @@
 ## prompt and of the token fed after it, and the greedy ids, are Hugging Face's. Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Lift from "../lift"
-import Generate from "../generate"
-import KvDecoder from "../kv_decoder"
-import Mrope from "../mrope"
-import Qwen3 from "../qwen3"
+import Lift from "../src/lift"
+import Generate from "../src/generate"
+import KvDecoder from "../src/kv_decoder"
+import Mrope from "../src/mrope"
+import Qwen3 from "../src/qwen3"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

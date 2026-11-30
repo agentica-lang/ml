@@ -1,7 +1,7 @@
-## Unit tests for `Nn.cos_sin` and `Nn.Rope(inv_freq: ...)` in `nn/rope.agc`.
+## Unit tests for `Nn.cos_sin` and `Nn.Rope(inv_freq: ...)` in `nn/src/rope.agc`.
 
-import Nn from "../nn"
-import RopeLayer from "../rope"
+import Nn from "../src/nn"
+import RopeLayer from "../src/rope"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

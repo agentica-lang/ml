@@ -5,7 +5,7 @@
 ##   agentica tools/bench_vit.agc MODEL_DIR [cpu|vulkan] [BATCH] [REPS]
 
 import Tensor from "pkg/tensor/tensor"
-import ViT from "../vit"
+import ViT from "../src/vit"
 
 SIDE = 224
 

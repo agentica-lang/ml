@@ -7,9 +7,9 @@
 ##
 ## PROMPTS is how many prompts of the golden to run, from the first (default all).
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
-import Source from "../tokenizer/source"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The end ids of `generation_config.json`: `<|im_end|>` and `<|endoftext|>`.

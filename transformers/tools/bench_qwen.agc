@@ -13,11 +13,11 @@
 ## on a Vulkan device the most blocks that fit `n` bytes of it (`Qwen3.layers_that_fit`, printed as `LAYERS`), and it
 ## excludes `AGENTICA_ML_LAYERS_ON_DEVICE`.
 
-import Generate from "../generate"
-import Placement from "../placement"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Placement from "../src/placement"
+import Qwen3 from "../src/qwen3"
 import Load from "pkg/hub/load"
-import Lower from "pkg/tensor/src/lower"
+import Lower from "pkg/tensor/lower"
 import Tensor from "pkg/tensor/tensor"
 
 PROMPT = 128
