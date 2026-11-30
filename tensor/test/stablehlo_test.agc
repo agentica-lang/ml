@@ -276,7 +276,7 @@ def test_a_bf16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
   )
 end
 
-## The text of `set_rows` on a rank-2 cache: the positions as a column, the rows moved to the scatter layout, and one
+## The text of `set_rows` on a rank-2 cache: the positions clamped into the rows (an index outside them faults a NeuronCore) and made a column, the rows moved to the scatter layout, and one
 ## scatter that replaces the rows. This golden is the one the emitter must keep when it builds the scatter with `agc-ir`.
 def test_set_rows_text_of_rank_two_is_a_scatter_of_the_rows() -> Result[Void]
   m = try Trace.stablehlo(
@@ -289,13 +289,16 @@ def test_set_rows_text_of_rank_two_is_a_scatter_of_the_rows() -> Result[Void]
     <<~MLIR,
       module {
         func.func public @main(%arg0: tensor<4x3xf32>, %arg1: tensor<2x3xf32>, %arg2: tensor<2xi32>) -> (tensor<4x3xf32>) {
-          %0 = "stablehlo.reshape"(%arg2) : (tensor<2xi32>) -> (tensor<2x1xi32>)
-          %1 = "stablehlo.transpose"(%arg1) {permutation = array<i64: 0, 1>} : (tensor<2x3xf32>) -> (tensor<2x3xf32>)
-          %2 = "stablehlo.scatter"(%arg0, %0, %1) ({
-          ^bb0(%set_rows0_r0_a0: tensor<f32>, %set_rows0_r0_a1: tensor<f32>):
-            "stablehlo.return"(%set_rows0_r0_a1) : (tensor<f32>) -> ()
+          %0 = "stablehlo.constant"() {value = dense<0> : tensor<i32>} : () -> (tensor<i32>)
+          %1 = "stablehlo.constant"() {value = dense<3> : tensor<i32>} : () -> (tensor<i32>)
+          %2 = "stablehlo.clamp"(%0, %arg2, %1) : (tensor<i32>, tensor<2xi32>, tensor<i32>) -> (tensor<2xi32>)
+          %3 = "stablehlo.reshape"(%2) : (tensor<2xi32>) -> (tensor<2x1xi32>)
+          %4 = "stablehlo.transpose"(%arg1) {permutation = array<i64: 0, 1>} : (tensor<2x3xf32>) -> (tensor<2x3xf32>)
+          %5 = "stablehlo.scatter"(%arg0, %3, %4) ({
+          ^bb0(%set_rows3_r0_a0: tensor<f32>, %set_rows3_r0_a1: tensor<f32>):
+            "stablehlo.return"(%set_rows3_r0_a1) : (tensor<f32>) -> ()
           }) {scatter_dimension_numbers = #stablehlo.scatter<update_window_dims = [1], inserted_window_dims = [0], scatter_dims_to_operand_dims = [0], index_vector_dim = 1>, indices_are_sorted = false, unique_indices = false} : (tensor<4x3xf32>, tensor<2x1xi32>, tensor<2x3xf32>) -> (tensor<4x3xf32>)
-          func.return %2 : tensor<4x3xf32>
+          func.return %5 : tensor<4x3xf32>
         }
       }
     MLIR
@@ -314,13 +317,16 @@ def test_set_rows_text_of_rank_three_moves_the_rows_axis() -> Result[Void]
     <<~MLIR,
       module {
         func.func public @main(%arg0: tensor<2x4x3xf32>, %arg1: tensor<2x2x3xf32>, %arg2: tensor<2xi32>) -> (tensor<2x4x3xf32>) {
-          %0 = "stablehlo.reshape"(%arg2) : (tensor<2xi32>) -> (tensor<2x1xi32>)
-          %1 = "stablehlo.transpose"(%arg1) {permutation = array<i64: 1, 0, 2>} : (tensor<2x2x3xf32>) -> (tensor<2x2x3xf32>)
-          %2 = "stablehlo.scatter"(%arg0, %0, %1) ({
-          ^bb0(%set_rows0_r0_a0: tensor<f32>, %set_rows0_r0_a1: tensor<f32>):
-            "stablehlo.return"(%set_rows0_r0_a1) : (tensor<f32>) -> ()
+          %0 = "stablehlo.constant"() {value = dense<0> : tensor<i32>} : () -> (tensor<i32>)
+          %1 = "stablehlo.constant"() {value = dense<3> : tensor<i32>} : () -> (tensor<i32>)
+          %2 = "stablehlo.clamp"(%0, %arg2, %1) : (tensor<i32>, tensor<2xi32>, tensor<i32>) -> (tensor<2xi32>)
+          %3 = "stablehlo.reshape"(%2) : (tensor<2xi32>) -> (tensor<2x1xi32>)
+          %4 = "stablehlo.transpose"(%arg1) {permutation = array<i64: 1, 0, 2>} : (tensor<2x2x3xf32>) -> (tensor<2x2x3xf32>)
+          %5 = "stablehlo.scatter"(%arg0, %3, %4) ({
+          ^bb0(%set_rows3_r0_a0: tensor<f32>, %set_rows3_r0_a1: tensor<f32>):
+            "stablehlo.return"(%set_rows3_r0_a1) : (tensor<f32>) -> ()
           }) {scatter_dimension_numbers = #stablehlo.scatter<update_window_dims = [1, 2], inserted_window_dims = [1], scatter_dims_to_operand_dims = [1], index_vector_dim = 1>, indices_are_sorted = false, unique_indices = false} : (tensor<2x4x3xf32>, tensor<2x1xi32>, tensor<2x2x3xf32>) -> (tensor<2x4x3xf32>)
-          func.return %2 : tensor<2x4x3xf32>
+          func.return %5 : tensor<2x4x3xf32>
         }
       }
     MLIR
@@ -402,7 +408,7 @@ def test_the_ops_of_a_transformer_step_are_written() -> Result[Void]
     "stablehlo.exponential",
     "broadcast_dimensions = array<i64: 0, 1, 3, 4>",
     "index_vector_dim = 1",
-    "\"stablehlo.sort\"",
+    "\"chlo.top_k\"",
     "#1) {start_indices",
     "\"stablehlo.scatter\"",
     "inserted_window_dims = [0], scatter_dims_to_operand_dims = [0]",

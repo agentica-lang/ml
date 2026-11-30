@@ -669,13 +669,25 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
   )
 
   names: Map[Ref, String] = {}
-  names = names.put(entry.args[0].id, a[0]).put(entry.args[1].id, "%#{first}").put(entry.args[2].id, "%#{first + 1}")
-  scatter = try IR.operation(scattered.block.ops[0], names, "set_rows#{first}_", "    ")
-  ok([
-    try ir_op("stablehlo.reshape", [a[2]], [try ir_type(args[2].shape, args[2].dtype)], entry.args[1].type, [], first),
-    try transpose_op(a[1], try ir_type(args[1].shape, args[1].dtype), entry.args[2].type, axes, first + 1),
-    scatter,
-  ])
+  safe = try clamped(a[2], args[2].shape, args[2].dtype, t.shape[axis], first)
+  at = first + safe.size
+  names = names.put(entry.args[0].id, a[0]).put(entry.args[1].id, "%#{at}").put(entry.args[2].id, "%#{at + 1}")
+  scatter = try IR.operation(scattered.block.ops[0], names, "set_rows#{at}_", "    ")
+  ok(
+    safe +
+    [
+      try ir_op(
+        "stablehlo.reshape",
+        ["%#{at - 1}"],
+        [try ir_type(args[2].shape, args[2].dtype)],
+        entry.args[1].type,
+        [],
+        at,
+      ),
+      try transpose_op(a[1], try ir_type(args[1].shape, args[1].dtype), entry.args[2].type, axes, at + 1),
+      scatter,
+    ],
+  )
 end
 
 def ir_type(shape: List[Int], dtype: Types.Dtype) -> Result[IR.TensorType]
@@ -806,38 +818,15 @@ def numbered(n: Int, text: String) -> String
 end
 
 # The ids of the `k` largest values of each row of `x` (a vector or a matrix), the largest first and the lowest
-# index of
-# equal values first: a stable descending sort of the values with an `iota`, and the first `k` ids.
+# index of equal values first: `chlo.top_k`, which XLA lowers to its TopK (Neuron's compiler has no generic sort).
 def top_k(t: Types.Tensor, x: Types.Tensor, name: String, k: Int, first: Int) -> Result[List[String]]
   axis = x.shape.size - 1
-  values = try ir_type(x.shape, x.dtype)
-  ids = try ir_type(x.shape, Types.Dtype.I32)
-  value = IR.TensorType(shape: [], element: values.element)
-  index = IR.TensorType(shape: [], element: IR.Element.I32)
-  flag = IR.TensorType(shape: [], element: IR.Element.I1)
-  region = IR.block([value, value, index, index])
-  compared = try IR.append(
-    region,
-    "stablehlo.compare",
-    [region.args[0], region.args[1]],
-    [flag],
-    compare_attrs("GT", x.dtype),
-  )
-
-  yielded = try IR.append(compared.block, "stablehlo.return", compared.values, [])
-  entry = IR.block([values, ids])
-  attrs = [
-    IR.Attribute(key: "dimension", value: IR.Attr.I64(axis)),
-    IR.Attribute(key: "is_stable", value: IR.Attr.Bool(true)),
-  ]
-
-  sorted = try IR.append(entry, "stablehlo.sort", entry.args, [values, ids], attrs, [yielded.block])
-  names: Map[Ref, String] = {}
-  names = names.put(entry.args[0].id, name).put(entry.args[1].id, "%#{first}")
+  cut = x.shape.take(axis) + [k]
+  values = try tensor_type(cut, x.dtype)
+  ids = try ir_type(cut, Types.Dtype.I32)
   ok([
-    try iota_op(ids, axis, first),
-    "#{TWO}#{try IR.operation(sorted.block.ops[0], names, "ir#{first + 1}_0", "    ")}",
-    try slice_op("%#{first + 1}#1", ids, x.shape.map { |_| 0 }, x.shape.take(axis) + [k], first + 2),
+    "#{TWO}\"chlo.top_k\"(#{name}) {k = #{k} : i64} : (#{try tensor_type(x.shape, x.dtype)}) -> (#{values}, #{IR.show_type(ids)})",
+    try slice_op("%#{first}#1", ids, cut.map { |_| 0 }, cut, first + 1),
   ])
 end
 
@@ -891,10 +880,15 @@ def scatter_add(t: Types.Tensor, args: List[Types.Tensor], a: List[String], firs
   ]
 
   types = [out, try ir_type(args[0].shape, args[0].dtype), try ir_type(args[1].shape, args[1].dtype)]
-  ok([
-    try fill(0.0, t),
-    try ir_op("stablehlo.scatter", ["%#{first}", a[0], a[1]], types, out, attrs, first + 1, [yielded.block]),
-  ])
+  safe = try clamped(a[0], args[0].shape, args[0].dtype, t.shape[0], first)
+  at = first + safe.size
+  ok(
+    safe +
+    [
+      try fill(0.0, t),
+      try ir_op("stablehlo.scatter", ["%#{at}", "%#{at - 1}", a[1]], types, out, attrs, at + 1, [yielded.block]),
+    ],
+  )
 end
 
 # Attention over `[batch, heads, seq, width]` queries, keys and values (the keys and values may have fewer heads,
@@ -1207,7 +1201,30 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int) -> Resul
     ])
   end
 
+  if Types.is_float_dtype(x.dtype) and !Types.is_float_dtype(t.dtype)
+    # `sign(x) * floor(|x|)` first: a NeuronCore's convert rounds to nearest
+    return ok([
+      try ir_op("stablehlo.sign", [name], [from], from, [], first),
+      try ir_op("stablehlo.abs", [name], [from], from, [], first + 1),
+      try ir_op("stablehlo.floor", ["%#{first + 1}"], [from], from, [], first + 2),
+      try ir_op("stablehlo.multiply", ["%#{first}", "%#{first + 2}"], [from, from], from, [], first + 3),
+      try ir_op("stablehlo.convert", ["%#{first + 3}"], [from], to, [], first + 4),
+    ])
+  end
+
   ok([try ir_op("stablehlo.convert", [name], [from], to, [], first)])
+end
+
+# The indices `name` clamped into `0...rows`: an index outside the rows faults a NeuronCore, where XLA drops it. The
+# program's bound flag (`checked`) still makes the call an error.
+def clamped(name: String, shape: List[Int], dtype: Types.Dtype, rows: Int, first: Int) -> Result[List[String]]
+  index = try ir_type(shape, dtype)
+  scalar = try ir_type([], dtype)
+  ok([
+    try splat(Types.Values.Int(0), [], dtype),
+    try splat(Types.Values.Int(rows - 1), [], dtype),
+    try ir_op("stablehlo.clamp", ["%#{first}", name, "%#{first + 1}"], [scalar, index, scalar], index, [], first + 2),
+  ])
 end
 
 # The tensors of `args` joined on a new `axis`: each gets a 1 there, and they are concatenated.

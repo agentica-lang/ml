@@ -166,26 +166,18 @@ end
 
 def test_elementwise_ops_and_dtype_conversions_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  ints = !Support.neuron_limit?("to_dtype from F32 to I32 truncates")
   agrees(
     ->(b: Tensor.Backend) { ok([try wide(b), try positive(b)]) },
     ->(xs: List[Tensor.Tensor]) {
-      out = [
+      ok([
         try Tensor.sigmoid(xs[0]),
         try Tensor.pow(xs[1], xs[0]),
         try Tensor.clamp(xs[0], -1.5, 2.0),
+        try Tensor.to_dtype(xs[0], Tensor.Dtype.I32),
+        try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), Tensor.Dtype.F32),
         try Tensor.to_dtype(xs[0], Tensor.Dtype.Bool),
         try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.Bool), Tensor.Dtype.F32),
-      ]
-
-      return ok(out) if !ints
-      ok(
-        out +
-        [
-          try Tensor.to_dtype(xs[0], Tensor.Dtype.I32),
-          try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), Tensor.Dtype.F32),
-        ],
-      )
+      ])
     },
   )
 end
@@ -354,7 +346,6 @@ def test_scatter_add_matches_the_reference_and_checks_its_indices() -> Result[Vo
     },
   )
 
-  return ok() if Support.neuron_limit?("scatter_add refuses an index outside the rows")
   updates = try Support.floats(Support.uniform(6, 54, 1.0), [2, 3], Support.xla())
   for bad in [[1, 5], [-1, 0]]
     r = Trace.eval(
@@ -414,7 +405,6 @@ end
 ## lowest index first.
 def test_top_ids_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  return ok() if Support.neuron_limit?("top_ids compiles")
   agrees(
     ->(b: Tensor.Backend) {
       ok([
@@ -452,7 +442,6 @@ def test_set_rows_matches_the_reference_for_ranks_two_to_four() -> Result[Void]
     )
   end
 
-  return ok() if Support.neuron_limit?("set_rows refuses a position outside the rows")
   cache = try Support.floats(Support.uniform(12, 94, 1.0), [4, 3], Support.xla())
   fresh = try Support.floats(Support.uniform(3, 95, 1.0), [1, 3], Support.xla())
   for bad in [[4], [-1]]
