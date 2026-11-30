@@ -134,16 +134,21 @@ def test_stream_matches_standalone() -> Result[Void]
   end
 end
 
-## Two simultaneous clients both hear content before either hears `[DONE]`, and each content is the standalone greedy
-## text of the one prompt they share.
+## Two simultaneous clients, both open before either is read (`cohort`): each content is the standalone greedy text of
+## the prompt they share, and the scheduler ran a decode round of both rows (`Serving.stats`), so they advanced
+## together. The order in which the client's tasks read the two streams is not the server's, so it is not tested. Both
+## requests are written before either head is awaited, so the second reaches the scheduler while the first decodes, as
+## in the ten-client test.
 def test_two_clients_advance_together() -> Result[Void]
-  with_server do |live|
-    texts = try interleaved(live, "hi", 4, "hi", 4)
+  with_running(Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4)) do |live, serving|
+    streams = try cohort(live, 2, 4)
+    runs = (try Serving.stats(serving)).pair_runs
     want = try standalone(live.dir, "hi", 4)
-    for text in texts
-      try Test.eq(text, want)
+    for stream in streams
+      try Test.eq(try join_text(try decode_chunks(Streamed(payloads: stream.payloads))), want)
     end
 
+    try Test.assert(runs > 0, "the two streams shared no decode round")
     ok()
   end
 end
@@ -298,10 +303,11 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
 end
 
 ## A client that leaves after one delta neither stalls the next one nor leaks its slot: the next client streams to
-## `[DONE]` and matches the standalone greedy text, and two clients opened after that advance together, which needs
-## both scheduler slots, so the dropped sequence freed its own.
+## `[DONE]` and matches the standalone greedy text, and two clients opened after that share a decode round (the count of
+## `Serving.stats` rises past the single streams before them), which needs both scheduler slots, so the dropped
+## sequence freed its own.
 def test_disconnect_neither_stalls_nor_leaks() -> Result[Void]
-  with_server do |live|
+  with_running(Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4)) do |live, serving|
     leaving = try HTTP.start("http://127.0.0.1:#{live.port}")
     head = try HTTP.send_request(
       leaving,
@@ -325,11 +331,12 @@ def test_disconnect_neither_stalls_nor_leaks() -> Result[Void]
     peer_text = try join_text(try decode_chunks(Streamed(payloads: peer_rest)))
     want = try standalone(live.dir, "hi", 6)
     try Test.eq(peer_text, want)
-    texts = try interleaved(live, "hi", 6, "hi", 6)
-    for text in texts
-      try Test.eq(text, want)
+    before = (try Serving.stats(serving)).pair_runs
+    for stream in try cohort(live, 2, 6)
+      try Test.eq(try join_text(try decode_chunks(Streamed(payloads: stream.payloads))), want)
     end
 
+    try Test.assert((try Serving.stats(serving)).pair_runs > before, "the dropped sequence kept its slot")
     ok()
   end
 end
@@ -686,22 +693,6 @@ struct Taken
   rest: Bytes
 end
 
-# What a client of a pair reports on the pair's channel, in order: its first content arrived, then how its stream
-# ended (its joined text, or why it did not end). The order is the proof of the overlap: a stream that ended before
-# the other made content sends `Finished` before its peer's `Content`.
-enum Note
-  Content(Int)
-  Finished(Int, String)
-end
-
-struct Reader
-  live: Live
-  tag: Int
-  content: String
-  max_tokens: Int
-  inbox: Channel[Note]
-end
-
 struct CompleteJob
   live: Live
   content: String
@@ -812,15 +803,6 @@ def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]
   result = body.call(dir)
   _ = Path.remove(dir)
   result
-end
-
-def with_server(body: Fn[Live, Result[Void]]) -> Result[Void]
-  with_chat do |dir|
-    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
-    result = body.call(Live(dir: dir, port: Server.local_port(running)))
-    try Server.stop(running)
-    result
-  end
 end
 
 # The running server with `limits` instead of the defaults, and its scheduler: the body reads `Serving.stats` while the
@@ -1309,85 +1291,6 @@ def only_usage(chunks: List[TestChunk]) -> Result[TestUsage]
   end
 
   error("no chunk carries usage")
-end
-
-# Two streams at once, each opened by the task that reads it, so both requests are written before either head comes
-# back: the joined text of each, by tag. Both advanced while the other ran only when the two notes that arrive first
-# are the two contents.
-def interleaved(live: Live, first: String, first_n: Int, second: String, second_n: Int) -> Result[List[String]]
-  inbox: Channel[Note] = Channel.new(4)
-  Task.spawn(&reader, Reader(live: live, tag: 0, content: first, max_tokens: first_n, inbox: inbox))
-  Task.spawn(&reader, Reader(live: live, tag: 1, content: second, max_tokens: second_n, inbox: inbox))
-  first_note = try inbox.recv(WAIT_MS)
-  second_note = try inbox.recv(WAIT_MS)
-  ahead = try announced(first_note)
-  behind = try announced(second_note)
-  try Test.eq(ahead != behind, true)
-  third = try inbox.recv(WAIT_MS)
-  fourth = try inbox.recv(WAIT_MS)
-  notes = [third, fourth]
-  zero = try ended(notes, 0)
-  one = try ended(notes, 1)
-  ok([zero, one])
-end
-
-# The tag of a `Content` note: any other note means a stream ended before both clients made content.
-def announced(note: Note) -> Result[Int]
-  case note
-    Note.Content(tag) -> ok(tag)
-    Note.Finished(_, text) -> error("a stream ended before both streamed: #{text}")
-  end
-end
-
-# The joined text of the stream tagged `tag`, among the notes that end the pair.
-def ended(notes: List[Note], tag: Int) -> Result[String]
-  for note in notes
-    case note
-      Note.Finished(t, text) -> return ok(text) if t == tag
-
-      Note.Content(_) -> nil
-    end
-  end
-
-  error("the stream of #{tag} never ended")
-end
-
-def reader(job: Reader) -> Void
-  text = content_note(job)
-  _ = job.inbox.send(Note.Finished(job.tag, text), WAIT_MS)
-end
-
-# Announces `job`'s first content on the pair's channel (its place in the order is what proves the overlap) and reads
-# its stream to the end: the joined text, or the failure, which the test then compares and reports.
-def content_note(job: Reader) -> String
-  case open_stream(job.live, job.content, job.max_tokens)
-    ok(stream) -> first_note(job, stream)
-    error(e) -> "FAILED: #{e.message}"
-  end
-end
-
-def first_note(job: Reader, stream: HTTP.Stream) -> String
-  case read_until_content(stream, 1)
-    ok(first) ->
-      return "FAILED: the pair stopped reading" if not job.inbox.send(Note.Content(job.tag), WAIT_MS).ok?
-
-      rest_text(stream, first)
-
-    error(e) -> "FAILED: #{e.message}"
-  end
-end
-
-def rest_text(stream: HTTP.Stream, first: List[String]) -> String
-  case drained(stream, first)
-    ok(text) -> text
-    error(e) -> "FAILED: #{e.message}"
-  end
-end
-
-def drained(stream: HTTP.Stream, first: List[String]) -> Result[String]
-  payloads = try drain(stream, "".bytes, first)
-  try Task.await(stream.done)
-  join_text(try decode_chunks(Streamed(payloads: payloads)))
 end
 
 # One character whose bytes arrive one token at a time, after `hi`: nothing of it may go out before its last byte,
