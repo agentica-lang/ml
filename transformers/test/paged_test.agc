@@ -327,34 +327,94 @@ def test_a_fork_at_a_full_block_steps_with_no_copy() -> Result[Void]
   )
 end
 
+## A fork of 7 tokens, then 3 ids in one step on one of the two: the step starts inside the shared last block, copies
+## it, and crosses into a block of its own. Its logits are those of the 10 tokens fed whole (exactly on the reference
+## backend, within `HALF_GAP` on ggml, as for a reused prefix), and the other sequence still steps on the logits of its
+## contiguous run.
+def forked_multi(dir: String, backend: Tensor.Backend) -> Result[Void]
+  prompt = [1, 5, 2, 7, 3, 4, 9]
+  ids = [3, 6, 8]
+  m = try Qwen3.open("#{dir}/tiny", backend)
+  g = try Generate.open(m)
+  a = try Generate.step_paged_logits(g, try Generate.open_pool(g, BLOCKS, SIZE), Paged.Table(), prompt)
+  f = try KvDecoder.fork_paged(a.pool, a.table)
+  sa = try Generate.step_paged_logits(g, f.pool, a.table, ids)
+  try Test.eq(sa.table.blocks[0], a.table.blocks[0])
+  try Test.assert(sa.table.blocks[1] != a.table.blocks[1], "the shared last block was not copied")
+  try Test.eq(sa.table.blocks.size, 3)
+  sb = try Generate.step_paged_logits(g, sa.pool, f.table, [8])
+  whole = try Generate.step_paged_logits(g, try Generate.open_pool(g, BLOCKS, SIZE), Paged.Table(), prompt + ids)
+  if backend == S.REF
+    try Test.eq(sa.logits, whole.logits)
+  else
+    worst = try gap(sa.logits, whole.logits)
+    try Test.assert(worst <= HALF_GAP, "the step from a shared block moved the logits by #{worst} on #{backend}")
+  end
+
+  try Test.eq(sb.logits, (try contiguous(m, prompt, [8]))[1])
+  KvDecoder.close_pool(sb.pool)
+  KvDecoder.close_pool(whole.pool)
+  Generate.close(g)
+  Qwen3.close_model(m)
+  ok()
+end
+
+def test_a_step_of_several_ids_from_a_shared_block_copies_it_and_crosses_blocks() -> Result[Void]
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      for backend in try cpu_backends()
+        try forked_multi(dir, backend)
+      end
+
+      ok()
+    },
+  )
+end
+
+## An error unless every logit is finite: a gap, a lead or a top id of logits that are not would pass any bound.
+def finite(logits: List[Float]) -> Result[Void]
+  for x in logits
+    return error("a logit is not finite: #{x}") if x != x or x.abs >= 1.0e30
+  end
+
+  ok()
+end
+
 ## The largest gap between two lists of logits.
-def gap(a: List[Float], b: List[Float]) -> Float
+def gap(a: List[Float], b: List[Float]) -> Result[Float]
+  try finite(a)
+  try finite(b)
   worst = 0.0
   for i in 0...a.size
     worst = [worst, (a[i] - b[i]).abs].max.unwrap!
   end
 
-  worst
+  ok(worst)
 end
 
-## A prompt that starts with the 4 tokens of an earlier one reuses its first block and feeds the other 4 in one step.
-## On the reference backend the logits, there and after, are those of the prompt fed whole; on ggml the reused rows are
-## the `F16` of the pool where the whole prompt reads `F32`, so the logits are within `HALF_GAP` and the ids are the
-## same wherever the lead of the largest logit is more than twice that. The prompt fits the smallest capacity, 8 rows:
-## llvmpipe on a CI runner gives logits that are not finite for an 11-token prompt over the contiguous cache.
+## A prompt that starts with the 4 tokens of an earlier one reuses its first two blocks, of 2 tokens, and feeds the
+## other 4 in one step, across two blocks. On the reference backend the logits, there and after, are those of the
+## prompt fed whole; on ggml the reused rows are the `F16` of the pool where the whole prompt reads `F32`, so the logits
+## are within `HALF_GAP` and the ids are the same wherever the lead of the largest logit is more than twice that, the
+## step after the reuse among them. The earlier prompt again reuses all its full blocks but the one of its last token.
+## The prompt fits the smallest capacity, 8 rows: llvmpipe on a CI runner gives logits that are not finite for an
+## 11-token prompt over the contiguous cache (ml#449).
 def reused_walk(dir: String, backend: Tensor.Backend) -> Result[Void]
+  size = 2
   first = [1, 5, 2, 7, 3, 4, 9, 2, 5, 3]
   prompt = first.take(4) + [6, 0, 12, 9]
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
   want_ids = try Generate.generate(g, prompt, 4)
-  whole = try Generate.prefill_paged_logits(g, try Generate.open_pool(g, BLOCKS, SIZE), prompt)
+  whole = try Generate.prefill_paged_logits(g, try Generate.open_pool(g, BLOCKS, size), prompt)
   try Test.eq(whole.reused, 0)
-  shared = try Generate.prefill_paged(g, try Generate.open_pool(g, BLOCKS, SIZE), first)
+  shared = try Generate.prefill_paged(g, try Generate.open_pool(g, BLOCKS, size), first)
   pool = try KvDecoder.release_paged(shared.pool, shared.table)
   reused = try Generate.prefill_paged_logits(g, pool, prompt)
   try Test.eq(reused.reused, 4)
-  try Test.eq(reused.table.blocks.take(1), shared.table.blocks.take(1))
+  try Test.eq(reused.table.blocks.take(2), shared.table.blocks.take(2))
   wl = [whole.logits]
   rl = [reused.logits]
   wp = whole.pool
@@ -372,37 +432,59 @@ def reused_walk(dir: String, backend: Tensor.Backend) -> Result[Void]
     rl = rl.push(r.logits)
   end
 
+  for i in 0...4
+    try finite(wl[i])
+    try finite(rl[i])
+  end
+
   if backend == S.REF
     try Test.eq(rl, wl)
-    try Test.eq((0...4).map { |i| top(rl[i]) }, want_ids)
+    tops: List[Int] = []
+    for l in rl
+      tops = tops.push(try top(l))
+    end
+
+    try Test.eq(tops, want_ids)
   else
-    worst = (0...4).map { |i| gap(rl[i], wl[i]) }.max.unwrap!
+    worst = 0.0
+    clear: List[Int] = []
+    for i in 0...4
+      worst = [worst, try gap(rl[i], wl[i])].max.unwrap!
+      if try margin(wl[i]) > 2.0 * HALF_GAP
+        clear = clear.push(i)
+      end
+    end
+
     IO.print("reused prefix on #{backend}: logits within #{worst} of the prompt fed whole\n")
     try Test.assert(worst <= HALF_GAP, "the reused prefix moved the logits by #{worst} on #{backend}")
     # An id is compared where the largest logit leads the next by more than the rounding may move them: a device may
     # have a near tie where another has none (llvmpipe on a CI runner did, at 0.01).
-    clear = (0...4).select { |i| margin(wl[i]) > 2.0 * HALF_GAP }
-    try Test.assert(not clear.empty?, "every step of the case is a near tie on #{backend}")
+    try Test.assert(not clear.empty? and clear[0] == 0, "the step after the reuse is a near tie on #{backend}")
     for i in clear
-      try Test.eq(top(rl[i]), top(wl[i]))
+      try Test.eq(try top(rl[i]), try top(wl[i]))
     end
   end
 
+  again = try Generate.prefill_paged(g, rp, first)
+  try Test.eq(again.reused, 8)
+  try Test.eq(again.table.blocks.take(4), shared.table.blocks.take(4))
   KvDecoder.close_pool(wp)
-  KvDecoder.close_pool(rp)
+  KvDecoder.close_pool(again.pool)
   Generate.close(g)
   Qwen3.close_model(m)
   ok()
 end
 
 ## How far the largest logit leads the next one.
-def margin(logits: List[Float]) -> Float
+def margin(logits: List[Float]) -> Result[Float]
+  try finite(logits)
   s = logits.sort.reverse
-  s[0] - s[1]
+  ok(s[0] - s[1])
 end
 
 ## The first id of the largest logit.
-def top(logits: List[Float]) -> Int
+def top(logits: List[Float]) -> Result[Int]
+  try finite(logits)
   best = 0
   for i in 0...logits.size
     if logits[i] > logits[best]
@@ -410,7 +492,7 @@ def top(logits: List[Float]) -> Int
     end
   end
 
-  best
+  ok(best)
 end
 
 def test_a_prompt_reuses_a_published_prefix_on_the_reference() -> Result[Void]

@@ -530,7 +530,8 @@ end
 ## order, kept in the same dtype. A last block that is shared (`fork_paged`) or named (`publish_paged`) and not full is
 ## copied first (`Paged.grow`). An error before the step runs (bad ids, out of blocks) leaves `pool` and `table` as they
 ## were; once it runs the pool given is dead, even when it fails (on ggml the step writes its tensors): do not keep the
-## old pool, use the one the step gives.
+## old pool, use the one the step gives. A step of more than one id after a non-empty table is not padded, so on ggml
+## each of its widths compiles a plan of its own, and the generator keeps every plan it compiles.
 def step_paged[M](g: Core[M], pool: Pool, table: Paged.Table, ids: List[Int]) -> Result[PagedPicked]
   s = try advance_paged(g, pool, table, ids, Stepping.Head.Pick)
   found = Stepping.chosen(s.head, g.usable)
