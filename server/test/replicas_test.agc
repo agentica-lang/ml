@@ -3,7 +3,7 @@
 ## in a process of its own, with our CPU plugin loaded as the override with two host devices, as Neuron's plugin
 ## serves two NeuronCores. Run from `server/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"

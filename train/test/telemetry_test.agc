@@ -2,14 +2,14 @@
 ## reference: one `train.step` per step with its loss and learning rate, one `train.epoch` per epoch with its mean loss,
 ## and the run name in the metadata. A run with no handler gives what it gave before. Run from `train/`.
 
-import Data from "../data"
-import Loop from "../loop"
-import Loss from "../loss"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loop from "../src/loop"
+import Loss from "../src/loss"
+import Optim from "../src/optim"
 import S from "support"
 import Telemetry from "pkg/telemetry/telemetry"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 
 INPUTS = [1.0, 2.0, -1.0, 0.5, 0.25, -2.0, 1.5, 1.0]
 TARGETS = [0.5, -1.0, 2.0, 1.0]

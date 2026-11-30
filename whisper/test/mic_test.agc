@@ -2,7 +2,7 @@
 ## raw-byte conversion, the `Source` abstraction and every error that needs no
 ## hardware. A live device is only in `live/mic_live_test.agc`.
 
-import Mic from "../mic"
+import Mic from "../src/mic"
 
 private
 

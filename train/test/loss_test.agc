@@ -1,7 +1,7 @@
 ## Loss values against hand-computed ones, and their gradients through `Trace`
 ## against a central difference.
 
-import Loss from "../loss"
+import Loss from "../src/loss"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

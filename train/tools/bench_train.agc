@@ -13,12 +13,12 @@
 ##
 ## The init and the batch are the closed forms of `benchmarks/training/` (`values`), the same in every stack.
 
-import Data from "../data"
-import Loss from "../loss"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loss from "../src/loss"
+import Optim from "../src/optim"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Train from "../train"
+import Train from "../src/train"
 
 SIZES = [784, 512, 512, 10]
 CLASSES = 10

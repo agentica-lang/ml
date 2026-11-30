@@ -11,7 +11,7 @@
 ## Prints the segments and exits 0 when every check holds, or the first
 ## failure and exits 1.
 
-import Whisper from "../whisper"
+import Whisper from "../src/whisper"
 
 SAMPLE_PATH = "../third_party/whisper.cpp/samples/jfk.wav"
 MODEL_PATH = "models/ggml-tiny.bin"

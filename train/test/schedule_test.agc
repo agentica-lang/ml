@@ -3,13 +3,13 @@
 ## runs of an MLP trained with a schedule (SGD with a linear warmup, Adam with a cosine one). On ggml the schedule is
 ## inputs of the step, so it does not compile a graph for each step. Run from `train/`.
 
-import Data from "../data"
-import Loss from "../loss"
+import Data from "../src/data"
+import Loss from "../src/loss"
 import Lower from "pkg/tensor/lower"
-import Optim from "../optim"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 import Xla from "pkg/tensor/xla"
 
 ## The reference computes in doubles and the peer in `F32`.

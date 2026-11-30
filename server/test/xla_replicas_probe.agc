@@ -1,7 +1,7 @@
 ## Serves the chat fixture at `ARGV[0]` with a replica per XLA device and two concurrent requests, then prints the
 ## replicas and what each answered (`replicas_test.agc`). Run from `server/`, with the plugin's environment.
 
-import Server from "../server"
+import Server from "../src/server"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import Types from "pkg/tensor/types"

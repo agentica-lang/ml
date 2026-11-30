@@ -7,10 +7,12 @@ All packages are released together at one version, each on its own tag, `<packag
 ### asr, vision, whisper
 
 - **Breaking:** asr, vision and whisper ask for Agentica 0.40.0 (ml#302).
+- whisper keeps its modules in `src/`; `pkg/whisper/NAME` imports are unchanged (ml#302).
 
 ### train
 
 - **Breaking:** train asks for Agentica 0.40.0 (ml#302).
+- train keeps its modules in `src/`; `pkg/train/NAME` imports are unchanged (ml#302).
 - `Loop.checkpoint(dir, every:, keep:)` writes the weights, the optimizer state and the position of a run to a new folder, whole or not at all, and keeps the last few; `Loop.checkpoints` and `Loop.read_checkpoint` read them, and `Loop.Info` carries the `state` and the `seed` (ml#402).
 - `Loop.resume(trainer, dir)` goes on from the last checkpoint of `dir`, at its epoch and batch, with the same shuffle; `Train.fit` and `Train.fit_batches` take `skip:` for it (ml#402).
 - A run emits `telemetry` events for handlers that an app attaches: `train.step` (loss, learning rate, step), `train.epoch` (mean loss) and `train.metric` (each `Loop.metric` value), with the run name from the new `run` argument of `Train.fit`, `Train.fit_batches` and `Loop.trainer`; `train` depends on the `telemetry` package (ml#400).
@@ -80,6 +82,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### server
 
 - **Breaking:** server asks for Agentica 0.40.0 (ml#302).
+- server keeps its modules in `src/`; `pkg/server/NAME` imports are unchanged (ml#302).
 - `--warm-context N` compiles the plans of prompts and answers up to `N` tokens before the server listens, on XLA and without `--kv-blocks`, each logged with its ms (ml#477).
 - `--log-level debug` (or `AGENTICA_ML_SERVING_DEBUG=1`) prints a line per scheduler step with its device, rows, positions, KV room, plan (compiled or found) and the split of its time; `/metrics` adds each replica's compiles, plan hits, compile, execute and transfer ms, and the p50 and p95 step time (ml#477).
 - `--backend xla` serves a replica per device of the XLA plugin (each NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`, run so far with our CPU plugin standing in), and the requests go round them in turn; `Server.start` takes the `backends`, and `/metrics` sums the replicas and lists each under `replicas` (ml#477).
