@@ -63,6 +63,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- Qwen3.8-27B loads with `Qwen3_5.open`: its config is `qwen3_5`, and the fields it adds (`output_gate_type`, the multi-token-prediction fields) change nothing, as in Hugging Face (ml#436).
 - `Serving.Limits(reuse_prefixes: true)` names the full blocks of each sequence that ends, so a later prompt that starts with them prefills only the rest; `Serving.Stats` counts `reused_tokens` and `prefilled_tokens` (ml#422).
 - `Serving.Limits(kv_blocks:, kv_block_size:)` serves every sequence from one paged pool, with the ids of a cache per sequence; a request waits for the blocks it may hold and fails when the pool could never hold it; the server takes `--kv-blocks` and `--kv-block-size` (ml#92).
 - `Generate.step_batch_paged` decodes many sequences of one pool in one graph, with the ids of `step_batch` over their contiguous caches, on the reference backend, ggml's CPU engine and Vulkan (ml#92).
