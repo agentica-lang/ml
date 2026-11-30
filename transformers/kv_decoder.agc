@@ -233,6 +233,19 @@ struct Forked
   table: Paged.Table
 end
 
+## The pages of one decode step of many sequences over one pool (`batch_pages`, for `Generate.step_batch_paged`): the
+## pool after the copies of `Paged.grow`, each table one token longer, the room of each row and of the batch (the
+## largest), the slot each row writes (`[n]`, `I32`), and the rows each reads (`[n * room]`, `I32`): its tokens before
+## the step, then the zero block up to the room of the batch, as a contiguous batch pads each cache with zeros.
+struct BatchPages
+  pool: Pool
+  tables: List[Paged.Table]
+  rooms: List[Int]
+  room: Int
+  slots: Tensor.Tensor
+  rows: Tensor.Tensor
+end
+
 ## The `Core` of `model`. `usable` is how many ids it may answer (see `Core.usable`); the whole vocabulary when it is 0.
 def open[M](model: M, stepper: Stepper[M], usable: Int = 0) -> Result[Core[M]]
   ids = try Stepping.usable_ids(usable, stepper.vocab)
@@ -600,6 +613,55 @@ end
 ## Closes the tensors of `pool`; every sequence of it ends.
 def close_pool(pool: Pool) -> Void
   Lift.close(pool.keys + pool.values)
+end
+
+## The pages of one decode step of `tables`, one new token each, over `pool` (see `BatchPages`). Every table holds a
+## prompt already. A last block that is shared or named and not full is copied first, as in `step_paged`. An error
+## before the copies (an empty table, out of blocks) leaves `pool` as it was; once they run, the pool given is dead,
+## even when they fail: use the one this gives.
+def batch_pages[M](g: Core[M], pool: Pool, tables: List[Paged.Table]) -> Result[BatchPages]
+  s = g.stepper
+  try pageable(s)
+  rooms: List[Int] = []
+  for t in tables
+    return error("a paged batch steps decodes: a table is empty, prefill it first") if t.length == 0
+    rooms = rooms.push(Padded.capacity(t.length + 1, s.limit))
+  end
+
+  room = rooms.max.unwrap!
+  blocks = pool.blocks
+  copies: List[Paged.Copy] = []
+  grown: List[Paged.Table] = []
+  slots: List[Int] = []
+  read: List[Int] = []
+  for t in tables
+    held = try Paged.grow(blocks, t, 1)
+    blocks = held.blocks
+    copies = copies + held.copies
+    grown = grown.push(held.table)
+    slots = slots + try Paged.slots(blocks, held.table, t.length, 1)
+    read = read + try Paged.slots(blocks, held.table, 0, t.length)
+    read = read + List.repeat(Paged.ZERO * blocks.size, room - t.length)
+  end
+
+  pages = try pages_of(slots, read, s.backend)
+  copied = copy_rows(g, pool, copies, blocks.size)
+  if not copied.ok?
+    Lift.close([pages.slots, pages.rows.unwrap!])
+    close_pool(pool)
+    return error(copied.message)
+  end
+
+  ok(
+    BatchPages(
+      pool: copied.unwrap!.with(blocks: blocks),
+      tables: grown,
+      rooms: rooms,
+      room: room,
+      slots: pages.slots,
+      rows: pages.rows.unwrap!,
+    ),
+  )
 end
 
 private

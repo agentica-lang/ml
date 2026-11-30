@@ -57,6 +57,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Generate.step_batch_paged` decodes many sequences of one pool in one graph, with the ids of `step_batch` over their contiguous caches, on the reference backend, ggml's CPU engine and Vulkan (ml#92).
 - `Generate.prefill_paged` reuses the published blocks a prompt starts with and feeds the rest in one step; `KvDecoder.fork_paged` shares a sequence, a shared or published block is copied before a write, and a paged cache on XLA or libtorch is refused until it is tested (ml#92).
 - A paged KV cache for Qwen3: `Generate.open_pool(g, blocks, size)` makes one pool for many sequences, and `Generate.step_paged` and `step_paged_logits` step a sequence through its block table with the logits of the contiguous cache exactly, on the reference backend, ggml's CPU engine and Vulkan; a model with recurrent states and `Placement.Kv.Host` are refused (ml#92).
 - `LlamaGguf.open` takes `llama.rope.scaling.type` `default` like `none`, and a `llama.rope.dimension_count` other than the head size is an error (ml#303).
