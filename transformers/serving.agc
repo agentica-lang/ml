@@ -67,7 +67,11 @@ MAX_PENDING = 1_048_575
 ## blocks of `kv_block_size` tokens (`Generate.open_pool`, ggml and the reference backend) in place of a cache each: a
 ## request is admitted when the blocks it may hold (`Generate.paged_blocks`) are free of the ones the active sequences
 ## may hold, waits in the queue while they are not, and fails when the pool could never hold it. 0 keeps a cache per
-## sequence.
+## sequence. `reuse_prefixes` (with a pool, ml#422) names the full blocks of every sequence's computed tokens when it
+## ends, and a prompt that starts with them takes them instead of computing them again (`Generate.prefill_paged`): on
+## the reference backend the ids are those of a cold prompt; on ggml the reused rows are the pool's `F16`, where a cold
+## prompt reads `F32`, so the logits differ within that rounding and an id may flip at a near tie. On ggml each new
+## width of the rest of a prompt compiles a plan, and the plans are kept.
 struct Limits
   max_active: Int = 2
   max_pending: Int = 4
@@ -75,6 +79,7 @@ struct Limits
   max_queue_wait_ms: Int = DEFAULT_MAX_QUEUE_WAIT_MS
   kv_blocks: Int = 0
   kv_block_size: Int = 16
+  reuse_prefixes: Bool = false
 end
 
 ## What a request hears: every new id in turn, then the end, or the reason it ended. `Done` carries no ids: the tokens
@@ -134,6 +139,8 @@ end
 ## - `total_prefill_ms`: cumulative monotonic milliseconds spent in successful prefill `Generate.step` calls.
 ## - `total_decode_ms`: cumulative monotonic milliseconds spent in successful decode `Generate.step` / `step_batch` calls.
 ## - `total_ttft_ms`: cumulative monotonic milliseconds from `submit` to first non-stop token delivery.
+## - `prefilled_tokens`: prompt tokens computed by prefill steps (the padding of a prompt is not counted).
+## - `reused_tokens`: prompt tokens taken from the published blocks of earlier sequences (`Limits.reuse_prefixes`).
 ## - `tokens_per_second`: `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when elapsed or
 ##   token count is `0`.
 struct Stats
@@ -156,6 +163,8 @@ struct Stats
   total_decode_ms: Int = 0
   total_ttft_ms: Int = 0
   tokens_per_second: Float = 0.0
+  prefilled_tokens: Int = 0
+  reused_tokens: Int = 0
 end
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
@@ -224,6 +233,8 @@ def check_limits(limits: Limits) -> Result[Void]
   end
 
   return error("serving: kv_block_size is #{limits.kv_block_size}, needs 1 or more") if limits.kv_block_size < 1
+
+  return error("serving: reuse_prefixes needs kv_blocks, a pool") if limits.reuse_prefixes and limits.kv_blocks == 0
 
   ok()
 end
@@ -353,7 +364,7 @@ struct State
   cursor: Int = 0
   stats: Stats
   pool: Optional[Generate.Pool] = none
-  ended: List[Paged.Table] = []
+  ended: List[Ended] = []
   broken: Optional[String] = none
 end
 
@@ -364,7 +375,7 @@ struct Batched
   removed: Int
   stats: Stats
   pool: Optional[Generate.Pool] = none
-  ended: List[Paged.Table] = []
+  ended: List[Ended] = []
   lost: Optional[String] = none
 end
 
@@ -375,7 +386,13 @@ struct Settled
   next: Int
   removed: Bool
   stats: Stats
-  ended: List[Paged.Table] = []
+  ended: List[Ended] = []
+end
+
+## A sequence that ended over a pool: its table, and its tokens (the computed ones are the first `table.length`).
+struct Ended
+  table: Paged.Table
+  tokens: List[Int]
 end
 
 ## What a step of some rows gives: the id after each row, its cache (empty over a pool) and its table (empty without
@@ -385,6 +402,7 @@ struct Moved
   caches: List[Generate.Cache]
   tables: List[Paged.Table]
   pool: Optional[Generate.Pool]
+  reused: Int = 0
 end
 
 def serve(a: Args) -> Result[Void]
@@ -394,7 +412,7 @@ def serve(a: Args) -> Result[Void]
       st = expire(st)
     end
 
-    st = reclaim(drain(a, st))
+    st = reclaim(a, drain(a, st))
     st = admit(a, st)
     st = sync_counts(st)
     publish_stats(a, st.stats)
@@ -423,7 +441,7 @@ def serve(a: Args) -> Result[Void]
       next
     end
 
-    st = reclaim(round(a, st))
+    st = reclaim(a, round(a, st))
     st = sync_counts(st)
     publish_stats(a, st.stats)
   end
@@ -431,17 +449,18 @@ def serve(a: Args) -> Result[Void]
   ok()
 end
 
-## The tables of the sequences that ended, released from the pool. A release that fails is a bug of the bookkeeping:
-## the pool is lost.
-def reclaim(st: State) -> State
+## The tables of the sequences that ended, released from the pool; with `Limits.reuse_prefixes` the full blocks of
+## their computed tokens are named first, so they stay in the pool, idle, for a prompt that starts with them. A release
+## that fails is a bug of the bookkeeping: the pool is lost.
+def reclaim(a: Args, st: State) -> State
   case st.pool
     none -> st.with(ended: [])
     some(p) ->
       pool = p
-      for t in st.ended
-        case KvDecoder.release_paged(pool, t)
+      for e in st.ended
+        case given_back(a, pool, e)
           ok(q) -> pool = q
-          error(e) -> return st.with(ended: [], broken: some("serving: the pool is lost: #{e.message}"))
+          error(why) -> return st.with(ended: [], broken: some("serving: the pool is lost: #{why.message}"))
         end
       end
 
@@ -597,6 +616,20 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
   )
 end
 
+## `pool` with the table of `e` released, its computed tokens named first when prefixes are reused. A naming that
+## fails only loses the reuse: the table is released unnamed, and the failure is logged.
+def given_back(a: Args, pool: Generate.Pool, e: Ended) -> Result[Generate.Pool]
+  if a.limits.reuse_prefixes and e.table.length > 0
+    case KvDecoder.publish_paged(pool, e.table, e.tokens.take(e.table.length))
+      ok(named) -> return KvDecoder.release_paged(named, e.table)
+      error(why) ->
+        IO.warn("serving: the blocks of a sequence are not named, its prefix is not reused: #{why.message}")
+    end
+  end
+
+  KvDecoder.release_paged(pool, e.table)
+end
+
 ## The live sequence of a request: an empty cache and table, nothing fed yet, and the blocks it may hold.
 def fresh(s: Submit, started_ms: Int, need: Int) -> Live
   Live(
@@ -641,7 +674,7 @@ def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], s
         pending: pending,
         stopped: stopped,
         stats: stats.with(cancelled_requests: stats.cancelled_requests + 1),
-        ended: [active[i].table],
+        ended: [Ended(table: active[i].table, tokens: active[i].want.prompt + active[i].ids)],
       )
     end
   end
@@ -770,6 +803,8 @@ def round(a: Args, st: State) -> State
         stats = stats.with(
           prefill_requests: stats.prefill_requests + 1,
           total_prefill_ms: stats.total_prefill_ms + prefill_ms,
+          prefilled_tokens: stats.prefilled_tokens + r.want.prompt.size - p.reused,
+          reused_tokens: stats.reused_tokens + p.reused,
         )
 
         settled = settle_row(r, p, 0, i, active, stats, t1)
@@ -851,8 +886,9 @@ def round(a: Args, st: State) -> State
   st.with(active: active, stats: stats, pool: pool, ended: ended)
 end
 
-## The prompt of `r` run alone: `Generate.step` over its cache, or `step_paged` over its table of `pool`. The ids are
-## checked first, so that over a pool an error of the step itself is one that lost the pool.
+## The prompt of `r` run alone: `Generate.step` over its cache, or `step_paged` over its table of `pool`
+## (`prefill_paged`, which takes the published blocks the prompt starts with, with `Limits.reuse_prefixes`). The ids
+## are checked first, so that over a pool an error of the step itself is one that lost the pool.
 def prefill(a: Args, pool: Optional[Generate.Pool], r: Live) -> Result[Moved]
   case pool
     none ->
@@ -860,8 +896,12 @@ def prefill(a: Args, pool: Optional[Generate.Pool], r: Live) -> Result[Moved]
       ok(Moved(ids: [p.id], caches: [p.cache], tables: [r.table], pool: none))
     some(q) ->
       try Generate.check_ids(a.g, 0, r.want.prompt)
-      p = try Generate.step_paged(a.g, q, r.table, r.want.prompt)
-      ok(Moved(ids: [p.id], caches: [Generate.start()], tables: [p.table], pool: some(p.pool)))
+      p = case a.limits.reuse_prefixes
+        true -> try Generate.prefill_paged(a.g, q, r.want.prompt)
+        _ -> try Generate.step_paged(a.g, q, r.table, r.want.prompt)
+      end
+
+      ok(Moved(ids: [p.id], caches: [Generate.start()], tables: [p.table], pool: some(p.pool), reused: p.reused))
   end
 end
 
@@ -908,7 +948,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
       next: i,
       removed: true,
       stats: next_stats,
-      ended: [m.tables[k]],
+      ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids)],
     )
   end
 
@@ -933,7 +973,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
       next: i,
       removed: true,
       stats: next_stats,
-      ended: [m.tables[k]],
+      ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids)],
     )
   end
 
@@ -954,7 +994,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
     next: i,
     removed: true,
     stats: stats.with(disconnected_requests: stats.disconnected_requests + 1),
-    ended: [m.tables[k]],
+    ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids)],
   )
 end
 
@@ -985,7 +1025,7 @@ def batch_rows(a: Args, pool: Optional[Generate.Pool], active: List[Live], indic
   if pool.some?
     kept: List[Int] = []
     dropped = active
-    ended: List[Paged.Table] = []
+    ended: List[Ended] = []
     off = 0
     for idx in indices
       r = dropped[idx - off]
@@ -993,7 +1033,7 @@ def batch_rows(a: Args, pool: Optional[Generate.Pool], active: List[Live], indic
         ok(_) -> kept = kept.push(idx - off)
         error(e) ->
           dropped = fail_row(r, e.message, idx - off, dropped)
-          ended = ended.push(r.table)
+          ended = ended.push(Ended(table: r.table, tokens: r.want.prompt + r.ids))
           off += 1
       end
     end
@@ -1033,7 +1073,7 @@ def stepped_rows(
       )
 
       live = active
-      ended: List[Paged.Table] = []
+      ended: List[Ended] = []
       off = 0
       for k in 0...indices.size
         idx = indices[k] - off

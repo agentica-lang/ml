@@ -124,6 +124,17 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   padded prompt, then its tokens) are free. An error before a step runs (bad
   ids, out of blocks) leaves the pool; once it runs, the pool it was given is
   dead, as a cache is.
+  With `Limits.reuse_prefixes` (ml#422) a prompt goes through `prefill_paged`,
+  and a sequence that ends names the full blocks of its computed tokens (its
+  prompt and the ids fed after it, `table.length` of them: the last id is not in
+  the pool) before its table is released. The blocks stay idle until a block is
+  needed, so a later turn that starts with them prefills only the rest. Its ids
+  are those of a cold prompt on the reference backend; on ggml the reused rows
+  are `F16`, so an id may flip at a near tie, and each new width of the rest
+  of a prompt compiles a plan, which is kept. The reservation does not change:
+  a reused block counts for every sequence that holds it, and idle named blocks
+  are free for admission, as the pool evicts them when it needs a block. A
+  naming that fails is logged and the table is released unnamed.
 - `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
   and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
   The width used is clamped to `Generate.batch_width` of the backend (10 on every real execution backend: reference,
