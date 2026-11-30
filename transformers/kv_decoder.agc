@@ -937,11 +937,7 @@ def compiled_step[M](
 ) -> Result[Advanced]
   s = g.stepper
   args = fed + cache.keys + cache.values + cache.states + feed_args(feed)
-  rows = 0
-  if not cache.keys.empty?
-    rows = Tensor.shape(cache.keys[0])[2]
-  end
-
+  rows = cache_rows(cache)
   width = Tensor.shape(fed[0])[0]
   keys = Stepping.reaches(width, rows, room, reach, mode)
   tag = feed.tag
