@@ -131,7 +131,8 @@ a run that fails (a position out of range is found after the write, and is
 clamped into the cache), and it is not checked for finite values. The cache
 must be `F32`. `Trace.eval` writes a copy and leaves the cache alone. The
 check is at lowering, naming the nodes, so a KV cache is not copied at every
-step of a generation. It has no gradient.
+step of a generation. On XLA a function compiled by `Trace.compile` writes in
+place where the same holds, and copies otherwise (§7). It has no gradient.
 `top_ids(x, k)` (the ids of the k largest of a float vector, I32 `[k]`, or of
 each row of a matrix, `[rows, k]`) is a node `ggml_top_k` runs on the device,
 so a decoder can read back k logits and their ids and not the whole
@@ -753,10 +754,16 @@ end
   each call, compiles a retraced function once, and `Trace.close` lets go of
   the program as it ends a ggml pin: a run afterwards finds it in the cache or
   compiles it again. The moments that an `adam_step` updates in place (the
-  rule of ggml's `adam_donors`) are aliased to their outputs
+  rule of ggml's `adam_donors`), and the cache of a `set_rows` that is an
+  input no other node reads, not an output, with the `set_rows` listed once
+  among the outputs (`Lower.row_donors`), are aliased to their outputs
   (`tf.aliasing_output`), so XLA writes them over the old ones: the run
   consumes those inputs and answers new tensors (`Trace.donated` is false), and
-  every other input is kept. A run holds its inputs only while it runs.
+  every other input is kept. A cache that fails the rule is copied, as
+  `Trace.eval` does, and so is an aliased input whose tensor is also passed at
+  another position of the run. As on ggml, the aliased inputs are consumed
+  even by a run that fails, such as a position outside the cache (ml#491). A
+  run holds its inputs only while it runs.
   `Train.fit` runs on XLA as on ggml, the batch gathered in the step. XLA
   stores `F32`, `F64`, `I32`, `I64`, `I16`, `I8`, `U8` and `Bool`; `F16` and
   the quantized dtypes are refused (no half or quantized weights).

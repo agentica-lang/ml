@@ -179,6 +179,78 @@ def test_adam_steps_that_consume_their_moments_keep_no_buffer_alive() -> Result[
   Test.assert(Xla.buffers() <= first, "#{Xla.buffers()} buffers are alive after the steps, #{first} after the first")
 end
 
+## A cache that only a `set_rows` reads, whose result is an output, is aliased to that output (ml#491): the run writes
+## the rows into the cache's own buffer and consumes it, and the values are the reference's.
+def test_a_set_rows_cache_is_written_in_place_and_consumed() -> Result[Void]
+  return ok() if !try Support.present()
+  args = try rows_args(Support.xla())
+  f = try Trace.compile(args.map { |t| Trace.spec_of(t) }, &written_and_read)
+  try Test.eq(f.xla.unwrap!.donated, [0])
+  got = try Trace.run(f, args)
+  try Test.assert(!Tensor.to_list(args[0]).ok?, "the cache was not consumed")
+  try Test.assert(Tensor.to_list(args[1]).ok?, "the rows were consumed")
+  try Test.assert(Tensor.to_list(args[2]).ok?, "the positions were consumed")
+  want = try Trace.eval_many(try rows_args(Support.REF), &written_and_read)
+  Support.close(got, want)
+end
+
+## The cache is copied, not aliased, when another node reads it, when the `set_rows` is not an output, or when the
+## cache is an output itself: the run keeps it.
+def test_a_set_rows_cache_that_is_read_elsewhere_is_copied() -> Result[Void]
+  return ok() if !try Support.present()
+  others: List[Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]]] = [
+    ->(xs: List[Tensor.Tensor]) {
+      ok([try Tensor.set_rows(xs[0], xs[1], xs[2]), try Tensor.sum(xs[0], some([3]), false)])
+    },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.sum(try Tensor.set_rows(xs[0], xs[1], xs[2]), some([3]), false)]) },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.set_rows(xs[0], xs[1], xs[2]), xs[0]]) },
+  ]
+
+  for i in 0...others.size
+    args = try rows_args(Support.xla())
+    f = try Trace.compile(args.map { |t| Trace.spec_of(t) }, others[i])
+    try Test.eq(f.xla.unwrap!.donated, [])
+    got = try Trace.run(f, args)
+    try Test.assert(Tensor.to_list(args[0]).ok?, "case #{i}: the cache was consumed")
+    want = try Trace.eval_many(try rows_args(Support.REF), others[i])
+    try Support.close(got, want)
+  end
+
+  ok()
+end
+
+## A cache also passed at another position is copied for that run, not donated: the run succeeds and keeps it.
+def test_a_set_rows_cache_passed_twice_is_kept() -> Result[Void]
+  return ok() if !try Support.present()
+  args = try rows_args(Support.xla())
+  f = try Trace.compile((args + [args[0]]).map { |t| Trace.spec_of(t) }, &written_and_summed)
+  try Test.eq(f.xla.unwrap!.donated, [0])
+  got = try Trace.run(f, args + [args[0]])
+  try Test.assert(Tensor.to_list(args[0]).ok?, "the cache was consumed")
+  want_args = try rows_args(Support.REF)
+  want = try Trace.eval_many(want_args + [want_args[0]], &written_and_summed)
+  Support.close(got, want)
+end
+
+## Decode-like steps that feed the new cache back keep the live buffers flat.
+def test_set_rows_steps_that_consume_their_cache_keep_no_buffer_alive() -> Result[Void]
+  return ok() if !try Support.present()
+  args = try rows_args(Support.xla())
+  f = try Trace.compile(args.map { |t| Trace.spec_of(t) }, &written_and_read)
+  first = 0
+  for i in 0...20
+    outs = try Trace.run(f, args)
+    free(args[0])
+    free(outs[1])
+    args = [outs[0], args[1], args[2]]
+    if i == 0
+      first = Xla.buffers()
+    end
+  end
+
+  Test.assert(Xla.buffers() <= first, "#{Xla.buffers()} buffers are alive after the steps, #{first} after the first")
+end
+
 def test_an_eager_op_on_xla_is_an_error_naming_it() -> Result[Void]
   return ok() if !try Support.present()
   a = try Support.floats([1.0, 2.0], [2], Support.xla())
@@ -228,6 +300,26 @@ def adam_args(backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
 end
 
 def adam(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]] = Tensor.adam_step(xs[0], xs[1], xs[2], xs[3], xs[4])
+
+## A `[1, 2, 4, 3]` cache (one sequence, two heads, four rows of three), one new row per head, and its position.
+def rows_args(backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
+  ok([
+    try Support.floats(Support.uniform(24, 51, 1.0), [1, 2, 4, 3], backend),
+    try Support.floats(Support.uniform(6, 52, 1.0), [1, 2, 1, 3], backend),
+    try Support.labels([2], backend),
+  ])
+end
+
+## The new cache, and the sum of each row of a fourth input.
+def written_and_summed(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
+  ok([try Tensor.set_rows(xs[0], xs[1], xs[2]), try Tensor.sum(xs[3], some([3]), false)])
+end
+
+## The new cache, and a reading of it (the sum of each row), as a decode step attends over what it wrote.
+def written_and_read(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
+  cache = try Tensor.set_rows(xs[0], xs[1], xs[2])
+  ok([cache, try Tensor.sum(cache, some([3]), false)])
+end
 
 ## The rows of a `[5, 3]` table at `[4, 0, 4, 2]`, then an Adam step: one compiled program each.
 def gather_and_adam(backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
