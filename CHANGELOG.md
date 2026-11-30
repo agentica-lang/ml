@@ -48,8 +48,14 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Tensor.from_file` and `Tensor.from_bytes` on `Backend.Xla` read and widen the range in C, straight into the buffer, as ggml does (no list of floats): Qwen3-0.6B opens in 2.8 GB instead of over 6 GB (ml#243).
 - `Tensor.device_memory(backend)` gives the free and total bytes of the device of a ggml backend (`ggml_backend_dev_memory`), for a memory budget of `layers_on_device` (ml#331).
 
+### nn
+
+- `Nn.Rope` with `inv_freq` takes `neox: false`, which turns the columns `2i` and `2i + 1` together (ml#303).
+
 ### transformers
 
+- `LlamaGguf.open` reads the GGUF files of llama.cpp's converter: the reordered query and key rows and `rope_freqs.weight` (the `llama3` scaling); before, such a file gave wrong ids. **Breaking:** the `llama.rope.scaling.*` keys are no longer read, and a `llama.rope.scaling.type` other than `none` is an error (ml#303).
+- `tools/generate_llama_check.agc` checks the greedy ids of Llama 3.2 1B Instruct against Hugging Face, from safetensors and GGUF, on ggml CPU and Vulkan (ml#303).
 - `Qwen3.open(dir, xla, BF16)` keeps a `bfloat16` checkpoint's big matrices as they are stored, and gives the logits of the same checkpoint read as `F32`. `tools/bench_qwen.agc` takes `xla`; on an RTX 4060 the estimated unique weight storage of Qwen3-0.6B is 1.19 GB against 2.38 GB, at the same decode speed (`benchmarks/README.md`).
 - `tools/minilm_finetune.agc` takes `torch`, which fine-tunes MiniLM on libtorch, every weight (ml#203, ml#394).
 - `WordPiece` reads a tokenizer file with a fixed padding (`"strategy": {"Fixed": 128}`) as the padding to the longest, so `sentence-transformers/all-MiniLM-L6-v2` opens; no tokenizer here pads (ml#377).

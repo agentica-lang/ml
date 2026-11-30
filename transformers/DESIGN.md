@@ -432,12 +432,14 @@ convolutions, as in Qwen3.5, so the padding rows leave the state as the real row
 backend, weights = F32, layers_on_device = none)` loads the same `Llama.Llama` from a GGUF file (`general.architecture:
 "llama"`), parsing `llama.*` metadata (`block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`,
 optional `attention.head_count_kv` / `attention.key_length` / `attention.value_length`, `context_length`,
-`attention.layer_norm_rms_epsilon`, `rope.freq_base`, and `llama.rope.scaling.*`) and loading `token_embd.weight`,
-`output_norm.weight`, optional `output.weight` (tied when absent), and `blk.{i}.*` weights (with optional biases, no
-query/key norms), closing any already-loaded tensors if an error occurs mid-load.
+`attention.layer_norm_rms_epsilon` and `rope.freq_base`) and loading `token_embd.weight`, `output_norm.weight`,
+optional `output.weight` (tied when absent), and `blk.{i}.*` weights (with optional biases, no query/key norms),
+closing any already-loaded tensors if an error occurs mid-load. The file is in llama.cpp's layout: the query and key
+rows of a head are reordered, so its rope is `Nn.Rope(neox: false)` (the columns `2i` and `2i + 1` turn together), and
+a `llama3` model has `rope_freqs.weight`, which divides each frequency, in place of the `rope_scaling` keys.
 
 - `Llama.rope_of` supports unscaled (`none` / `"default"`) and `"llama3"` scaled rotary inverse frequencies
-  (`factor`, `low_freq_factor`, `high_freq_factor`, `original_max_position_embeddings` / `original_context_length`).
+  (`factor`, `low_freq_factor`, `high_freq_factor`, `original_max_position_embeddings`).
 - `src/generate_llama.agc`: `GenerateLlama.open(m, usable = 0, kv = Device)` wraps `KvDecoder` for `Llama.Llama`
   (`start`, `step`, `step_logits`, `step_top`, `step_picks`, `rollback`, `finish`, `generate`, `generate_speculative`,
   `close`).
