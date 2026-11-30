@@ -140,7 +140,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
   `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,
   `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and
-  `tokens_per_second` (`generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
+  `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
   Queue wait runs from `Serving.submit` to admission; prefill and decode time cover successful `Generate.step` /
   `step_batch` calls; TTFT runs from `Serving.submit` to first non-stop token delivery. Requests that fail, cancel,
   expire, or disconnect clean up `pending_requests` / `active_requests` immediately (both reach `0` on `Server.stop`),
