@@ -3,11 +3,11 @@
 ## standard library alone, and compares its header, key-values, names, dimensions, alignment and every byte of every
 ## tensor with the source rounded to the target format. The file is also read back with the reader of `gguf.agc`.
 
-import Gguf from "../gguf"
-import GgufWrite from "../gguf_write"
-import Hub from "../hub"
+import Gguf from "../src/gguf"
+import GgufWrite from "../src/gguf_write"
+import Hub from "../src/hub"
 import S from "support"
-import Shards from "../shard"
+import Shards from "../src/shard"
 import Tensor from "pkg/tensor/tensor"
 
 ## One key-value of `spec.json`: its key and the value, under the name of its kind.

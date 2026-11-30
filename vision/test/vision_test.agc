@@ -4,7 +4,7 @@
 import Image from "pkg/image/image"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 LANCZOS = Image.Kernel.Lanczos3
 

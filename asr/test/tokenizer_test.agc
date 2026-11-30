@@ -1,7 +1,7 @@
 ## The tokenizer on a tiny vocabulary made for the tests
 ## (`fixtures/tokenizer.json`), against `tokenizer_peer.py`. Run from `asr/`.
 
-import Tokenizer from "../tokenizer"
+import Tokenizer from "../src/tokenizer"
 
 FIXTURE = "test/fixtures/tokenizer.json"
 ## Text, specials and timestamps mixed; `ñ` and an emoji split across tokens;

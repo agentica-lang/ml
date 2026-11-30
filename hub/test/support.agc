@@ -3,8 +3,8 @@
 ## new temporary folder, which each test removes when it ends. Run the tests
 ## from `hub/`.
 
-import Hub from "../hub"
-import Shards from "../shard"
+import Hub from "../src/hub"
+import Shards from "../src/shard"
 import Tensor from "pkg/tensor/tensor"
 
 REF = Tensor.Backend.Reference
