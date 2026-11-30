@@ -48,18 +48,20 @@ hardware only for what the list below names.
 - **Flags:** the PJRT plugin (C++) reads `NEURON_CC_FLAGS` at each compile.
   ml sets flags per program (#502, #508): Prompt `-O1`, Decode `-O2`,
   `--model-type=transformer` and the modular-flow threshold, with per-phase
-  override variables. Every program also gets
+  override variables. New default flags change every cache key: the next
+  node run compiles cold. Every program also gets
   `--hbm-scratchpad-page-size`, which must match `NEURON_SCRATCHPAD_PAGE_SIZE`
   when the runtime opens (`Tensor.xla_scratchpad`).
 - **Per-core compiles:** a program is compiled once, portable, and run on
   the core of its call (#508). Whether Neuron's plugin takes a portable
   program is checked on the node only; if it refuses, ml falls back to one
-  compile per core. Warm-up and serving rules are planned in #509.
+  compile per core, and `AGENTICA_ML_XLA_PORTABLE=0` forces that. Warm-up
+  and serving rules are planned in #509.
 - **KV cache:** room growth and padding run on XLA only (open issue #501).
   ggml cannot hold an F16 `full`. On XLA, `set_rows` is aliased in place
   (merged, #506); the decode step uses it (issue #491, open). The
-  scratchpad page must exceed the largest per-layer cache, or aliased views
-  get copied: `Qwen3.open` asks for one (#508).
+  scratchpad page must hold the largest per-layer cache, or aliased views
+  get copied: `Qwen3.open` asks for one that holds one sequence (#508).
 - **The compiler is closed source.** The open levers are the compile flags
   and NKI kernels, which enter the graph as the
   `AwsNeuronCustomNativeKernel` custom_call (a spike, open issue #492).

@@ -66,8 +66,9 @@ def test_the_scratchpad_page_is_set_before_the_plugin_opens() -> Result[Void]
   return ok() if !try Support.present()
   return ok() if Tensor.xla_device() != Tensor.Device.Cpu
   return ok() if System.env("NEURON_SCRATCHPAD_PAGE_SIZE").ok?
+  neuron = {"AGENTICA_ML_NEURON_PLUGIN": try Xla.plugin_path()}
   try Test.eq(
-    try scratchpad_probe({}),
+    try scratchpad_probe(neuron),
     [
       "small 512 unset",
       "big 1024 1024",
@@ -78,11 +79,19 @@ def test_the_scratchpad_page_is_set_before_the_plugin_opens() -> Result[Void]
     ],
   )
 
-  Test.eq(
-    (try scratchpad_probe({"NEURON_SCRATCHPAD_PAGE_SIZE": "256"}))[1],
+  try Test.eq(
+    (try scratchpad_probe(neuron.put("NEURON_SCRATCHPAD_PAGE_SIZE", "256")))[1],
     "big the scratchpad page of Neuron's runtime is 256 MB, less than the 1024 MB a buffer of 600000000 bytes " +
     "needs: set NEURON_SCRATCHPAD_PAGE_SIZE=1024 before the XLA plugin opens",
   )
+
+  try Test.eq(
+    (try scratchpad_probe(neuron.put("NEURON_SCRATCHPAD_PAGE_SIZE", "1G")))[0],
+    "small NEURON_SCRATCHPAD_PAGE_SIZE is not a positive number of MB",
+  )
+
+  # off Neuron there is no scratchpad: nothing is set or checked
+  Test.eq((try scratchpad_probe({})).take(2), ["small 0 unset", "big 0 unset"])
 end
 
 ## `AGENTICA_ML_XLA_CC_FLAGS=1` makes our CPU plugin set `NEURON_CC_FLAGS` over each compile as Neuron's does; it is

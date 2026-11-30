@@ -337,13 +337,14 @@ def compiler_flags(phase: Types.Phase) -> String
   XlaDevice.compiler_flags(phase, base, page)
 end
 
-## The scratchpad page of Neuron's runtime in MB for programs whose largest aliased buffer (a layer's KV cache, which
-## a step writes in place) holds `bytes`: an aliased buffer larger than the page is copied, not written in place. Before
-## the plugin opens, an unset `NEURON_SCRATCHPAD_PAGE_SIZE` is set to the page `bytes` need when that is over the
-## default; a value the user set wins. An error when the page in effect is smaller than `bytes` need (the plugin opened
-## already, or the user's value), which names the value to set. 0 without the XLA module.
+## The scratchpad page of Neuron's runtime in MB (MiB, as `neuronx-cc` counts) for programs whose largest aliased
+## buffer (a layer's KV cache, which a step writes in place) holds `bytes`: an aliased buffer larger than the page is
+## copied, not written in place. Before the plugin opens, an unset `NEURON_SCRATCHPAD_PAGE_SIZE` is set to the page
+## `bytes` need when that is over the default; a value the user set wins. An error when the page in effect is smaller
+## than `bytes` need (the plugin opened already, or the user's value), which names the value to set, or when the
+## variable is not a positive number. 0 off Neuron (no `AGENTICA_ML_NEURON_PLUGIN`) and without the XLA module.
 def scratchpad(bytes: Int) -> Result[Int]
-  return ok(0) if !loaded?()
+  return ok(0) if !loaded?() or XlaDevice.device() == Types.Device.Cpu
   need = XlaDevice.page_for(bytes)
   ask = 0
   if need > XlaDevice.DEFAULT_PAGE_MB
@@ -351,6 +352,7 @@ def scratchpad(bytes: Int) -> Result[Int]
   end
 
   page = XlaRaw.scratchpad(ask)
+  return error("NEURON_SCRATCHPAD_PAGE_SIZE is not a positive number of MB") if page < 0
   if page == 0
     page = XlaDevice.DEFAULT_PAGE_MB
   end

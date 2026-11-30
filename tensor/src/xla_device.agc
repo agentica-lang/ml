@@ -91,8 +91,8 @@ def defaults(phase: Types.Phase, tokens: List[String]) -> List[String]
   tokens
 end
 
-## The scratchpad page in MB for an aliased buffer of `bytes` (a layer's KV cache): the power of two that holds it,
-## at least `DEFAULT_PAGE_MB`.
+## The scratchpad page in MB (MiB) for an aliased buffer of `bytes` (a layer's KV cache): the power of two that holds
+## it, equal included, at least `DEFAULT_PAGE_MB`.
 def page_for(bytes: Int) -> Int
   mb = DEFAULT_PAGE_MB
   while mb * 1_048_576 < bytes
