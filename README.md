@@ -110,6 +110,8 @@ folders (`ml-inference` and `ml-training`; the second points to the first) into 
 project. Their code blocks are programs: `make check-skills` checks them, and runs the ones with an output on the
 reference backend.
 
+The skill `neuron-dev` is for work on this repository: the AWS Neuron path (what can be checked offline, what needs inf2 or trn, the facts learned).
+
 ## Checking the native C
 
 CI runs [cchecker](https://github.com/agentica-lang/cchecker) over the native C of `tensor/` (`ggml.c`, `ggml_graph.c`), `whisper/` and `asr/`: locks released on every path, and the ggml locks taken in order (device, cache, deferred), ownership, `gcc -fanalyzer` and clang-tidy. It fails on a finding that is not in `cchecker-baseline.json`. `torch.c` is left out: it is C++, and cchecker reads C.

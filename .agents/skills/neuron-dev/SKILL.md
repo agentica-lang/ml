@@ -1,0 +1,72 @@
+---
+name: neuron-dev
+description: >-
+  Work on the AWS Neuron path of the agentica-lang/ml repository
+  (Backend.Xla on inf2 or trn): XLA lowering in tensor/, decode and KV cache
+  in transformers/, the server on Neuron, Neuron compile flags, NKI kernels,
+  and planning a node run. Says what can be checked without a Neuron
+  instance (compiling a program offline), what needs the hardware, and the
+  Neuron facts already learned. Not for apps that only use the packages (use
+  ml-inference) and not for other backends.
+---
+
+# Neuron development
+
+Most Neuron work can be checked on a plain Linux x86-64 machine. Use the
+hardware only for what the list below names.
+
+## Without a Neuron instance
+
+- **Compile a program** with `neuronx-cc`, which runs on any Linux x86-64
+  CPU machine. There are no ARM64 (Graviton) wheels. The recipe, the
+  timings and the memory budget are in `references/offline-compile.md`;
+  read it before compiling.
+- Offline compile shows that a program compiles, and how long it takes. The
+  engine binaries of the NEFF match the node's.
+- To get the HLO of a **new** program, the PJRT plugin must produce it
+  (`NEURON_EXTRACT_GRAPHS_ONLY=1`). Whether that works without a device is
+  not verified yet; say so, do not assume it.
+
+## Needs inf2 or trn
+
+- Running a NEFF.
+- Numerical checks on Neuron.
+- tok/s and step times.
+- Multi-core behavior.
+
+## How Neuron programs work
+
+- **Compiles are ahead of time.** Every distinct shape, flag set and device
+  assignment is a separate compile. Dynamic sizes go through buckets (batch
+  width, KV room) plus padding.
+- **The cache key** is the HLO hash plus a flags hash; our device assignment
+  adds to it (#508). Keep the compile cache on the node between runs.
+- **Cost** (inf2.xlarge, Qwen3-0.6B): a cold batch-decode plan takes about
+  220-250 s. The 26 server plans take about 40 min per core cold, or 115 s
+  from the cache.
+- **Flags:** the PJRT plugin (C++) reads `NEURON_CC_FLAGS` at each compile.
+  ml sets flags per program (#502): Prompt `-O1`, Decode `-O2`,
+  `--model-type=transformer`, with per-phase override variables. Planned in
+  #508: the modular-flow threshold and the scratchpad page size.
+- **Per-core compiles:** today the same HLO is recompiled for each
+  NeuronCore. A device-neutral compile is planned (#508). Warm-up and
+  serving rules are planned in #509.
+- **KV cache:** room growth and padding run on XLA only (#501). ggml cannot
+  hold an F16 `full`. On XLA, `set_rows` is aliased in place since #506; the
+  decode step uses it (#491). The scratchpad page must exceed the largest
+  per-layer cache, or aliased views get copied (#508).
+- **The compiler is closed source.** The open levers are the compile flags
+  and NKI kernels, which enter the graph as the
+  `AwsNeuronCustomNativeKernel` custom_call (#492).
+
+## Planning a node run
+
+- Check correctness first on a tiny random-weight decoder (2 layers, hidden
+  64), built like the model of `transformers/test/qwen_peer.py`, with few
+  buckets. Use the real model (Qwen3-0.6B) only for tok/s.
+- Encoders such as BERT cannot test decode or KV.
+- Reuse the compile cache across sessions.
+- When the HLO is known, compile offline first, so node time goes to
+  running, not compiling.
+- Say in the PR which results came from a node run and which were only
+  compiled offline.
