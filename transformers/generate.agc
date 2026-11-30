@@ -206,7 +206,7 @@ def batch_limit(g: Generator) -> Int = batch_width(core(g).stepper.backend)
 ## the CPU engine, a card and the software Vulkan device all run the same forward, and the tests pin each row's ids to
 ## that device's own singleton run.
 ##
-## On a backend that compiles (ggml, `Xla`) the plan of a batch is one per `width` and room, whatever the rows: each
+## On `Xla` (`KvDecoder.buckets?`) the plan of a batch is one per `width` and room, whatever the rows: each
 ## row's cache grows to the room of the batch (the largest of the rows, `KvDecoder.grown`) and `width` (0 for as many as
 ## `rows`) pads the batch with copies of the first row, whose answers are dropped. A padded row never changes the
 ## others: each row reads only its own cache.
@@ -243,13 +243,13 @@ def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[Lis
   end
 
   uploading = Time.monotonic_ms
-  compiled = KvDecoder.compiles?(s.backend)
+  compiled = KvDecoder.buckets?(s.backend)
   room = 0
   for r in rows
     room = [room, Padded.capacity(r.cache.length + 1, s.limit), KvDecoder.cache_rows(r.cache)].max.unwrap!
   end
 
-  # Each row grows to the room of the batch where the step compiles, so that the plan is one per width and room.
+  # On XLA each row grows to the room of the batch, so that the plan is one per width and room.
   caches: List[Cache] = []
   for i in 0...rows.size
     cache = rows[i].cache

@@ -272,6 +272,7 @@ end
 ## and room), so that the step that grows a cache takes the plan of its room, as the steps after it do. The cache passed
 ## in is consumed, even when this fails.
 def grown[M](g: Core[M], cache: Cache, room: Int) -> Result[Cache]
+  return ok(cache) if not growable?(cache) or cache_rows(cache) >= room
   tensors = cache.keys + cache.values
   key = "grow #{cache_rows(cache)} #{room} #{tensors.size}"
   plan = Stepping.planned(
@@ -295,18 +296,19 @@ def grown[M](g: Core[M], cache: Cache, room: Int) -> Result[Cache]
   ok(cache.with(keys: kept.take(layers), values: kept.drop(layers)))
 end
 
-## True where a step is a compiled plan (ggml, `Xla`), so that its shapes are worth keeping few.
-def compiles?(backend: Tensor.Backend) -> Bool
+## True where the shapes of a step are kept to one plan per width and room: `Xla`, where a plan compiles for seconds to
+## minutes (Neuron). ggml compiles a step at once and keeps its F16 cache as it is, padded inside the step.
+def buckets?(backend: Tensor.Backend) -> Bool
   case backend
-    Tensor.Backend.Ggml(_) -> true
     Tensor.Backend.Xla(_) -> true
     _ -> false
   end
 end
 
-## True when `cache` holds rows on a backend that compiles: a cache kept on the host (`Placement.Kv.Host`) is not grown.
+## True when `cache` holds rows where steps are bucketed (`buckets?`): a cache kept on the host
+## (`Placement.Kv.Host`) is not grown.
 def growable?(cache: Cache) -> Bool
-  cache.length > 0 and not cache.keys.empty? and compiles?(Tensor.backend(cache.keys[0]))
+  cache.length > 0 and not cache.keys.empty? and buckets?(Tensor.backend(cache.keys[0]))
 end
 
 ## Each cache tensor of `xs` (`[1, heads, rows, width]`) with zero rows after its own up to `room`.

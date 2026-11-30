@@ -75,7 +75,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
-- On ggml and XLA a step's plan is one per batch width and KV room: caches grow to their room before a step, and `Generate.step_batch(g, rows, width:)` pads a batch with dropped rows; `Serving` pads batches to the next power of two (ml#477).
+- On XLA a step's plan is one per batch width and KV room: caches grow to their room before a step, and `Generate.step_batch(g, rows, width:)` pads a batch with dropped rows; `Serving` pads batches to the next power of two (ml#477).
 - `Generate.counters(g)` reports what the compiled steps of a generator cost: compiles, plan hits, and the ms of compiling, running, uploading, fetching and picking (`Stepping.Counters`, ml#477).
 - Fix: speculative decoding no longer fails with `add needs two tensors of one shape` when a verification step grew the KV cache and a rejected draft rolled it back under the old capacity (ml#478).
 - Generation runs on `Backend.Xla(Device.Neuron(0))`, batched rows included; `tools/bench_qwen.agc` takes `BATCH=n` (ml#375, ml#476).

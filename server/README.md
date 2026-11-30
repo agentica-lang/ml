@@ -80,7 +80,7 @@ any temporary caches, the generator and the model without starting the scheduler
 warm-up runs the same steps over a pool of that size, opened for it and closed after it, for the widths whose
 sequences fit.
 
-On a backend that compiles its steps (ggml, XLA) a step's plan is one per batch width and KV room: a cache grows to
+On XLA a step's plan is one per batch width and KV room: a cache grows to
 the room it needs (powers of two from 8) before the step, every row of a batch grows to the batch's room, and a batch
 is padded to the next power of two up to `--max-batch` with copies of a row whose answers are dropped.
 `--warm-context N` compiles every plan of prompts and answers up to `N` tokens before the listener starts: the prefill
