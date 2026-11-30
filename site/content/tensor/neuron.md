@@ -51,6 +51,17 @@ export NEURON_CC_FLAGS="--auto-cast matmult"
 
 The compiler then runs every matrix product of every program it compiles in bf16. The answers move by about 1e-3, so compare with a tolerance to match.
 
+## Flags per program
+
+`NEURON_CC_FLAGS` is the base. A program traced for a phase gets more, as AWS's NxD Inference passes them: `Trace.compile(specs, f, Trace.Phase.Prompt)` adds `--model-type=transformer -O1`, `Trace.Phase.Decode` adds `--model-type=transformer -O2`, and `Trace.Phase.Any`, the default, adds nothing. A flag that `NEURON_CC_FLAGS` already sets (a `-O` level, a `--model-type`) is not added again. `transformers` compiles a prompt as `Prompt` and every step over a cache as `Decode`. To set a phase's flags yourself, which replaces them whole:
+
+```sh
+export AGENTICA_ML_NEURON_PROMPT_FLAGS="--auto-cast matmult --model-type=transformer -O1"
+export AGENTICA_ML_NEURON_DECODE_FLAGS="--auto-cast matmult --model-type=transformer -O2"
+```
+
+The flags are built from `NEURON_CC_FLAGS` as it was when the XLA plugin opened; changing it later in the process is not supported. The same function with other flags is another program, compiled once more. Neuron's compile cache keys a program by a hash of its flags as well. That the plugin reads the flags at each compile, and the speed of each set, are not checked on inf2 yet ([ml#490](https://github.com/agentica-lang/ml/issues/490)).
+
 ## Check it
 
 From the `tensor` and `train` folders of the ml repository, with the variables set:

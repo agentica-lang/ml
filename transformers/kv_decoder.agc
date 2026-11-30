@@ -262,6 +262,13 @@ end
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
 def compiles[M](g: Core[M]) -> Int = counters(g).compiles
 
+## The phase of a step over `cache` (`Trace.Phase`): a prompt reads into an empty cache (none of its rows in use,
+## after a rollback to 0 too), every other step decodes over one.
+def phase_of(cache: Cache) -> Trace.Phase
+  return Trace.Phase.Prompt if cache.length == 0
+  Trace.Phase.Decode
+end
+
 ## The rows the tensors of `cache` hold: its KV room, 0 for an empty cache.
 def cache_rows(cache: Cache) -> Int
   return 0 if cache.keys.empty?
@@ -875,7 +882,13 @@ def compiled_step[M](
   rows = cache_rows(cache)
   width = Tensor.shape(fed[0])[0]
   keys = Stepping.reaches(width, rows, room, reach, mode)
-  tag = feed.tag
+  phase = phase_of(cache)
+  # on XLA the phase is part of the key: a prompt and a step of one shape are two programs where the flags differ
+  tag = case s.backend
+    Tensor.Backend.Xla(_) -> feed.tag + " #{phase}"
+    _ -> feed.tag
+  end
+
   plan = try Stepping.planned(
     g.plans,
     keys.key + tag,
@@ -900,6 +913,7 @@ def compiled_step[M](
         ),
       )
     },
+    phase,
   )
 
   outs = try Stepping.run_plan(g.plans, plan, args)

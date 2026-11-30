@@ -161,6 +161,7 @@ end
 
 ## The compiled function `key` for `specs`, or the first of `ahead` that `plans` has, which do the same. With none
 ## of them it is compiled with `f` and kept at once, and the functions `behind` end: nothing has more use for them.
+## `phase` picks the flags of Neuron's compiler (`Trace.compile`).
 def planned(
   plans: Channel[Plans],
   key: String,
@@ -168,6 +169,7 @@ def planned(
   behind: List[String],
   specs: List[Trace.Spec],
   f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
+  phase: Trace.Phase = Trace.Phase.Any,
 ) -> Result[Trace.Compiled]
   case take_plans(plans)
     some(p) ->
@@ -183,7 +185,7 @@ def planned(
   end
 
   started = Time.monotonic_ms
-  compiled = try Trace.compile(specs, f)
+  compiled = try Trace.compile(specs, f, phase)
   took = Time.monotonic_ms - started
   case take_plans(plans)
     some(p) ->

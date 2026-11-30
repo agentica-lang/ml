@@ -204,7 +204,7 @@ end
 ## and the rows of a table. A product of two other mixed dtypes is an error naming it.
 def test_an_f16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
   # the text of a NeuronCore widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
-  return ok() if XlaDevice.half_by_bits?()
+  return ok() if XlaDevice.half_by_bits?(XlaDevice.compiler_flags(Trace.Phase.Any))
   m = try Trace.stablehlo(
     [spec([2, 3], Tensor.Dtype.F32), spec([3, 2], Tensor.Dtype.F16)],
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.matmul(xs[0], xs[1])]) },
@@ -242,7 +242,7 @@ end
 ## the rows of the table first and converts only those.
 def test_a_bf16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
   # the text of a NeuronCore widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
-  return ok() if XlaDevice.half_by_bits?()
+  return ok() if XlaDevice.half_by_bits?(XlaDevice.compiler_flags(Trace.Phase.Any))
   m = try Trace.stablehlo(
     [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },

@@ -32,6 +32,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- On a NeuronCore each compiled program gets the compiler flags of its phase: `Trace.compile(specs, f, phase)` takes `Trace.Phase.Prompt`, `Decode` or `Any` (the default). A prompt adds `--model-type=transformer -O1` to `NEURON_CC_FLAGS` and a decode step `--model-type=transformer -O2`, as NxD Inference does; `AGENTICA_ML_NEURON_PROMPT_FLAGS` and `AGENTICA_ML_NEURON_DECODE_FLAGS` replace them. The flags are part of what a program is, so the same text with other flags compiles again (ml#490).
 - `Backend.Xla` serves every NeuronCore the process sees, `Neuron(0)`, `Neuron(1)` and up (`Tensor.xla_devices()`); a compiled function runs on the core of its inputs, and `to_device` copies between cores; two cores have run with our CPU plugin standing in, not yet on an inf2 (ml#477).
 - On a NeuronCore, `top_ids` compiles (`chlo.top_k`), `to_dtype` from a float to an integer truncates, an index of `scatter_add` or `set_rows` outside the rows is the usual error, and half weights compute as `F32` (ml#475). In the text of `Trace.stablehlo` those indices are clamped into the rows, so an index outside them writes the nearest row where XLA dropped it.
 - **Breaking:** `Tensor.Device` has a new variant, `Neuron(Int)`, so an exhaustive `case` over it needs its arm (ml#241).
@@ -74,6 +75,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- A prompt step compiles as `Trace.Phase.Prompt` and every step over a cache as `Trace.Phase.Decode`, so a NeuronCore compiles each with its own flags (ml#490).
 - `Generate.counters(g)` reports what the compiled steps of a generator cost: compiles, plan hits, and the ms of compiling, running, uploading, fetching and picking (`Stepping.Counters`, ml#477).
 - Fix: speculative decoding no longer fails with `add needs two tensors of one shape` when a verification step grew the KV cache and a rejected draft rolled it back under the old capacity (ml#478).
 - Generation runs on `Backend.Xla(Device.Neuron(0))`, batched rows included; `tools/bench_qwen.agc` takes `BATCH=n` (ml#375, ml#476).

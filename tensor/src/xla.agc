@@ -50,6 +50,8 @@ struct Program
   ## The program answers one more output, true when an index of a `gather` or a `scatter_add` is outside its rows
   ## (`Stablehlo.Module.checked`).
   checked: Bool
+  ## The flags of Neuron's compiler it was compiled with (`Stablehlo.Module.flags`).
+  flags: String = ""
 end
 
 ## What a native creation takes: the code of the dtype and the index of the device.
@@ -273,8 +275,9 @@ def handle_of(t: Types.Tensor) -> Result[XlaRaw.Buffer]
 end
 
 ## The StableHLO `text` compiled for `devices` (one today), for outputs like the traced `outs`; `constants` must be
-## XLA tensors, and `donated` are the inputs the text aliases to an output. The program comes from the cache of the
-## process when the same text was compiled lately for the same devices.
+## XLA tensors, and `donated` are the inputs the text aliases to an output. `flags` are the flags of Neuron's compiler
+## for this program (`XlaDevice.compiler_flags`). The program comes from the cache of the process when the same text
+## was compiled lately with the same flags for the same devices.
 def compile(
   text: String,
   constants: List[Types.Tensor],
@@ -282,6 +285,7 @@ def compile(
   donated: List[Int],
   checked: Bool,
   devices: List[Types.Device],
+  flags: String = "",
 ) -> Result[Program]
   return error("compile: a program runs on one device, got #{devices.size}") if devices.size != 1
   indices: List[Int] = []
@@ -304,7 +308,7 @@ def compile(
     _ -> 0
   end
 
-  p = try Native.arena do XlaRaw.compile(text, outs.size + extra, donated, indices) end
+  p = try Native.arena do XlaRaw.compile(text, outs.size + extra, donated, indices, flags) end
   ok(
     Program(
       program: p,
@@ -314,15 +318,28 @@ def compile(
       text: text,
       donated: donated,
       checked: checked,
+      flags: flags,
     ),
   )
+end
+
+## The flags of Neuron's compiler for a program of `phase` (`XlaDevice.compiler_flags`). Their base is
+## `NEURON_CC_FLAGS` as it was when the plugin opened, which a compile sets to the flags of its program while it runs
+## (`native/xla.c`); before the plugin opens, as it is now.
+def compiler_flags(phase: Types.Phase) -> String
+  base: Optional[String] = none
+  if loaded?()
+    base = some(XlaRaw.cc_flags())
+  end
+
+  XlaDevice.compiler_flags(phase, base)
 end
 
 ## One run of `p` over `args` (the inputs, checked by the caller): a new tensor per output.
 ## A run after `Trace.close` takes the program from the cache, or compiles it again.
 def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
   if Native.closed?(p.program)
-    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices)
+    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices, p.flags)
     values = execute(again, args)
     Native.close(again.program)
     return values
