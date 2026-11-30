@@ -60,8 +60,8 @@ struct Text
   max_position_embeddings: Int
   rms_norm_eps: Float
   hidden_act: String
-  ## Absent in a config, one `indexed_attention` every `full_attention_interval` layers (`read_config`), as in Hugging
-  ## Face.
+  ## Absent in a config (not empty), one `indexed_attention` every `full_attention_interval` layers (`read_config`), as
+  ## in Hugging Face.
   layer_types: List[String] = []
   full_attention_interval: Int = 4
   linear_conv_kernel_dim: Int
@@ -151,7 +151,7 @@ end
 
 ## The text config of the model folder `dir`: `full_attention` layers read as `indexed_attention`, `eos_token_id` as one
 ## id, and `tie_word_embeddings` of the file (the top level first). With no `layer_types`, every
-## `full_attention_interval`th layer is indexed.
+## `full_attention_interval`th layer is indexed; the legacy names of Hugging Face's layer types read as the new ones.
 def read_config(dir: String) -> Result[Text]
   name = "#{dir}/config.json"
   text = try Source.within(name, Source.read_text(name))
@@ -163,8 +163,9 @@ def read_config(dir: String) -> Result[Text]
   end
 
   config = file.text_config
-  kinds = config.layer_types.map { |k| if_full(k) }
-  if kinds.empty?
+  kinds = config.layer_types.map { |k| kind_of(k) }
+  given = try Source.within(name, JSON.decode(text, Kinds))
+  if given.text_config.layer_types.none?
     return error("full_attention_interval needs 1 or more") if config.full_attention_interval < 1
     kinds = (1..config.num_hidden_layers).map { |i| interval_kind(i, config.full_attention_interval) }
   end
@@ -345,6 +346,14 @@ end
 
 private
 
+struct Kinds
+  text_config: KindsText
+end
+
+struct KindsText
+  layer_types: Optional[List[String]]
+end
+
 struct EosOne
   text_config: EosOneText
 end
@@ -366,9 +375,17 @@ def interval_kind(layer: Int, interval: Int) -> String
   "linear_attention"
 end
 
-def if_full(kind: String) -> String
-  return "indexed_attention" if kind == "full_attention"
-  kind
+## A layer type as Hugging Face reads it: Qwen4-Exp's `full_attention` is indexed, then the legacy names of
+## `remap_legacy_layer_types` (`attention` becomes `full_attention`, which `check_config` refuses).
+def kind_of(kind: String) -> String
+  case kind
+    "full_attention" -> "indexed_attention"
+    "qwen_sparse_attention" -> "indexed_attention"
+    "deepseek_sparse_attention" -> "indexed_attention"
+    "mamba" -> "linear_attention"
+    "attention" -> "full_attention"
+    _ -> kind
+  end
 end
 
 ## `eos_token_id` of the text config, one id or the first of a list; -1 when the file has none or an empty list.

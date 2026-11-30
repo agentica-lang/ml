@@ -98,7 +98,7 @@ def test_a_tied_head_reads_the_embedding_table() -> Result[Void]
 end
 
 ## The n-gram table in shards of other sizes (3 rows moved from the second to the first) reads the same, as Hugging
-## Face's `Concatenate` takes any sizes.
+## Face's `Concatenate` takes any sizes; shards that hold too few rows are refused.
 def test_uneven_ngram_shards_read_the_same() -> Result[Void]
   g = try golden()
   first = "#{SHARDS}shard_0.weight"
@@ -118,26 +118,45 @@ def test_uneven_ngram_shards_read_the_same() -> Result[Void]
     try S.expect_close(try logits_of(uneven, g.config, backend), g.logits, F32_ABS, F32_REL, "uneven shards")
   end
 
-  ok()
+  short = g.with(
+    weights: g.weights.put(second, g.weights[second].drop(columns)),
+    shapes: g.shapes.put(second, [g.shapes[second][0] - 1, columns]),
+  )
+
+  with_model(short, g.config) do |dir| S.expect_error(Qwen4Exp.open(dir, S.REF), "n-gram shards hold") end
 end
 
 ## What Hugging Face fills in for a config that leaves it out: the `layer_types` of `full_attention_interval` and the
-## expert sizes of 512; the indexer_* fields are needed only by indexed layers.
+## expert sizes of 512 (an interval of 4 by default, 0 refused), the legacy layer type names; the indexer_* fields are
+## needed only by indexed layers.
 def test_a_config_reads_the_defaults_of_hugging_face() -> Result[Void]
   g = try golden()
   kinds = "\"layer_types\": [\"linear_attention\", \"full_attention\", \"linear_attention\", \"full_attention\"], "
+  interval = "\"full_attention_interval\": 2, "
   sizes = "\"moe_intermediate_size\": 8, \"shared_expert_intermediate_size\": 8, "
-  indexer = (
-    "\"indexer_n_heads\": 2, \"indexer_kv_heads\": 1, \"indexer_head_dim\": 8, \"indexer_budget\": 4, \"indexer_compress_ratio\": 2, "
-  )
-
+  heads = "\"indexer_n_heads\": 2, \"indexer_kv_heads\": 1, \"indexer_head_dim\": 8, "
+  blocks = "\"indexer_budget\": 4, \"indexer_compress_ratio\": 2, "
   full = try config_of(g.config)
   bare = try config_of(try S.replaced(try S.replaced(g.config, kinds, ""), sizes, ""))
   try Test.eq(bare.layer_types, full.layer_types)
   try Test.eq([bare.moe_intermediate_size, bare.shared_expert_intermediate_size], [512, 512])
-  linear = try S.replaced(g.config, "\"full_attention\"", "\"linear_attention\"")
-  try Qwen4Exp.check_config(try config_of(try S.replaced(linear, indexer, "")))
-  S.expect_error(Qwen4Exp.check_config(try config_of(try S.replaced(g.config, indexer, ""))), "indexer_")
+  four = try config_of(try S.replaced(try S.replaced(g.config, kinds, ""), interval, ""))
+  try Test.eq(four.layer_types, ["linear_attention", "linear_attention", "linear_attention", "indexed_attention"])
+  try Test.error?(
+    config_of(try S.replaced(try S.replaced(g.config, kinds, ""), interval, "\"full_attention_interval\": 0, ")),
+  )
+
+  legacy = try S.replaced(
+    try S.replaced(g.config, "\"full_attention\"", "\"qwen_sparse_attention\""),
+    "\"linear_attention\"",
+    "\"mamba\"",
+  )
+
+  try Test.eq((try config_of(legacy)).layer_types, full.layer_types)
+  no_indexer = try S.replaced(try S.replaced(g.config, heads, ""), blocks, "")
+  linear = try S.replaced(no_indexer, "\"full_attention\"", "\"linear_attention\"")
+  try Qwen4Exp.check_config(try config_of(linear))
+  S.expect_error(Qwen4Exp.check_config(try config_of(no_indexer)), "indexer_")
 end
 
 def test_the_last_position_alone_is_the_last_row_of_the_logits() -> Result[Void]
@@ -206,6 +225,10 @@ def test_a_config_hugging_face_refuses_is_refused() -> Result[Void]
     ["\"indexer_head_dim\": 8", "\"indexer_head_dim\": 2", "indexer_head_dim"],
     ["\"eos_token_id\": 2", "\"eos_token_id\": null", "eos_token_id"],
     ["\"eos_token_id\": 2", "\"eos_token_id\": []", "eos_token_id"],
+    [
+      "\"layer_types\": [\"linear_attention\", \"full_attention\", \"linear_attention\", \"full_attention\"]",
+      "\"layer_types\": []", "layer_types",
+    ],
     ["\"model_type\": \"qwen4_exp_text\"", "\"model_type\": \"qwen3_5_text\"", "model_type"],
     ["\"hidden_act\": \"silu\"", "\"hidden_act\": \"gelu\"", "hidden_act"],
     ["\"rope_type\": \"default\"", "\"rope_type\": \"yarn\"", "rope_type"],
@@ -317,14 +340,23 @@ end
 def folder(g: Golden, config: String) -> Result[String]
   dir = "/tmp/agentica-qwen4exp-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(dir, 5000)
+  written = filled(g, config, dir)
+  if not written.ok?
+    _ = Path.remove(dir)
+    return error(written.message)
+  end
+
+  ok(dir)
+end
+
+def filled(g: Golden, config: String, dir: String) -> Result[Void]
   tensors: Map[String, Tensor.Tensor] = {}
   for name in g.weights.keys
     tensors = tensors.put(name, try S.f32(g.weights[name], g.shapes[name]))
   end
 
   try Write.write("#{dir}/model.safetensors", tensors)
-  try File.write_text("#{dir}/config.json", config)
-  ok(dir)
+  File.write_text("#{dir}/config.json", config)
 end
 
 def matches(g: Golden, backend: Tensor.Backend, abs: Float, rel: Float) -> Result[Void]
