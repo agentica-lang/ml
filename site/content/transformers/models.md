@@ -1,6 +1,6 @@
 ---
 title: models
-description: BERT, DistilBERT, ResNet, ViT, Qwen3, Qwen3.5, Granite MoE, LFM3 and Llama in Agentica, with their loading, forward and checks against Hugging Face.
+description: BERT, DistilBERT, ResNet, ViT, Qwen3, Qwen3.5, Qwen4-Exp, Granite MoE, LFM3 and Llama in Agentica, with their loading, forward and checks against Hugging Face.
 weight: 1
 ---
 
@@ -306,6 +306,27 @@ Lift.close([features])
 - Against Hugging Face's `Idefics3ForConditionalGeneration.get_image_features` in `float32` on the real `SmolVLM-256M-Instruct`, for two tiles, the rows (the mean, the mean of the absolute values and 505 values of each tile) are within 5.3e-5 on ggml CPU and 1.1e-4 on Vulkan, and a tiny random model is within 2e-5 on the reference and 1e-4 on ggml (`transformers/DESIGN.md`).
 - `SmolVlmPrompt.expand(ids, prompt, grids)` writes the prompt as Hugging Face's `Idefics3Processor` does: each `<image>` id of `ids` (the template writes one for each image) becomes the ids of its tiles, row by row (`<fake_token_around_image>`, `<row_r_col_c>` and 64 `<image>` ids, a newline after each row), then its global image (`<fake_token_around_image>`, `<global-img>`, 64 `<image>` ids and `<fake_token_around_image>`); `grids` is the `rows` and `cols` of each image (`Vision.idefics3_tiles`; 1 to 6 each, and `do_image_splitting: false` is not supported). `SmolVlmPrompt.open(dir)` reads the ids from `tokenizer.json` (the added tokens and the entries of the two newlines) and `processor_config.json` of the folder. The expanded ids are the processor's on prompts with one and two images. `Bpe.open("SmolVLM-256M-Instruct/tokenizer.json")` is the tokenizer of the text around them (the pre-tokenizer of SmolLM2: each digit is a piece, then the GPT-2 split), and gives `<image>` as one id; its ids and text are those of `tokenizers` on a tiny tokenizer and on the real one. `Chat.apply("idefics3", messages)` is its chat template: `User: ...<end_of_utterance>` and `Assistant:` at the end, with `Chat.SMOLVLM_IMAGE` (`<image>`) in the `content` where an image goes (at the start, the text follows the colon with no space, as Hugging Face's list of parts writes it). The features for the splice are those of `SmolVlmVision.encode` on each tile, in the order of the ids.
 - `Nn.Activation.GeluTanh` is the tanh GELU as ops that ggml compiles, for a checkpoint with `gelu_pytorch_tanh` that runs on ggml (`Nn.Activation.Gelu` is the same function, not lowered to ggml yet).
+
+## Qwen4-Exp
+
+`Qwen4Exp.open(dir, backend)` (`pkg/transformers/src/qwen4_exp`) loads the text model of a Qwen4-Exp checkpoint (`model_type: "qwen4_exp"`, the architecture of `Qwen/Qwen3.8-Flash-Next`) from the folder of its official repository (`config.json`, and `model.safetensors` or its index; `F32` in memory). `Qwen4Exp.run(m, rows, last)` is the forward over whole sequences, as `Qwen3_5.run` is, with no cache, and `Qwen4Exp.close_model(m)` frees the weights.
+
+```agentica
+import Qwen4Exp from "pkg/transformers/src/qwen4_exp"
+import Tensor from "pkg/tensor/tensor"
+
+def main() -> Void
+  m = Qwen4Exp.open("tiny-qwen4-exp", Tensor.Backend.Ggml(Tensor.Device.Cpu)).unwrap!
+  puts(Tensor.shape(Qwen4Exp.run(m, [[3, 1, 4, 1, 5]], true).unwrap!))
+  Qwen4Exp.close_model(m)
+end
+```
+
+- The residual stream is `hc_count` copies of the hidden state (`Hyper` of [nn](../nn/_index.md)). Each layer mixes the copies into the input of its mixer and injects the answer back, then does the same around a mixture of experts (`Moe`, with a sigmoid-gated shared expert). A last mix gives the hidden state of the head.
+- The mixer is a Gated DeltaNet (`linear_attention`; its gated norm gates by `sigmoid` with `output_gate_type: "sigmoid"`) or a gated attention whose keys QSA picks (`Qsa`; `full_attention` in a checkpoint reads as `indexed_attention`, as in Hugging Face). The layers of `ple_layer_ids` first add the per-layer embedding of the hashed n-grams of the tokens (`NGram`, `Ple`).
+- The loader stacks the experts (one tensor per expert in the file) and joins the `split_ngram_parts` shards of each n-gram table. The n-gram table of Qwen3.8-Flash-Next is about 90 GiB, so this release checks the model only on tiny random checkpoints.
+- Against Hugging Face's `Qwen4ExpForCausalLM` (transformers 5.22.2, `float32`) on a tiny random model (4 layers, PLE on 2, QSA dropping keys, 2 streams, 4 experts), the logits of every position of two prompts with EOS inside match on the reference (1e-4) and on ggml CPU (1e-3).
+- The rules of Hugging Face's `validate_architecture` are errors (QSA fields, PLE only on linear layers, `hc_count` of 2 or more, the experts), and so are a `model_type` other than `qwen4_exp`, an activation other than `silu` and a `rope_type` other than `default`. The vision tower and the multi-token-prediction layers are not read, and the model cannot be fine-tuned with `train/`.
 
 ## Granite MoE
 
