@@ -211,7 +211,9 @@ that are the layer's own (rank of `positional`, table length, heads).
   full block of a table by a hash chain: the SHA-256 of the name of the block
   before it and the block's own tokens, so a name stands for every token up
   to the end of its block, and two prompts share a block only when they
-  share all of that prefix. `reuse` gives a prompt the longest run of named
+  share all of that prefix. A name covers the tokens only, not the model or
+  the block size, so one pool serves one model, and `publish` comes after the
+  step that wrote the rows. `reuse` gives a prompt the longest run of named
   blocks it starts with, and always leaves at least one token, since a step
   needs one to answer. A named block is never written again: `grow` copies
   it first, as it copies a shared one. A named block that no table holds is
