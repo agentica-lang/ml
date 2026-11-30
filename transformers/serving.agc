@@ -128,6 +128,7 @@ end
 
 ## Scheduler serving metrics snapshot:
 ## - `pair_runs`: completed shared decode steps of two or more rows, prefills excluded.
+## - `padded_runs`: those of them whose graph had padding rows (`graph_width`).
 ## - `pending_requests`: requests currently waiting in the pending queue (`0` when idle or stopped).
 ## - `active_requests`: requests currently admitted and stepping (`0` when idle or stopped).
 ## - `admitted_requests`: requests admitted to an active slot.
@@ -157,6 +158,7 @@ end
 ##   steps, in ms.
 struct Stats
   pair_runs: Int = 0
+  padded_runs: Int = 0
   pending_requests: Int = 0
   active_requests: Int = 0
   admitted_requests: Int = 0
@@ -248,7 +250,7 @@ def start(g: Generate.Generator, limits: Limits) -> Result[Server]
     pool = some(try Generate.open_pool(g, limits.kv_blocks, limits.kv_block_size))
   end
 
-  width = [limits.max_batch, Generate.batch_limit(g)].min.unwrap!
+  width = batch_width(g, limits)
   inbox: Channel[Command] = Channel.new(limits.max_pending + 1)
   metrics: Channel[Stats] = Channel.new(1)
   try metrics.send(Stats(), COMMAND_WAIT_MS)
@@ -384,6 +386,19 @@ def stats(s: Server) -> Result[Stats]
       ok(v.with(rejected_requests: v.rejected_requests + extra_rejected))
     error(_) -> error("serving: stats are busy, retry")
   end
+end
+
+## The widest batch of a run of `g` under `limits`: no wider than the rows that can be active.
+def batch_width(g: Generate.Generator, limits: Limits) -> Int
+  [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
+end
+
+## The widths of the batch graphs a run of `g` under `limits` takes (`bucket` of each count of rows), the ones a warm-up
+## compiles: `[1]` where it does not batch.
+def widths(g: Generate.Generator, limits: Limits) -> List[Int]
+  widest = batch_width(g, limits)
+  return [1] if widest < 1
+  (1..widest).to_a.map { |n| bucket(n, widest) }.uniq
 end
 
 private
@@ -1154,12 +1169,17 @@ def stepped_rows(
       noted(a, t1 - t0, -> { note(a, "decode", rows, m, t0 - rows[0].last_ms, t0, t1) }, before, number)
       # A shared batch of two or more rows, one backend execution where the backend compiles it.
       pair_runs = stats.pair_runs
+      padded_runs = stats.padded_runs
       if indices.size >= 2
         pair_runs += 1
+        if pool.none? and graph_width(a, indices.size) > indices.size
+          padded_runs += 1
+        end
       end
 
       next_stats = stats.with(
         pair_runs: pair_runs,
+        padded_runs: padded_runs,
         decode_steps: stats.decode_steps + 1,
         total_decode_ms: stats.total_decode_ms + decode_ms,
       )
@@ -1210,7 +1230,7 @@ def decode(a: Args, pool: Optional[Generate.Pool], active: List[Live], indices: 
       picks = try Generate.step_batch(
         a.g,
         rows.map { |r| Generate.BatchRow(cache: r.cache, id: r.last) },
-        width: bucket(rows.size, a.batch_width),
+        width: graph_width(a, rows.size),
       )
 
       ok(
@@ -1260,6 +1280,13 @@ def publish_stats(a: Args, stats: Stats) -> Void
   end
 end
 
+## The rows of the graph that `n` rows of a contiguous-cache batch take: `bucket` where the backend pads its batches
+## (`Generate.buckets?`), else `n`.
+def graph_width(a: Args, n: Int) -> Int
+  return n if not Generate.buckets?(a.g)
+  bucket(n, a.batch_width)
+end
+
 ## The width of the batch graph that `n` decode-ready rows take: the next power of two, at most `widest` (the batch
 ## width of the run), so that the plans of a run are one per bucket and room.
 def bucket(n: Int, widest: Int) -> Int
@@ -1275,7 +1302,7 @@ end
 ## tokens its blocks hold.
 def note(a: Args, kind: String, rows: List[Live], m: Moved, waited: Int, started: Int, ended: Int) -> StepNote
   room = m.caches.map { |c| KvDecoder.cache_rows(c) }
-  width = bucket(rows.size, a.batch_width)
+  width = graph_width(a, rows.size)
   if m.pool.some?
     room = m.tables.map { |t| t.blocks.size * a.limits.kv_block_size }
     width = rows.size

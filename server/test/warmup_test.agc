@@ -38,7 +38,8 @@ def test_warmup_covers_configurable_widths() -> Result[Void]
 end
 
 ## `warm: 64` compiles the plans of prompts and answers up to 64 tokens before the server is ready (ml#477): four
-## concurrent answers within them, batched and padded to the widths of the run, compile nothing more on any replica.
+## concurrent answers within them, of prompts of different lengths whose caches cross rooms while they decode, batched
+## at most three at a time (`max_active: 3` under `max_batch: 4`), compile nothing more on any replica.
 def test_warm_context_leaves_nothing_to_compile() -> Result[Void]
   return ok() if !try xla_present()
   with_chat do |dir|
@@ -47,7 +48,7 @@ def test_warm_context_leaves_nothing_to_compile() -> Result[Void]
       "chat-test",
       "127.0.0.1",
       0,
-      Serving.Limits(max_active: 4, max_batch: 4),
+      Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4),
       Server.Auth(),
       Server.xla_backends(),
       warm: 64,
@@ -55,7 +56,8 @@ def test_warm_context_leaves_nothing_to_compile() -> Result[Void]
 
     warmed = running.replicas.map { |r| Generate.compiles(r.generator) }
     port = Server.local_port(running)
-    tasks = (0...4).to_a.map { |_| Task.spawn do Replicas.answer(port) end }
+    prompts = ["a", "count to five", "name a colour, then a fruit", "say yes"]
+    tasks = prompts.map { |p| Task.spawn do Replicas.answer_to(port, p, 12) end }
     answers: List[Result[String]] = tasks.map { |t| Task.await(t) }
     after = running.replicas.map { |r| Generate.compiles(r.generator) }
     context = running.replicas.map { |r| r.warmup.context_compiles }

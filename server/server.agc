@@ -18,9 +18,7 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 
-## What startup warm-up executed before readiness: the decode batch widths warmed (`1..max_width`, where
-## `max_width` is `min(limits.max_active, limits.max_batch, Generate.batch_limit)` when batching is supported, or `1`
-## otherwise) and how many graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
+## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
 struct Warmup
   widths: List[Int]
   compiles: Int
@@ -115,10 +113,11 @@ end
 
 ## One replica on `backend`: the model, its generator, the warm-up and the scheduler, each undone when the next fails.
 def replica(dir: String, backend: Tensor.Backend, limits: Serving.Limits, warm: Int = 0) -> Result[Replica]
+  return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
   model = try Qwen3.open(dir, backend)
   generator = try undone(model, Generate.open(model))
   warmed = try undone2(model, generator, warmup(generator, limits))
-  if warm > 0
+  if warm > 0 and Generate.buckets?(generator)
     context = try undone2(model, generator, warm_context(generator, limits, warm, "#{backend}"))
     warmed = warmed.with(context_compiles: context)
   end
@@ -163,9 +162,8 @@ def stop(running: Running) -> Result[Void]
   close_replicas(running.replicas)
 end
 
-## Warms up representative decode batch sizes up to `max_width` on `generator` before readiness, where `max_width` is
-## `min(limits.max_active, limits.max_batch, Generate.batch_limit(generator))` (clamped to 1 when batching is
-## unavailable). The warmed batch widths are powers of two (`1, 2, 4, ...`) up to `max_width`, plus `max_width` itself.
+## Warms up the decode batch widths a run takes (`Serving.widths`: powers of two up to the run's batch width
+## `Serving.batch_width`, plus that width; `[1]` when the backend does not batch) on `generator` before readiness.
 ## Each width runs a 1-token decode step over caches prefilled with a 1-token prompt `[0]` at the initial padded
 ## capacity (`min(8, max_position_embeddings)`). Warming these representative shapes exercises/compiles those decode
 ## plans up front, without guaranteeing a cached plan for every prompt length, larger cache bucket, or intermediate
@@ -174,8 +172,8 @@ end
 ## after it, up to the widths whose sequences fit in it.
 def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warmup]
   try Serving.check_limits(limits)
-  max_width = warmup_width(generator, limits)
-  targets = warmup_widths(max_width)
+  targets = Serving.widths(generator, limits)
+  max_width = targets.last
   before = Generate.compiles(generator)
   if limits.kv_blocks > 0
     widths = try warmup_paged(generator, limits, targets)
@@ -226,7 +224,7 @@ end
 
 ## The plans a run up to `context` tokens takes, compiled before the server is ready (`--warm-context`): for every room
 ## (`8, 16, ...` up to the capacity of `context`, within the model's positions) the prefill of a prompt that fills it;
-## the growth of a cache of each smaller room to it; and for every batch width of the run (`warmup_widths`) the decode
+## the growth of a cache of each smaller room to it; and for every batch width of the run (`Serving.widths`) the decode
 ## step that grows a cache of half the room to it, which takes the plan of that width and room. A plan that compiles is
 ## logged with its ms, as `warming DEVICE: ...`. The answer is how many plans compiled; the caches are finished.
 def warm_context(g: Generate.Generator, limits: Serving.Limits, context: Int, device: String) -> Result[Int]
@@ -257,7 +255,7 @@ def warm_context(g: Generate.Generator, limits: Serving.Limits, context: Int, de
     end
   end
 
-  for w in warmup_widths(warmup_width(g, limits))
+  for w in Serving.widths(g, limits)
     for room in rooms
       try warmed_by(g, device, "decode width=#{w} room=#{room}") do decoded(g, w, [room / 2, 1].max.unwrap!) end
     end
@@ -331,7 +329,7 @@ def parser() -> OP.Parser
         kind: Kind.Int,
         default: "0",
         help: (
-          "compile the plans of prompts and answers up to this many tokens before serving (0: the first room only)"
+          "compile the plans of prompts and answers up to this many tokens before serving (0: none; XLA only, without --kv-blocks)"
         ),
       ),
       Opt(
@@ -518,29 +516,6 @@ def main() -> Void
 end
 
 private
-
-def warmup_width(generator: Generate.Generator, limits: Serving.Limits) -> Int
-  target = [limits.max_active, limits.max_batch].min.unwrap!
-  limit = Generate.batch_limit(generator)
-  return 1 if limit < 1
-
-  [target, limit].min.unwrap!
-end
-
-def warmup_widths(max_width: Int) -> List[Int]
-  widths: List[Int] = []
-  w = 1
-  while w <= max_width
-    widths = widths.push(w)
-    w *= 2
-  end
-
-  if widths.last != max_width
-    widths = widths.push(max_width)
-  end
-
-  widths
-end
 
 ## The warm-up over a pool of `limits.kv_blocks`: for each width of `targets` whose sequences fit in the pool, as many
 ## 1-token prompts, one decode step over them, and their blocks released. The pool is closed either way.

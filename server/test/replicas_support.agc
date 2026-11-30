@@ -15,11 +15,14 @@ struct Metrics
 end
 
 ## The text of one streamed chat answer of two tokens to "hi".
-def answer(port: Int) -> Result[String]
+def answer(port: Int) -> Result[String] = answer_to(port, "hi", 2)
+
+## The text of one streamed chat answer of `tokens` tokens to `content`.
+def answer_to(port: Int, content: String, tokens: Int) -> Result[String]
   stream = try HTTP.open(
     "POST",
     "http://127.0.0.1:#{port}/v1/chat/completions",
-    request().bytes,
+    request_to(content, tokens).bytes,
     [HTTP.Header(name: "Content-Type", value: "application/json")],
     HTTP.ClientOptions(timeout_ms: WAIT_MS, read_timeout_ms: WAIT_MS),
   )
@@ -40,13 +43,16 @@ def answer(port: Int) -> Result[String]
 end
 
 ## A streamed chat request of two tokens to "hi".
-def request() -> String
+def request() -> String = request_to("hi", 2)
+
+## A streamed chat request of `tokens` tokens to `content`.
+def request_to(content: String, tokens: Int) -> String
   JSON.encode(
     JSON.object({
       "model": JSON.from("qwen3"),
-      "messages": JSON.from([{"role": "user", "content": "hi"}]),
+      "messages": JSON.from([{"role": "user", "content": content}]),
       "stream": JSON.from(true),
-      "max_tokens": JSON.from(2),
+      "max_tokens": JSON.from(tokens),
     }),
   )
 end

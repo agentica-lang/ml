@@ -82,11 +82,16 @@ sequences fit.
 
 On XLA a step's plan is one per batch width and KV room: a cache grows to
 the room it needs (powers of two from 8) before the step, every row of a batch grows to the batch's room, and a batch
-is padded to the next power of two up to `--max-batch` with copies of a row whose answers are dropped.
+is padded to the next power of two up to `--max-batch` (and `--max-active`) with copies of a row whose answers are
+dropped; `/metrics` counts those steps in `padded_runs`.
 `--warm-context N` compiles every plan of prompts and answers up to `N` tokens before the listener starts: the prefill
 of each room, the growth of each smaller room to it, and the decode step of each width at each room, each compile
 logged as `warming DEVICE: ... compile_ms=...`. On Neuron, where a plan compiles for a minute or more the first time
-(the Neuron compile cache keeps it for the next start), serving without it compiles while requests wait.
+(the Neuron compile cache keeps it for the next start), serving without it compiles while requests wait. The flag
+works on XLA only (elsewhere it does nothing) and is refused with `--kv-blocks`, whose paged steps it does not cover.
+Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` decodes per batch width, so
+`--warm-context 128 --max-batch 4` is 26 plans, about 40 minutes cold on an `inf2.xlarge` NeuronCore and 2 minutes
+from the compile cache.
 
 ```sh
 curl -s http://127.0.0.1:8080/health

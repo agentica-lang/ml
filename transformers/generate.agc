@@ -185,6 +185,9 @@ def pairs(g: Generator) -> Bool = batch_limit(g) > 0
 ## The widest batch the steps of `g` take: `batch_width` of its backend (`MAX_BATCH` on every real execution backend).
 def batch_limit(g: Generator) -> Int = batch_width(core(g).stepper.backend)
 
+## True when the batches of `g` pad to a `width` and its caches grow to the room of a batch (`KvDecoder.buckets?`).
+def buckets?(g: Generator) -> Bool = KvDecoder.buckets?(core(g).stepper.backend)
+
 ## One greedy decode step for the decode-ready `rows` in one graph, on the backends `pairable` names. Every cache holds
 ## a prompt already: a prompt runs alone, with `step`. The step is one forward over the batch: the projections, the
 ## attention and the MLP of every layer run on the rows `[n, 1, hidden]` at once, with the rows' own positions,
@@ -222,7 +225,7 @@ def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[Lis
 
   return error("step_batch batches at most #{limit} rows on this backend, got #{rows.size}") if rows.size > limit
   if width != 0 and (width < rows.size or width > limit)
-    return error("step_batch pads #{rows.size} rows to a width of #{rows.size} to #{limit}, got #{width}")
+    return error("step_batch pads #{rows.size} rows to a width from #{rows.size} to #{limit}, got #{width}")
   end
 
   return error("step_batch steps at least one decode") if rows.empty?
@@ -244,10 +247,8 @@ def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[Lis
 
   uploading = Time.monotonic_ms
   compiled = KvDecoder.buckets?(s.backend)
-  room = 0
-  for r in rows
-    room = [room, Padded.capacity(r.cache.length + 1, s.limit), KvDecoder.cache_rows(r.cache)].max.unwrap!
-  end
+  own = rows.map { |r| [Padded.capacity(r.cache.length + 1, s.limit), KvDecoder.cache_rows(r.cache)].max.unwrap! }
+  room = own.max.unwrap!
 
   # On XLA each row grows to the room of the batch, so that the plan is one per width and room.
   caches: List[Cache] = []
@@ -267,7 +268,13 @@ def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[Lis
 
   built: List[Row] = []
   for i in 0...rows.size
-    made = prepared(s, caches[i], rows[i].id, room)
+    # Elsewhere a row keeps its own room: the step pads inside (ggml), and a short cache comes back no larger.
+    row_room = own[i]
+    if compiled
+      row_room = room
+    end
+
+    made = prepared(s, caches[i], rows[i].id, row_room)
     if not made.ok?
       for b in built
         Lift.close(b.fed)

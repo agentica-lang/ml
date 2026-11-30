@@ -487,11 +487,15 @@ def padded_rows(dir: String, backend: Tensor.Backend) -> Result[Void]
   end
 
   try Serving.stop(server)
-  runs = (try Serving.stats(server)).pair_runs
+  stats = try Serving.stats(server)
+  padded = Generate.buckets?(g)
   Generate.close(g)
   Qwen3.close_model(m)
   try Test.eq(got, want)
-  Test.assert(runs > 0, "no batch ran on #{backend}")
+  try Test.assert(stats.pair_runs > 0, "no batch ran on #{backend}")
+  # Where batches pad, the three rows ran in a graph of 4 at least once; elsewhere never.
+  return Test.assert(stats.padded_runs > 0, "no padded batch ran on #{backend}") if padded
+  Test.eq(stats.padded_runs, 0)
 end
 
 ## One prompt twice on `backend`, one after the other: the counters of the generator between them and the stats after.
