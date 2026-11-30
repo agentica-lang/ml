@@ -153,6 +153,15 @@ def test_padding_leaves_the_answers_and_the_state_of_the_real_tokens() -> Result
   Test.error?(Delta.padding(5, 4, 4, S.REF))
 end
 
+## With `sigmoid` (Qwen4-Exp's `output_gate_type: sigmoid`) the norm gates by `sigmoid(z)`: values worked out by hand.
+def test_the_sigmoid_gate_of_the_norm() -> Result[Void]
+  x = try S.f32([1.0, 2.0, 3.0, -1.0], [2, 2])
+  z = try S.f32([0.5, -1.0, 2.0, 0.0], [2, 2])
+  w = try S.f32([1.0, 2.0], [2])
+  got = try Delta.gated_rms_norm(x, z, w, 0.000001, sigmoid: true)
+  S.expect_close(try S.floats_of(got), [0.393678, 0.680374, 1.181713, -0.447214], ABS, REL, "sigmoid gate")
+end
+
 def test_a_convolution_sees_only_the_past() -> Result[Void]
   x = try S.f32([1.0, 10.0, 2.0, 20.0, 3.0, 30.0], [3, 2])
   weight = try S.f32([1.0, 0.0, 0.0, 2.0, 0.5, 0.0, 0.0, 1.0], [2, 4])

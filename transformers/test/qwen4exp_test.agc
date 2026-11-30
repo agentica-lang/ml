@@ -27,6 +27,11 @@ VOCAB = 32
 
 SEQ = 12
 
+HEAD = "lm_head.weight"
+
+## The n-gram table of the first PLE layer.
+SHARDS = "model.language_model.layers.0.ple.ple_embedding.ngram_embedding."
+
 struct Golden
   config: String
   weights: Map[String, List[Float]]
@@ -55,6 +60,84 @@ def test_every_position_matches_hugging_face_on_ggml() -> Result[Void]
   end
 
   ok()
+end
+
+def test_every_position_matches_hugging_face_on_xla() -> Result[Void]
+  g = try golden()
+  for backend in try S.xla_backends()
+    try matches(g, backend, F32_ABS, F32_REL)
+  end
+
+  ok()
+end
+
+def test_every_position_matches_hugging_face_on_libtorch() -> Result[Void]
+  g = try golden()
+  for backend in try S.torch_backends()
+    try matches(g, backend, F32_ABS, F32_REL)
+  end
+
+  ok()
+end
+
+## With no `lm_head.weight` and `tie_word_embeddings`, the head is the embedding table: the logits of a model whose
+## `lm_head.weight` is a copy of the table.
+def test_a_tied_head_reads_the_embedding_table() -> Result[Void]
+  g = try golden()
+  table = "model.language_model.embed_tokens.weight"
+  copied = g.with(weights: g.weights.put(HEAD, g.weights[table]))
+  tied = g.with(weights: g.weights.delete(HEAD), shapes: g.shapes.delete(HEAD))
+  config = try S.replaced(g.config, "\"tie_word_embeddings\": false", "\"tie_word_embeddings\": true")
+  for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
+    want = try logits_of(copied, g.config, backend)
+    got = try logits_of(tied, config, backend)
+    try S.expect_close(got, want, F32_ABS, F32_REL, "tied logits")
+  end
+
+  ok()
+end
+
+## The n-gram table in shards of other sizes (3 rows moved from the second to the first) reads the same, as Hugging
+## Face's `Concatenate` takes any sizes.
+def test_uneven_ngram_shards_read_the_same() -> Result[Void]
+  g = try golden()
+  first = "#{SHARDS}shard_0.weight"
+  second = "#{SHARDS}shard_1.weight"
+  columns = g.shapes[first][1]
+  moved = 3 * columns
+  uneven = g.with(
+    weights: (
+      g.weights
+        .put(first, g.weights[first] + g.weights[second].take(moved))
+        .put(second, g.weights[second].drop(moved))
+    ),
+    shapes: g.shapes.put(first, [g.shapes[first][0] + 3, columns]).put(second, [g.shapes[second][0] - 3, columns]),
+  )
+
+  for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
+    try S.expect_close(try logits_of(uneven, g.config, backend), g.logits, F32_ABS, F32_REL, "uneven shards")
+  end
+
+  ok()
+end
+
+## What Hugging Face fills in for a config that leaves it out: the `layer_types` of `full_attention_interval` and the
+## expert sizes of 512; the indexer_* fields are needed only by indexed layers.
+def test_a_config_reads_the_defaults_of_hugging_face() -> Result[Void]
+  g = try golden()
+  kinds = "\"layer_types\": [\"linear_attention\", \"full_attention\", \"linear_attention\", \"full_attention\"], "
+  sizes = "\"moe_intermediate_size\": 8, \"shared_expert_intermediate_size\": 8, "
+  indexer = (
+    "\"indexer_n_heads\": 2, \"indexer_kv_heads\": 1, \"indexer_head_dim\": 8, \"indexer_budget\": 4, \"indexer_compress_ratio\": 2, "
+  )
+
+  full = try config_of(g.config)
+  bare = try config_of(try S.replaced(try S.replaced(g.config, kinds, ""), sizes, ""))
+  try Test.eq(bare.layer_types, full.layer_types)
+  try Test.eq([bare.moe_intermediate_size, bare.shared_expert_intermediate_size], [512, 512])
+  linear = try S.replaced(g.config, "\"full_attention\"", "\"linear_attention\"")
+  try Qwen4Exp.check_config(try config_of(try S.replaced(linear, indexer, "")))
+  S.expect_error(Qwen4Exp.check_config(try config_of(try S.replaced(g.config, indexer, ""))), "indexer_")
 end
 
 def test_the_last_position_alone_is_the_last_row_of_the_logits() -> Result[Void]
@@ -122,6 +205,10 @@ def test_a_config_hugging_face_refuses_is_refused() -> Result[Void]
     ["\"num_experts_per_tok\": 2", "\"num_experts_per_tok\": 5", "num_experts_per_tok"],
     ["\"indexer_head_dim\": 8", "\"indexer_head_dim\": 2", "indexer_head_dim"],
     ["\"eos_token_id\": 2", "\"eos_token_id\": null", "eos_token_id"],
+    ["\"eos_token_id\": 2", "\"eos_token_id\": []", "eos_token_id"],
+    ["\"model_type\": \"qwen4_exp_text\"", "\"model_type\": \"qwen3_5_text\"", "model_type"],
+    ["\"hidden_act\": \"silu\"", "\"hidden_act\": \"gelu\"", "hidden_act"],
+    ["\"rope_type\": \"default\"", "\"rope_type\": \"yarn\"", "rope_type"],
   ]
     wrong = try S.replaced(g.config, change[0], change[1])
     try with_model(g, wrong) do |dir| S.expect_error(Qwen4Exp.open(dir, S.REF), change[2]) end
@@ -181,6 +268,36 @@ def decode(g: Golden, gen: Generate.Generator) -> Result[Void]
   ok()
 end
 
+## The logits of the golden rows from the model of `g` under `config` on `backend`.
+def logits_of(g: Golden, config: String, backend: Tensor.Backend) -> Result[List[Float]]
+  dir = try folder(g, config)
+  out = logits_in(dir, g.rows, backend)
+  _ = Path.remove(dir)
+  out
+end
+
+def logits_in(dir: String, rows: List[List[Int]], backend: Tensor.Backend) -> Result[List[Float]]
+  m = try Qwen4Exp.open(dir, backend)
+  out = Qwen4Exp.run(m, rows)
+  floats = case out
+    ok(t) -> S.floats_of(t)
+    error(e) -> error(e.message)
+  end
+
+  Qwen4Exp.close_model(m)
+  floats
+end
+
+def config_of(text: String) -> Result[Qwen4Exp.Text]
+  dir = "/tmp/agentica-qwen4exp-config-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir, 5000)
+  written = File.write_text("#{dir}/config.json", text)
+  read = Qwen4Exp.read_config(dir)
+  _ = Path.remove(dir)
+  try written
+  read
+end
+
 def golden() -> Result[Golden] = JSON.decode(try File.read_text("test/fixtures/qwen4exp_golden.json"), Golden)
 
 def official(dir: String) -> Result[Qwen4Exp.Text]
@@ -190,14 +307,16 @@ end
 
 ## The model folder of the golden with `config` in place of its `config.json`, and its weights as `model.safetensors`.
 def with_model(g: Golden, config: String, body: Fn[String, Result[Void]]) -> Result[Void]
-  dir = "/tmp/agentica-qwen4exp-#{Random.int(0, 999999999)}"
-  try Dir.mkdir_private(dir, 5000)
-  result = populated(g, config, dir, body)
+  dir = try folder(g, config)
+  result = body.call(dir)
   _ = Path.remove(dir)
   result
 end
 
-def populated(g: Golden, config: String, dir: String, body: Fn[String, Result[Void]]) -> Result[Void]
+## A new folder that holds the weights of `g` as `model.safetensors` and `config` as its `config.json`.
+def folder(g: Golden, config: String) -> Result[String]
+  dir = "/tmp/agentica-qwen4exp-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir, 5000)
   tensors: Map[String, Tensor.Tensor] = {}
   for name in g.weights.keys
     tensors = tensors.put(name, try S.f32(g.weights[name], g.shapes[name]))
@@ -205,7 +324,7 @@ def populated(g: Golden, config: String, dir: String, body: Fn[String, Result[Vo
 
   try Write.write("#{dir}/model.safetensors", tensors)
   try File.write_text("#{dir}/config.json", config)
-  body.call(dir)
+  ok(dir)
 end
 
 def matches(g: Golden, backend: Tensor.Backend, abs: Float, rel: Float) -> Result[Void]

@@ -406,7 +406,7 @@ jobs:
         working-directory: transformers
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc
+        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc
 
       - name: Test Qwen3 F16 weights on XLA
         working-directory: transformers
@@ -492,6 +492,12 @@ jobs:
         env:
           TENSOR_REQUIRE_TORCH: '1'
         run: agentica test --max-steps 10000000 test/distilbert_weights_test.agc test/bert_weights_test.agc
+
+      - name: Test Qwen4-Exp on libtorch
+        working-directory: transformers
+        env:
+          TENSOR_REQUIRE_TORCH: '1'
+        run: agentica test --max-steps 10000000 --only libtorch test/qwen4exp_test.agc
 
       - name: Test Qwen3 BF16 weights on Torch
         working-directory: transformers
