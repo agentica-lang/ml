@@ -115,11 +115,9 @@ def test_a_metric_is_measured_at_the_end_of_every_epoch() -> Result[Void]
       reduce: &Loop.mean,
     )
 
-    fit = (
-      Loop.trainer(&linear, try weights(backend), adam())
+    fit = Loop.trainer(&linear, try weights(backend), adam())
       |> Loop.metric(errors)
       |> try Loop.run(loader, epochs: 3)
-    )
 
     values = fit.metrics["mse"]
     try Test.eq(values.size, 3)
@@ -143,11 +141,9 @@ def test_a_failing_metric_is_an_error_that_names_it() -> Result[Void]
   )
 
   loader = Data.Loader(dataset: try rows(S.REF), batch_size: 2, shuffle: false)
-  r = (
-    Loop.trainer(&linear, try weights(S.REF), adam())
+  r = Loop.trainer(&linear, try weights(S.REF), adam())
     |> Loop.metric(failing)
     |> Loop.run(loader)
-  )
 
   S.expect_error(r, "metric broken: no luck")
 end
@@ -173,12 +169,10 @@ def test_a_metric_sees_the_parameters_of_its_epoch() -> Result[Void]
       reduce: &Loop.spearman,
     )
 
-    fit = (
-      Loop.trainer(&linear, try weights(backend), adam())
+    fit = Loop.trainer(&linear, try weights(backend), adam())
       |> Loop.metric(weight)
       |> Loop.metric(order)
       |> try Loop.run(loader, epochs: 3)
-    )
 
     seen = fit.metrics["weight"]
     try Test.assert(seen[0] != seen[1] and seen[1] != seen[2], "the weight did not change on #{backend}: #{seen}")
@@ -253,8 +247,7 @@ def test_handlers_run_in_order_at_their_events() -> Result[Void]
       reduce: &Loop.mean,
     )
 
-    fit = (
-      Loop.trainer(&linear, try weights(backend), adam())
+    fit = Loop.trainer(&linear, try weights(backend), adam())
       |> Loop.metric(mse)
       |> Loop.handle(
         Loop.Event.Started,
@@ -267,7 +260,6 @@ def test_handlers_run_in_order_at_their_events() -> Result[Void]
       |> Loop.handle(Loop.Event.StepCompleted, labelled(log, "b"), every: 3)
       |> Loop.handle(Loop.Event.EpochCompleted, on_epoch, every: 2)
       |> try Loop.run(loader, epochs: 3)
-    )
 
     try Test.eq(fit.history.size, 3)
     got = try drained(log, 10)
@@ -282,12 +274,10 @@ def test_a_step_handler_error_stops_the_run_at_once() -> Result[Void]
   for backend in try backends()
     log: Channel[String] = Channel.new(32)
     loader = Data.Loader(dataset: try rows(backend), batch_size: 2, shuffle: false)
-    r = (
-      Loop.trainer(&linear, try weights(backend), adam())
+    r = Loop.trainer(&linear, try weights(backend), adam())
       |> Loop.handle(Loop.Event.StepCompleted, failing_at(log, 3))
       |> Loop.handle(Loop.Event.StepCompleted, labelled(log, "late"))
       |> Loop.run(loader, epochs: 3)
-    )
 
     try S.expect_error(r, "epoch 2, batch 0: stop at 3")
     try Test.eq(try drained(log, 4), ["f1", "late1", "f2", "late2"])
@@ -313,12 +303,10 @@ def test_a_failed_metric_stops_the_run_at_the_end_of_its_epoch() -> Result[Void]
   )
 
   loader = Data.Loader(dataset: try rows(S.REF), batch_size: 2, shuffle: false)
-  r = (
-    Loop.trainer(&linear, try weights(S.REF), adam())
+  r = Loop.trainer(&linear, try weights(S.REF), adam())
     |> Loop.metric(failing)
     |> Loop.handle(Loop.Event.StepCompleted, labelled(log, "s"))
     |> Loop.run(loader, epochs: 3)
-  )
 
   try S.expect_error(r, "metric broken: no luck")
   try Test.eq(try drained(log, 2), ["s1", "s2"])
@@ -332,28 +320,22 @@ def test_a_failing_epoch_handler_stops_the_run() -> Result[Void]
   for backend in try backends()
     log: Channel[String] = Channel.new(32)
     loader = Data.Loader(dataset: try rows(backend), batch_size: 2, shuffle: false)
-    r = (
-      Loop.trainer(&linear, try weights(backend), adam())
+    r = Loop.trainer(&linear, try weights(backend), adam())
       |> Loop.handle(Loop.Event.StepCompleted, labelled(log, "s"))
       |> Loop.handle(Loop.Event.EpochCompleted, failing_epoch(1, "full"))
       |> Loop.run(loader, epochs: 3)
-    )
 
     try S.expect_error(r, "epoch 1: full")
     try Test.eq(try drained(log, 2), ["s1", "s2"])
 
-    last = (
-      Loop.trainer(&linear, try weights(backend), adam())
+    last = Loop.trainer(&linear, try weights(backend), adam())
       |> Loop.handle(Loop.Event.EpochCompleted, failing_epoch(2, "late"))
       |> Loop.run(loader, epochs: 2)
-    )
 
     try S.expect_error(last, "epoch 2: late")
-    early = (
-      Loop.trainer(&linear, try weights(backend), adam())
+    early = Loop.trainer(&linear, try weights(backend), adam())
       |> Loop.handle(Loop.Event.Started, ->(_) { error("no go") })
       |> Loop.run(loader)
-    )
 
     try S.expect_error(early, "before the first step: no go")
   end
@@ -376,8 +358,7 @@ def test_stop_ends_the_run_with_its_fit() -> Result[Void]
 
     losses: Channel[Float] = Channel.new(8)
     trainer = Loop.trainer(&linear, try weights(backend), adam()) |> Loop.metric(mse)
-    by_step = (
-      trainer
+    by_step = trainer
       |> Loop.handle(
         Loop.Event.StepCompleted,
         ->(i) {
@@ -387,7 +368,6 @@ def test_stop_ends_the_run_with_its_fit() -> Result[Void]
       )
       |> Loop.handle(Loop.Event.StepCompleted, stop_at_step(3))
       |> try Loop.run(loader, epochs: 3)
-    )
 
     try Test.eq(by_step.history.size, 2)
     stepped = [try losses.recv(0), try losses.recv(0), try losses.recv(0)]
@@ -401,24 +381,19 @@ def test_stop_ends_the_run_with_its_fit() -> Result[Void]
 
     try Test.eq(by_step.metrics["mse"].size, 1)
     try Test.eq((try S.floats_of(by_step.params[0])).size, 2)
-    by_epoch = (
-      trainer
+    by_epoch = trainer
       |> Loop.handle(Loop.Event.EpochCompleted, stop_at_step(4))
       |> try Loop.run(loader, epochs: 3)
-    )
 
     try Test.eq(by_epoch.history.size, 2)
     try Test.eq(by_epoch.metrics["mse"].size, 2)
-    first = (
-      trainer
+    first = trainer
       |> Loop.handle(Loop.Event.Started, ->(i) { Loop.stop(i) })
       |> try Loop.run(loader, epochs: 3)
-    )
 
     try Test.eq(first.history.size, 1)
     try Test.eq(first.metrics["mse"].size, 0)
-    mistaken = (
-      trainer
+    mistaken = trainer
       |> Loop.handle(
         Loop.Event.StepCompleted,
         ->(i) {
@@ -427,7 +402,6 @@ def test_stop_ends_the_run_with_its_fit() -> Result[Void]
         },
       )
       |> Loop.run(loader, epochs: 3)
-    )
 
     try S.expect_error(mistaken, "epoch 1, batch 0: x")
   end
@@ -445,11 +419,9 @@ end
 
 def test_every_is_one_or_more() -> Result[Void]
   loader = Data.Loader(dataset: try rows(S.REF), batch_size: 2, shuffle: false)
-  r = (
-    Loop.trainer(&linear, try weights(S.REF), adam())
+  r = Loop.trainer(&linear, try weights(S.REF), adam())
     |> Loop.handle(Loop.Event.StepCompleted, labelled(Channel.new(1), "x"), every: 0)
     |> Loop.run(loader)
-  )
 
   S.expect_error(r, "every is 1 or more")
 end
