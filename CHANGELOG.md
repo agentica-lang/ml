@@ -48,6 +48,10 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Tensor.from_file` and `Tensor.from_bytes` on `Backend.Xla` read and widen the range in C, straight into the buffer, as ggml does (no list of floats): Qwen3-0.6B opens in 2.8 GB instead of over 6 GB (ml#243).
 - `Tensor.device_memory(backend)` gives the free and total bytes of the device of a ggml backend (`ggml_backend_dev_memory`), for a memory budget of `layers_on_device` (ml#331).
 
+### nn
+
+- `Paged` (`pkg/nn/paged`) keeps the blocks of a paged KV cache: a pool of blocks with ref counts, a table of blocks per sequence, copy-on-write of a shared block, and the pool rows a step writes and reads; no tensors yet (ml#92).
+
 ### transformers
 
 - `Qwen3.open(dir, xla, BF16)` keeps a `bfloat16` checkpoint's big matrices as they are stored, and gives the logits of the same checkpoint read as `F32`. `tools/bench_qwen.agc` takes `xla`; on an RTX 4060 the estimated unique weight storage of Qwen3-0.6B is 1.19 GB against 2.38 GB, at the same decode speed (`benchmarks/README.md`).
