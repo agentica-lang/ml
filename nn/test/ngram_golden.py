@@ -2,7 +2,7 @@
 embedding rows they pick, for `test/ngram_test.agc` to compare with `nn/ngram.agc`. An independent model in plain
 Python: a line-for-line copy of `_splitmix64`, `_build_layer_multipliers`, `_is_prime`, `_find_nth_prime_after` and
 `Qwen4ExpTextNGramEmbedding` (its `__init__`, `_shift_right_ignore_eos` and `forward`, one row and no batch) of
-Hugging Face's `models/qwen4_exp/modular_qwen4_exp.py` (transformers `main`, May 2026), with Python integers in place
+Hugging Face's `models/qwen4_exp/modular_qwen4_exp.py` (transformers 5.22.2), with Python integers in place
 of `torch.long` (no product reaches 2^63: a multiplier is below `(2^63 - 1) // vocab_size`). Standard library only.
 From `nn/`:
 

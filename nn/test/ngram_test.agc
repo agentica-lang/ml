@@ -91,7 +91,20 @@ def test_a_bad_config_is_an_error() -> Result[Void]
   try failed(NGram.hashing(n.with(vocab_base: 1)), "vocab_base")
   try failed(NGram.hashing(n.with(divisor: 0)), "divisor")
   try failed(NGram.hashing(n.with(layer: -1)), "layer")
+  try failed(NGram.hashing(n.with(eos: -1)), "eos")
+  try failed(NGram.hashing(n.with(ngram_size: 17)), "ngram_size")
+  try failed(NGram.hashing(n.with(heads_per_ngram: 65)), "heads_per_ngram")
+  try failed(NGram.hashing(n.with(layer: 65)), "layer")
+  try failed(NGram.hashing(n.with(divisor: 2_000_000)), "divisor")
+  try failed(NGram.hashing(n.with(vocab_base: 1_000_000_000)), "vocab_base")
   failed(NGram.hashing(n.with(eos: n.vocab_size)), "eos")
+end
+
+## A `Hashing` made for another `NGram` is refused, not read out of range.
+def test_the_hashing_of_another_ngram_is_an_error() -> Result[Void]
+  n = spec((try golden()).cases[0].config)
+  other = try NGram.hashing(n.with(ngram_size: n.ngram_size + 1))
+  failed(NGram.ngram_ids(n, other, NGram.start(n), [1, 2]), "hashing")
 end
 
 ## The embedding concatenates the rows of every head, on the reference and on ggml (CPU).
