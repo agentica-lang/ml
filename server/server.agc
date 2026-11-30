@@ -1,5 +1,5 @@
 ## The loopback chat server of the `server` package (ml#90): one loaded Qwen3 generator behind the
-## `Serving` scheduler, served by the `Api` routes on Bond. Greedy only, streaming only, localhost only.
+## `Serving` scheduler, served by the `Api` routes on Bond. Greedy only, streaming only; loopback by default, an API key optional (ml#457).
 ##
 ## The owner chain, which the shape of the code keeps: `load` opens the tokenizer, the model and the generator (in
 ## that order, undoing what it opened when the next step fails); `start` lends the generator to the scheduler and
@@ -26,6 +26,14 @@ struct Warmup
   compiles: Int
 end
 
+## How the server checks its clients (ml#457). With `api_key` every route needs `Authorization: Bearer <key>`; without
+## it nothing is checked, for a server behind a proxy or an app that does the auth. A host that is not loopback needs a
+## key, or `no_auth` to say that the network in front of it is trusted.
+struct Auth
+  api_key: Optional[String] = none
+  no_auth: Bool = false
+end
+
 ## What the server borrows while it runs: everything `stop` undoes, in reverse.
 struct Running
   server: HTTP.Server
@@ -37,7 +45,8 @@ end
 
 ## Starts the server over the model in `dir` (a `config.json`, a `model.safetensors` and a `tokenizer.json`, as
 ## `transformers/test/qwen_peer.py` writes): the reference backend, `model_name` in the chunks, on `host:port`
-## (port 0 picks a free one, read back with `local_port`). Only loopback hosts are served. `limits` bounds the
+## (port 0 picks a free one, read back with `local_port`). A host that is not loopback needs `auth` to hold a key or
+## `no_auth`; an empty key, or a key with `no_auth`, is refused. `limits` bounds the
 ## scheduler (two active, four pending, two per batch and 30 s queue wait when the caller names none), and is checked
 ## before the model loads. Decode batch sizes `1..min(max_active, max_batch, batch_limit)` are warmed up at a
 ## representative initial cache shape before reporting ready; a warm-up failure closes the generator and model without
@@ -48,8 +57,9 @@ def start(
   host: String,
   port: Int,
   limits: Serving.Limits = Serving.Limits(),
+  auth: Auth = Auth(),
 ) -> Result[Running]
-  return error("the host is #{host}, only loopback hosts are served") if host != "127.0.0.1" and host != "localhost"
+  try check_auth(host, auth)
 
   try Serving.check_limits(limits)
   tok = try Bpe.open("#{dir}/tokenizer.json")
@@ -70,6 +80,7 @@ def start(
     counters: ATS.new(),
     answer_timeout_ms: answer_timeout_ms,
     responses: some(Cache.memory(Api.RESPONSES_BYTES)),
+    api_key: auth.api_key,
   )
 
   case Bond.start(Api.app(api), host, port)
@@ -163,7 +174,7 @@ def parser() -> OP.Parser
   defaults = Serving.Limits()
   OP.new(
     "server.agc",
-    "A loopback OpenAI-shaped chat server over a Qwen3 model (greedy, streaming only)",
+    "An OpenAI-shaped chat server over a Qwen3 model (greedy, streaming only)",
     [],
     [
       Opt(
@@ -173,7 +184,11 @@ def parser() -> OP.Parser
         help: "model folder: config.json, model.safetensors, tokenizer.json",
       ),
       Opt(name: "name", metavar: "NAME", default: "qwen3", help: "model name in the chunk bodies"),
-      Opt(name: "host", default: "127.0.0.1", help: "address to listen on: 127.0.0.1 or localhost only"),
+      Opt(
+        name: "host",
+        default: "127.0.0.1",
+        help: "address to listen on; a host that is not 127.0.0.1 or localhost needs --api-key-env or --no-auth",
+      ),
       Opt(name: "port", kind: Kind.Int, default: "8080", help: "port to listen on, 0 for a free one"),
       Opt(
         name: "max-active",
@@ -212,6 +227,13 @@ def parser() -> OP.Parser
         help: "tokens per block of the paged KV pool, 1 or more",
       ),
       Opt(
+        name: "api-key-env",
+        metavar: "NAME",
+        default: "",
+        help: "the environment variable that holds the API key; every route then needs Authorization: Bearer <key>",
+      ),
+      Opt(name: "no-auth", kind: Kind.Flag, help: "serve a host that is not loopback with no key (behind a proxy)"),
+      Opt(
         name: "reuse-prefixes",
         kind: Kind.Flag,
         help: (
@@ -220,6 +242,23 @@ def parser() -> OP.Parser
       ),
     ],
   )
+end
+
+# A host that is not loopback with neither a key nor `no_auth`, an empty key, and a key with `no_auth` are refused.
+def check_auth(host: String, auth: Auth) -> Result[Void]
+  case auth.api_key
+    some(key) ->
+      return error("the API key is empty") if key.empty?
+      return error("--api-key-env and --no-auth are exclusive") if auth.no_auth
+    none -> nil
+  end
+
+  loopback = host == "127.0.0.1" or host == "localhost"
+  if not loopback and auth.api_key.none? and not auth.no_auth
+    return error("the host is #{host}, which is not loopback: give --api-key-env, or --no-auth behind a proxy")
+  end
+
+  ok()
 end
 
 # `Generate.open` failed after the model was opened: closes the model and reports the reason.
@@ -243,9 +282,20 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
   end
 end
 
+## The `Auth` of the command line: the key in the environment variable `name` (none when `name` is empty), and
+## `no_auth`. A variable that is not set is an error, so a typo never starts an open server.
+def auth_from(name: String, no_auth: Bool) -> Result[Auth]
+  return ok(Auth(no_auth: no_auth)) if name.empty?
+
+  case System.env(name)
+    ok(key) -> ok(Auth(api_key: some(key), no_auth: no_auth))
+    error(_) -> error("--api-key-env names #{name}, which is not set")
+  end
+end
+
 ## The command line: `server.agc --model DIR [--name NAME] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
-## [--reuse-prefixes]`.
+## [--reuse-prefixes] [--api-key-env NAME] [--no-auth]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -265,6 +315,7 @@ def main() -> Void
     OP.string(options, "host"),
     OP.int(options, "port"),
     limits,
+    auth_from(OP.string(options, "api-key-env"), OP.flag(options, "no-auth")).unwrap!,
   ).unwrap!
 
   model_dir = OP.string(options, "model")
