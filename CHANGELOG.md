@@ -82,7 +82,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### server
 
 - **Breaking:** server asks for Agentica 0.40.0 (ml#302).
-- server keeps its modules in `src/`; `pkg/server/NAME` imports are unchanged (ml#302).
+- **Breaking:** server keeps its modules in `src/`: run it as `agentica src/server.agc` from `server/`; `pkg/server/NAME` imports are unchanged (ml#302).
 - `--warm-context N` compiles the plans of prompts and answers up to `N` tokens before the server listens, on XLA and without `--kv-blocks`, each logged with its ms (ml#477).
 - `--log-level debug` (or `AGENTICA_ML_SERVING_DEBUG=1`) prints a line per scheduler step with its device, rows, positions, KV room, plan (compiled or found) and the split of its time; `/metrics` adds each replica's compiles, plan hits, compile, execute and transfer ms, and the p50 and p95 step time (ml#477).
 - `--backend xla` serves a replica per device of the XLA plugin (each NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`, run so far with our CPU plugin standing in), and the requests go round them in turn; `Server.start` takes the `backends`, and `/metrics` sums the replicas and lists each under `replicas` (ml#477).
