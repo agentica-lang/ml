@@ -255,19 +255,21 @@ end
 def open[M](model: M, stepper: Stepper[M], usable: Int = 0) -> Result[Core[M]]
   ids = try Stepping.usable_ids(usable, stepper.vocab)
   cell: Channel[Stepping.Plans] = Channel.new(1)
-  try cell.send(Stepping.Plans(graphs: {}, compiles: 0), 1000)
+  try cell.send(Stepping.Plans(graphs: {}, counters: Stepping.Counters()), 1000)
   ok(Core(model: model, stepper: stepper, plans: cell, usable: ids, whole: false))
 end
 
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
-def compiles[M](g: Core[M]) -> Int
-  case Stepping.take_plans(g.plans)
-    some(p) ->
-      _ = g.plans.send(p, 0)
-      p.compiles
-    none -> 0
-  end
+def compiles[M](g: Core[M]) -> Int = counters(g).compiles
+
+## The rows the tensors of `cache` hold: its KV room, 0 for an empty cache.
+def cache_rows(cache: Cache) -> Int
+  return 0 if cache.keys.empty?
+  Tensor.shape(cache.keys[0])[2]
 end
+
+## What the compiled steps of `g` cost so far (`Stepping.Counters`).
+def counters[M](g: Core[M]) -> Stepping.Counters = Stepping.counters(g.plans)
 
 ## Ends the pins of the compiled steps of `g`, which a later call compiles again. Call it before the weights of the
 ## model are closed.
@@ -278,7 +280,7 @@ def close[M](g: Core[M]) -> Void
         Trace.close(p.graphs[key])
       end
 
-      _ = g.plans.send(Stepping.Plans(graphs: {}, compiles: p.compiles), 0)
+      _ = g.plans.send(Stepping.Plans(graphs: {}, counters: p.counters), 0)
     none -> nil
   end
 end
@@ -301,7 +303,10 @@ def start(sight: Optional[Sight] = none) -> Cache = Cache(keys: [], values: [], 
 ## never step a cache twice or read one after it was stepped.
 def step[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Stepping.Picked[Cache]]
   s = try advance(g, cache, ids, Stepping.Head.Pick)
+  picking = Time.monotonic_ms
   found = Stepping.chosen(s.head, g.usable)
+  picked = Time.monotonic_ms - picking
+  Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(pick_ms: c.pick_ms + picked) })
   if not found.ok?
     finish(s.cache)
   end
@@ -794,6 +799,7 @@ def advance[M](
   end
 
   backend = s.backend
+  uploading = Time.monotonic_ms
   made = fed_inputs(s, ids, cache.fed, cache.length, width, room, backend)
   if not made.ok?
     finish(cache)
@@ -809,6 +815,8 @@ def advance[M](
   end
 
   feed = seen.unwrap!
+  uploaded = Time.monotonic_ms - uploading
+  Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(upload_ms: c.upload_ms + uploaded) })
   held = cache.keys + cache.values
   in_place = Stepping.in_place?(backend, cache.keys, width, room)
   reach = room
@@ -897,13 +905,14 @@ def compiled_step[M](
     },
   )
 
-  outs = try Trace.run(plan, args)
+  outs = try Stepping.run_plan(g.plans, plan, args)
   sized = counted(s, outs)
   if not sized.ok?
     Lift.close(outs)
     return error(sized.message)
   end
 
+  fetching = Time.monotonic_ms
   head = Tensor.to_list(outs[0])
   Lift.close([outs[0]])
   if not head.ok?
@@ -912,6 +921,8 @@ def compiled_step[M](
   end
 
   kept = try hosted(s, outs.drop(1))
+  fetched = Time.monotonic_ms - fetching
+  Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(fetch_ms: c.fetch_ms + fetched) })
   ok(Advanced(head: head.unwrap!, cache: cache_of(s, kept)))
 end
 
@@ -1361,7 +1372,7 @@ def copied_on_device[M](
     },
   )
 
-  picked = try Trace.run(read, reading)
+  picked = try Stepping.run_plan(g.plans, read, reading)
   writing = tensors + picked + [into]
   write = Stepping.planned(
     g.plans,
@@ -1384,7 +1395,7 @@ def copied_on_device[M](
     return error(write.message)
   end
 
-  done = Trace.run(write.unwrap!, writing)
+  done = Stepping.run_plan(g.plans, write.unwrap!, writing)
   Lift.close(picked)
   done
 end
@@ -1455,7 +1466,7 @@ def compiled_paged[M](
     },
   )
 
-  Trace.run(plan, args)
+  Stepping.run_plan(g.plans, plan, args)
 end
 
 ## The same step, run now in an arena that keeps the new pool and the head alone, in the order of `compiled_paged`.

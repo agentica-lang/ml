@@ -239,6 +239,11 @@ def parser() -> OP.Parser
         help: "reference, or xla: a replica per XLA device (each NeuronCore under AGENTICA_ML_NEURON_PLUGIN)",
       ),
       Opt(
+        name: "log-level",
+        default: "info",
+        help: "info, or debug: a line per scheduler step (also AGENTICA_ML_SERVING_DEBUG=1)",
+      ),
+      Opt(
         name: "host",
         default: "127.0.0.1",
         help: "address to listen on; a host that is not 127.0.0.1 or localhost needs --api-key-env or --no-auth",
@@ -336,6 +341,16 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
 end
 
 ## The backends of `--backend`: the reference backend, or one `Backend.Xla` per device of the XLA plugin.
+## Whether the scheduler prints a line per step: `--log-level debug`, or `AGENTICA_ML_SERVING_DEBUG=1`.
+def debug_from(level: String) -> Result[Bool]
+  flag = System.env("AGENTICA_ML_SERVING_DEBUG")
+  case level
+    "debug" -> ok(true)
+    "info" -> ok(flag.ok? and flag.unwrap! == "1")
+    _ -> error("--log-level is #{level}: info or debug")
+  end
+end
+
 def backends_from(name: String) -> Result[List[Tensor.Backend]]
   case name
     "reference" -> ok([Tensor.Backend.Reference])
@@ -360,7 +375,7 @@ end
 
 ## The command line: `server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
-## [--reuse-prefixes] [--api-key-env NAME] [--no-auth]`.
+## [--reuse-prefixes] [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -372,6 +387,7 @@ def main() -> Void
     kv_blocks: OP.int(options, "kv-blocks"),
     kv_block_size: OP.int(options, "kv-block-size"),
     reuse_prefixes: OP.flag(options, "reuse-prefixes"),
+    debug: debug_from(OP.string(options, "log-level")).unwrap!,
   )
 
   running = start(
