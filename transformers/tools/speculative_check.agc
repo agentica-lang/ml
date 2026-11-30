@@ -1,11 +1,12 @@
-## Checks n-gram speculative decoding (`Speculative.generate`) against plain greedy decoding on a Qwen3 checkpoint, on
+## Checks n-gram speculative decoding (`Generate.generate_speculative`) against plain greedy decoding on a Qwen3 checkpoint, on
 ## ggml or XLA (a NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`): the ids must be the same, and the acceptance rate and
 ## the speed of both are printed, from a second call (the first one compiles the steps). Manual (it needs the
 ## checkpoint); run from `transformers/`:
 ##
 ##   agentica tools/speculative_check.agc MODEL_DIR [cpu|xla]
 ##
-## `NEW=n` sets the new tokens (64), and `WEIGHTS` the weights as in `bench_qwen.agc`.
+## `NEW=n` sets the new tokens (64), and `WEIGHTS` the weights as in `bench_qwen.agc`. The prompts are raw text,
+## without the chat template, so the acceptance rate says how drafts fare on such text, not in a chat.
 
 import Generate from "../generate"
 import Qwen3 from "../qwen3"
@@ -30,9 +31,17 @@ def main() -> Void
     System.exit(2)
   end
 
+  name = "cpu"
+  if args.size > 1
+    name = args[1]
+  end
+
   backend = Tensor.Backend.Ggml(Tensor.Device.Cpu)
-  if args.size > 1 and args[1] == "xla"
+  if name == "xla"
     backend = Tensor.Backend.Xla(Tensor.xla_device())
+  elsif name != "cpu"
+    puts("usage: speculative_check.agc MODEL_DIR [cpu|xla]")
+    System.exit(2)
   end
 
   case run(args[0], backend)
@@ -47,9 +56,10 @@ private
 
 def run(dir: String, backend: Tensor.Backend) -> Result[Void]
   tok = try Bpe.open("#{dir}/tokenizer.json")
+  new = try new_tokens()
   m = try Qwen3.open(dir, backend, try Load.weights_from_env())
   g = try Generate.open(m)
-  done = checked(g, tok, new_tokens())
+  done = checked(g, tok, new)
   Generate.close(g)
   Qwen3.close_model(m)
   done
@@ -69,9 +79,9 @@ def checked(g: Generate.Generator, tok: Bpe.ByteLevelBpe, new: Int) -> Result[Vo
     return error("prompt #{i}: speculative ids #{fast.ids}, greedy #{greedy}") if fast.ids != greedy
     s = fast.stats
     puts(
-      "prompt #{i}: #{ids.size} prompt tokens, #{greedy.size} new; greedy #{plain} ms (#{rate(greedy.size, plain)} " +
-      "tokens/s), speculative #{drafted} ms (#{rate(greedy.size, drafted)} tokens/s) in #{s.steps} steps, " +
-      "#{s.accepted}/#{s.drafted} drafts accepted (#{s.accept_rate})",
+      "prompt #{i}: #{ids.size} prompt tokens, #{greedy.size} new; greedy #{plain} ms (#{format("%.1f", rate(greedy.size, plain))} " +
+      "tokens/s), speculative #{drafted} ms (#{format("%.1f", rate(greedy.size, drafted))} tokens/s) in #{s.steps} steps, " +
+      "#{s.accepted}/#{s.drafted} drafts accepted (#{format("%.2f", s.accept_rate)})",
     )
   end
 
@@ -83,9 +93,12 @@ def rate(tokens: Int, ms: Int) -> Float
   (tokens * 1000).to_f / ms.to_f
 end
 
-def new_tokens() -> Int
+def new_tokens() -> Result[Int]
   case System.env("NEW")
-    ok(v) -> v.to_i.unwrap_or(64)
-    error(_) -> 64
+    error(_) -> ok(64)
+    ok(v) ->
+      n = v.to_i
+      return error("NEW is a positive integer, got #{v}") if !n.ok? or try n < 1
+      n
   end
 end
