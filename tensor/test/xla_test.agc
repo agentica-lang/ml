@@ -224,6 +224,7 @@ def test_a_set_rows_cache_passed_twice_is_kept() -> Result[Void]
   return ok() if !try Support.present()
   args = try rows_args(Support.xla())
   f = try Trace.compile((args + [args[0]]).map { |t| Trace.spec_of(t) }, &written_and_summed)
+  try Test.eq(f.xla.unwrap!.donated, [0])
   got = try Trace.run(f, args + [args[0]])
   try Test.assert(Tensor.to_list(args[0]).ok?, "the cache was consumed")
   want_args = try rows_args(Support.REF)

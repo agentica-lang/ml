@@ -762,7 +762,8 @@ end
   every other input is kept. A cache that fails the rule is copied, as
   `Trace.eval` does, and so is an aliased input whose tensor is also passed at
   another position of the run. As on ggml, the aliased inputs are consumed
-  even by a run that fails, such as a position outside the cache (ml#491). A run holds its inputs only while it runs.
+  even by a run that fails, such as a position outside the cache (ml#491). A
+  run holds its inputs only while it runs.
   `Train.fit` runs on XLA as on ggml, the batch gathered in the step. XLA
   stores `F32`, `F64`, `I32`, `I64`, `I16`, `I8`, `U8` and `Bool`; `F16` and
   the quantized dtypes are refused (no half or quantized weights).
