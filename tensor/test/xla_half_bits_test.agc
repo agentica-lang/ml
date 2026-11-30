@@ -3,10 +3,13 @@
 ## process of its own, with `AGENTICA_ML_HALF_BITS=1` and without, against the reference. Run from `tensor/`.
 
 import Support from "xla_support"
+import Tensor from "../tensor"
 import XlaDevice from "../src/xla_device"
 
 def test_every_half_pattern_widens_by_its_bits_as_the_reference() -> Result[Void]
   return ok() if !try Support.present()
+  # a NeuronCore takes one process, this one, so the probe could not open it; there the half tests run the widening
+  return ok() if Tensor.xla_device() != Tensor.Device.Cpu
   for bits in ["1", ""]
     lines = try probe(bits)
     try Test.eq(lines, ["mismatches 0", "mismatches 0"])
