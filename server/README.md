@@ -1,10 +1,11 @@
 # server
 
-A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health`, `GET /metrics`, and a
-streaming-only `POST /v1/chat/completions`, served by Bond on a loopback address. It is the first step of the serving
-work: greedy, one model, the existing `Serving` scheduler and the reference CPU backend. Later steps (speculative
-decoding, sampling, other backends, the Responses API) are not here; `--kv-blocks` keeps every sequence in one paged
-KV pool.
+A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health`,
+`GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`, served by Bond on a loopback
+address. It is the first step of the serving work: greedy, one model, the existing `Serving` scheduler and the
+reference CPU backend. Later steps (speculative decoding, sampling, other backends) are not here; `--kv-blocks` keeps
+every sequence in one paged KV pool, and `--reuse-prefixes` lets a continued response reuse the KV of the turns
+before it.
 
 - `server.agc` — the owner chain: `start` opens the tokenizer, the model and the generator in that order, warms up
   representative decode batch sizes, lends the generator to the scheduler and starts the HTTP server, `stop` ends the
@@ -42,6 +43,11 @@ when the blocks it may hold are free (its prompt padded to the next capacity whi
 `max_tokens`), waits in the queue while they are not, and is refused before the head (a 503) when the pool could never hold it.
 The pool is sized once, so a fixed memory holds more sequences than padded caches would: four requests of 3 tokens
 and 6 new ids fit in 13 blocks of 4 (52 rows) where their caches would take 64.
+
+`--reuse-prefixes` (with `--kv-blocks`) keeps the full blocks of every finished answer in the pool, idle, until a
+block is needed, and a prompt that starts with their tokens takes them instead of computing them again
+(`Serving.Limits.reuse_prefixes`). It pays off with `previous_response_id`, whose prompt starts with the tokens of the
+response it continues. `/metrics` counts `reused_tokens` and `prefilled_tokens`.
 
 Before `Server.start` binds the HTTP listener or reports ready, it warms up representative decode batch sizes
 (`1, 2, 4, ...` up to `max_width`, plus `max_width` itself, where `max_width = min(max_active, max_batch, batch_limit)`)
@@ -91,7 +97,26 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 - A client that disconnects is noticed on the next write that fails or times out, never sooner: the sequence is then
   dropped and its slot freed. There is no read of the socket to notice it earlier, so a sequence whose client left
   may hold its slot for a bounded while (the events channel holds 16 pieces, each write waits 10 s at most).
-- No authentication: the server listens on loopback only and refuses any other host.
+- A message whose content holds the text of an added token of the tokenizer (`<|im_start|>`, `<|im_end|>`, ...) is a
+  400 in both routes, so the special ids of a prompt come only from the template.
+- `POST /v1/responses` reads `input` (a text, or a list of turns with a `role` of `system`, `user` or `assistant` and
+  a `content` that is a text or a list of `input_text` and `output_text` parts), `model` (when given, the served
+  name), `max_output_tokens` (as `max_tokens`), `stream: true`, `store` (true when absent) and `previous_response_id`.
+  Any other part type or role is a 400, and so is each field the server cannot honour: `tools`, `tool_choice`,
+  `parallel_tool_calls`, `n`, `text`, `reasoning`, `truncation`, `metadata`, `top_logprobs`, `instructions`,
+  `temperature` and `top_p`. Other fields are ignored. It streams `response.created`, `response.output_text.delta`
+  events and `response.completed`, or `response.incomplete` when `max_output_tokens` cut the answer; a failure after
+  the head is an `error` event. The server keeps the tokens of each stored response (prompt and answer) in a store of
+  16 MiB that drops the oldest first, with the client scope: a hash of the `Authorization` header, empty without one.
+- A request that names `previous_response_id` continues those tokens: they, then `<|im_end|>` and the template of the
+  new turns. The history is the tokens the model computed, not the text rendered again, so its blocks match in the
+  pool. An id of another scope, an unknown one, one stored with `store: false` or one the store dropped is a 404 that
+  says nothing of it; the id is a lookup key, not proof. Whether the pool still holds the blocks changes what is
+  computed, never the answer. Only the qwen3 template continues; other models are a 400.
+- No authentication: the server listens on loopback only and refuses any other host. The scope of a response is not
+  authentication either: it only keeps clients with different `Authorization` headers apart. Every client without
+  the header shares the empty scope. An entry too big for the store (over half of it) is not stored, so continuing
+  it is a 404, and any client can push the others' responses out of the store by making new ones.
 - `GET /metrics` returns JSON from `Serving.stats`: `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
   `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,
@@ -109,10 +134,13 @@ cd server
 agentica check
 agentica fmt --check
 agentica test --max-steps 10000000
+agentica test --max-steps 400000000 long/   # the continuations over a paged pool, as CI runs them
 ```
 
 The tests spawn `test/chat_peer.py` for the fixture, so they need `python3`; every streamed answer is compared with
 the same greedy answer from `Generate.generate`, and two clients stream at once to check that they advance together.
 Ten clients stream at once against `--max-active 10 --max-batch 10`, and the scheduler's own `Serving.stats` has to
 count a shared decode round, which is what proves batching reached the real server path; the stats carry no width, so
-the test does not claim one round held all ten rows.
+the test does not claim one round held all ten rows. `long/responses_test.agc` checks that a continued response
+answers what a server with a cache per sequence answers, that it reused the first turn's blocks, that a pool that had
+to evict them prefills again with the same answer, and that two branches of one response keep their own histories.

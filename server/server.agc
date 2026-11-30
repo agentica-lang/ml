@@ -12,6 +12,7 @@ import OP from "std/option_parser"
 import {Opt, Kind} from "std/option_parser"
 import Api from "api"
 import Bpe from "pkg/transformers/tokenizer/bpe"
+import Cache from "std/cache"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
@@ -68,6 +69,7 @@ def start(
     max_max_tokens: Api.MAX_MAX_TOKENS,
     counters: ATS.new(),
     answer_timeout_ms: answer_timeout_ms,
+    responses: some(Cache.memory(Api.RESPONSES_BYTES)),
   )
 
   case Bond.start(Api.app(api), host, port)
@@ -209,6 +211,13 @@ def parser() -> OP.Parser
         default: "#{defaults.kv_block_size}",
         help: "tokens per block of the paged KV pool, 1 or more",
       ),
+      Opt(
+        name: "reuse-prefixes",
+        kind: Kind.Flag,
+        help: (
+          "keep the KV blocks of finished answers in the pool for prompts that start with them (needs --kv-blocks)"
+        ),
+      ),
     ],
   )
 end
@@ -235,7 +244,8 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
 end
 
 ## The command line: `server.agc --model DIR [--name NAME] [--host HOST] [--port PORT] [--max-active N]
-## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]`.
+## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
+## [--reuse-prefixes]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -246,6 +256,7 @@ def main() -> Void
     max_queue_wait_ms: OP.int(options, "max-queue-wait-ms"),
     kv_blocks: OP.int(options, "kv-blocks"),
     kv_block_size: OP.int(options, "kv-block-size"),
+    reuse_prefixes: OP.flag(options, "reuse-prefixes"),
   )
 
   running = start(

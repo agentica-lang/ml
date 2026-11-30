@@ -263,6 +263,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
       "64",
       "--kv-block-size",
       "8",
+      "--reuse-prefixes",
       "--model",
       "/tmp/chat",
     ],
@@ -274,6 +275,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.int(parsed, "max-queue-wait-ms"), 5000)
   try Test.eq(OP.int(parsed, "kv-blocks"), 64)
   try Test.eq(OP.int(parsed, "kv-block-size"), 8)
+  try Test.eq(OP.flag(parsed, "reuse-prefixes"), true)
   try Test.eq(OP.string(parsed, "model"), "/tmp/chat")
   defaults = try OP.parse(Server.parser(), [])
   try Test.eq(OP.int(defaults, "max-active"), 2)
@@ -282,6 +284,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.int(defaults, "max-queue-wait-ms"), 30_000)
   try Test.eq(OP.int(defaults, "kv-blocks"), 0)
   try Test.eq(OP.int(defaults, "kv-block-size"), 16)
+  try Test.eq(OP.flag(defaults, "reuse-prefixes"), false)
   try Test.error?(OP.parse(Server.parser(), ["--max-active", "ten"]))
   try Test.error?(OP.parse(Server.parser(), ["--max-queue-wait-ms", "ten"]))
   ok()
