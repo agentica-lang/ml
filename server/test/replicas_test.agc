@@ -21,6 +21,7 @@ def test_two_replicas_take_a_request_each() -> Result[Void]
     try Test.assert(!first.empty?, "the first answer has no text")
     try Test.eq(first, second)
     try Test.eq(seen.completed_requests, 2)
+    try Test.eq(seen.step_ms_p95, seen.replicas.map { |s| s.step_ms_p95 }.max.unwrap!)
     Test.eq(seen.replicas.map { |s| s.completed_requests }, [1, 1])
   end
 end
