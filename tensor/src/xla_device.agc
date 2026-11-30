@@ -20,3 +20,17 @@ def device() -> Types.Device
   return Types.Device.Neuron(0) if not plugin_override().empty?
   Types.Device.Cpu
 end
+
+## Whether a half weight must be widened to `F32` by its bits (`stablehlo.agc`): on a NeuronCore, unless
+## `NEURON_CC_FLAGS` asks the compiler to cast products to a half type (`--auto-cast` other than `none`), which makes the
+## exact widening a cost that buys nothing.
+def half_by_bits?() -> Bool
+  return false if device() == Types.Device.Cpu
+  flags = case System.env("NEURON_CC_FLAGS")
+    ok(v) -> v
+    error(_) -> ""
+  end
+
+  return true if not flags.include?("--auto-cast")
+  flags.include?("--auto-cast none") or flags.include?("--auto-cast=none")
+end

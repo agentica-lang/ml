@@ -197,9 +197,9 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int) -> 
       from = try ir_type(x.shape, x.dtype)
       to = try ir_type(wide.shape, wide.dtype)
       lines = out.lines
-      if x.dtype == Types.Dtype.BF16 and XlaDevice.device() != Types.Device.Cpu
+      if x.dtype == Types.Dtype.BF16 and XlaDevice.half_by_bits?()
         lines = lines + try bf16_bits(x.shape, names[i], first + lines.size)
-      elsif x.dtype == Types.Dtype.F16 and XlaDevice.device() != Types.Device.Cpu
+      elsif x.dtype == Types.Dtype.F16 and XlaDevice.half_by_bits?()
         lines = lines + (try f16_bits(x.shape, names[i], first + lines.size)).defs
       else
         lines = lines.push(try ir_op("stablehlo.convert", [names[i]], [from], to, [], first + lines.size))

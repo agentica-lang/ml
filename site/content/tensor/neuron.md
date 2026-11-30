@@ -72,7 +72,7 @@ TENSOR_REQUIRE_XLA=1 timeout 1800 agentica test --max-steps 10000000 \
 
 The lowering keeps the answers of the CPU on a NeuronCore, where its compiler would change them:
 
-- A half weight (`F16` or `BF16`) that a product reads is widened to `F32` by its bits, not by a `convert`, which the compiler would fold into a product in half precision (about 1e-3 off).
+- A half weight (`F16` or `BF16`) that a product reads is widened to `F32` by its bits, not by a `convert`, which the compiler would fold into a product in half precision (about 1e-3 off). The widening reads and writes every weight on each run; under `--auto-cast` (other than `none`) the products are in bf16 anyway, so the program keeps the plain `convert` and the speed.
 - `top_ids` is XLA's `TopK` (`chlo.top_k`), not a sort, which this compiler does not build.
 - `to_dtype` from a float to an integer truncates toward zero first, as on the CPU, where a NeuronCore's conversion rounds.
 - The indices of `scatter_add` and `set_rows` are clamped into the rows, so an index outside them is the usual error and not a fault of the device.
