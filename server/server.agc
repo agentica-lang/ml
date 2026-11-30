@@ -43,6 +43,13 @@ struct Replica
   warmup: Warmup
 end
 
+## A model and its generator on one backend, before its warm-up and its scheduler.
+struct Opened
+  model: Qwen3.Qwen3
+  generator: Generate.Generator
+  backend: Tensor.Backend
+end
+
 ## What the server borrows while it runs: everything `stop` undoes, in reverse.
 struct Running
   server: HTTP.Server
@@ -77,12 +84,37 @@ def start(
     on = [Tensor.Backend.Reference]
   end
 
-  replicas: List[Replica] = []
+  return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
+  opened: List[Opened] = []
   for backend in on
-    case replica(dir, backend, limits, warm)
-      ok(r) -> replicas = replicas.push(r)
+    case open_replica(dir, backend)
+      ok(o) -> opened = opened.push(o)
+      error(e) ->
+        close_opened(opened)
+        return error(e.message)
+    end
+  end
+
+  tasks = opened.map { |o| Task.spawn do warmed(o, limits, warm) end }
+  results: List[Result[Warmup]] = tasks.map { |t| Task.await(t) }
+  for r in results
+    if not r.ok?
+      close_opened(opened)
+      return error(r.message)
+    end
+  end
+
+  replicas: List[Replica] = []
+  for i in 0...opened.size
+    o = opened[i]
+    case Serving.start(o.generator, limits)
+      ok(serving) ->
+        replicas = replicas.push(
+          Replica(serving: serving, generator: o.generator, model: o.model, warmup: results[i].unwrap!),
+        )
       error(e) ->
         _ = close_replicas(replicas)
+        close_opened(opened.drop(i))
         return error(e.message)
     end
   end
@@ -109,6 +141,29 @@ def start(
     error(e) ->
       _ = close_replicas(replicas)
       error(e.message)
+  end
+end
+
+def open_replica(dir: String, backend: Tensor.Backend) -> Result[Opened]
+  model = try Qwen3.open(dir, backend)
+  generator = try undone(model, Generate.open(model))
+  ok(Opened(model: model, generator: generator, backend: backend))
+end
+
+def warmed(o: Opened, limits: Serving.Limits, warm: Int) -> Result[Warmup]
+  w = try warmup(o.generator, limits)
+  if warm > 0 and Generate.buckets?(o.generator)
+    context = try warm_context(o.generator, limits, warm, "#{o.backend}")
+    w = w.with(context_compiles: context)
+  end
+
+  ok(w)
+end
+
+def close_opened(opened: List[Opened]) -> Void
+  for o in opened
+    Generate.close(o.generator)
+    Qwen3.close_model(o.model)
   end
 end
 
