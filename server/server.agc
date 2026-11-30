@@ -229,7 +229,6 @@ def parser() -> OP.Parser
       Opt(
         name: "api-key-env",
         metavar: "NAME",
-        default: "",
         help: "the environment variable that holds the API key; every route then needs Authorization: Bearer <key>",
       ),
       Opt(name: "no-auth", kind: Kind.Flag, help: "serve a host that is not loopback with no key (behind a proxy)"),
@@ -315,7 +314,7 @@ def main() -> Void
     OP.string(options, "host"),
     OP.int(options, "port"),
     limits,
-    auth_from(OP.string(options, "api-key-env"), OP.flag(options, "no-auth")).unwrap!,
+    auth_from(OP.optional_string(options, "api-key-env").unwrap_or(""), OP.flag(options, "no-auth")).unwrap!,
   ).unwrap!
 
   model_dir = OP.string(options, "model")

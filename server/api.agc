@@ -295,7 +295,7 @@ end
 def authorized(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   header = Bond.request_header(conn, "authorization").unwrap_or("")
   given = ""
-  if header.slice(0, 7).downcase == "bearer "
+  if header.length > 7 and header.slice(0, 7).downcase == "bearer "
     given = header.slice(7, header.length - 7)
   end
 
