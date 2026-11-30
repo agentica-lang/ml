@@ -283,13 +283,20 @@ def compile(
   checked: Bool,
   devices: List[Types.Device],
 ) -> Result[Program]
+  return error("compile: a program runs on one device, got #{devices.size}") if devices.size != 1
   indices: List[Int] = []
   for d in devices
     indices = indices.push(try index_of(d, "compile"))
   end
 
-  for c in constants
+  for i in 0...constants.size
+    c = constants[i]
     _ = try handle_of(c)
+    if c.backend != Types.Backend.Xla(devices[0])
+      return error(
+        "compile: constant #{i} is on #{Types.backend_name(c.backend)}, the program on #{Types.device_name(devices[0])}",
+      )
+    end
   end
 
   extra = case checked

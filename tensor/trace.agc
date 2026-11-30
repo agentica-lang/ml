@@ -309,7 +309,7 @@ def compile(specs: List[Spec], f: Fn[List[Types.Tensor], Result[List[Types.Tenso
         ),
       )
     Types.Backend.Xla(device) ->
-      m = try Stablehlo.emit(inputs, outs, true, true)
+      m = try Stablehlo.emit(inputs, outs, true, true, some(device))
       p = try Xla.compile(m.text, m.constants, outs, m.donated, m.checked, [device])
       ok(Compiled(specs: specs, inputs: [], outs: [], backend: backend, program: none, pin: none, xla: some(p)))
     _ -> ok(Compiled(specs: specs, inputs: inputs, outs: outs, backend: backend, program: none, pin: none, xla: none))
@@ -567,7 +567,7 @@ def xla_evaluate(
   end
 
   inputs = (try Lower.walk(outs, positions)).select { |t| env.has_key?(Graph.id_of(t)) }
-  m = try Stablehlo.emit(inputs, outs, false, true)
+  m = try Stablehlo.emit(inputs, outs, false, true, some(device))
   p = try Xla.compile(m.text, m.constants, outs, [], m.checked, [device])
   values = Xla.execute(p, inputs.map { |t| env[Graph.id_of(t)] })
   Native.close(p.program)
@@ -728,10 +728,10 @@ def vjp(t: Types.Tensor, n: Types.Node, ct: Types.Tensor, i: Int) -> Result[Opti
     Types.Op.Reshape -> part(Tensor.reshape(ct, x.shape))
     Types.Op.Copy -> ok(some(ct))
     Types.Op.Contiguous -> ok(some(ct))
-    # A backend that computes serves one device, `Cpu` or XLA's `Neuron(0)`,
-    # so a move there stays on its device.
+    # A compiled program runs on one device, `Cpu` or a NeuronCore, so a move
+    # there stays on its device.
     Types.Op.ToDevice(Types.Device.Cpu) -> ok(some(ct))
-    Types.Op.ToDevice(Types.Device.Neuron(0)) -> ok(some(ct))
+    Types.Op.ToDevice(Types.Device.Neuron(_)) -> ok(some(ct))
     Types.Op.ToDevice(_) -> error("to_device has no backward rule across devices yet")
     Types.Op.Eq -> ok(none)
     Types.Op.Argmax(_, _) -> ok(none)

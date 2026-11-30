@@ -124,7 +124,7 @@ def packed?(dtype: Types.Dtype) -> Bool = Types.is_packed_dtype(dtype)
 ## The backend of `t`: a field read, no backend call.
 def backend(t: Types.Tensor) -> Types.Backend = t.backend
 
-## The device of `Backend.Xla` in this process: `Neuron(0)` when `AGENTICA_ML_NEURON_PLUGIN` names Neuron's plugin (the
+## The first device of `Backend.Xla` in this process: `Neuron(0)` when `AGENTICA_ML_NEURON_PLUGIN` names Neuron's plugin (the
 ## first NeuronCore `NEURON_RT_VISIBLE_CORES` shows), else `Cpu`.
 def xla_device() -> Types.Device = Xla.device()
 

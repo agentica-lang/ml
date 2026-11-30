@@ -39,12 +39,27 @@ def checks() -> Result[List[String]]
   out = out.push("compiles #{first} then #{Xla.compiles() - compiles - first}")
   moved = try Tensor.to_device(xs[0], devices.last)
   out = out.push("moved #{Types.backend_name(Tensor.backend(moved))} #{try Tensor.to_list(moved)}")
+  # closed, the program compiles again for its device, and the copy is an argument there
+  Trace.close(programs.last)
+  again = (try Trace.run(programs.last, [moved]))[0]
+  out = out.push("ran again #{Types.backend_name(Tensor.backend(again))} #{try Tensor.to_list(again)}")
+  free(again)
   free(moved)
+  kept = Xla.buffers()
+  same = try Tensor.to_device(xs[0], devices[0])
+  out = out.push("same device copies #{Xla.buffers() - kept}, #{Types.backend_name(Tensor.backend(same))}")
   across = Xla.execute(programs.last.xla.unwrap!, [xs[0]])
   out = out.push(across.message)
+  stranger = Trace.compile(
+    [Trace.spec_of(xs.last)],
+    ->(ys: List[Tensor.Tensor]) { ok([try Tensor.add(ys[0], Trace.constant(xs[0]))]) },
+  )
+
+  out = out.push(stranger.message)
 
   past = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Neuron(devices.size)))
   out = out.push(past.message)
+  out = out.push(Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Cpu)).message)
   for x in xs
     free(x)
   end

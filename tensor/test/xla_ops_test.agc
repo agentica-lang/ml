@@ -509,7 +509,7 @@ def test_identity_ops_match_the_reference_and_unsupported_xla_device_is_rejected
   )
 
   try Test.assert(!r.ok?, "XLA accepted a Vulkan to_device target")
-  Test.assert(r.message.include?("XLA runs on Cpu or Neuron(0)"), r.message)
+  Test.assert(r.message.include?("cannot lower to_device to Vulkan(0)"), r.message)
 end
 
 def volume(shape: List[Int]) -> Int = shape.reduce(1) do |acc, d| acc * d end

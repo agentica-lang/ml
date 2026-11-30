@@ -735,13 +735,13 @@ end
   `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`). A buffer lives on
   one device, a program is compiled for a list of devices (one today, a
   device assignment in its options) and its arguments must be there, and
-  `to_device` copies between them. The lowering of `to_device` accepts only
-  the first device. `AGENTICA_ML_XLA_CPU_DEVICES=n` asks our CPU plugin for
-  `n` host devices, so a test loads it as the override and runs `Neuron(0)`
-  and `Neuron(1)` on one machine. The site page `tensor/neuron` is the guide.
-  A compiled program goes in a cache of the process keyed by its text and
-  device (32 programs, the least recently
-  used one that nobody holds leaves first), so `evaluate`, which compiles for
+  `to_device` copies between them. A traced `to_device` lowers only to the
+  program's own device. `AGENTICA_ML_XLA_CPU_DEVICES=n`, a test knob, asks our
+  CPU plugin for `n` host devices, so a test loads it as the override and runs
+  `Neuron(0)` and `Neuron(1)` on one machine. The site page `tensor/neuron` is
+  the guide. A compiled program goes in a cache of the process keyed by its
+  text and device (32 programs, the least recently used one that nobody holds
+  leaves first), so `evaluate`, which compiles for
   each call, compiles a retraced function once, and `Trace.close` lets go of
   the program as it ends a ggml pin: a run afterwards finds it in the cache or
   compiles it again. The moments that an `adam_step` updates in place (the

@@ -20,8 +20,12 @@ def test_each_device_compiles_runs_and_moves_its_own_tensors() -> Result[Void]
       "Xla(Neuron(1)) [Values.Float(2.0), Values.Float(6.0), Values.Float(12.0)]",
       "compiles 2 then 0",
       "moved Xla(Neuron(1)) [Values.Float(1.0), Values.Float(2.0), Values.Float(3.0)]",
+      "ran again Xla(Neuron(1)) [Values.Float(2.0), Values.Float(6.0), Values.Float(12.0)]",
+      "same device copies 0, Xla(Neuron(0))",
       "an argument of the run is on another device than its program",
+      "compile: constant 0 is on Xla(Neuron(0)), the program on Neuron(1)",
       "zeros: the XLA plugin serves 2 devices, Neuron(0) to Neuron(1) (the cores NEURON_RT_VISIBLE_CORES shows), got Neuron(2)",
+      "zeros: AGENTICA_ML_NEURON_PLUGIN is set, so the XLA backend serves NeuronCores, not Cpu",
       "buffers 0",
     ],
   )

@@ -156,7 +156,8 @@ def pairable(backend: Tensor.Backend) -> Bool
     Tensor.Backend.Reference -> true
     Tensor.Backend.Ggml(_) -> true
     Tensor.Backend.Torch(Tensor.Device.Cpu) -> true
-    Tensor.Backend.Xla(device) -> Tensor.xla_devices().include?(device)
+    Tensor.Backend.Xla(Tensor.Device.Vulkan(_)) -> false
+    Tensor.Backend.Xla(_) -> true
     _ -> false
   end
 end
