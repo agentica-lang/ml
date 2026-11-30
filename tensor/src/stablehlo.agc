@@ -15,6 +15,7 @@ import Pool from "stablehlo_pool"
 import Reduce from "stablehlo_reduce"
 import Delta from "stablehlo_delta"
 import Types from "types"
+import XlaDevice from "xla_device"
 
 ## Starts the text of a node that has two results.
 TWO = "<2>"
@@ -223,10 +224,12 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int) -> Resul
     Types.Op.Full(v) -> ok([try splat(v, t.shape, t.dtype)])
     Types.Op.Copy -> ok([])
     Types.Op.Contiguous -> ok([])
-    Types.Op.ToDevice(Types.Device.Cpu) -> ok([])
-    Types.Op.ToDevice(Types.Device.Neuron(0)) -> ok([])
     Types.Op.ToDevice(device) ->
-      error("XLA runs on Cpu or Neuron(0); cannot lower to_device to #{Types.device_name(device)}")
+      return ok([]) if device == XlaDevice.device()
+      error(
+        "XLA runs on Cpu or Neuron(0), here #{Types.device_name(XlaDevice.device())}; cannot lower to_device to " +
+        "#{Types.device_name(device)}",
+      )
     Types.Op.Add -> elementwise("add", a, out, first)
     Types.Op.Sub -> elementwise("subtract", a, out, first)
     Types.Op.Mul -> elementwise("multiply", a, out, first)

@@ -9,7 +9,8 @@ def test_a_plugin_override_serves_neuron_and_loads_that_file() -> Result[Void]
   try Test.eq(out[0], "Neuron(0)")
   # without the native module there is no loader to name the file
   return ok() if !Native.load("xla").ok?
-  Test.assert(out[1].include?("/nonexistent/libneuronpjrt.so"), out[1])
+  try Test.assert(out[1].include?("/nonexistent/libneuronpjrt.so"), out[1])
+  Test.assert(out[1].include?("AGENTICA_ML_XLA_PLUGIN"), out[1])
 end
 
 def test_without_an_override_the_device_is_the_cpu() -> Result[Void]
@@ -38,5 +39,7 @@ def probe(env: Map[String, String]) -> Result[List[String]]
   out = try Process.output(p, 60_000)
   code = try Process.wait(p, 60_000)
   return error("the probe exited with #{code}: #{out.stderr}") if code != 0
-  ok(out.stdout.strip.split("\n"))
+  lines = out.stdout.strip.split("\n")
+  return error("the probe printed #{out.stdout} (stderr: #{out.stderr})") if lines.size < 2
+  ok(lines)
 end

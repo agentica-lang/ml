@@ -4,7 +4,7 @@ description: Run Backend.Xla on a NeuronCore of an AWS Inferentia2 or Trainium m
 weight: 3
 ---
 
-`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or any other one that `AGENTICA_ML_XLA_PLUGIN` names. AWS ships one for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
+`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_XLA_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
 
 ## Set up
 
@@ -18,7 +18,7 @@ export NEURON_CC_FLAGS=""
 ```
 
 - `PATH` must hold the environment's `bin`: the plugin runs the Neuron compiler, `neuronx-cc`, from there.
-- `AGENTICA_ML_XLA_PLUGIN` is the plugin's file. Set and not empty, it replaces our CPU plugin for the whole process, and `tools/install_xla.agc` is not needed. Empty or unset, the backend loads the CPU plugin.
+- `AGENTICA_ML_XLA_PLUGIN` is the Neuron plugin's file. Set and not empty, it replaces our CPU plugin for the whole process and the device becomes `Neuron(0)`, and `tools/install_xla.agc` is not needed. Empty or unset, the backend loads the CPU plugin.
 - `NEURON_RT_VISIBLE_CORES` picks the NeuronCore, here the first. A process uses one core.
 - `NEURON_CC_FLAGS` passes options to the compiler (see bf16 below).
 
