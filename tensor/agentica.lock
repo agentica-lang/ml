@@ -4,7 +4,7 @@ version = 1
 name = "agc-ir"
 git = "https://github.com/agentica-lang/ml"
 subdir = "agc-ir"
-tag = "agc-ir-0.1.0"
+tag = "agc-ir-0.8.0"
 workspace = true
 
 [[package]]

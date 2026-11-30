@@ -4,7 +4,7 @@ version = 1
 name = "agc-ir"
 git = "https://github.com/agentica-lang/ml"
 subdir = "agc-ir"
-tag = "agc-ir-0.1.0"
+tag = "agc-ir-0.8.0"
 workspace = true
 
 [[package]]
@@ -19,7 +19,7 @@ hash = "sha256:a7255bec0bd06e970ee16346a6bea4a5431a59b62d567e1f814352eadbb87a63"
 name = "hub"
 git = "https://github.com/agentica-lang/ml"
 subdir = "hub"
-tag = "hub-0.7.0"
+tag = "hub-0.8.0"
 workspace = true
 
 [[package]]
@@ -42,7 +42,7 @@ hash = "sha256:fe2c24d565d80375887b791bbf8d89968f1af128e086b3881989ae629166d301"
 name = "nn"
 git = "https://github.com/agentica-lang/ml"
 subdir = "nn"
-tag = "nn-0.7.0"
+tag = "nn-0.8.0"
 workspace = true
 
 [[package]]
@@ -73,19 +73,19 @@ hash = "sha256:35d7c26534c4e8a6cd954062dbf1f48514452347726ef9d69d7701f39d24c705"
 name = "tensor"
 git = "https://github.com/agentica-lang/ml"
 subdir = "tensor"
-tag = "tensor-0.7.0"
+tag = "tensor-0.8.0"
 workspace = true
 
 [[package]]
 name = "train"
 git = "https://github.com/agentica-lang/ml"
 subdir = "train"
-tag = "train-0.7.0"
+tag = "train-0.8.0"
 workspace = true
 
 [[package]]
 name = "transformers"
 git = "https://github.com/agentica-lang/ml"
 subdir = "transformers"
-tag = "transformers-0.7.0"
+tag = "transformers-0.8.0"
 workspace = true
