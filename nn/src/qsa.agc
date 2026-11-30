@@ -89,6 +89,10 @@ def mask(
   try check(p)
   q_shape = Tensor.shape(queries)
   k_shape = Tensor.shape(keys)
+  if Tensor.dtype(queries) != Tensor.Dtype.F32 or Tensor.dtype(keys) != Tensor.Dtype.F32
+    return error("qsa: the queries are #{Tensor.dtype(queries)} and the keys #{Tensor.dtype(keys)}, need F32")
+  end
+
   if q_shape.size != 3 or q_shape[0] != p.heads or q_shape[2] != p.width
     return error("qsa: the queries are #{q_shape}, need [#{p.heads}, q, #{p.width}]")
   end

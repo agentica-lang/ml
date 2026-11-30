@@ -11,6 +11,17 @@
 import Emb from "../embedding"
 import Tensor from "pkg/tensor/tensor"
 
+## The largest of the fields `hashing` takes: far above any config of Qwen4-Exp, they bound the primes it searches.
+MOST_NGRAM = 16
+
+MOST_HEADS = 64
+
+MOST_LAYER = 64
+
+MOST_DIVISOR = 1_048_576
+
+I32_MOST = 2_147_483_647
+
 ## The hashing of one PLE layer: the config fields of Qwen4-Exp (`vocab_size`, `ngram_size`, `heads_per_ngram`,
 ## `ngram_vocab_size_base`, `make_ngram_vocab_size_divisible_by`, `seed`, `eos_token_id`) and the 0-based index of the
 ## layer among the PLE layers (`layer`).
@@ -45,6 +56,19 @@ def hashing(n: NGram) -> Result[Hashing]
   return error("ngram: vocab_base is #{n.vocab_base}, needs 2 or more") if n.vocab_base < 2
   return error("ngram: divisor is #{n.divisor}, needs 1 or more") if n.divisor < 1
   return error("ngram: layer is #{n.layer}, needs 0 or more") if n.layer < 0
+  return error("ngram: ngram_size is #{n.ngram_size}, needs at most #{MOST_NGRAM}") if n.ngram_size > MOST_NGRAM
+  if n.heads_per_ngram > MOST_HEADS
+    return error("ngram: heads_per_ngram is #{n.heads_per_ngram}, needs at most #{MOST_HEADS}")
+  end
+
+  return error("ngram: layer is #{n.layer}, needs at most #{MOST_LAYER}") if n.layer > MOST_LAYER
+  return error("ngram: divisor is #{n.divisor}, needs at most #{MOST_DIVISOR}") if n.divisor > MOST_DIVISOR
+  # the rows of the table are I32 ids: `heads` primes from `vocab_base` on must fit, and `rows` is checked after
+  most = (I32_MOST - n.divisor) / heads(n)
+  if n.vocab_base > most
+    return error("ngram: vocab_base is #{n.vocab_base}, needs at most #{most} for #{heads(n)} heads of I32 ids")
+  end
+
   if n.eos < 0 or n.eos >= n.vocab_size
     return error("ngram: eos is #{n.eos}, outside the vocabulary of #{n.vocab_size}")
   end
@@ -66,6 +90,7 @@ def hashing(n: NGram) -> Result[Hashing]
   end
 
   rows = ((total + n.divisor - 1) / n.divisor) * n.divisor
+  return error("ngram: a table of #{rows} rows is more than I32 ids hold") if rows > I32_MOST
   ok(Hashing(multipliers: try multipliers(n), sizes: sizes, offsets: offsets, rows: rows))
 end
 
@@ -82,6 +107,12 @@ end
 ## The ids of each token of `ids` after `context` (the `ngram_size - 1` tokens before them, `start` for none): one
 ## list of `heads(n)` table rows per token.
 def ngram_ids(n: NGram, h: Hashing, context: List[Int], ids: List[Int]) -> Result[List[List[Int]]]
+  if h.multipliers.size != n.ngram_size or h.sizes.size != heads(n) or h.offsets.size != heads(n)
+    return error(
+      "ngram: #{h.multipliers.size} multipliers and #{h.sizes.size} heads, need #{n.ngram_size} and #{heads(n)}",
+    )
+  end
+
   if context.size != n.ngram_size - 1
     return error("ngram: the context holds #{context.size} tokens, needs #{n.ngram_size - 1}")
   end

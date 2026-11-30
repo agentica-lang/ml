@@ -1,8 +1,8 @@
-## `Qsa`, the token selection of the indexed attention of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), against an
-## independent Python copy of Hugging Face's `Qwen4ExpTextQSAIndexer` (`qsa_golden.py`, `fixtures/qsa_golden.json`):
-## the keys each query reads for three tiny indexers (blocks of 2, 3 and 4, one to three heads), on the reference and
-## on ggml (CPU); the last rows again from a cache of earlier keys, with M-RoPE positions; and the attention the mask
-## gates. Run from `nn/`.
+## `Qsa`, the token selection of the indexed attention of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), against an independent
+## Python copy of Hugging Face's `Qwen4ExpTextQSAIndexer` (`qsa_golden.py`, `fixtures/qsa_golden.json`): the keys each
+## query reads for three tiny indexers (blocks of 2, 3 and 4, one to three heads) and one whose positions jump in the
+## middle, on the reference and on ggml (CPU); the last rows again from a cache of earlier keys, with M-RoPE positions;
+## and the attention the mask gates. Run from `nn/`.
 
 import Nn from "../nn"
 import Qsa from "../qsa"
@@ -23,6 +23,7 @@ struct Case
   rotary: Int
   ratio: Int
   budget: Int
+  positions: List[Int]
   theta: Float
   proj: List[List[Float]]
   q_norm: List[Float]
@@ -42,12 +43,13 @@ end
 ## Every query reads the keys Hugging Face selects, and no later key.
 def test_the_selection_matches_hugging_face() -> Result[Void]
   cases = (try golden()).cases
-  try Test.eq(cases.size, 3)
+  try Test.eq(cases.size, 4)
   for c in cases
     p = try indexer(c, S.REF)
     x = try S.f32(flat(c.x), [c.seq, c.hidden_size])
-    i = try Qsa.index(p, x)
-    got = try Qsa.mask(p, i.queries, i.keys)
+    at = try positions(c.positions, S.REF)
+    i = try Qsa.index(p, x, some(at))
+    got = try Qsa.mask(p, i.queries, i.keys, some(at))
     try expect_mask(got, c.mask, c.name)
   end
 
@@ -61,15 +63,16 @@ def test_ggml_selects_the_same_keys() -> Result[Void]
   for c in (try golden()).cases
     p = try indexer(c, S.CPU)
     x = try S.f32(flat(c.x), [c.seq, c.hidden_size], S.CPU)
-    got = try Trace.eval([x, p.index.w, p.query_norm.gamma, p.key_norm.gamma]) do |t|
+    at = try positions(c.positions, S.CPU)
+    got = try Trace.eval([x, p.index.w, p.query_norm.gamma, p.key_norm.gamma, at]) do |t|
       q = p.with(
         index: p.index.with(w: t[1]),
         query_norm: p.query_norm.with(gamma: t[2]),
         key_norm: p.key_norm.with(gamma: t[3]),
       )
 
-      i = try Qsa.index(q, t[0])
-      Qsa.mask(q, i.queries, i.keys)
+      i = try Qsa.index(q, t[0], some(t[4]))
+      Qsa.mask(q, i.queries, i.keys, some(t[4]))
     end
 
     try expect_mask(got, c.mask, c.name)
@@ -99,12 +102,13 @@ end
 def test_a_query_at_its_position_over_padded_keys_selects_the_same() -> Result[Void]
   for c in (try golden()).cases
     p = try indexer(c, S.REF)
-    i = try Qsa.index(p, try S.f32(flat(c.x), [c.seq, c.hidden_size]))
+    i = try Qsa.index(p, try S.f32(flat(c.x), [c.seq, c.hidden_size]), some(try positions(c.positions, S.REF)))
     padded = try Tensor.concat([i.keys, try Tensor.zeros([5, c.width], Tensor.Dtype.F32, S.REF)], 0)
+    key_positions = try positions(c.positions + [0, 0, 0, 0, 0], S.REF)
     for at in [0, c.ratio, c.seq / 2, c.seq - 1]
       query = try Tensor.slice(i.queries, [0, at, 0], [c.heads, at + 1, c.width])
       position = try Tensor.from_list([Tensor.Values.Int(at)], [1], Tensor.Dtype.I32, S.REF)
-      got = try Qsa.mask(p, query, padded, query_at: some(position))
+      got = try Qsa.mask(p, query, padded, some(key_positions), query_at: some(position))
       try Test.error?(Qsa.mask(p, query, padded, query_at: some(try Tensor.to_dtype(position, Tensor.Dtype.F32))))
       want = c.mask[at] + [0, 0, 0, 0, 0]
       try expect_mask(got, [want], "#{c.name}, query #{at}")
@@ -119,8 +123,9 @@ def test_the_attention_it_gates_matches() -> Result[Void]
   for c in (try golden()).cases
     p = try indexer(c, S.REF)
     x = try S.f32(flat(c.x), [c.seq, c.hidden_size])
-    i = try Qsa.index(p, x)
-    bias = try Qsa.mask(p, i.queries, i.keys)
+    at = try positions(c.positions, S.REF)
+    i = try Qsa.index(p, x, some(at))
+    bias = try Qsa.mask(p, i.queries, i.keys, some(at))
     heads = [1, c.heads, c.seq, c.width]
     out = try Tensor.attention(
       try S.f32(flat(c.att_q), heads),
@@ -145,7 +150,23 @@ def test_a_budget_off_the_blocks_is_an_error() -> Result[Void]
   end
 end
 
+## Queries or keys in another dtype than `F32` are refused by name.
+def test_half_queries_or_keys_are_an_error() -> Result[Void]
+  c = (try golden()).cases[0]
+  p = try indexer(c, S.REF)
+  i = try Qsa.index(p, try S.f32(flat(c.x), [c.seq, c.hidden_size]))
+  try half(Qsa.mask(p, try Tensor.to_dtype(i.queries, Tensor.Dtype.F16), i.keys))
+  half(Qsa.mask(p, i.queries, try Tensor.to_dtype(i.keys, Tensor.Dtype.F16)))
+end
+
 private
+
+def half(r: Result[Tensor.Tensor]) -> Result[Void]
+  case r
+    ok(_) -> error("expected an error naming F32")
+    error(e) -> Test.assert(e.message.include?("qsa: ") and e.message.include?("F32"), e.message)
+  end
+end
 
 def golden() -> Result[Golden] = JSON.decode(try File.read_text("test/fixtures/qsa_golden.json"), Golden)
 
@@ -181,6 +202,10 @@ def centered(weight: List[Float], backend: Tensor.Backend) -> Result[Nn.LayerNor
   gamma = try S.f32(weight.map { |w| 1.0 + w }, [weight.size], backend)
   zeros = try Tensor.zeros([weight.size], Tensor.Dtype.F32, backend)
   ok(Nn.LayerNorm(gamma: gamma, beta: zeros, eps: 0.000001, rms: true))
+end
+
+def positions(at: List[Int], backend: Tensor.Backend) -> Result[Tensor.Tensor]
+  Tensor.from_list(at.map { |i| Tensor.Values.Int(i) }, [at.size], Tensor.Dtype.I32, backend)
 end
 
 ## The positions `start...stop` as M-RoPE rows `[3, stop - start]`.
