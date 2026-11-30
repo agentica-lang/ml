@@ -35,6 +35,22 @@ def test_cos_sin_rope_matches_standard_rope_and_supports_partial_dims() -> Resul
   ok()
 end
 
+def test_inv_freq_rope_with_adjacent_pairs_matches_standard_rope() -> Result[Void]
+  pos = try Tensor.from_list([0, 2, 5].map { |i| Tensor.Values.Int(i) }, [3], Tensor.Dtype.I32, S.REF)
+  x = try S.f32((0...48).map { |i| (i.to_f - 20.0) * 0.1 }, [1, 2, 3, 8])
+  for dims in [4, 8]
+    freqs = (0...(dims / 2)).map { |i| Math.exp(-((2.0 * i.to_f) / dims.to_f) * Math.log(100.0)) }
+    r_freq = Nn.Rope(base: 100.0, neox: false, dims: some(dims), inv_freq: some(freqs))
+    r_std = Nn.Rope(base: 100.0, neox: false, dims: some(dims))
+    tables = try Nn.cos_sin(r_freq, pos, Tensor.Dtype.F32, S.REF)
+    want = try S.floats_of(try RopeLayer.rotate(r_std, x, some(pos), []))
+    got = try S.floats_of(try RopeLayer.rotate(r_freq, x, some(pos), tables))
+    try S.expect_close(got, want, 0.00001, 0.00001, "adjacent pairs, dims #{dims}")
+  end
+
+  ok()
+end
+
 def test_cos_sin_and_inv_freq_validation_errors() -> Result[Void]
   pos = try Tensor.from_list([Tensor.Values.Int(0), Tensor.Values.Int(1)], [2], Tensor.Dtype.I32, S.REF)
   x = try S.f32((0...16).map { |i| i.to_f * 0.1 }, [1, 2, 2, 4])
@@ -46,7 +62,6 @@ def test_cos_sin_and_inv_freq_validation_errors() -> Result[Void]
     Nn.Rope(inv_freq: some([1.0, -0.5])),
     Nn.Rope(inv_freq: some([1.0, nan])),
     Nn.Rope(inv_freq: some([1.0, pos_inf])),
-    Nn.Rope(neox: false, inv_freq: some([1.0, 0.1])),
     Nn.Rope(zero_tail: some(2), inv_freq: some([1.0, 0.1])),
     Nn.Rope(sections: some([1, 1, 1]), inv_freq: some([1.0, 0.1])),
   ]

@@ -116,6 +116,43 @@ def llama3_inv_freq(cfg):
     return out
 
 
+def llama_cpp_rope_factors(cfg):
+    """The `rope_freqs.weight` that llama.cpp's converter writes for a `llama3` model: the divisor of each frequency."""
+    scaling = cfg.get("rope_scaling")
+    if not scaling or scaling.get("rope_type") != "llama3":
+        return None
+    hd = cfg.get("head_dim") or (cfg["hidden_size"] // cfg["num_attention_heads"])
+    factor = scaling["factor"]
+    low = scaling["low_freq_factor"]
+    high = scaling["high_freq_factor"]
+    old_ctx = scaling["original_max_position_embeddings"]
+    out = []
+    for i in range(hd // 2):
+        w = 2.0 * math.pi / (cfg["rope_theta"] ** (-2.0 * i / hd))
+        if w < old_ctx / high:
+            out.append(1.0)
+        elif w > old_ctx / low:
+            out.append(factor)
+        else:
+            smooth = (old_ctx / w - low) / (high - low)
+            out.append(1.0 / ((1.0 - smooth) / factor + smooth))
+    return [f32(x) for x in out]
+
+
+def llama_cpp_rows(values, rows, cols, heads):
+    """The rows of a query or key projection (or its bias) in llama.cpp's order: in each head, the pair `(j, j + half)`
+    of Hugging Face's rotation becomes the rows `2j` and `2j + 1`."""
+    hd = rows // heads
+    half = hd // 2
+    out = []
+    for h in range(heads):
+        for j in range(half):
+            for s in range(2):
+                r = h * hd + s * half + j
+                out.extend(values[r * cols:(r + 1) * cols])
+    return out
+
+
 class LlamaModel:
     def __init__(self, seed, cfg):
         self.cfg = cfg
@@ -142,6 +179,25 @@ class LlamaModel:
         text = json.dumps(header).encode()
         text += b" " * (-len(text) % 8)
         path.write_bytes(struct.pack("<Q", len(text)) + text + data)
+
+    def save_llama_cpp(self, path):
+        """The tensors that llama.cpp's converter changes: the query and key rows reordered, and `rope_freqs.weight`
+        for a `llama3` model, under the names of `model.safetensors`."""
+        n_heads = self.cfg["num_attention_heads"]
+        n_kv = self.cfg.get("num_key_value_heads", n_heads)
+        moved = LlamaModel.__new__(LlamaModel)
+        moved.shapes, moved.values = {}, {}
+        for name, shape in self.shapes.items():
+            heads = n_heads if ".q_proj." in name else n_kv if ".k_proj." in name else 0
+            if heads:
+                cols = shape[1] if len(shape) == 2 else 1
+                moved.shapes[name] = shape
+                moved.values[name] = llama_cpp_rows(self.values[name], shape[0], cols, heads)
+        factors = llama_cpp_rope_factors(self.cfg)
+        if factors:
+            moved.shapes["rope_freqs.weight"] = [len(factors)]
+            moved.values["rope_freqs.weight"] = factors
+        moved.save(path)
 
     def rows(self, name):
         cols = self.shapes[name][-1]
@@ -277,6 +333,7 @@ def write(out):
     ]:
         (out / folder).mkdir()
         model.save(out / folder / "model.safetensors")
+        model.save_llama_cpp(out / folder / "llama_cpp.safetensors")
         (out / folder / "config.json").write_text(json.dumps(cfg))
 
     expected = {
