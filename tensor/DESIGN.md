@@ -736,11 +736,18 @@ end
   one device, a program is compiled for a list of devices (one today, a
   device assignment in its options) and its arguments must be there, and
   `to_device` copies between them. A traced `to_device` lowers only to the
-  program's own device. `AGENTICA_ML_XLA_CPU_DEVICES=n`, a test knob, asks our
+  program's own device. A program has the flags of Neuron's compiler of its
+  phase (`Trace.Phase`: `Prompt`, `Decode`, `Any`; `src/xla_device.agc`):
+  Neuron's plugin runs `neuronx-cc` with `NEURON_CC_FLAGS` as the variable is
+  when it compiles (it is in the key of its own compile cache too), so a compile
+  sets the variable to its program's flags under a lock and puts it back after;
+  the base of every phase is the variable as it was when the plugin opened. A
+  CPU plugin reads no such flags and the environment is left alone. The cache of
+  the process keys a program by its text, its flags and its device. `AGENTICA_ML_XLA_CPU_DEVICES=n`, a test knob, asks our
   CPU plugin for `n` host devices, so a test loads it as the override and runs
   `Neuron(0)` and `Neuron(1)` on one machine. The site page `tensor/neuron` is
   the guide. A compiled program goes in a cache of the process keyed by its
-  text and device (32 programs, the least recently used one that nobody holds
+  text, flags and device (32 programs, the least recently used one that nobody holds
   leaves first), so `evaluate`, which compiles for
   each call, compiles a retraced function once, and `Trace.close` lets go of
   the program as it ends a ggml pin: a run afterwards finds it in the cache or

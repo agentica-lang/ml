@@ -169,9 +169,14 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b);
 
 /* The StableHLO module `text` compiled for `devices`, which today is one device; it must return `outputs` tensors.
    `donated` are the inputs the text aliases to an output (`tf.aliasing_output`): a run gives up those buffers, and
-   keeps the others. A program of the same text and devices compiled lately comes from the cache of the process (32
-   programs), compiled once. */
-an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices);
+   keeps the others. `flags` are the flags of Neuron's compiler for this program, which a CPU plugin does not read.
+   A program of the same text, flags and devices compiled lately comes from the cache of the process (32 programs),
+   compiled once. */
+an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices, ng_str flags);
+
+/* `NEURON_CC_FLAGS` as it was when the plugin opened (as it is now before), the flags a compile restores after it
+   sets those of its program. */
+an_term xla_cc_flags(an_env *env);
 
 /* An empty call of `p`. */
 an_term xla_call(an_env *env, struct xla_Program_state *p);
@@ -521,7 +526,15 @@ static an_term xla_native_compile(an_env *env, int argc, const an_term *argv) {
   if (!xla_native_open_list_Int(env, argv[3], &a3, &fail))
     return ng_fail_argument(env, &fail, "List[Int]", 3);
   a3.argument = 4;
-  return xla_compile(env, a0, a1, a2, a3);
+  ng_str a4;
+  if (!an_get_string(env, argv[4], &a4.data, &a4.len)) return an_badarg(env, 4);
+  return xla_compile(env, a0, a1, a2, a3, a4);
+}
+
+static an_term xla_native_cc_flags(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  (void)argv;
+  return xla_cc_flags(env);
 }
 
 static an_term xla_native_call(an_env *env, int argc, const an_term *argv) {
@@ -569,7 +582,8 @@ static const an_function xla_native_functions[] = {
   {"filled", "(List[Int], Float, Int, Int) -> Result[Buffer]", xla_native_filled, AN_DIRTY},
   {"copy", "(Buffer, Int) -> Result[Buffer]", xla_native_copy, AN_DIRTY},
   {"readback", "(Buffer) -> Result[List[Float]]", xla_native_readback, AN_DIRTY},
-  {"compile", "(String, Int, List[Int], List[Int]) -> Result[Program]", xla_native_compile, AN_DIRTY},
+  {"compile", "(String, Int, List[Int], List[Int], String) -> Result[Program]", xla_native_compile, AN_DIRTY},
+  {"cc_flags", "() -> String", xla_native_cc_flags, AN_SHORT},
   {"call", "(Program) -> Call", xla_native_call, AN_SHORT},
   {"arg", "(Call, Buffer) -> Result[Void]", xla_native_arg, AN_SHORT},
   {"execute", "(Call) -> Result[List[Buffer]]", xla_native_execute, AN_DIRTY},
@@ -585,5 +599,5 @@ static const an_function xla_native_functions[] = {
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 15, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 16, NULL, 0, xla_native_resources, 3, LOAD)
 #endif

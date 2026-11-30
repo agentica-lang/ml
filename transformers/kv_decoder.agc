@@ -260,6 +260,13 @@ def open[M](model: M, stepper: Stepper[M], usable: Int = 0) -> Result[Core[M]]
 end
 
 ## The rows the tensors of `cache` hold: its capacity, 0 for an empty cache.
+## The phase of a step over a cache of `rows` rows (`Trace.Phase`): a prompt reads into an empty cache, every other
+## step decodes over one.
+def phase_of(rows: Int) -> Trace.Phase
+  return Trace.Phase.Prompt if rows == 0
+  Trace.Phase.Decode
+end
+
 def rows_of(cache: Cache) -> Int
   return 0 if cache.keys.empty?
   Tensor.shape(cache.keys[0])[2]
@@ -898,6 +905,7 @@ def compiled_step[M](
         ),
       )
     },
+    phase_of(rows),
   )
 
   outs = try Trace.run(plan, args)

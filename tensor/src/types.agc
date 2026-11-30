@@ -69,6 +69,15 @@ enum Device
   Neuron(Int)
 end
 
+## What a compiled program is for, which picks the flags of Neuron's compiler (`src/xla_device.agc`): `Prompt` reads
+## a whole prompt into an empty cache, `Decode` steps over a cache (one token, a batch of rows or a speculative check),
+## and `Any` is every other program.
+enum Phase
+  Any
+  Prompt
+  Decode
+end
+
 enum Backend
   Reference
   Torch(Device)
