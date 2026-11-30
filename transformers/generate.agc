@@ -604,7 +604,7 @@ def prepared(s: KvDecoder.Stepper[Qwen3.Qwen3], cache: Cache, id: Int) -> Result
   bad = Stepping.check_ids(s.limit, s.vocab, cache.length, [id])
   return error(bad.message) if not bad.ok?
 
-  rows = KvDecoder.rows_of(cache)
+  rows = KvDecoder.cache_rows(cache)
   # A rollback keeps the rows of the cache, which can be more than its length needs.
   room = [Padded.capacity(cache.length + 1, s.limit), rows].max.unwrap!
   fed = try Stepping.inputs([id], cache.length + cache.delta, 1, room, s.backend)
