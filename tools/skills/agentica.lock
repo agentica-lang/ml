@@ -30,7 +30,6 @@ subdir = "native-gen"
 tag = "native-gen-0.6.0"
 commit = "1908c5afad7b47059cc27b9271c7659ad0061dbf"
 hash = "sha256:fe2c24d565d80375887b791bbf8d89968f1af128e086b3881989ae629166d301"
-override = true
 
 [[package]]
 name = "nn"
@@ -80,6 +79,6 @@ override = true
 name = "whisper"
 git = "https://github.com/agentica-lang/ml"
 subdir = "whisper"
-ref = "528282d64a346124334f1d515ca10ec218f4af61"
-commit = "528282d64a346124334f1d515ca10ec218f4af61"
-hash = "sha256:35e0344e7c3846a1c7a137a486ce70998b70155f6de1ee476d0f1366e9357759"
+tag = "whisper-0.8.0"
+commit = "38de4544314933fec1e85738e8e316f1a303d360"
+hash = "sha256:c8f700d8fafb4f9088d0a61df1a40edd1aa1bbea8b28648ec56d69d40291c13f"
