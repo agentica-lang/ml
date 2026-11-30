@@ -2,7 +2,6 @@
 
 import Src from "src/qsa"
 
-export Src.UNSEEN
 export Src.Qsa
 export Src.Index
 export Src.index

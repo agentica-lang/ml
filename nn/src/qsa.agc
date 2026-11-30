@@ -16,7 +16,8 @@ import Tensor from "pkg/tensor/tensor"
 
 UNSEEN = -1.0e30
 
-## The most elements of the `[rows, blocks, kept]` tensor `picked` builds: the queries go a chunk of rows at a time.
+## The most elements of the `[rows, blocks, kept]` tensor `picked` builds: the queries go a chunk of rows at a time
+## (one row at least). It bounds that tensor only: `mask` itself is a dense `[q, k]`, so memory grows with `q * k`.
 CHUNK = 16_777_216
 
 ## The indexer of one layer: `index` projects a token to `heads` query heads and one key head of `width` columns
