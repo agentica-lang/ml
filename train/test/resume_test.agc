@@ -2,12 +2,12 @@
 ## the parameters and the losses of 4 epochs in one run, with a schedule that goes on from its step, for every optimizer.
 ## Run from `train/`.
 
-import Data from "../data"
-import Loss from "../loss"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loss from "../src/loss"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 import Write from "pkg/hub/safetensors_write"
 
 INPUTS = [1.0, 2.0, -1.0, 0.5, 0.25, -2.0, 1.5, 1.0]

@@ -2,8 +2,8 @@
 ## refusals (400), and the 404 of a `previous_response_id` that is unknown or of another client scope. The
 ## continuations themselves, with the paged pool, are in `long/responses_test.agc`. Run from `server/`.
 
-import Api from "../api"
-import Server from "../server"
+import Api from "../src/api"
+import Server from "../src/server"
 import HTTP from "std/http"
 
 ## How long one request may take. The bound only fails a stuck run.

@@ -2,15 +2,15 @@
 ## layers have an adapter. The output of the adapted model, the gradients of every `A` and `B`, and a short AdamW run
 ## on the adapter alone follow PEFT, and the weights of the model keep their bits. Run from `train/`.
 
-import Data from "../data"
-import Lora from "../lora"
-import Loss from "../loss"
+import Data from "../src/data"
+import Lora from "../src/lora"
+import Loss from "../src/loss"
 import Nn from "pkg/nn/nn"
-import Optim from "../optim"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Train from "../train"
+import Train from "../src/train"
 
 ## The reference computes in doubles and the peer in `F32`.
 ABS = 0.00001

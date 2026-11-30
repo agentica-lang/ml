@@ -4,7 +4,7 @@
 ## host with neither (a host with one is not bound here: the tests stay on loopback). Without a key nothing changes,
 ## which every other test of the package runs. Run from `server/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import HTTP from "std/http"
 
 ## How long one request may take. The bound only fails a stuck run.

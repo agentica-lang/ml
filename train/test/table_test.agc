@@ -3,9 +3,9 @@
 ## read as in `scores.json`) have float, integer, text (with a comma and quotes in it) and incomplete columns of 6 rows;
 ## the Parquet file has also booleans and keeps the integers and floats in their widths.
 
-import Data from "../data"
+import Data from "../src/data"
 import S from "support"
-import Table from "../table"
+import Table from "../src/table"
 import Tensor from "pkg/tensor/tensor"
 
 FILE = "test/fixtures/table/scores.csv"

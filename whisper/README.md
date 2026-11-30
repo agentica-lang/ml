@@ -4,19 +4,19 @@ Speech-to-text in Agentica (Via A of the [roadmap](../roadmap.md)): a thin bindi
 pinned whisper.cpp engine, file input plus microphone capture and long-audio
 chunking.
 
-- `whisper.agc` — `extern module "whisper"`: `load_model` reads a ggml/gguf
+- `src/whisper.agc` — `extern module "whisper"`: `load_model` reads a ggml/gguf
   file into a `Model` resource, `transcribe_with` decodes 16 kHz mono PCM
   floats into timed `Segment`s as an `Options` asks (language, translation,
   beam search), `transcribe_detailed` adds each segment's tokens and
   probabilities and the detected language, and `transcribe` is `join_text` of
   the segments with the default options. They run in the compute pool, on the
   GPU when the engine was built with Vulkan, else on the CPU.
-- `mic.agc` — microphone capture: 16 kHz mono s16le PCM from a command run
+- `src/mic.agc` — microphone capture: 16 kHz mono s16le PCM from a command run
   through `Process`, plus the `Source` abstraction (`Samples` for tests,
   `Command` for a live capture). There is no native audio module.
-- `stream.agc` — long-audio transcription: windows with overlap, gated by an
+- `src/stream.agc` — long-audio transcription: windows with overlap, gated by an
   RMS energy VAD, each decoded by `transcribe_with`, merged onto one timeline.
-- `wav.agc` — a pure Agentica WAV reader (PCM, mono, 16 kHz, 16-bit).
+- `src/wav.agc` — a pure Agentica WAV reader (PCM, mono, 16 kHz, 16-bit).
 - `native/whisper.c` — the thin C layer on the generated header
   `native/whisper_native.h`. It links the engine (never copied into `native/`)
   and owns one whisper context plus a mutex per model; inference on one
@@ -255,7 +255,7 @@ sh tools/fetch-model.sh /tmp/w small   # another folder
 ```sh
 agentica check
 agentica fmt --check
-agentica deps/native-gen/cli.agc whisper.agc --output native/whisper_native.h --check
+agentica deps/native-gen/cli.agc src/whisper.agc --output native/whisper_native.h --check
 agentica test            # offline suite: test/ only, no model, no network
 agentica test live/      # model-bound runner checks (needs models/ggml-tiny.bin)
 agentica live/transcribe_jfk.agc       # English, real transcription (runs are not step-capped)

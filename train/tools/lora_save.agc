@@ -5,7 +5,7 @@
 ## agentica tools/lora_save.agc DIR
 ## ```
 
-import Lora from "../lora"
+import Lora from "../src/lora"
 import Tensor from "pkg/tensor/tensor"
 
 def main() -> Void

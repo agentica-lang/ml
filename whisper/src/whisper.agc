@@ -7,8 +7,8 @@
 ##
 ## ```sh
 ## agentica install
-## agentica deps/native-gen/cli.agc whisper.agc --output native/whisper_native.h
-## agentica deps/native-gen/cli.agc whisper.agc --output native/whisper_native.h --check
+## agentica deps/native-gen/cli.agc src/whisper.agc --output native/whisper_native.h
+## agentica deps/native-gen/cli.agc src/whisper.agc --output native/whisper_native.h --check
 ## ```
 ##
 ## Audio enters as 16 kHz mono PCM floats in `Wav` (a pure Agentica WAV

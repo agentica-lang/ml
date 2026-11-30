@@ -1,14 +1,14 @@
 ## `Loop`: a trainer run as a pipe gives what `Train.fit` and `Train.fit_batches` give with the same arguments, on the
 ## reference and on every ggml backend, and the short optimizer constructors are the structs they name. Run from `train/`.
 
-import Data from "../data"
-import Loop from "../loop"
-import Loss from "../loss"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loop from "../src/loop"
+import Loss from "../src/loss"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Train from "../train"
+import Train from "../src/train"
 
 INPUTS = [1.0, 2.0, -1.0, 0.5, 0.25, -2.0, 1.5, 1.0]
 TARGETS = [0.5, -1.0, 2.0, 1.0]

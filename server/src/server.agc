@@ -309,7 +309,7 @@ end
 def parser() -> OP.Parser
   defaults = Serving.Limits()
   OP.new(
-    "server.agc",
+    "src/server.agc",
     "An OpenAI-shaped chat server over a Qwen3 model (greedy, streaming only)",
     [],
     [
@@ -474,7 +474,7 @@ def auth_from(name: String, no_auth: Bool) -> Result[Auth]
   end
 end
 
-## The command line: `server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
+## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
 def main() -> Void

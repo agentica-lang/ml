@@ -5,14 +5,14 @@
 ## compiled graph, the run follows it within the same drift. `nn` is a test
 ## dependency, so the model lives here, in a test file.
 
-import Data from "../data"
-import Loss from "../loss"
+import Data from "../src/data"
+import Loss from "../src/loss"
 import Nn from "pkg/nn/nn"
-import Optim from "../optim"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Train from "../train"
+import Train from "../src/train"
 
 ## The XOR run: a 2-8-1 relu MLP from `nn/`, made from seed 1, trained by
 ## Adam (`lr` 0.2) on the four XOR rows for 20 full-batch epochs with binary

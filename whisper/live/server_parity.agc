@@ -28,7 +28,7 @@
 ## Prints one line per sample and exits 0 when both agree, or the first
 ## difference and exits 1.
 
-import Whisper from "../whisper"
+import Whisper from "../src/whisper"
 
 SAMPLES = [
   ["../third_party/whisper.cpp/samples/jfk.wav", "live/fixtures/server-jfk-medium.json"],

@@ -2,13 +2,13 @@
 ## with `torch.optim.AdamW`, where the weights decay and the biases do not, one with a constant learning rate and one
 ## with a linear warmup. On ggml the decay is an input of the step, as the learning rate is. Run from `train/`.
 
-import Data from "../data"
-import Loss from "../loss"
+import Data from "../src/data"
+import Loss from "../src/loss"
 import Lower from "pkg/tensor/lower"
-import Optim from "../optim"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 
 ## The reference computes in doubles and the peer in `F32`.
 ABS = 0.00001

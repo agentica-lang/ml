@@ -1,8 +1,8 @@
 ## Reads `test/fixtures/table/scores.csv` (run from `train/`) into a dataset of two features and a class id, and takes a
 ## batch of it through a `Loader`.
 
-import Data from "../data"
-import Table from "../table"
+import Data from "../src/data"
+import Table from "../src/table"
 import Tensor from "pkg/tensor/tensor"
 
 def main() -> Void

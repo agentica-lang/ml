@@ -1,6 +1,6 @@
 ## One or two optimizer steps against values worked out by hand.
 
-import Optim from "../optim"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

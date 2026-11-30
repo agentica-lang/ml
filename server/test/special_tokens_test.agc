@@ -2,7 +2,7 @@
 ## so a client cannot write the template's markers; an ordinary message is encoded as before, `Bpe.encode` of
 ## `Chat.apply`. A file of its own for the step budget. Run from `server/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"
 import HTTP from "std/http"

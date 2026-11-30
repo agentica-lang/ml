@@ -8,7 +8,7 @@
 
 ## Package layout
 
-- Place package source modules in `<package>/src/` and tests in `<package>/test/` (#302). Agentica 0.40.0 resolves `pkg/NAME/PATH` to `NAME/src/PATH.agc` when the package has `src/`, so `pkg/...` imports stay unchanged; agc-ir, tensor, nn, transformers, hub, asr and vision have moved; whisper, train and server follow.
+- Place package source modules in `<package>/src/` and tests in `<package>/test/` (#302). Agentica 0.40.0 resolves `pkg/NAME/PATH` to `NAME/src/PATH.agc` when the package has `src/`, so `pkg/...` imports stay unchanged; every package keeps its modules there.
 
 ## Repository layout
 

@@ -2,7 +2,7 @@
 ## across completion, queue expiration, and client disconnect, and non-blocking reads after `Server.stop`. Run from
 ## `server/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import Serving from "pkg/transformers/serving"
 import HTTP from "std/http"
 

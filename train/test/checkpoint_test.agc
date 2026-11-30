@@ -1,13 +1,13 @@
 ## `Loop.checkpoint`: a run writes its weights, its optimizer state and where it was to a folder, atomically, and keeps
 ## the last few. A checkpoint that fails half way leaves the earlier ones readable. Run from `train/`.
 
-import Data from "../data"
-import Loop from "../loop"
-import Loss from "../loss"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loop from "../src/loop"
+import Loss from "../src/loss"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 import Write from "pkg/hub/safetensors_write"
 import Xla from "pkg/tensor/xla"
 

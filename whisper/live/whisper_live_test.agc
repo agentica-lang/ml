@@ -14,7 +14,7 @@
 ## `live/transcribe_jfk.agc` (`agentica live/transcribe_jfk.agc`), where runs
 ## are not step-capped.
 
-import Whisper from "../whisper"
+import Whisper from "../src/whisper"
 
 private
 
