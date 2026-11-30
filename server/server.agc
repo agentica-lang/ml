@@ -1,10 +1,10 @@
-## The loopback chat server of the `server` package (ml#90): one loaded Qwen3 generator behind the
-## `Serving` scheduler, served by the `Api` routes on Bond. Greedy only, streaming only; loopback by default, an API key optional (ml#457).
+## The loopback chat server of the `server` package (ml#90): one loaded Qwen3 generator per backend (a replica per
+## device, ml#477), each behind its own `Serving` scheduler, served by the `Api` routes on Bond. Greedy only, streaming only; loopback by default, an API key optional (ml#457).
 ##
-## The owner chain, which the shape of the code keeps: `load` opens the tokenizer, the model and the generator (in
-## that order, undoing what it opened when the next step fails); `start` lends the generator to the scheduler and
-## serves the app; `stop` ends the HTTP server, then the scheduler (ownership of the generator returns to the
-## caller), then the generator and the model. The model lives as long as any relay can name the scheduler.
+## The owner chain, which the shape of the code keeps: `start` opens the tokenizer, then per replica the model and the
+## generator (in that order, undoing what it opened when the next step fails) and lends the generator to its
+## scheduler, then serves the app; `stop` ends the HTTP server, then each scheduler (ownership of the generator returns
+## to the caller), then its generator and model. A model lives as long as any relay can name its scheduler.
 
 import Bond from "pkg/bond/bond"
 import HTTP from "std/http"
@@ -34,23 +34,29 @@ struct Auth
   no_auth: Bool = false
 end
 
-## What the server borrows while it runs: everything `stop` undoes, in reverse.
-struct Running
-  server: HTTP.Server
+## One copy of the model on one backend, its generator and its scheduler, and what its warm-up ran.
+struct Replica
   serving: Serving.Server
   generator: Generate.Generator
   model: Qwen3.Qwen3
   warmup: Warmup
 end
 
+## What the server borrows while it runs: everything `stop` undoes, in reverse.
+struct Running
+  server: HTTP.Server
+  replicas: List[Replica]
+end
+
 ## Starts the server over the model in `dir` (a `config.json`, a `model.safetensors` and a `tokenizer.json`, as
-## `transformers/test/qwen_peer.py` writes): the reference backend, `model_name` in the chunks, on `host:port`
+## `transformers/test/qwen_peer.py` writes): one replica per backend of `backends` (the reference backend when it is
+## empty; `xla_backends` gives one per XLA device), `model_name` in the chunks, on `host:port`
 ## (port 0 picks a free one, read back with `local_port`). A host that is not loopback needs `auth` to hold a key or
 ## `no_auth`; an empty key, or a key with `no_auth`, is refused. `limits` bounds the
 ## scheduler (two active, four pending, two per batch and 30 s queue wait when the caller names none), and is checked
 ## before the model loads. Decode batch sizes `1..min(max_active, max_batch, batch_limit)` are warmed up at a
 ## representative initial cache shape before reporting ready; a warm-up failure closes the generator and model without
-## starting the scheduler or HTTP listener.
+## starting the scheduler or HTTP listener, and closes the replicas already started. `limits` holds for each replica.
 def start(
   dir: String,
   model_name: String,
@@ -58,19 +64,32 @@ def start(
   port: Int,
   limits: Serving.Limits = Serving.Limits(),
   auth: Auth = Auth(),
+  backends: List[Tensor.Backend] = [],
 ) -> Result[Running]
   try check_auth(host, auth)
 
   try Serving.check_limits(limits)
   tok = try Bpe.open("#{dir}/tokenizer.json")
-  model = try Qwen3.open(dir, Tensor.Backend.Reference)
-  generator = try undone(model, Generate.open(model))
-  warmed = try undone2(model, generator, warmup(generator, limits))
-  serving = try undone2(model, generator, Serving.start(generator, limits))
+  on = backends
+  if on.empty?
+    on = [Tensor.Backend.Reference]
+  end
+
+  replicas: List[Replica] = []
+  for backend in on
+    case replica(dir, backend, limits)
+      ok(r) -> replicas = replicas.push(r)
+      error(e) ->
+        _ = close_replicas(replicas)
+        return error(e.message)
+    end
+  end
+
+  model = replicas[0].model
   answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
   api = Api.Api(
     tok: tok,
-    serving: serving,
+    serving: replicas.map { |r| r.serving },
     model_name: model_name,
     model_type: model.config.model_type,
     max_positions: model.config.max_position_embeddings,
@@ -84,26 +103,56 @@ def start(
   )
 
   case Bond.start(Api.app(api), host, port)
-    ok(server) -> ok(Running(server: server, serving: serving, generator: generator, model: model, warmup: warmed))
+    ok(server) -> ok(Running(server: server, replicas: replicas))
     error(e) ->
-      _ = Serving.stop(serving)
-      Generate.close(generator)
-      Qwen3.close_model(model)
+      _ = close_replicas(replicas)
       error(e.message)
   end
+end
+
+## One replica on `backend`: the model, its generator, the warm-up and the scheduler, each undone when the next fails.
+def replica(dir: String, backend: Tensor.Backend, limits: Serving.Limits) -> Result[Replica]
+  model = try Qwen3.open(dir, backend)
+  generator = try undone(model, Generate.open(model))
+  warmed = try undone2(model, generator, warmup(generator, limits))
+  serving = try undone2(model, generator, Serving.start(generator, limits))
+  ok(Replica(serving: serving, generator: generator, model: model, warmup: warmed))
+end
+
+## `Backend.Xla` on every device the XLA plugin serves: each NeuronCore that `NEURON_RT_VISIBLE_CORES` shows, or the
+## CPU; none when the plugin does not load.
+def xla_backends() -> List[Tensor.Backend] = Tensor.xla_devices().map { |d| Tensor.Backend.Xla(d) }
+
+## Stops each scheduler, then closes its generator and model; a replica whose scheduler does not stop keeps them, and
+## the first such error is the answer. A replica stopped already (its inbox closed, by an earlier call) is skipped, so
+## a `stop` that a busy scheduler refused may be called again for the rest.
+def close_replicas(replicas: List[Replica]) -> Result[Void]
+  failed: Result[Void] = ok()
+  for r in replicas
+    next if r.serving.inbox.closed?
+    case Serving.stop(r.serving)
+      ok(_) ->
+        Generate.close(r.generator)
+        Qwen3.close_model(r.model)
+      error(e) ->
+        if failed.ok?
+          failed = error(e.message)
+        end
+    end
+  end
+
+  failed
 end
 
 ## The port the server listens on (for port 0, the one the system picked).
 def local_port(running: Running) -> Int = Bond.local_port(running.server)
 
-## Ends the server: the HTTP listener first (no new requests), then the scheduler (draining what is live), then the
-## generator and the model. The generator belongs to the caller again only when this returns `ok()`.
+## Ends the server: the HTTP listener first (no new requests), then each scheduler (draining what is live), then its
+## generator and model. The generators belong to the caller again only when this returns `ok()`; after an error the
+## replicas that stopped are closed, and a call again stops the rest.
 def stop(running: Running) -> Result[Void]
   Bond.stop(running.server)
-  try Serving.stop(running.serving)
-  Generate.close(running.generator)
-  Qwen3.close_model(running.model)
-  ok()
+  close_replicas(running.replicas)
 end
 
 ## Warms up representative decode batch sizes up to `max_width` on `generator` before readiness, where `max_width` is
@@ -167,7 +216,7 @@ def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warm
   ok(Warmup(widths: widths, compiles: Generate.compiles(generator) - before))
 end
 
-## The command line: `--model`, `--name`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
+## The command line: `--model`, `--name`, `--backend`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
 ## `--max-pending`, `--max-queue-wait-ms`, `--kv-blocks` and `--kv-block-size`, each with the default a run uses when it
 ## is absent.
 def parser() -> OP.Parser
@@ -184,6 +233,11 @@ def parser() -> OP.Parser
         help: "model folder: config.json, model.safetensors, tokenizer.json",
       ),
       Opt(name: "name", metavar: "NAME", default: "qwen3", help: "model name in the chunk bodies"),
+      Opt(
+        name: "backend",
+        default: "reference",
+        help: "reference, or xla: a replica per XLA device (each NeuronCore under AGENTICA_ML_NEURON_PLUGIN)",
+      ),
       Opt(
         name: "host",
         default: "127.0.0.1",
@@ -281,6 +335,18 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
   end
 end
 
+## The backends of `--backend`: the reference backend, or one `Backend.Xla` per device of the XLA plugin.
+def backends_from(name: String) -> Result[List[Tensor.Backend]]
+  case name
+    "reference" -> ok([Tensor.Backend.Reference])
+    "xla" ->
+      on = xla_backends()
+      return error("--backend xla: the XLA plugin does not load (tensor/README.md, \"The XLA backend\")") if on.empty?
+      ok(on)
+    _ -> error("--backend is #{name}: reference or xla")
+  end
+end
+
 ## The `Auth` of the command line: the key in the environment variable `name` (none when `name` is empty), and
 ## `no_auth`. A variable that is not set is an error, so a typo never starts an open server.
 def auth_from(name: String, no_auth: Bool) -> Result[Auth]
@@ -292,7 +358,7 @@ def auth_from(name: String, no_auth: Bool) -> Result[Auth]
   end
 end
 
-## The command line: `server.agc --model DIR [--name NAME] [--host HOST] [--port PORT] [--max-active N]
+## The command line: `server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--api-key-env NAME] [--no-auth]`.
 def main() -> Void
@@ -315,11 +381,12 @@ def main() -> Void
     OP.int(options, "port"),
     limits,
     auth_from(OP.optional_string(options, "api-key-env").unwrap_or(""), OP.flag(options, "no-auth")).unwrap!,
+    backends_from(OP.string(options, "backend")).unwrap!,
   ).unwrap!
 
   model_dir = OP.string(options, "model")
   host = OP.string(options, "host")
-  puts("serving #{model_dir} on #{host}:#{local_port(running)}")
+  puts("serving #{model_dir} on #{host}:#{local_port(running)} with #{running.replicas.size} replicas")
   IO.flush()
   served = Bond.wait(running.server)
   # The server, the scheduler, the generator and the model close either way; a failed wait is what the caller hears

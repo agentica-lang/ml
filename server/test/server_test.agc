@@ -201,8 +201,8 @@ end
 def test_start_defaults_to_the_documented_limits() -> Result[Void]
   with_chat do |dir|
     running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
-    try Test.eq(running.serving.limits, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4))
-    try Test.eq(running.warmup.widths, [1, 2])
+    try Test.eq(running.replicas[0].serving.limits, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4))
+    try Test.eq(running.replicas[0].warmup.widths, [1, 2])
     try Server.stop(running)
     ok()
   end
@@ -810,7 +810,7 @@ end
 def with_running(limits: Serving.Limits, body: Fn[Live, Serving.Server, Result[Void]]) -> Result[Void]
   with_chat do |dir|
     running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits)
-    result = body.call(Live(dir: dir, port: Server.local_port(running)), running.serving)
+    result = body.call(Live(dir: dir, port: Server.local_port(running)), running.replicas[0].serving)
     try Server.stop(running)
     result
   end
@@ -881,7 +881,7 @@ def with_scripted(dir: String, serving: Serving.Server, body: Fn[Live, Result[Vo
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
   api = Api.Api(
     tok: tok,
-    serving: serving,
+    serving: [serving],
     model_name: "chat-test",
     model_type: "qwen3",
     max_positions: 64,
@@ -1006,7 +1006,7 @@ def with_stop_server(dir: String, stop: List[Int], body: Fn[Live, Result[Void]])
   serving = try Serving.start(generator, limits)
   api = Api.Api(
     tok: tok,
-    serving: serving,
+    serving: [serving],
     model_name: "chat-test",
     model_type: model.config.model_type,
     max_positions: model.config.max_position_embeddings,

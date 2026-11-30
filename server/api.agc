@@ -6,7 +6,9 @@
 ##
 ## The shape of the code keeps the contract:
 ##
-## - One loaded generator. The scheduler task owns it (`Serving.start` lends it until a `stop` that returns `ok()`);
+## - One loaded generator per replica (one per device, ml#477), each behind its own scheduler, and the requests go
+##   round the replicas in turn. The scheduler task owns its generator (`Serving.start` lends it until a `stop` that
+##   returns `ok()`);
 ##   the model owner outlives every relay: routes and pumps only borrow the scheduler and the tokenizer. A pump
 ##   task owns only its two channels (the reply and the events): it never owns scheduler handles, so its end cannot
 ##   close the scheduler's inbox.
@@ -90,11 +92,12 @@ TEXT_PARTS = ["input_text", "output_text"]
 ## of the text. Absent tokens are absent stops.
 STOP_WORDS = ["<|im_end|>", "<|endoftext|>"]
 
-## What the routes share: the tokenizer (to encode the prompt and decode the tokens), the scheduler's inbox (through
-## its handle), the stop ids, and the bounds. The counters name the streamed answers.
+## What the routes share: the tokenizer (to encode the prompt and decode the tokens), the schedulers of the replicas
+## (through their handles, one at least), the stop ids, and the bounds. The counters name the streamed answers and
+## pick the replica of the next request.
 struct Api
   tok: Bpe.ByteLevelBpe
-  serving: Serving.Server
+  serving: List[Serving.Server]
   model_name: String
   model_type: String
   max_positions: Int
@@ -313,13 +316,60 @@ def authorized(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   ok(Bond.halt_json(Bond.header(conn, "WWW-Authenticate", "Bearer"), 401, failure))
 end
 
+## Submits to the replicas in turn, from the next one: the first that takes the request answers on `reply`, and the
+## error of the last one when none takes it (every queue full, or every scheduler stopped).
+def submit(api: Api, prompt: List[Int], max_tokens: Int, reply: Channel[Serving.Event]) -> Result[Void]
+  n = api.serving.size
+  first = api.counters.add("placed", 1)
+  last: Result[Void] = error("serving: no replica")
+  for k in 0...n
+    last = Serving.submit(api.serving[(first + k) % n], prompt, max_tokens, api.stop, reply)
+    return last if last.ok?
+  end
+
+  last
+end
+
+## The members of the objects `each` added up, key by key: an `Int` and a `Float` sum, anything else keeps the first.
+def summed(each: List[JSON.Value]) -> Map[String, JSON.Value]
+  out: Map[String, JSON.Value] = {}
+  for v in each
+    case v.node
+      JSON.Node.Object(members) ->
+        for key in members.keys
+          out = out.put(key, added(out.get(key), members[key]))
+        end
+
+      _ -> nil
+    end
+  end
+
+  out
+end
+
+def added(sum: Optional[JSON.Value], x: JSON.Value) -> JSON.Value
+  return x if sum.none?
+  s = sum.unwrap!
+  case s.node
+    JSON.Node.Int(a) -> JSON.from(a + x.int.unwrap_or(0))
+    JSON.Node.Float(a) -> JSON.from(a + x.float.unwrap_or(0.0))
+    _ -> s
+  end
+end
+
 def health(conn: Bond.Conn) -> Result[Bond.Conn] = ok(Bond.json(conn, 200, JSON.from({"status": "ok"})))
 
+## The counts of every replica summed, as one scheduler's `Serving.Stats`, with each replica's own under `replicas`.
 def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
-  case Serving.stats(api.serving)
-    ok(stats) -> ok(Bond.json(conn, 200, JSON.from(stats)))
-    error(e) -> ok(Bond.halt(conn, 503, e.message))
+  each: List[JSON.Value] = []
+  for s in api.serving
+    case Serving.stats(s)
+      ok(stats) -> each = each.push(JSON.from(stats))
+      error(e) -> return ok(Bond.halt(conn, 503, e.message))
+    end
   end
+
+  ok(Bond.json(conn, 200, JSON.object(summed(each).put("replicas", JSON.array(each)))))
 end
 
 def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
@@ -368,7 +418,7 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 
   reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
-  case Serving.submit(api.serving, prompt, max_tokens, api.stop, reply)
+  case submit(api, prompt, max_tokens, reply)
     ok(_) -> nil
     error(e) -> return ok(Bond.halt(conn, 503, e.message))
   end
@@ -441,7 +491,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 
   reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
-  case Serving.submit(api.serving, prompt, max_tokens, api.stop, reply)
+  case submit(api, prompt, max_tokens, reply)
     ok(_) -> nil
     error(e) -> return ok(Bond.halt(conn, 503, e.message))
   end

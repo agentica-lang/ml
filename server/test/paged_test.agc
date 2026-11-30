@@ -73,7 +73,7 @@ def answers(dir: String, limits: Serving.Limits, widths: List[Int]) -> Result[Li
     out = out.push(text.unwrap!)
   end
 
-  warmed = running.warmup.widths
+  warmed = running.replicas[0].warmup.widths
   try Server.stop(running)
   try Test.eq(warmed, widths)
   try Test.eq(status, 503)

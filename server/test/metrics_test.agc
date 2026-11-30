@@ -49,7 +49,7 @@ def test_metrics_endpoint_handles_initial_completion_and_stop() -> Result[Void]
     try Test.assert(after.tokens_per_second >= 0.0, "negative tokens_per_second")
 
     try Server.stop(running)
-    stopped = try Serving.stats(running.serving)
+    stopped = try Serving.stats(running.replicas[0].serving)
     try Test.eq(stopped.pending_requests, 0)
     try Test.eq(stopped.active_requests, 0)
     Test.eq(stopped.completed_requests, 1)

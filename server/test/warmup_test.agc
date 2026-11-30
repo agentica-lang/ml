@@ -14,24 +14,24 @@ def test_warmup_covers_configurable_widths() -> Result[Void]
   with_chat do |dir|
     one = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 1, max_batch: 4))
 
-    try Test.eq(one.warmup.widths, [1])
-    try Test.eq(one.warmup.compiles, Generate.compiles(one.generator))
+    try Test.eq(one.replicas[0].warmup.widths, [1])
+    try Test.eq(one.replicas[0].warmup.compiles, Generate.compiles(one.replicas[0].generator))
     health1 = try HTTP.get_response("http://127.0.0.1:#{Server.local_port(one)}/health")
     try Test.eq(health1.status, 200)
     try Server.stop(one)
 
     three = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 4, max_batch: 3))
 
-    try Test.eq(three.warmup.widths, [1, 2, 3])
-    try Test.eq(three.warmup.compiles, Generate.compiles(three.generator))
+    try Test.eq(three.replicas[0].warmup.widths, [1, 2, 3])
+    try Test.eq(three.replicas[0].warmup.compiles, Generate.compiles(three.replicas[0].generator))
     health3 = try HTTP.get_response("http://127.0.0.1:#{Server.local_port(three)}/health")
     try Test.eq(health3.status, 200)
     try Server.stop(three)
 
     five = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 5, max_batch: 5))
 
-    try Test.eq(five.warmup.widths, [1, 2, 4, 5])
-    try Test.eq(five.warmup.compiles, Generate.compiles(five.generator))
+    try Test.eq(five.replicas[0].warmup.widths, [1, 2, 4, 5])
+    try Test.eq(five.replicas[0].warmup.compiles, Generate.compiles(five.replicas[0].generator))
     Server.stop(five)
   end
 end
