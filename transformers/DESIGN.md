@@ -9,6 +9,8 @@ Granite MoE (`granitemoe`) has its forward and generation (ml#274).
 LFM3 (`lfm3`) has its forward, its tokenizer, its chat template and generation (ml#275).
 Llama (`src/llama.agc`, `src/llama_gguf.agc`, `src/generate_llama.agc`) has its forward (safetensors and GGUF),
 its Llama 3.x chat template, and KV-cached generation (ml#303).
+Qwen4-Exp (`src/qwen4_exp.agc`, `src/generate_qwen4_exp.agc`, the text model of
+Qwen3.8-Flash-Next) has its forward and generation with a cache (ml#436).
 
 ## Generation
 
@@ -988,6 +990,18 @@ error row per config field.
   give the logits of the whole forward on the reference and ggml, and the
   greedy generation crossing the capacities 8, 16 and 32 gives Hugging Face's
   ids and logits on ggml. `usable` is tested on ggml.
+- `test/qwen4exp_test.agc` against `test/qwen4exp_golden.py` (`torch` 2.15.0,
+  `transformers` 5.22.2, manual): a tiny random Qwen4-Exp (4 layers, PLE on 2,
+  QSA dropping keys, 2 streams, 4 experts, an untied head) written under the
+  names of an official checkpoint. The logits of two rows of 12 ids match on
+  ggml CPU, XLA and libtorch (1e-3), and those of the first row on the reference
+  (1e-4; both rows would pass the step budget of a test). Greedy decoding over
+  the cache (`generate_qwen4_exp`) gives Hugging Face's 14 ids and the logits of
+  each step on ggml. A tied head, n-gram shards of other sizes, the defaults
+  Hugging Face fills in and its legacy layer type names read as Hugging Face
+  reads them; the configs its `validate_architecture` refuses, and those this
+  code does not run, are errors. The official config of Qwen3.8-Flash-Next
+  (`test/fixtures/qwen38_flash_config.json`) reads.
 - `tools/generate_qwen35_check.agc` against Hugging Face's greedy `generate`
   (`test/qwen35_check_golden.py`, manual): 24 new ids for each of six prompts
   of `Qwen/Qwen3.5-0.8B` (5 to 375 tokens, the last one padded to 512 rows),

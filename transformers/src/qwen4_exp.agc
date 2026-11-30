@@ -60,7 +60,10 @@ struct Text
   max_position_embeddings: Int
   rms_norm_eps: Float
   hidden_act: String
-  layer_types: List[String]
+  ## Absent in a config (not empty), one `indexed_attention` every `full_attention_interval` layers (`read_config`), as
+  ## in Hugging Face.
+  layer_types: List[String] = []
+  full_attention_interval: Int = 4
   linear_conv_kernel_dim: Int
   linear_key_head_dim: Int
   linear_num_key_heads: Int
@@ -89,8 +92,8 @@ struct Text
   indexer_compress_ratio: Optional[Int] = none
   num_experts: Int = 512
   num_experts_per_tok: Int = 10
-  moe_intermediate_size: Int
-  shared_expert_intermediate_size: Int
+  moe_intermediate_size: Int = 512
+  shared_expert_intermediate_size: Int = 512
   norm_topk_prob: Bool = true
   eos: Int = -1
 end
@@ -147,7 +150,8 @@ def open(dir: String, backend: Tensor.Backend) -> Result[Qwen4Exp]
 end
 
 ## The text config of the model folder `dir`: `full_attention` layers read as `indexed_attention`, `eos_token_id` as one
-## id, and `tie_word_embeddings` of the file (the top level first).
+## id, and `tie_word_embeddings` of the file (the top level first). With no `layer_types`, every
+## `full_attention_interval`th layer is indexed; the legacy names of Hugging Face's layer types read as the new ones.
 def read_config(dir: String) -> Result[Text]
   name = "#{dir}/config.json"
   text = try Source.within(name, Source.read_text(name))
@@ -158,8 +162,15 @@ def read_config(dir: String) -> Result[Text]
     tie = file.text_config.tie_word_embeddings
   end
 
-  kinds = file.text_config.layer_types.map { |k| if_full(k) }
-  ok(file.text_config.with(tie_word_embeddings: tie, layer_types: kinds, eos: try Source.within(name, eos_of(text))))
+  config = file.text_config
+  kinds = config.layer_types.map { |k| kind_of(k) }
+  given = try Source.within(name, JSON.decode(text, Kinds))
+  if given.text_config.layer_types.none?
+    return error("full_attention_interval needs 1 or more") if config.full_attention_interval < 1
+    kinds = (1..config.num_hidden_layers).map { |i| interval_kind(i, config.full_attention_interval) }
+  end
+
+  ok(config.with(tie_word_embeddings: tie, layer_types: kinds, eos: try Source.within(name, eos_of(text))))
 end
 
 ## An error when `config` is a model this file does not run: the checks of Hugging Face's `validate_architecture`, and
@@ -335,6 +346,14 @@ end
 
 private
 
+struct Kinds
+  text_config: KindsText
+end
+
+struct KindsText
+  layer_types: Optional[List[String]]
+end
+
 struct EosOne
   text_config: EosOneText
 end
@@ -351,12 +370,25 @@ struct EosManyText
   eos_token_id: List[Int]
 end
 
-def if_full(kind: String) -> String
-  return "indexed_attention" if kind == "full_attention"
-  kind
+def interval_kind(layer: Int, interval: Int) -> String
+  return "indexed_attention" if layer % interval == 0
+  "linear_attention"
 end
 
-## `eos_token_id` of the text config, one id or the first of a list; -1 when the file has none.
+## A layer type as Hugging Face reads it: Qwen4-Exp's `full_attention` is indexed, then the legacy names of
+## `remap_legacy_layer_types` (`attention` becomes `full_attention`, which `check_config` refuses).
+def kind_of(kind: String) -> String
+  case kind
+    "full_attention" -> "indexed_attention"
+    "qwen_sparse_attention" -> "indexed_attention"
+    "deepseek_sparse_attention" -> "indexed_attention"
+    "mamba" -> "linear_attention"
+    "attention" -> "full_attention"
+    _ -> kind
+  end
+end
+
+## `eos_token_id` of the text config, one id or the first of a list; -1 when the file has none or an empty list.
 def eos_of(text: String) -> Result[Int]
   case JSON.decode(text, EosOne)
     ok(one) -> return ok(one.text_config.eos_token_id.unwrap_or(-1))
@@ -364,7 +396,7 @@ def eos_of(text: String) -> Result[Int]
   end
 
   many = try JSON.decode(text, EosMany)
-  return error("eos_token_id is an empty list") if many.text_config.eos_token_id.empty?
+  return ok(-1) if many.text_config.eos_token_id.empty?
   ok(many.text_config.eos_token_id[0])
 end
 
@@ -385,15 +417,17 @@ def check_experts(config: Text) -> Result[Void]
   ok()
 end
 
-## QSA is on every indexed layer, so its fields are all needed.
+## The indexer_* fields of QSA: all or none, as Hugging Face checks them, and all for a model with indexed layers.
 def check_qsa(config: Text, dims: Int) -> Result[Void]
   fields = [
     config.indexer_n_heads, config.indexer_kv_heads, config.indexer_head_dim, config.indexer_budget,
     config.indexer_compress_ratio,
   ]
 
+  indexed = config.layer_types.any? { |k| k == "indexed_attention" }
+  return ok() if fields.all? { |f| f.none? } and not indexed
   if fields.any? { |f| f.none? }
-    return error("the indexer_* fields of QSA are needed: indexed_attention layers read them")
+    return error("the indexer_* fields of QSA are needed: all or none, and all for indexed_attention layers")
   end
 
   return error("the indexer_* fields of QSA need 1 or more") if fields.any? { |f| f.unwrap! < 1 }
@@ -655,7 +689,7 @@ def experts(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.Backend)
 end
 
 ## The PLE under `p` (`...ple.`), the `index`th PLE layer: its n-gram table is the `split_ngram_parts` shards of
-## `ple_embedding.ngram_embedding`, joined.
+## `ple_embedding.ngram_embedding`, joined (of any sizes, as Hugging Face's `Concatenate` takes them).
 def ple_of(c: Hub.Checkpoint, p: String, index: Int, config: Text, backend: Tensor.Backend) -> Result[PleLayer]
   width = config.hidden_size
   stream = config.hc_count * width
@@ -672,15 +706,18 @@ def ple_of(c: Hub.Checkpoint, p: String, index: Int, config: Text, backend: Tens
   )
 
   h = try NGram.hashing(n)
-  parts = config.split_ngram_parts
-  if h.rows % parts != 0
-    return error("the n-gram table of #{h.rows} rows is not #{parts} equal shards (split_ngram_parts)")
-  end
-
   column = embed / NGram.heads(n)
   rows: List[Float] = []
-  for s in 0...parts
-    rows = rows + try host(c, "#{p}ple_embedding.ngram_embedding.shard_#{s}.weight", [h.rows / parts, column])
+  for s in 0...config.split_ngram_parts
+    name = "#{p}ple_embedding.ngram_embedding.shard_#{s}.weight"
+    shard = try Load.weight(c, name, 2, Tensor.Backend.Reference)
+    return error("#{name}: needs #{column} columns, got #{Tensor.shape(shard)}") if Tensor.shape(shard)[1] != column
+
+    rows = rows + try values_of(shard)
+  end
+
+  if rows.size != h.rows * column
+    return error("the n-gram shards hold #{rows.size / column} rows, the table #{h.rows} (split_ngram_parts)")
   end
 
   eps = config.rms_norm_eps

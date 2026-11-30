@@ -75,7 +75,7 @@ ShortConv.short_start(p, backend)  the zero state of a layer
 Delta (`pkg/nn/delta`, the linear attention of Qwen3.5):
 Delta.gated_delta_net(p, x, state, padding?)  x [tokens, width] after a DeltaState -> DeltaOut { out, state }
 Delta.causal_conv1d(x, weight, state)  depthwise over time, the past only -> Convolved { out, state }
-Delta.gated_rms_norm(x, z, weight, eps)  weight * rms_norm(x) * silu(z)
+Delta.gated_rms_norm(x, z, weight, eps, sigmoid?)  weight * rms_norm(x) * silu(z), or * sigmoid(z)
 Delta.delta_start(p, backend)      the zero DeltaState of a layer
 Delta.padding(real, tokens, taps, backend)  the Padding of a call whose last rows are padding
 ```
