@@ -5,6 +5,7 @@
 ## `inject`, the injection, and PLE whole and as a prefill then single tokens; on the reference and on ggml (CPU). Run
 ## from `nn/`.
 
+import Delta from "../delta"
 import Hyper from "../hyper"
 import Nn from "../nn"
 import Ple from "../ple"
@@ -102,6 +103,25 @@ def test_ple_matches_hugging_face_whole_and_by_steps() -> Result[Void]
     end
 
     try S.expect_close(flat(rows), flat(c.ple_steps), ABS, REL, "#{c.name}: steps")
+  end
+
+  ok()
+end
+
+## Rows of padding after the real ones (as a prompt padded to a capacity) change neither the answers of the real rows
+## nor the state, with the `Delta.padding` of the dilated taps.
+def test_ple_padding_rows_leave_the_state_alone() -> Result[Void]
+  for c in (try golden()).cases
+    p = try ple_of(c, S.REF)
+    junk = c.x.take(3).map { |row| row.map { |v| 0.5 - v } }
+    noise = c.e.take(3).map { |row| row.map { |v| v + 1.0 } }
+    width = c.tokens + 3
+    padding = try Delta.padding(c.tokens, width, try Ple.span(p), S.REF)
+    x = try matrix(c.x + junk, S.REF)
+    e = try matrix(c.e + noise, S.REF)
+    out = try Ple.ple(p, x, e, try Ple.ple_start(p, S.REF), some(padding))
+    try close(out.state, c.ple_state, "#{c.name}: padded state")
+    try close(try Tensor.slice(out.out, [0, 0], [c.tokens, c.streams * c.hidden]), c.ple, "#{c.name}: padded rows")
   end
 
   ok()

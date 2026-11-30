@@ -94,6 +94,25 @@ def test_a_decode_step_over_cached_keys_selects_the_same() -> Result[Void]
   expect_mask(got, c.mask.drop(cut), "#{c.name}, after #{cut}")
 end
 
+## One query at a time, at its position (`query_at`), over the keys padded with rows of zeros after the last: a decode
+## step over a padded cache reads what the whole pass read, and never the padding.
+def test_a_query_at_its_position_over_padded_keys_selects_the_same() -> Result[Void]
+  for c in (try golden()).cases
+    p = try indexer(c, S.REF)
+    i = try Qsa.index(p, try S.f32(flat(c.x), [c.seq, c.hidden_size]))
+    padded = try Tensor.concat([i.keys, try Tensor.zeros([5, c.width], Tensor.Dtype.F32, S.REF)], 0)
+    for at in [0, c.ratio, c.seq / 2, c.seq - 1]
+      query = try Tensor.slice(i.queries, [0, at, 0], [c.heads, at + 1, c.width])
+      position = try Tensor.from_list([Tensor.Values.Int(at)], [1], Tensor.Dtype.I32, S.REF)
+      got = try Qsa.mask(p, query, padded, query_at: some(position))
+      want = c.mask[at] + [0, 0, 0, 0, 0]
+      try expect_mask(got, [want], "#{c.name}, query #{at}")
+    end
+  end
+
+  ok()
+end
+
 ## `Tensor.attention` under the mask reads only the selected keys.
 def test_the_attention_it_gates_matches() -> Result[Void]
   for c in (try golden()).cases

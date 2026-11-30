@@ -12,7 +12,7 @@ import Tensor from "pkg/tensor/tensor"
 ## `key` `[streams * width, embed]` and `value` `[width, embed]` project the n-gram embedding (`Dense`, no bias,
 ## `out_in` as stored); `key_norm`, `query_norm` and `conv_norm` are grouped RMS norms of the stream (`group` the
 ## width); `conv` is the depthwise convolution `[streams * width, taps]` (a checkpoint has `[channels, 1, taps]`), its
-## taps `dilation` rows apart (`ngram_size`). There is no padding mask yet: every row is a token.
+## taps `dilation` rows apart (`ngram_size`).
 struct Ple
   key: Linear.Dense
   value: Linear.Dense
@@ -37,9 +37,24 @@ def ple_start(p: Ple, backend: Tensor.Backend) -> Result[Tensor.Tensor]
   Tensor.zeros([(shape[1] - 1) * p.dilation, shape[0]], Tensor.Dtype.F32, backend)
 end
 
+## The taps of the convolution once dilated, `(taps - 1) * dilation + 1`: the state holds one row fewer, and a
+## `Delta.padding` for `ple` is made for this many taps.
+def span(p: Ple) -> Result[Int]
+  taps = (try conv_shape(p))[1]
+  ok((taps - 1) * p.dilation + 1)
+end
+
 ## The layer over the stream `x` (`[tokens, streams * width]`) and the n-gram embedding `embedded` (`[tokens,
-## embed]`) of the same tokens, after the `state` of the tokens before them.
-def ple(p: Ple, x: Tensor.Tensor, embedded: Tensor.Tensor, state: Tensor.Tensor) -> Result[PleOut]
+## embed]`) of the same tokens, after the `state` of the tokens before them. With `padding` (`Delta.padding` of
+## `span(p)` taps) the rows of `x` after its real ones are padding: their answers are not meaningful and the state is the
+## one after the real rows.
+def ple(
+  p: Ple,
+  x: Tensor.Tensor,
+  embedded: Tensor.Tensor,
+  state: Tensor.Tensor,
+  padding: Optional[Delta.Padding] = none,
+) -> Result[PleOut]
   shape = Tensor.shape(x)
   return error("ple: streams is #{p.streams}, needs 2 or more") if p.streams < 2
   if shape.size != 2 or shape[1] % p.streams != 0
@@ -83,7 +98,13 @@ def ple(p: Ple, x: Tensor.Tensor, embedded: Tensor.Tensor, state: Tensor.Tensor)
 
   gated = try Tensor.reshape(gated, shape)
   normed = try Norm.layer_norm(p.conv_norm, gated)
-  convolved = try Delta.causal_conv1d(normed, try dilated(p, taps, shape[1], backend), state)
+  convolved = try Delta.causal_conv1d(
+    normed,
+    try dilated(p, taps, shape[1], backend),
+    state,
+    padding.map { |pad| pad.keep },
+  )
+
   ok(PleOut(out: try Tensor.add(gated, try Tensor.silu(convolved.out)), state: convolved.state))
 end
 

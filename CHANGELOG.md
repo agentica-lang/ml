@@ -57,6 +57,7 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Paged` (`pkg/nn/paged`) keeps the blocks of a paged KV cache: a pool of blocks with ref counts, a table of blocks per sequence, copy-on-write of a shared block, and the pool rows a step writes and reads; no tensors yet (ml#92).
 - `Hyper` (`pkg/nn/hyper`) and `Ple` (`pkg/nn/ple`) are the hyper-connections and the per-layer embedding of Qwen4-Exp (Qwen3.8-Flash-Next), and `Nn.LayerNorm` takes a `group`, the grouped RMS norm they use, as Hugging Face's `Qwen4ExpTextGatedResidual`, `Qwen4ExpTextPLELayer` and `Qwen4ExpTextRMSNorm` compute them (ml#436).
 - `Paged.publish` names the full blocks of a table by a hash of their tokens and `Paged.reuse` gives a new prompt the named blocks it starts with; a named block no table holds stays idle until a block is needed, the least recently idle first, and is copied before a write (ml#92).
+- `Qsa.mask` takes `query_at`, the position of each query over a padded cache, and `Ple.ple` takes a `Delta.padding` (`Ple.span`) for a padded prompt (ml#436).
 - `Qsa` (`pkg/nn/qsa`) is the token selection of the indexed attention of Qwen4-Exp (Qwen3.8-Flash-Next): the mask of the keys each query reads, as Hugging Face's `Qwen4ExpTextQSAIndexer` selects them (ml#436).
 
 ### server
@@ -67,6 +68,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Generate` of `pkg/transformers/src/generate_qwen4_exp` generates with Qwen4-Exp over a cache (attention and QSA indexer keys, delta and PLE states, the n-gram context), with the greedy ids of Hugging Face's `generate`; `KvDecoder.Stepper` takes `inputs` the host makes from the ids fed so far (ml#436).
 - `Qwen4Exp` (`pkg/transformers/src/qwen4_exp`) loads and runs the text model of a Qwen4-Exp checkpoint (the architecture of Qwen3.8-Flash-Next), with QSA, the hashed n-gram PLE, the hyper-connections and the experts, matching Hugging Face's logits (ml#436).
 - Qwen3.8-27B loads with `Qwen3_5.open`: its config is `qwen3_5`, and the fields it adds (`output_gate_type`, the multi-token-prediction fields) change nothing, as in Hugging Face (ml#436).
 - `Serving.Limits(reuse_prefixes: true)` names the full blocks of each sequence that ends, so a later prompt that starts with them prefills only the rest; `Serving.Stats` counts `reused_tokens` and `prefilled_tokens` (ml#422).

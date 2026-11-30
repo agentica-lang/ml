@@ -1,5 +1,5 @@
-## The decoder that Qwen3 (`generate.agc`), Granite MoE (`generate_granite_moe.agc`), LFM3 (`generate_lfm3.agc`) and
-## Qwen3.5 (`generate_qwen35.agc`) share, over a key-value cache
+## The decoder that Qwen3 (`generate.agc`), Granite MoE (`generate_granite_moe.agc`), LFM3 (`generate_lfm3.agc`),
+## Qwen3.5 (`generate_qwen35.agc`) and Qwen4-Exp (`src/generate_qwen4_exp.agc`) share, over a key-value cache
 ## (`transformers/DESIGN.md`), the design of `asr/`'s decoder (`asr/asr.agc`); the cache helpers are shared in
 ## `nn/kv.agc`. A model gives a `Stepper`: its sizes, its backend, `traced` and its `stepped` function, the graph of
 ## one step; everything else is here:
@@ -155,6 +155,10 @@ struct Stepper[M]
   ## The `[kv_heads, head_dim]` of the keys and values of a layer, for a paged cache (`open_pool`); empty for a model
   ## that has no paged cache.
   kv_shape: List[Int] = []
+  ## More inputs of a step that the host makes from token ids (Qwen4-Exp's hashed n-grams): called with the ids fed
+  ## before (`Cache.fed`), the ids of the step and its width (a prompt is padded to it), its tensors go after the ids,
+  ## the positions, the one-hot and the padding of a prompt, and are closed after the step.
+  inputs: Optional[Fn[List[Int], List[Int], Int, Tensor.Backend, Result[List[Tensor.Tensor]]]] = none
   traced: Fn[M, M]
   stepped: Fn[M, Request, Result[List[Tensor.Tensor]]]
 end
@@ -190,6 +194,8 @@ struct Cache
   delta: Int = 0
   ## The images of the prompt that the first step reads (`start`); none after it.
   sight: Optional[Sight] = none
+  ## The ids fed so far, kept only for a model whose `Stepper` makes `inputs` from them.
+  fed: List[Int] = []
 end
 
 ## `step_logits`: the logits after the last token fed, and the cache.
@@ -336,7 +342,8 @@ def rollback(cache: Cache, length: Int) -> Result[Cache]
   return ok(cache) if length == cache.length
 
   tensors = cache.keys + cache.values
-  return ok(cache.with(length: length)) if tensors.empty?
+  fed = cache.fed.take(length)
+  return ok(cache.with(length: length, fed: fed)) if tensors.empty?
 
   rolled = case Tensor.backend(tensors[0])
     Tensor.Backend.Ggml(_) -> Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length) })
@@ -350,7 +357,7 @@ def rollback(cache: Cache, length: Int) -> Result[Cache]
   Lift.close(tensors)
   kept = try rolled
   layers = cache.keys.size
-  ok(cache.with(keys: kept.take(layers), values: kept.drop(layers), length: length))
+  ok(cache.with(keys: kept.take(layers), values: kept.drop(layers), length: length, fed: fed))
 end
 
 ## `step` with the logits of the last token fed, `[vocab]`, in place of the choice.
@@ -786,7 +793,7 @@ def advance[M](
   end
 
   backend = s.backend
-  made = fed_inputs(s, ids, cache.length, width, room, backend)
+  made = fed_inputs(s, ids, cache.fed, cache.length, width, room, backend)
   if not made.ok?
     finish(cache)
     return error(made.message)
@@ -830,7 +837,12 @@ def advance[M](
     none -> nil
   end
 
-  ok(Advanced(head: r.head, cache: r.cache.with(length: cache.length + n, delta: delta)))
+  fed_ids: List[Int] = []
+  if s.inputs.some?
+    fed_ids = cache.fed + ids
+  end
+
+  ok(Advanced(head: r.head, cache: r.cache.with(length: cache.length + n, delta: delta, fed: fed_ids)))
 end
 
 ## The graph of one step as a compiled function of its inputs on `Ggml` or `Xla`; `in_place` (on `Ggml` only) writes the new row into the cache's
@@ -946,26 +958,40 @@ def cache_of[M](s: Stepper[M], outs: List[Tensor.Tensor]) -> Cache
   )
 end
 
-## The inputs of a step (`Stepping.inputs`) and, for a prompt of a model with convolutions, the `Delta.Padding` of
-## them.
+## The inputs of a step (`Stepping.inputs`), for a prompt of a model with convolutions the `Delta.Padding` of them, and
+## the `Stepper.inputs` of a model that has them.
 def fed_inputs[M](
   s: Stepper[M],
   ids: List[Int],
+  before: List[Int],
   length: Int,
   width: Int,
   room: Int,
   backend: Tensor.Backend,
 ) -> Result[List[Tensor.Tensor]]
   base = try Stepping.inputs(ids, length, width, room, backend)
-  return ok(base) if width == 1 or s.taps == 0
-  padded = Delta.padding(ids.size, width, s.taps, backend)
-  if not padded.ok?
-    Lift.close(base)
-    return error(padded.message)
+  if width > 1 and s.taps > 0
+    padded = Delta.padding(ids.size, width, s.taps, backend)
+    if not padded.ok?
+      Lift.close(base)
+      return error(padded.message)
+    end
+
+    pad = padded.unwrap!
+    base = base + [pad.valid, pad.keep]
   end
 
-  pad = padded.unwrap!
-  ok(base + [pad.valid, pad.keep])
+  case s.inputs
+    none -> ok(base)
+    some(f) ->
+      more = f.call(before, ids, width, backend)
+      if not more.ok?
+        Lift.close(base)
+        return error(more.message)
+      end
+
+      ok(base + more.unwrap!)
+  end
 end
 
 ## The `Feed` of the step of `ids` after `cache`: the three axes and the image rows of a prompt that starts from a
