@@ -7,6 +7,7 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
+import Replicas from "replicas_support"
 
 ## Startup warm-up covers decode batch widths `1..min(max_active, max_batch, batch_limit)` before readiness:
 ## `max_active: 1, max_batch: 4` warms `[1]`, and `max_active: 4, max_batch: 3` warms `[1, 2, 3]`.
@@ -34,6 +35,64 @@ def test_warmup_covers_configurable_widths() -> Result[Void]
     try Test.eq(five.replicas[0].warmup.compiles, Generate.compiles(five.replicas[0].generator))
     Server.stop(five)
   end
+end
+
+## `warm: 64` compiles the plans of prompts and answers up to 64 tokens before the server is ready (ml#477): four
+## concurrent answers within them, of prompts of different lengths whose caches cross rooms while they decode, batched
+## at most three at a time (`max_active: 3` under `max_batch: 4`), compile nothing more on any replica.
+def test_warm_context_leaves_nothing_to_compile() -> Result[Void]
+  return ok() if !try xla_present()
+  with_chat do |dir|
+    prompts = ["a", "count to five", "name a colour, then a fruit", "say yes"]
+    limits = Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4)
+    _ = try warm_run(dir, limits, Server.xla_backends(), prompts)
+    ok()
+  end
+end
+
+## Three streams on one warmed replica of width 4 step padded to 4 rows and compile nothing more either.
+def test_warm_context_covers_padded_batches() -> Result[Void]
+  return ok() if !try xla_present()
+  with_chat do |dir|
+    prompts = ["a", "count to five", "name a colour, then a fruit"]
+    limits = Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4)
+    padded = try warm_run(dir, limits, Server.xla_backends().take(1), prompts)
+    Test.assert(padded > 0, "no padded batch ran")
+  end
+end
+
+## A server on `backends` warmed for 64 tokens under `limits` answers 12 tokens to each of `prompts` at once with no compile
+## after the warm-up; the answer is how many of its steps ran padded (`Serving.Stats.padded_runs`).
+def warm_run(dir: String, limits: Serving.Limits, backends: List[Tensor.Backend], prompts: List[String]) -> Result[Int]
+  running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends, warm: 64)
+
+  warmed = running.replicas.map { |r| Generate.compiles(r.generator) }
+  port = Server.local_port(running)
+  tasks = prompts.map { |p| Task.spawn do Replicas.answer_to(port, p, 12) end }
+  answers: List[Result[String]] = tasks.map { |t| Task.await(t) }
+  after = running.replicas.map { |r| Generate.compiles(r.generator) }
+  context = running.replicas.map { |r| r.warmup.context_compiles }
+  padded = 0
+  for r in running.replicas
+    padded += (try Serving.stats(r.serving)).padded_runs
+  end
+
+  try Server.stop(running)
+  for a in answers
+    try a
+  end
+
+  try Test.assert(context.all? { |c| c > 0 }, "the context warm-up compiled nothing: #{context}")
+  try Test.eq(after, warmed)
+  ok(padded)
+end
+
+## True when our XLA plugin loads; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
+def xla_present() -> Result[Bool]
+  return ok(true) if Tensor.available(Tensor.Backend.Xla(Tensor.xla_device()))
+  flag = System.env("TENSOR_REQUIRE_XLA")
+  return ok(false) if !flag.ok? or flag.unwrap! == ""
+  error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
 end
 
 ## Over a paged pool the warm-up steps the widths whose sequences fit in it: 3 usable blocks of 4 hold one 1-token
