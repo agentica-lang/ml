@@ -378,7 +378,7 @@ default, and `none` is what each template does when it is not told: Qwen3
 thinks, Qwen3.5 does not (its template thinks only when the option is exactly
 true), and Qwen2.5 refuses only `some(false)`. The `tokenizer.json` of
 Qwen2.5 writes a merge as `"a b"`, where Qwen3's writes `["a", "b"]`;
-`tokenizer/bpe.agc` reads both.
+`src/tokenizer/bpe.agc` reads both.
 
 ## Granite MoE
 
@@ -501,7 +501,7 @@ a `llama3` model has `rope_freqs.weight`, which divides each frequency, in place
   `close`).
 - `Chat.apply("llama", ...)` formats Llama 3.x prompts (`<|begin_of_text|>`,
   `<|start_header_id|>role<|end_header_id|>\n\ncontent<|eot_id|>`, and trailing assistant header when
-  `add_generation_prompt` is true). `Bpe` (`tokenizer/bpe.agc`) handles Llama 3 tiktoken-style `tokenizer.json`
+  `add_generation_prompt` is true). `Bpe` (`src/tokenizer/bpe.agc`) handles Llama 3 tiktoken-style `tokenizer.json`
   (`PATTERN_GROUPS` with `\p{N}{1,3}`, no normalizer, `ignore_merges`, and added special header tokens).
 
 ## SmolVLM
@@ -626,7 +626,7 @@ it.
 
 ## Tokenizers
 
-`tokenizer/wordpiece.agc` (BERT) and `tokenizer/bpe.agc` (Qwen, Qwen3.5) read a
+`src/tokenizer/wordpiece.agc` (BERT) and `src/tokenizer/bpe.agc` (Qwen, Qwen3.5) read a
 `tokenizer.json` and match Hugging Face `tokenizers`: the same ids from
 `encode` and the same text from `decode`. They read the file's own flags and
 refuse what they do not implement (another normalizer, pre-tokenizer,
@@ -677,12 +677,12 @@ special. An unused id after the last token does not decode; one between tokens
 decodes to the empty text.
 
 ```text
-tokenizer/unicode_data.agc   the tables (generated, frozen)
-tokenizer/unicode.agc        letter?/number?/mark?/punctuation?/other?/space?, lower, nfd, nfc
-tokenizer/added.agc          the added tokens, cut out of the text first (longest first)
-tokenizer/source.agc         reading a file in chunks (File.read_text stops at 1 MiB)
-tokenizer/wordpiece.agc      BertNormalizer, BertPreTokenizer, WordPiece, [CLS] A [SEP]
-tokenizer/bpe.agc            NFC, the Qwen split by hand, byte-level BPE
+src/tokenizer/unicode_data.agc   the tables (generated, frozen)
+src/tokenizer/unicode.agc        letter?/number?/mark?/punctuation?/other?/space?, lower, nfd, nfc
+src/tokenizer/added.agc          the added tokens, cut out of the text first (longest first)
+src/tokenizer/source.agc         reading a file in chunks (File.read_text stops at 1 MiB)
+src/tokenizer/wordpiece.agc      BertNormalizer, BertPreTokenizer, WordPiece, [CLS] A [SEP]
+src/tokenizer/bpe.agc            NFC, the Qwen split by hand, byte-level BPE
 ```
 
 - **The split of Qwen** is the regular expression of its `tokenizer.json`
@@ -774,7 +774,7 @@ best classes with their `id2label` names.
 
   `config.json` sha256: `1284cbff35169abb23a1c5525a8b0f543c7bd191d4b9aed63880c1571bc4191c`. `preprocessor_config.json`: `910e70b3956ac9879ebc90b22fb3bc8a75b6a0677814500101a4c072bd7857bd`. `vocab.json`: `5047b556ce86ccaf6aa22b3ffccfc52d391ea4accdab9c2f2407da5b742d4363`. `merges.txt`: `f1cd414c2d113a28b296afc0fd66ae854c0e0c34d5de373a2f5b7f62e0c02344`.
 - The image processor (`preprocessor_config.json`: `size` 224, `resample` 3 (bicubic), `crop_size` 224, `do_normalize` with mean `[0.48145466, 0.4578275, 0.40821073]` and std `[0.26862954, 0.26130258, 0.27577711]`) is the pipeline of ResNet with other constants: `Resize(224, Image.Kernel.Cubic)`, `CenterCrop(224, 224)` and `normalize`. The pixels are up to 0.015 from Pillow's with `Cubic` (one level, 1 / 255 / 0.2613; 95.7% of the samples exact, 4.3% one level off, 0.03% two; the same maximum as with Lanczos 3), and `CenterCrop` rounds a half-pixel offset to the even pixel where Hugging Face floors it.
-- The tokenizer is `tokenizer/clip.agc`, from `vocab.json` and `merges.txt`. It follows the slow `CLIPTokenizer` of `transformers` without `ftfy` (not installed), since that is the one with the cleaning written down: the `BasicTokenizer` (control characters dropped, white space made a space, a space around each CJK ideograph, NFC, lowercase, no accent stripping, no punctuation split; `WordPiece.cleaned_chars` and `spaced_chinese` are BERT's functions, made public), CLIP's split (`<|startoftext|>`, `<|endoftext|>`, `'s 't 're 've 'm 'll 'd`, a run of letters, one digit, a run of anything else), UTF-8 bytes in GPT-2's alphabet with `</w>` on the last one, and `Bpe.merge` (the merge loop of the Qwen tokenizer, now over a table of ranks). The merges are the lines after the header, at most 48894 (what the slow tokenizer slices). A symbol that the vocabulary lacks is `<|endoftext|>`. Hugging Face caches the BPE of each word; this does not (a prompt is a few words, and the merge is fast enough: a cache is a Map threaded through `encode`, left out until a bench needs it). `encode` adds the start token and the end token and cuts the text to `max_length - 2` tokens (77 by default). Two known differences: Python's lowercase also skips the case-ignorable characters (an apostrophe, a full stop) when it decides on a final sigma, which this does not; and the fast tokenizer (`tokenizer.json`) does not drop control characters or space the CJK ideographs, so it differs from the slow one on those.
+- The tokenizer is `src/tokenizer/clip.agc`, from `vocab.json` and `merges.txt`. It follows the slow `CLIPTokenizer` of `transformers` without `ftfy` (not installed), since that is the one with the cleaning written down: the `BasicTokenizer` (control characters dropped, white space made a space, a space around each CJK ideograph, NFC, lowercase, no accent stripping, no punctuation split; `WordPiece.cleaned_chars` and `spaced_chinese` are BERT's functions, made public), CLIP's split (`<|startoftext|>`, `<|endoftext|>`, `'s 't 're 've 'm 'll 'd`, a run of letters, one digit, a run of anything else), UTF-8 bytes in GPT-2's alphabet with `</w>` on the last one, and `Bpe.merge` (the merge loop of the Qwen tokenizer, now over a table of ranks). The merges are the lines after the header, at most 48894 (what the slow tokenizer slices). A symbol that the vocabulary lacks is `<|endoftext|>`. Hugging Face caches the BPE of each word; this does not (a prompt is a few words, and the merge is fast enough: a cache is a Map threaded through `encode`, left out until a bench needs it). `encode` adds the start token and the end token and cuts the text to `max_length - 2` tokens (77 by default). Two known differences: Python's lowercase also skips the case-ignorable characters (an apostrophe, a full stop) when it decides on a final sigma, which this does not; and the fast tokenizer (`tokenizer.json`) does not drop control characters or space the CJK ideographs, so it differs from the slow one on those.
 
 ## Tests
 

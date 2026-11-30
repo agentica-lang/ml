@@ -4,6 +4,10 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### asr, vision, whisper
+
+- **Breaking:** asr, vision and whisper ask for Agentica 0.40.0 (ml#302).
+
 ### train
 
 - **Breaking:** train asks for Agentica 0.40.0 (ml#302).
@@ -85,15 +89,15 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
-- **Breaking:** transformers asks for Agentica 0.40.0 and keeps its modules in `src/`: `pkg/transformers/NAME` imports are unchanged, and `pkg/transformers/src/NAME` (Llama, Qwen4-Exp) becomes `pkg/transformers/NAME` (ml#302).
+- **Breaking:** transformers asks for Agentica 0.40.0 and keeps its modules in `src/`: `pkg/transformers/NAME` imports are unchanged, and `pkg/transformers/src/NAME` (Llama) becomes `pkg/transformers/NAME` (ml#302).
 - On XLA a step's plan is one per batch width and KV room: caches grow to their room before a step, and `Generate.step_batch(g, rows, width:)` pads a batch with dropped rows; `Serving` pads batches to the next power of two, up to the rows that can be active, and counts them in `padded_runs` (ml#477).
 - A prompt step compiles as `Trace.Phase.Prompt` and every step over a cache as `Trace.Phase.Decode`, so a NeuronCore compiles each with its own flags (ml#490).
 - `Generate.counters(g)` reports what the compiled steps of a generator cost: compiles, plan hits, and the ms of compiling, running, uploading, fetching and picking (`Stepping.Counters`, ml#477).
 - Fix: speculative decoding no longer fails with `add needs two tensors of one shape` when a verification step grew the KV cache and a rejected draft rolled it back under the old capacity (ml#478).
 - Generation runs on `Backend.Xla(Device.Neuron(0))`, batched rows included; `tools/bench_qwen.agc` takes `BATCH=n` (ml#375, ml#476).
-- `Generate` of `pkg/transformers/src/generate_qwen4_exp` generates with Qwen4-Exp over a cache (attention and QSA indexer keys, delta and PLE states, the n-gram context), with the greedy ids of Hugging Face's `generate`; `KvDecoder.Stepper` takes `inputs` the host makes from the ids fed so far (ml#436).
+- `Generate` of `pkg/transformers/generate_qwen4_exp` generates with Qwen4-Exp over a cache (attention and QSA indexer keys, delta and PLE states, the n-gram context), with the greedy ids of Hugging Face's `generate`; `KvDecoder.Stepper` takes `inputs` the host makes from the ids fed so far (ml#436).
 - `Qwen4Exp` reads the configs Hugging Face accepts (no `layer_types`, no expert sizes, no `indexer_*` fields without indexed layers, an empty `eos_token_id` without PLE, n-gram shards of any sizes), and is tested on XLA and libtorch (ml#466).
-- `Qwen4Exp` (`pkg/transformers/src/qwen4_exp`) loads and runs the text model of a Qwen4-Exp checkpoint (the architecture of Qwen3.8-Flash-Next), with QSA, the hashed n-gram PLE, the hyper-connections and the experts, matching Hugging Face's logits (ml#436).
+- `Qwen4Exp` (`pkg/transformers/qwen4_exp`) loads and runs the text model of a Qwen4-Exp checkpoint (the architecture of Qwen3.8-Flash-Next), with QSA, the hashed n-gram PLE, the hyper-connections and the experts, matching Hugging Face's logits (ml#436).
 - Qwen3.8-27B loads with `Qwen3_5.open`: its config is `qwen3_5`, and the fields it adds (`output_gate_type`, the multi-token-prediction fields) change nothing, as in Hugging Face (ml#436).
 - `Serving.Limits(reuse_prefixes: true)` names the full blocks of each sequence that ends, so a later prompt that starts with them prefills only the rest; `Serving.Stats` counts `reused_tokens` and `prefilled_tokens` (ml#422).
 - `Serving.Limits(kv_blocks:, kv_block_size:)` serves every sequence from one paged pool, with the ids of a cache per sequence; a request waits for the blocks it may hold and fails when the pool could never hold it; the server takes `--kv-blocks` and `--kv-block-size` (ml#92).
