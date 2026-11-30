@@ -7,7 +7,7 @@
 ## `error` on both sides rather than a native call libtorch would reinterpret.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

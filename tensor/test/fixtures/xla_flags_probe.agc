@@ -1,8 +1,8 @@
 ## Compiles one function per phase on `Backend.Xla` and prints what each answers (`xla_flags_test.agc`): the flags of
 ## each phase, whether its text widens a half weight by its bits, the compiles of the cache, and the values.
 
-import Tensor from "../../tensor"
-import Trace from "../../trace"
+import Tensor from "../../src/tensor"
+import Trace from "../../src/trace"
 import Types from "../../src/types"
 import Xla from "../../src/xla"
 

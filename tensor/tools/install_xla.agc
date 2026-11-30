@@ -8,7 +8,6 @@
 ##
 ## Prints the plugin's path. `AGENTICA_ML_CACHE` moves the cache (`Xla.cache_dir`).
 
-import HTTP from "std/http"
 import Xla from "../src/xla"
 import XlaInstall from "../src/xla_install"
 
@@ -28,8 +27,5 @@ def install() -> Result[String]
   # the CPU plugin's place in the cache, whatever AGENTICA_ML_NEURON_PLUGIN names
   path = try Path.join([try Xla.plugin_dir(p), Xla.FILE])
   return ok(path) if File.stat(path).ok?
-  client = try HTTP.client()
-  installed = XlaInstall.install(client, p, try Xla.cache_dir())
-  HTTP.close_client(client)
-  installed
+  XlaInstall.install(p, try Xla.cache_dir())
 end

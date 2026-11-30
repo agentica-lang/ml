@@ -1,6 +1,6 @@
 ## Shared helpers of the `tensor/` unit tests (not a test file itself).
 
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 ## Two floats count as equal below this absolute gap.
 TOL = 0.000000001

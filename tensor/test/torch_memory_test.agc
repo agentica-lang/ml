@@ -3,9 +3,9 @@
 ## node (`src/torch.agc` `memory` counts the bytes of the live libtorch storages). Run from `tensor/`.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 import Torch from "../src/torch"
-import Trace from "../trace"
+import Trace from "../src/trace"
 
 ## The elements of each tensor of the chains, and how many links they have.
 WIDTH = 1000

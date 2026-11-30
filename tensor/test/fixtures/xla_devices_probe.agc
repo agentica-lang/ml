@@ -2,8 +2,8 @@
 ## the devices, a function compiled and run on each, the compiles of the cache, a move between devices, a run whose
 ## argument is on another device than its program, a device past the last, and the buffers left alive.
 
-import Tensor from "../../tensor"
-import Trace from "../../trace"
+import Tensor from "../../src/tensor"
+import Trace from "../../src/trace"
 import Types from "../../src/types"
 import Xla from "../../src/xla"
 

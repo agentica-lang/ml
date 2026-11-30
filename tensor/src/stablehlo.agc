@@ -6,7 +6,7 @@
 ## text needs no implicit broadcast: `broadcast_to` is a `broadcast_in_dim`, and a scalar of an op is a splat constant.
 ## An op the emitter does not know is an error naming it.
 
-import IR from "pkg/agc-ir/src/ir"
+import IR from "pkg/agc-ir/ir"
 import Conv from "stablehlo_conv"
 import Graph from "graph"
 import Lower from "lower"

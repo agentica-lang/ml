@@ -2,8 +2,8 @@
 ## a set on ggml (`ggml_top_k` gives no order), the same set, as the node of a trace.
 
 import Support from "support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 REF = Tensor.Backend.Reference
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)

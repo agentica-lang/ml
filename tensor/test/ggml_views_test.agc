@@ -8,8 +8,8 @@
 ## cannot fail in CI if `operand` goes; ggml's CPU backend takes both paths.
 
 import Support from "support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))

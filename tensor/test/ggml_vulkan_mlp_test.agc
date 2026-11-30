@@ -10,7 +10,7 @@
 ## Local only: without a Vulkan device it passes and says so on stderr.
 
 import Model from "vulkan_mlp"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 VULKAN = Tensor.Device.Vulkan(0)
 TOL = 0.0000015

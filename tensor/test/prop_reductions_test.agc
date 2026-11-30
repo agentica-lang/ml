@@ -11,7 +11,7 @@
 
 import Prop from "pkg/prop/prop"
 import Support from "prop_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 ## How the values of a shape are laid out (`value_at`): all equal, ascending
 ## (one maximum, at the end) and a repeating pattern with many ties.

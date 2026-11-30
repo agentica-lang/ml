@@ -32,6 +32,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- **Breaking:** tensor asks for Agentica 0.40.0 and keeps its modules in `src/`: `pkg/tensor/tensor` and `pkg/tensor/trace` are unchanged, an import of `pkg/tensor/src/NAME` becomes `pkg/tensor/NAME` (ml#302).
 - On a NeuronCore each compiled program gets the compiler flags of its phase: `Trace.compile(specs, f, phase)` takes `Trace.Phase.Prompt`, `Decode` or `Any` (the default). A prompt adds `--model-type=transformer -O1` to `NEURON_CC_FLAGS` and a decode step `--model-type=transformer -O2`, as NxD Inference does; `AGENTICA_ML_NEURON_PROMPT_FLAGS` and `AGENTICA_ML_NEURON_DECODE_FLAGS` replace them. The flags are part of what a program is, so the same text with other flags compiles again (ml#490).
 - On XLA, a compiled function writes a `set_rows` into its cache in place when the cache is an input that nothing else reads and the result is an output, as ggml does: the run consumes the old cache tensor, even when it fails, and answers the new one. Any other cache is copied, as before (ml#491).
 - `Backend.Xla` serves every NeuronCore the process sees, `Neuron(0)`, `Neuron(1)` and up (`Tensor.xla_devices()`); a compiled function runs on the core of its inputs, and `to_device` copies between cores; two cores have run with our CPU plugin standing in, not yet on an inf2 (ml#477).

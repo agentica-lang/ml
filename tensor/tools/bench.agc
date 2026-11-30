@@ -17,7 +17,7 @@
 ## the boundary costs relative to the work it carries, and to say plainly that
 ## a [`2, 2`] op is dominated by the crossing while a [`64, 64`] one is not.
 
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 ## The backend the reference runs on.
 REF = Tensor.Backend.Reference

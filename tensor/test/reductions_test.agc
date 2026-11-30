@@ -1,7 +1,7 @@
 ## Reductions: values, axes, `keep_dims`, and the error paths.
 
 import Support from "support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

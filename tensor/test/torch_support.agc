@@ -12,7 +12,7 @@
 ## justifies and shape/dtype exactly (`../README.md`, "Tolerances and why").
 
 import Support from "support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 ## The backend the native libtorch module runs on: the one device its CPU
 ## release serves.
