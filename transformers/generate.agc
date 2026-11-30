@@ -305,6 +305,21 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
   ok(out)
 end
 
+## An error unless `ids` may follow `length` tokens in a step of `g`: the check `step` and `step_paged` make before
+## they run, which a caller of a paged step makes first to tell a bad request from a step that failed.
+def check_ids(g: Generator, length: Int, ids: List[Int]) -> Result[Void]
+  s = core(g).stepper
+  Stepping.check_ids(s.limit, s.vocab, length, ids)
+end
+
+## The most blocks of `size` tokens a sequence of a `prompt`-token prompt and `max_new` new ids holds in a pool of `g`:
+## the padded capacity of its prompt while the prompt runs, then its tokens, within the positions of the model.
+def paged_blocks(g: Generator, prompt: Int, max_new: Int, size: Int) -> Int
+  limit = core(g).stepper.limit
+  tokens = [Padded.capacity(prompt, limit), [prompt + max_new, limit].min.unwrap!].max.unwrap!
+  Paged.blocks_for(tokens, size)
+end
+
 ## `step_batch` over a paged cache: one greedy decode step of the sequences `rows` of `pool` in one graph, on the
 ## backends of the paged cache (ggml and the reference backend). Each row writes its new key and value into its own slot
 ## of the pool, and its attention reads its own tokens through its table, the zero block up to the room of the batch:
