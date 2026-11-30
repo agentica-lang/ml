@@ -24,6 +24,8 @@ import Tensor from "pkg/tensor/tensor"
 struct Warmup
   widths: List[Int]
   compiles: Int
+  ## The plans that `--warm-context` compiled after (`warm_context`), 0 without it.
+  context_compiles: Int = 0
 end
 
 ## How the server checks its clients (ml#457). With `api_key` every route needs `Authorization: Bearer <key>`; without
@@ -65,6 +67,7 @@ def start(
   limits: Serving.Limits = Serving.Limits(),
   auth: Auth = Auth(),
   backends: List[Tensor.Backend] = [],
+  warm: Int = 0,
 ) -> Result[Running]
   try check_auth(host, auth)
 
@@ -77,7 +80,7 @@ def start(
 
   replicas: List[Replica] = []
   for backend in on
-    case replica(dir, backend, limits)
+    case replica(dir, backend, limits, warm)
       ok(r) -> replicas = replicas.push(r)
       error(e) ->
         _ = close_replicas(replicas)
@@ -111,10 +114,15 @@ def start(
 end
 
 ## One replica on `backend`: the model, its generator, the warm-up and the scheduler, each undone when the next fails.
-def replica(dir: String, backend: Tensor.Backend, limits: Serving.Limits) -> Result[Replica]
+def replica(dir: String, backend: Tensor.Backend, limits: Serving.Limits, warm: Int = 0) -> Result[Replica]
   model = try Qwen3.open(dir, backend)
   generator = try undone(model, Generate.open(model))
   warmed = try undone2(model, generator, warmup(generator, limits))
+  if warm > 0
+    context = try undone2(model, generator, warm_context(generator, limits, warm, "#{backend}"))
+    warmed = warmed.with(context_compiles: context)
+  end
+
   serving = try undone2(model, generator, Serving.start(generator, limits))
   ok(Replica(serving: serving, generator: generator, model: model, warmup: warmed))
 end
@@ -216,6 +224,86 @@ def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warm
   ok(Warmup(widths: widths, compiles: Generate.compiles(generator) - before))
 end
 
+## The plans a run up to `context` tokens takes, compiled before the server is ready (`--warm-context`): for every room
+## (`8, 16, ...` up to the capacity of `context`, within the model's positions) the prefill of a prompt that fills it;
+## the growth of a cache of each smaller room to it; and for every batch width of the run (`warmup_widths`) the decode
+## step that grows a cache of half the room to it, which takes the plan of that width and room. A plan that compiles is
+## logged with its ms, as `warming DEVICE: ...`. The answer is how many plans compiled; the caches are finished.
+def warm_context(g: Generate.Generator, limits: Serving.Limits, context: Int, device: String) -> Result[Int]
+  start = Generate.compiles(g)
+  positions = g.model.config.max_position_embeddings
+  rooms: List[Int] = []
+  r = 8
+  while true
+    rooms = rooms.push([r, positions].min.unwrap!)
+    break if r >= context or r >= positions
+    r *= 2
+  end
+
+  for room in rooms
+    try warmed_by(g, device, "prefill room=#{room}") do
+      Generate.finish((try Generate.step(g, Generate.start(), List.repeat(0, room))).cache)
+      ok()
+    end
+  end
+
+  for room in rooms
+    for from in rooms.select { |f| f < room }
+      try warmed_by(g, device, "grow #{from}->#{room}") do
+        held = try Generate.step(g, Generate.start(), List.repeat(0, from))
+        Generate.finish(try Generate.grown(g, held.cache, room))
+        ok()
+      end
+    end
+  end
+
+  for w in warmup_widths(warmup_width(g, limits))
+    for room in rooms
+      try warmed_by(g, device, "decode width=#{w} room=#{room}") do decoded(g, w, [room / 2, 1].max.unwrap!) end
+    end
+  end
+
+  ok(Generate.compiles(g) - start)
+end
+
+## Runs `body` and logs `what` when it compiled plans of `g`, with their ms.
+def warmed_by(g: Generate.Generator, device: String, what: String, body: Fn[Result[Void]]) -> Result[Void]
+  before = Generate.counters(g)
+  try body.call()
+  after = Generate.counters(g)
+  if after.compiles > before.compiles
+    puts(
+      "warming #{device}: #{what} plans=#{after.compiles - before.compiles} compile_ms=#{after.compile_ms - before.compile_ms}",
+    )
+
+    IO.flush()
+  end
+
+  ok()
+end
+
+## One decode step of `w` rows whose prompts are `length` tokens, in a batch of `w` (alone for one).
+def decoded(g: Generate.Generator, w: Int, length: Int) -> Result[Void]
+  caches: List[Generate.Cache] = []
+  for _ in 0...w
+    case Generate.step(g, Generate.start(), List.repeat(0, length))
+      ok(p) -> caches = caches.push(p.cache)
+      error(e) ->
+        finish_all(caches)
+        return error(e.message)
+    end
+  end
+
+  if w == 1
+    Generate.finish((try Generate.step(g, caches[0], [0])).cache)
+    return ok()
+  end
+
+  picked = try Generate.step_batch(g, caches.map { |c| Generate.BatchRow(cache: c, id: 0) }, width: w)
+  finish_all(picked.map { |p| p.cache })
+  ok()
+end
+
 ## The command line: `--model`, `--name`, `--backend`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
 ## `--max-pending`, `--max-queue-wait-ms`, `--kv-blocks` and `--kv-block-size`, each with the default a run uses when it
 ## is absent.
@@ -237,6 +325,14 @@ def parser() -> OP.Parser
         name: "backend",
         default: "reference",
         help: "reference, or xla: a replica per XLA device (each NeuronCore under AGENTICA_ML_NEURON_PLUGIN)",
+      ),
+      Opt(
+        name: "warm-context",
+        kind: Kind.Int,
+        default: "0",
+        help: (
+          "compile the plans of prompts and answers up to this many tokens before serving (0: the first room only)"
+        ),
       ),
       Opt(
         name: "log-level",
@@ -340,6 +436,12 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
   end
 end
 
+## The tokens `--warm-context` warms: 0 or more.
+def context_from(n: Int) -> Result[Int]
+  return error("--warm-context is #{n}: 0 or more tokens") if n < 0
+  ok(n)
+end
+
 ## Whether the scheduler prints a line per step: `--log-level debug`, or `AGENTICA_ML_SERVING_DEBUG=1`.
 def debug_from(level: String) -> Result[Bool]
   flag = System.env("AGENTICA_ML_SERVING_DEBUG")
@@ -375,7 +477,7 @@ end
 
 ## The command line: `server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
-## [--reuse-prefixes] [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
+## [--reuse-prefixes] [--warm-context N] [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -398,6 +500,7 @@ def main() -> Void
     limits,
     auth_from(OP.optional_string(options, "api-key-env").unwrap_or(""), OP.flag(options, "no-auth")).unwrap!,
     backends_from(OP.string(options, "backend")).unwrap!,
+    warm: context_from(OP.int(options, "warm-context")).unwrap!,
   ).unwrap!
 
   model_dir = OP.string(options, "model")

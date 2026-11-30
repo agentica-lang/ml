@@ -1207,7 +1207,12 @@ def decode(a: Args, pool: Optional[Generate.Pool], active: List[Live], indices: 
         return ok(Moved(ids: [p.id], caches: [p.cache], tables: [rows[0].table], pool: none))
       end
 
-      picks = try Generate.step_batch(a.g, rows.map { |r| Generate.BatchRow(cache: r.cache, id: r.last) })
+      picks = try Generate.step_batch(
+        a.g,
+        rows.map { |r| Generate.BatchRow(cache: r.cache, id: r.last) },
+        width: bucket(rows.size, a.batch_width),
+      )
+
       ok(
         Moved(
           ids: picks.map { |p| p.id },
@@ -1255,18 +1260,31 @@ def publish_stats(a: Args, stats: Stats) -> Void
   end
 end
 
+## The width of the batch graph that `n` decode-ready rows take: the next power of two, at most `widest` (the batch
+## width of the run), so that the plans of a run are one per bucket and room.
+def bucket(n: Int, widest: Int) -> Int
+  w = 1
+  while w < n
+    w *= 2
+  end
+
+  [w, [widest, n].max.unwrap!].min.unwrap!
+end
+
 ## The `StepNote` of a step of `kind` over `rows` that moved them as `m`. Over a pool the KV room of a row is the
 ## tokens its blocks hold.
 def note(a: Args, kind: String, rows: List[Live], m: Moved, waited: Int, started: Int, ended: Int) -> StepNote
   room = m.caches.map { |c| KvDecoder.cache_rows(c) }
+  width = bucket(rows.size, a.batch_width)
   if m.pool.some?
     room = m.tables.map { |t| t.blocks.size * a.limits.kv_block_size }
+    width = rows.size
   end
 
   StepNote(
     kind: kind,
     rows: rows.size,
-    width: rows.size,
+    width: width,
     positions: rows.map { |r| [r.cache.length, r.table.length].max.unwrap! },
     room: room,
     wait_ms: waited,

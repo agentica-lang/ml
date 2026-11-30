@@ -161,6 +161,24 @@ def test_the_stats_count_the_plans_and_the_step_times() -> Result[Void]
   end
 end
 
+## Padded batches (ml#477): three rows on a run of width 4 step in a graph of 4, and with prompts of 3, 6 and 14 ids each
+## crosses a room while the others hold another, so rows grow to the room of the batch. Each row's ids are those of its
+## standalone greedy run: the padding rows and the grown rooms never change an answer.
+def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
+  with_peer do |dir|
+    backends = try S.ggml_backends() + try S.xla_backends()
+    if backends.empty?
+      IO.warn("SKIP no ggml or XLA backend is installed: no batch was padded")
+    end
+
+    for backend in backends
+      try padded_rows(dir, backend)
+    end
+
+    ok()
+  end
+end
+
 ## The debug line of a step names the plan it took: a compile, a hit, or none on a backend that does not compile.
 def test_the_step_line_names_the_plan_and_splits_the_time() -> Result[Void]
   n = Serving.StepNote(
@@ -443,6 +461,37 @@ def default_two_rows(dir: String, backend: Tensor.Backend, want_a: List[Int], wa
   try Test.eq(got_a, want_a)
   try Test.eq(got_b, want_b)
   Test.eq(runs, 2)
+end
+
+## The three rows of `test_padded_batches_answer_as_the_rows_alone` on `backend`.
+def padded_rows(dir: String, backend: Tensor.Backend) -> Result[Void]
+  prompts = [[1, 5, 2], [4, 4, 9, 2, 7, 1], [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7]]
+  want: List[List[Int]] = []
+  for p in prompts
+    want = want.push(try standalone(dir, p, 6, some(backend)))
+  end
+
+  m = try Qwen3.open("#{dir}/tiny", backend)
+  g = try Generate.open(m)
+  server = try Serving.start(g, Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4))
+  replies: List[Channel[Serving.Event]] = []
+  for p in prompts
+    reply: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, p, 6, [], reply)
+    replies = replies.push(reply)
+  end
+
+  got: List[List[Int]] = []
+  for reply in replies
+    got = got.push(try collect(reply))
+  end
+
+  try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
+  Generate.close(g)
+  Qwen3.close_model(m)
+  try Test.eq(got, want)
+  Test.assert(runs > 0, "no batch ran on #{backend}")
 end
 
 ## One prompt twice on `backend`, one after the other: the counters of the generator between them and the stats after.

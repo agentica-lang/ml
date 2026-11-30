@@ -76,6 +76,9 @@ end
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
 def compiles(g: Generator) -> Int = KvDecoder.compiles(core(g))
 
+## `cache` grown to `room` rows of zeros past its own (`KvDecoder.grown`), consumed even when this fails.
+def grown(g: Generator, cache: Cache, room: Int) -> Result[Cache] = KvDecoder.grown(core(g), cache, room)
+
 ## What the compiled steps of `g` cost so far, on its one device (`Stepping.Counters`).
 def counters(g: Generator) -> Stepping.Counters = KvDecoder.counters(core(g))
 
@@ -202,17 +205,25 @@ def batch_limit(g: Generator) -> Int = batch_width(core(g).stepper.backend)
 ## batch the backend accepted, consumes every cache as a failed `step` does. A ggml device batches as the device it is:
 ## the CPU engine, a card and the software Vulkan device all run the same forward, and the tests pin each row's ids to
 ## that device's own singleton run.
-def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picked[Cache]]]
+##
+## On a backend that compiles (ggml, `Xla`) the plan of a batch is one per `width` and room, whatever the rows: each
+## row's cache grows to the room of the batch (the largest of the rows, `KvDecoder.grown`) and `width` (0 for as many as
+## `rows`) pads the batch with copies of the first row, whose answers are dropped. A padded row never changes the
+## others: each row reads only its own cache.
+def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[List[Stepping.Picked[Cache]]]
   c = core(g)
   s = c.stepper
   # The capability of the generator first, before any cache is checked, prepared or finished: no work is done for a
   # backend that cannot run the step, and a caller that handed over live caches still owns all of them.
-  width = batch_limit(g)
-  if width < 1
+  limit = batch_limit(g)
+  if limit < 1
     return error("step_batch batches on a real execution backend only: this #{s.backend} steps its rows alone")
   end
 
-  return error("step_batch batches at most #{width} rows on this backend, got #{rows.size}") if rows.size > width
+  return error("step_batch batches at most #{limit} rows on this backend, got #{rows.size}") if rows.size > limit
+  if width != 0 and (width < rows.size or width > limit)
+    return error("step_batch pads #{rows.size} rows to a width of #{rows.size} to #{limit}, got #{width}")
+  end
 
   return error("step_batch steps at least one decode") if rows.empty?
 
@@ -232,22 +243,47 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
   end
 
   uploading = Time.monotonic_ms
-  built: List[Row] = []
+  compiled = KvDecoder.compiles?(s.backend)
+  room = 0
   for r in rows
-    made = prepared(s, r.cache, r.id)
+    room = [room, Padded.capacity(r.cache.length + 1, s.limit), KvDecoder.cache_rows(r.cache)].max.unwrap!
+  end
+
+  # Each row grows to the room of the batch where the step compiles, so that the plan is one per width and room.
+  caches: List[Cache] = []
+  for i in 0...rows.size
+    cache = rows[i].cache
+    if compiled and KvDecoder.cache_rows(cache) < room and KvDecoder.growable?(cache)
+      case KvDecoder.grown(c, cache, room)
+        ok(grew) -> cache = grew
+        error(e) ->
+          KvDecoder.finish_all(caches + rows.drop(i + 1).map { |q| q.cache })
+          return error(e.message)
+      end
+    end
+
+    caches = caches.push(cache)
+  end
+
+  built: List[Row] = []
+  for i in 0...rows.size
+    made = prepared(s, caches[i], rows[i].id, room)
     if not made.ok?
       for b in built
         Lift.close(b.fed)
       end
 
-      for q in rows
-        finish(q.cache)
-      end
-
+      KvDecoder.finish_all(caches)
       return error(made.message)
     end
 
     built = built.push(made.unwrap!)
+  end
+
+  if compiled
+    while built.size < width
+      built = built.push(built[0])
+    end
   end
 
   uploaded = Time.monotonic_ms - uploading
@@ -264,17 +300,21 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
 
   # A batch step never writes in place: the caches it was given are dead, even when the step fails (a tensor closed
   # twice is fine, as when the step failed after it closed its outputs).
-  for r in rows
-    Lift.close(r.cache.keys + r.cache.values)
+  for cache in caches
+    Lift.close(cache.keys + cache.values)
   end
 
-  found = try outs
+  all = try outs
   size = 1 + 2 * s.layers
-  counted = counted_batch(s, found, rows.size)
+  counted = counted_batch(s, all, built.size)
   if not counted.ok?
-    Lift.close(found)
+    Lift.close(all)
     return error(counted.message)
   end
+
+  # The answers of the padding rows are dropped.
+  Lift.close(all.drop(rows.size * size))
+  found = all.take(rows.size * size)
 
   fetching = Time.monotonic_ms
   picked_ms = 0
@@ -326,7 +366,7 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
 
   out: List[Stepping.Picked[Cache]] = []
   for r in 0...rows.size
-    out = out.push(Stepping.Picked(id: ids[r], cache: stepped_cache(s, rows[r].cache, made[r])))
+    out = out.push(Stepping.Picked(id: ids[r], cache: stepped_cache(s, caches[r], made[r])))
   end
 
   ok(out)
@@ -600,18 +640,12 @@ def layer(
   ok(KvDecoder.Layer(hidden: out, key: kept.key, value: kept.value))
 end
 
-def prepared(s: KvDecoder.Stepper[Qwen3.Qwen3], cache: Cache, id: Int) -> Result[Row]
+def prepared(s: KvDecoder.Stepper[Qwen3.Qwen3], cache: Cache, id: Int, room: Int) -> Result[Row]
   bad = Stepping.check_ids(s.limit, s.vocab, cache.length, [id])
   return error(bad.message) if not bad.ok?
 
-  room = Padded.capacity(cache.length + 1, s.limit)
   fed = try Stepping.inputs([id], cache.length + cache.delta, 1, room, s.backend)
-  rows = 0
-  if not cache.keys.empty?
-    rows = Tensor.shape(cache.keys[0])[2]
-  end
-
-  ok(Row(fed: fed, keys: cache.keys, values: cache.values, room: room, rows: rows))
+  ok(Row(fed: fed, keys: cache.keys, values: cache.values, room: room, rows: KvDecoder.cache_rows(cache)))
 end
 
 ## The cache of one row of a batch step after it: the keys, then the values, one token longer, at the same delta.
@@ -658,6 +692,7 @@ end
 def compiled_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[Tensor.Tensor]]
   s = c.stepper
   mode = Stepping.Head.Pick
+  # Every row holds the room of the batch already (`step_batch` grew them), so the shape is the width and the room.
   key = "batch " + rows.map { |r| Stepping.plan_key(1, r.rows, r.room, r.room, mode) }.join(" ")
   args: List[Tensor.Tensor] = []
   for r in rows

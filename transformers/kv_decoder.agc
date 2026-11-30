@@ -268,6 +268,66 @@ def cache_rows(cache: Cache) -> Int
   Tensor.shape(cache.keys[0])[2]
 end
 
+## `cache` with its keys and values padded with zero rows to `room`, by a compiled plan of `g` (one per number of rows
+## and room), so that the step that grows a cache takes the plan of its room, as the steps after it do. The cache passed
+## in is consumed, even when this fails.
+def grown[M](g: Core[M], cache: Cache, room: Int) -> Result[Cache]
+  tensors = cache.keys + cache.values
+  key = "grow #{cache_rows(cache)} #{room} #{tensors.size}"
+  plan = Stepping.planned(
+    g.plans,
+    key,
+    [],
+    [],
+    tensors.map { |t| Trace.spec_of(t) },
+    ->(xs: List[Tensor.Tensor]) { padded_all(xs, room) },
+  )
+
+  if not plan.ok?
+    finish(cache)
+    return error(plan.message)
+  end
+
+  outs = Stepping.run_plan(g.plans, plan.unwrap!, tensors)
+  Lift.close(tensors)
+  kept = try outs
+  layers = cache.keys.size
+  ok(cache.with(keys: kept.take(layers), values: kept.drop(layers)))
+end
+
+## True where a step is a compiled plan (ggml, `Xla`), so that its shapes are worth keeping few.
+def compiles?(backend: Tensor.Backend) -> Bool
+  case backend
+    Tensor.Backend.Ggml(_) -> true
+    Tensor.Backend.Xla(_) -> true
+    _ -> false
+  end
+end
+
+## True when `cache` holds rows on a backend that compiles: a cache kept on the host (`Placement.Kv.Host`) is not grown.
+def growable?(cache: Cache) -> Bool
+  cache.length > 0 and not cache.keys.empty? and compiles?(Tensor.backend(cache.keys[0]))
+end
+
+## Each cache tensor of `xs` (`[1, heads, rows, width]`) with zero rows after its own up to `room`.
+def padded_all(xs: List[Tensor.Tensor], room: Int) -> Result[List[Tensor.Tensor]]
+  out: List[Tensor.Tensor] = []
+  for t in xs
+    shape = Tensor.shape(t)
+    gap = try Tensor.zeros([shape[0], shape[1], room - shape[2], shape[3]], Tensor.dtype(t), Tensor.backend(t))
+    out = out.push(try Tensor.concat([t, gap], 2))
+  end
+
+  ok(out)
+end
+
+## Finishes every cache of `caches`.
+def finish_all(caches: List[Cache]) -> Void
+  for c in caches
+    finish(c)
+  end
+end
+
 ## What the compiled steps of `g` cost so far (`Stepping.Counters`).
 def counters[M](g: Core[M]) -> Stepping.Counters = Stepping.counters(g.plans)
 
@@ -789,7 +849,13 @@ def advance[M](
   end
 
   n = ids.size
-  room = Padded.capacity(cache.length + n, s.limit)
+  # A cache keeps the rows it holds (after a rollback, or the room of a batch it was in), and grows before the step to
+  # the room it needs where the step compiles: the plan of a step is then one per width and room.
+  room = [Padded.capacity(cache.length + n, s.limit), cache_rows(cache)].max.unwrap!
+  if cache_rows(cache) < room and growable?(cache)
+    cache = try grown(g, cache, room)
+  end
+
   # A prompt is padded to the capacity; a later step is `n` tokens (1 for single-token decode).
   width = 1
   if cache.length == 0

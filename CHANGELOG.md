@@ -66,6 +66,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- `--warm-context N` compiles the plans of prompts and answers up to `N` tokens before the server listens, each logged with its ms; with it, serving on Neuron compiles nothing while requests wait (ml#477).
 - `--log-level debug` (or `AGENTICA_ML_SERVING_DEBUG=1`) prints a line per scheduler step with its device, rows, positions, KV room, plan (compiled or found) and the split of its time; `/metrics` adds each replica's compiles, plan hits, compile, execute and transfer ms, and the p50 and p95 step time (ml#477).
 - `--backend xla` serves a replica per device of the XLA plugin (each NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`, run so far with our CPU plugin standing in), and the requests go round them in turn; `Server.start` takes the `backends`, and `/metrics` sums the replicas and lists each under `replicas` (ml#477).
 - `--api-key-env NAME` turns on an API key from the environment: every route needs `Authorization: Bearer <key>`, compared in constant time, and anything else is a 401; a host that is not loopback needs the key or `--no-auth` (ml#457).
@@ -74,6 +75,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- On ggml and XLA a step's plan is one per batch width and KV room: caches grow to their room before a step, and `Generate.step_batch(g, rows, width:)` pads a batch with dropped rows; `Serving` pads batches to the next power of two (ml#477).
 - `Generate.counters(g)` reports what the compiled steps of a generator cost: compiles, plan hits, and the ms of compiling, running, uploading, fetching and picking (`Stepping.Counters`, ml#477).
 - Generation runs on `Backend.Xla(Device.Neuron(0))`, batched rows included; `tools/bench_qwen.agc` takes `BATCH=n` (ml#375, ml#476).
 - `Generate` of `pkg/transformers/src/generate_qwen4_exp` generates with Qwen4-Exp over a cache (attention and QSA indexer keys, delta and PLE states, the n-gram context), with the greedy ids of Hugging Face's `generate`; `KvDecoder.Stepper` takes `inputs` the host makes from the ids fed so far (ml#436).
