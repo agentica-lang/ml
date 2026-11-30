@@ -63,8 +63,11 @@ def read_config(h: Gguf.Header) -> Result[Llama.Config]
 
   if Gguf.has?(h, "llama.rope.scaling.type")
     kind = try Gguf.string(h, "llama.rope.scaling.type")
-    if kind != "none"
-      return error("#{h.path}: llama.rope.scaling.type #{kind} is not supported (llama3 comes as rope_freqs.weight)")
+    if kind != "none" and kind != "default"
+      return error(
+        "#{h.path}: llama.rope.scaling.type #{kind} is not supported: a llama3 model carries rope_freqs.weight, " +
+        "and linear and yarn scaling are not supported",
+      )
     end
   end
 
@@ -88,6 +91,13 @@ def read_config(h: Gguf.Header) -> Result[Llama.Config]
 
   config = try Llama.with_defaults(raw)
   try Llama.check_config(config)
+  if Gguf.has?(h, "llama.rope.dimension_count")
+    turned = try Gguf.int(h, "llama.rope.dimension_count")
+    if turned != config.head_dim
+      return error("#{h.path}: llama.rope.dimension_count #{turned} must be the head_dim #{config.head_dim}")
+    end
+  end
+
   ok(config)
 end
 

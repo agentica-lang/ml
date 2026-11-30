@@ -123,10 +123,23 @@ def test_llama_gguf_invalid_metadata_and_shapes_are_refused() -> Result[Void]
     try GgufWrite.write("#{dir}/bad_theta.gguf", bad_theta, base_outs)
     try S.expect_error(LlamaGguf.open("#{dir}/bad_theta.gguf", S.REF), "rope_theta")
 
-    # Unsupported rope_scaling type
-    bad_scale = base_fields.push(field("llama.rope.scaling.type", GgufWrite.Meta.Text("yarn")))
-    try GgufWrite.write("#{dir}/bad_scale.gguf", bad_scale, base_outs)
-    try S.expect_error(LlamaGguf.open("#{dir}/bad_scale.gguf", S.REF), "rope.scaling.type")
+    # A rope scaling type: none and default are the plain rope; the others are errors that point to rope_freqs.weight
+    for kind in ["none", "default"]
+      plain = base_fields.push(field("llama.rope.scaling.type", GgufWrite.Meta.Text(kind)))
+      try GgufWrite.write("#{dir}/scale_#{kind}.gguf", plain, base_outs)
+      Llama.close_model(try LlamaGguf.open("#{dir}/scale_#{kind}.gguf", S.REF))
+    end
+
+    for kind in ["llama3", "linear", "yarn"]
+      bad_scale = base_fields.push(field("llama.rope.scaling.type", GgufWrite.Meta.Text(kind)))
+      try GgufWrite.write("#{dir}/bad_scale.gguf", bad_scale, base_outs)
+      try S.expect_error(LlamaGguf.open("#{dir}/bad_scale.gguf", S.REF), "rope_freqs.weight")
+    end
+
+    # A rope over fewer columns than the head
+    bad_rot = replace_field(base_fields, "llama.rope.dimension_count", GgufWrite.Meta.U32(config.head_dim - 2))
+    try GgufWrite.write("#{dir}/bad_rot.gguf", bad_rot, base_outs)
+    try S.expect_error(LlamaGguf.open("#{dir}/bad_rot.gguf", S.REF), "llama.rope.dimension_count")
 
     # rope_freqs.weight of the wrong size
     bad_freqs = replace_source(base_outs, "rope_freqs.weight", "blk.0.attn_norm.weight")
@@ -223,6 +236,7 @@ def fields_of(config: Llama.Config, omit_kv_heads: Bool, omit_key_len: Bool) -> 
     field("llama.attention.head_count", GgufWrite.Meta.U32(config.num_attention_heads)),
     field("llama.attention.layer_norm_rms_epsilon", GgufWrite.Meta.F32(config.rms_norm_eps)),
     field("llama.rope.freq_base", GgufWrite.Meta.F32(config.rope_theta)),
+    field("llama.rope.dimension_count", GgufWrite.Meta.U32(config.head_dim)),
   ]
 
   if not omit_kv_heads
