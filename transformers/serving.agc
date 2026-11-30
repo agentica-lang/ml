@@ -6,11 +6,11 @@
 ## alone like the first scheduler. What a round picks — which rows, how long each is, where each one is — stays the
 ## scheduler's; the storage is the dense per-row cache it hands over; and `Generate.step_batch` runs one forward over
 ## the batch and demultiplexes it by row: the model's projections, attention and MLP see the rows as one batch, each
-## row with its own
-## positions, mask and slice of the cache, so batching changes no token. New requests join at round boundaries and each
-## sequence hears its tokens on its own reply channel. No HTTP, no sampling, no paged KV: a prompt runs as one step;
-## there is no chunked prefill. Out of scope here, for ml#92: paged KV and physical slots, token budgets, and chunked
-## prefill.
+## row with its own positions, mask and slice of the cache, so batching changes no token. New requests join at round
+## boundaries and each sequence hears its tokens on its own reply channel. With `Limits.kv_blocks` the sequences live in
+## one paged pool instead (ml#92): a prompt runs through `Generate.step_paged`, a batch through
+## `Generate.step_batch_paged`, which give the ids of `step` and `step_batch`, and a request is admitted when its blocks
+## are free. No HTTP, no sampling: a prompt runs as one step; there is no chunked prefill and no token budget.
 ##
 ## The contract, which the shape of the code keeps:
 ##
@@ -19,7 +19,10 @@
 ##   the server running and the generator with the scheduler (retry the stop).
 ## - One cache per live sequence, owned by the scheduler and finished exactly once: when the sequence completes, is
 ##   cancelled, loses its consumer, or the server stops. A failing step has already consumed the cache it was given
-##   (`Generate.step`), so the scheduler drops that sequence without finishing anything.
+##   (`Generate.step`), so the scheduler drops that sequence without finishing anything. Over a pool, a sequence that
+##   ends gives its blocks back at the end of the round; a request whose ids cannot run fails alone (they are checked
+##   before the step), and a step that fails after it ran has lost the pool: every active sequence fails and a new
+##   pool takes its place.
 ## - Bounded queues. At most `Limits.max_active` sequences step, at most `Limits.max_pending` more wait (0 to
 ##   `MAX_PENDING`), and the inbox holds at most `max_pending + 1` commands: `submit` fails fast with `saturated`
 ##   instead of waiting.

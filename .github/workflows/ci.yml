@@ -691,11 +691,12 @@ jobs:
         run: |
           set -euo pipefail
           agentica test --max-steps 10000000 test/vulkan_paged_test.agc 2>&1 | tee "$RUNNER_TEMP/vulkan_paged.log"
-          grep -q "4 passed, 0 failed, 0 skipped, 0 not executed, 0 file errors" "$RUNNER_TEMP/vulkan_paged.log"
+          grep -q "5 passed, 0 failed, 0 skipped, 0 not executed, 0 file errors" "$RUNNER_TEMP/vulkan_paged.log"
           grep -q "PASS .*vulkan_paged_test.agc / a paged walk on vulkan matches the contiguous cache" "$RUNNER_TEMP/vulkan_paged.log"
           grep -q "PASS .*vulkan_paged_test.agc / a fork on vulkan keeps the logits of both sequences" "$RUNNER_TEMP/vulkan_paged.log"
           grep -q "PASS .*vulkan_paged_test.agc / a reused prefix on vulkan gives the ids of the whole prompt" "$RUNNER_TEMP/vulkan_paged.log"
           grep -q "PASS .*vulkan_paged_test.agc / a paged batch on vulkan gives the ids of the contiguous batch" "$RUNNER_TEMP/vulkan_paged.log"
+          grep -q "PASS .*vulkan_paged_test.agc / paged serving on vulkan gives the ids of the unpaged server" "$RUNNER_TEMP/vulkan_paged.log"
 
   # The ggml engine of tensor/ on linux-arm64 (GitHub's ubuntu-26.04-arm, the architecture of AWS Graviton): the pinned
   # ggml built by tools/build-engine.sh for the CPU the runner has, and the whole suite of tensor/ and of transformers/

@@ -36,6 +36,22 @@ def test_warmup_covers_configurable_widths() -> Result[Void]
   end
 end
 
+## Over a paged pool the warm-up steps the widths whose sequences fit in it: 3 usable blocks of 4 hold one 1-token
+## prompt while it runs (the blocks of 8 tokens), so only width 1 is warmed; a larger pool warms every width.
+def test_paged_warmup_steps_the_widths_that_fit() -> Result[Void]
+  with_chat do |dir|
+    m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
+    g = try Generate.open(m)
+    small = try Server.warmup(g, Serving.Limits(max_active: 3, max_batch: 3, kv_blocks: 4, kv_block_size: 4))
+    try Test.eq(small.widths, [1])
+    large = try Server.warmup(g, Serving.Limits(max_active: 3, max_batch: 3, kv_blocks: 16, kv_block_size: 4))
+    try Test.eq(large.widths, [1, 2, 3])
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
 ## Warm-up executes before readiness and cleans up on failure: a model with `max_position_embeddings: 1` loads,
 ## opens a generator, and would start `Serving` and `Bond` if warm-up were skipped, so failing here proves warm-up ran
 ## before readiness and closed the generator and model without starting the scheduler or listener.

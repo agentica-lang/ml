@@ -2,15 +2,17 @@
 
 A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health`, `GET /metrics`, and a
 streaming-only `POST /v1/chat/completions`, served by Bond on a loopback address. It is the first step of the serving
-work: greedy, one model, the existing `Serving` scheduler and the reference CPU backend. Later steps (paged KV,
-speculative decoding, sampling, other backends, the Responses API) are not here.
+work: greedy, one model, the existing `Serving` scheduler and the reference CPU backend. Later steps (speculative
+decoding, sampling, other backends, the Responses API) are not here; `--kv-blocks` keeps every sequence in one paged
+KV pool.
 
 - `server.agc` — the owner chain: `start` opens the tokenizer, the model and the generator in that order, warms up
   representative decode batch sizes, lends the generator to the scheduler and starts the HTTP server, `stop` ends the
   server, then the scheduler, then the generator and the model. Also the command line.
 - `api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
-- `test/server_test.agc` and `test/warmup_test.agc` — the tests, against the fixture `test/chat_peer.py` writes.
+- `test/server_test.agc`, `test/warmup_test.agc` and `test/paged_test.agc` — the tests, against the fixture
+  `test/chat_peer.py` writes.
 - `test/chat_peer.py` — a tiny random Qwen3 (the builder and config of `transformers/test/qwen_peer.py`) with a
   vocabulary of every byte, so the chat template encodes; standard library only.
 
@@ -34,12 +36,21 @@ queue before admission (1 to 86,400,000, i.e. 24 h); the defaults are 2, 2, 4 an
 `--max-active` may be larger than `--max-batch`. The bounds are read once per process and checked before the model
 loads; they are not per-request knobs. Ten is the test case below, not a fixed deployment size.
 
+`--kv-blocks N` (0 by default: a cache per sequence) keeps the KV of every sequence in one paged pool of `N` blocks of
+`--kv-block-size` tokens (16 by default), one of them the zero block. The answers are the same. A request is admitted
+when the blocks it may hold are free (its prompt padded to the next capacity while it runs, then its tokens and
+`max_tokens`), waits in the queue while they are not, and is refused before the head (a 503) when the pool could never hold it.
+The pool is sized once, so a fixed memory holds more sequences than padded caches would: four requests of 3 tokens
+and 6 new ids fit in 13 blocks of 4 (52 rows) where their caches would take 64.
+
 Before `Server.start` binds the HTTP listener or reports ready, it warms up representative decode batch sizes
 (`1, 2, 4, ...` up to `max_width`, plus `max_width` itself, where `max_width = min(max_active, max_batch, batch_limit)`)
 using a 1-token prefill and 1-token decode steps at the initial padded KV cache capacity (`min(8, max_position_embeddings)`).
 Warming representative shapes does not guarantee every request shape has a cached plan (longer prompts, larger KV cache
 buckets, or intermediate batch widths still compile on demand when encountered). If warm-up fails, `Server.start` closes
-any temporary caches, the generator and the model without starting the scheduler or listener.
+any temporary caches, the generator and the model without starting the scheduler or listener. With `--kv-blocks` the
+warm-up runs the same steps over a pool of that size, opened for it and closed after it, for the widths whose
+sequences fit.
 
 ```sh
 curl -s http://127.0.0.1:8080/health

@@ -3,13 +3,15 @@
 ## copies the block it writes (and a fork at a full block copies nothing), and every step's logits and ids are those of
 ## the contiguous cache on that same device; a prompt that reuses a published prefix gives the ids of the prompt fed
 ## whole, its logits within the `F16` rounding of the reused rows, and three sequences decoded in one batch give the ids
-## of the contiguous batch. `TENSOR_REQUIRE_VULKAN` makes a job fail when there is no device instead of running the
-## cases nowhere. The software device of a CI runner compiles the shaders of every plan the first time it runs them, so
-## the job runs `warm_paged` first, outside the 30 s of a test. Run from `transformers/`.
+## of the contiguous batch, and so does a server over the pool. `TENSOR_REQUIRE_VULKAN` makes a job fail when there is
+## no device instead of running the cases nowhere. The software device of a CI runner compiles the shaders of every plan
+## the first time it runs them, so the job runs `warm_paged` first, outside the 30 s of a test. Run from
+## `transformers/`.
 
 import Batch from "paged_batch_test"
 import Paged from "paged_test"
 import S from "support"
+import Served from "serving_paged_test"
 import Tensor from "pkg/tensor/tensor"
 
 ## The paged walk on every Vulkan device, against the contiguous cache on that device.
@@ -37,6 +39,11 @@ def test_a_paged_batch_on_vulkan_gives_the_ids_of_the_contiguous_batch() -> Resu
   on_vulkan(->(dir: String, b: Tensor.Backend) { Batch.batch_walk(dir, b, 3) })
 end
 
+## Four requests served over one pool on every Vulkan device, with the ids of the server with a cache per sequence.
+def test_paged_serving_on_vulkan_gives_the_ids_of_the_unpaged_server() -> Result[Void]
+  on_vulkan(->(dir: String, b: Tensor.Backend) { Served.same_as_unpaged(dir, b) })
+end
+
 ## Every case of this file, with no test around it: the warm-up step of the software-Vulkan job calls it, so the cases
 ## after it find the shader cache warm.
 def warm_paged() -> Result[Void]
@@ -44,6 +51,7 @@ def warm_paged() -> Result[Void]
   try test_a_fork_on_vulkan_keeps_the_logits_of_both_sequences()
   try test_a_reused_prefix_on_vulkan_gives_the_ids_of_the_whole_prompt()
   try test_a_paged_batch_on_vulkan_gives_the_ids_of_the_contiguous_batch()
+  try test_paged_serving_on_vulkan_gives_the_ids_of_the_unpaged_server()
   for backend in try S.vulkan_backends()
     IO.print("paged walk on #{backend}\n")
   end
