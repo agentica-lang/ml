@@ -10,6 +10,7 @@ WAIT_MS = 180_000
 struct Metrics
   completed_requests: Int
   active_requests: Int
+  step_ms_p95: Int
   replicas: List[Serving.Stats]
 end
 

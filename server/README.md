@@ -66,6 +66,11 @@ block is needed, and a prompt that starts with their tokens takes them instead o
 (`Serving.Limits.reuse_prefixes`). It pays off with `previous_response_id`, whose prompt starts with the tokens of the
 response it continues. `/metrics` counts `reused_tokens` and `prefilled_tokens`.
 
+`--log-level debug` (or `AGENTICA_ML_SERVING_DEBUG=1`) prints one line per scheduler step on standard output: the
+step, prefill or decode, the device, the rows, the positions and KV room of each, whether the plan of its shape was
+compiled (`plan=compile`), found (`plan=hit`) or not used (`plan=none`), how long the row waited, and the ms of
+compile, upload, execute, fetch, pick and the rest, with the tokens it gave. The default `info` prints none.
+
 Before `Server.start` binds the HTTP listener or reports ready, it warms up representative decode batch sizes
 (`1, 2, 4, ...` up to `max_width`, plus `max_width` itself, where `max_width = min(max_active, max_batch, batch_limit)`)
 using a 1-token prefill and 1-token decode steps at the initial padded KV cache capacity (`min(8, max_position_embeddings)`).
@@ -141,6 +146,11 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,
   `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and
   `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
+  The compiled steps of each replica's device add `compiles` (each a shape without a plan), `plan_hits`,
+  `compile_ms`, `execute_ms`, `upload_ms`, `fetch_ms` and `pick_ms` (0 on the reference backend; over `--kv-blocks`
+  only the compiles and the runs are counted), and
+  `step_ms_p50` and `step_ms_p95` are the median and 95th percentile of its last 256 steps (the slowest replica's at
+  the top).
   Queue wait runs from `Serving.submit` to admission; prefill and decode time cover successful `Generate.step` /
   `step_batch` calls; TTFT runs from `Serving.submit` to first non-stop token delivery. Requests that fail, cancel,
   expire, or disconnect clean up `pending_requests` / `active_requests` immediately (both reach `0` on `Server.stop`),

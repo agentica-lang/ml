@@ -76,6 +76,9 @@ end
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
 def compiles(g: Generator) -> Int = KvDecoder.compiles(core(g))
 
+## What the compiled steps of `g` cost so far, on its one device (`Stepping.Counters`).
+def counters(g: Generator) -> Stepping.Counters = KvDecoder.counters(core(g))
+
 ## Ends the pins of the compiled steps of `g`, which a later call compiles again. Call it before
 ## `Qwen3.close_model(g.model)`.
 def close(g: Generator) -> Void
@@ -228,6 +231,7 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
     return error("step_batch steps decodes: a cache is empty, prefill it with step first")
   end
 
+  uploading = Time.monotonic_ms
   built: List[Row] = []
   for r in rows
     made = prepared(s, r.cache, r.id)
@@ -246,6 +250,8 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
     built = built.push(made.unwrap!)
   end
 
+  uploaded = Time.monotonic_ms - uploading
+  Stepping.count(c.plans, ->(k: Stepping.Counters) { k.with(upload_ms: k.upload_ms + uploaded) })
   outs = case s.backend
     Tensor.Backend.Ggml(_) -> compiled_batch(c, built)
     Tensor.Backend.Xla(_) -> compiled_batch(c, built)
@@ -270,6 +276,8 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
     return error(counted.message)
   end
 
+  fetching = Time.monotonic_ms
+  picked_ms = 0
   ids: List[Int] = []
   heads: List[Tensor.Tensor] = []
   for r in 0...rows.size
@@ -282,7 +290,9 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
       return error("step_batch: the picks are floats")
     end
 
+    picking = Time.monotonic_ms
     id = Stepping.chosen(pick.unwrap!, c.usable)
+    picked_ms += Time.monotonic_ms - picking
     if not id.ok?
       Lift.close(heads)
       Lift.close(found)
@@ -307,6 +317,12 @@ def step_batch(g: Generator, rows: List[BatchRow]) -> Result[List[Stepping.Picke
 
     made = made.push(hosted.unwrap!)
   end
+
+  fetched = Time.monotonic_ms - fetching - picked_ms
+  Stepping.count(
+    c.plans,
+    ->(k: Stepping.Counters) { k.with(fetch_ms: k.fetch_ms + fetched, pick_ms: k.pick_ms + picked_ms) },
+  )
 
   out: List[Stepping.Picked[Cache]] = []
   for r in 0...rows.size
@@ -588,7 +604,7 @@ def prepared(s: KvDecoder.Stepper[Qwen3.Qwen3], cache: Cache, id: Int) -> Result
   bad = Stepping.check_ids(s.limit, s.vocab, cache.length, [id])
   return error(bad.message) if not bad.ok?
 
-  rows = KvDecoder.rows_of(cache)
+  rows = KvDecoder.cache_rows(cache)
   # A rollback keeps the rows of the cache, which can be more than its length needs.
   room = [Padded.capacity(cache.length + 1, s.limit), rows].max.unwrap!
   fed = try Stepping.inputs([id], cache.length + cache.delta, 1, room, s.backend)
@@ -657,7 +673,7 @@ def compiled_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[Li
     Trace.Phase.Decode,
   )
 
-  Trace.run(plan, args)
+  Stepping.run_plan(c.plans, plan, args)
 end
 
 ## One batch step over `xs`, the rows one after the other (each row's fed, keys and values): the rows' ids, positions
@@ -748,7 +764,7 @@ def compiled_batch_paged(
     Trace.Phase.Decode,
   )
 
-  Trace.run(plan, args)
+  Stepping.run_plan(c.plans, plan, args)
 end
 
 ## One forward of a paged batch. `xs` are each row's ids, position and pick (`Stepping.inputs` of one id), the keys and
