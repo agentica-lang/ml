@@ -468,16 +468,14 @@ end
 
 def test_identity_ops_match_the_reference_and_unsupported_xla_device_is_rejected() -> Result[Void]
   return ok() if !try Support.present()
-  try agrees(
-    ->(b: Tensor.Backend) { ok([try Support.floats(Support.uniform(24, 96, 1.0), [2, 3, 4], b)]) },
-    ->(xs: List[Tensor.Tensor]) {
-      on_cpu = try Tensor.to_device(xs[0], home(xs[0]))
+  inputs = [try Support.floats(Support.uniform(24, 96, 1.0), [2, 3, 4], Support.xla())]
+  compiled = try Trace.compile([Trace.spec_of(inputs[0])], identities(Tensor.xla_device()))
+  got = try Trace.run(compiled, inputs)
+  want = try identities(Tensor.Device.Cpu).call([
+    try Support.floats(Support.uniform(24, 96, 1.0), [2, 3, 4], Support.REF),
+  ])
 
-      copied = try Tensor.copy(on_cpu)
-      contiguous = try Tensor.contiguous(copied)
-      ok([on_cpu, copied, contiguous, try Tensor.add(contiguous, xs[0])])
-    },
-  )
+  try Support.close(got, want)
 
   x = try Support.floats(Support.uniform(6, 97, 1.0), [2, 3], Support.xla())
   r = Trace.compile(
@@ -531,12 +529,14 @@ def agrees(
   Support.close(got, want)
 end
 
-## The device `t` lives on: the one XLA serves, `Cpu` for the reference.
-def home(t: Tensor.Tensor) -> Tensor.Device
-  case t.backend
-    Tensor.Backend.Xla(device) -> device
-    _ -> Tensor.Device.Cpu
-  end
+## A move to `device`, where the input already is (XLA's device, or `Cpu` for the reference), then the copies.
+def identities(device: Tensor.Device) -> Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]]
+  ->(xs: List[Tensor.Tensor]) {
+    moved = try Tensor.to_device(xs[0], device)
+    copied = try Tensor.copy(moved)
+    contiguous = try Tensor.contiguous(copied)
+    ok([moved, copied, contiguous, try Tensor.add(contiguous, xs[0])])
+  }
 end
 
 ## Values of both signs, past the clamp and past the rounding of a conversion, with zeros.
