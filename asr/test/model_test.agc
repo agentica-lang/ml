@@ -2,13 +2,13 @@
 ## Face's names: the encoder output and the logits match the peer's forward
 ## in doubles, and `transcribe` runs end to end. Run from `asr/`.
 
-import Asr from "../asr"
-import Greedy from "../greedy"
+import Asr from "../src/asr"
+import Greedy from "../src/greedy"
 import Ggml from "pkg/tensor/ggml"
 import Lower from "pkg/tensor/lower"
-import Mel from "../mel"
+import Mel from "../src/mel"
 import Tensor from "pkg/tensor/tensor"
-import Tokenizer from "../tokenizer"
+import Tokenizer from "../src/tokenizer"
 import Trace from "pkg/tensor/trace"
 
 REF = Tensor.Backend.Reference

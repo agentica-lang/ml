@@ -9,7 +9,7 @@ import Image from "pkg/image/image"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 PATCH = 16
 MERGE = 2

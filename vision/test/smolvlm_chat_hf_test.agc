@@ -28,7 +28,7 @@ import Qwen3 from "pkg/transformers/qwen3"
 import SmolVlmPrompt from "pkg/transformers/smolvlm_prompt"
 import SmolVlmVision from "pkg/transformers/smolvlm_vision"
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 ## The id that ends a turn of Hugging Face's `generate` (`<|im_end|>`, `eos_token_id` of the checkpoint).
 STOP = 2

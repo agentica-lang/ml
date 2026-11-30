@@ -11,7 +11,7 @@ import SmolVlmPrompt from "pkg/transformers/smolvlm_prompt"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 TILE = 512
 MEAN = [0.5, 0.5, 0.5]

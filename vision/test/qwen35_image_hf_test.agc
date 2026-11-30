@@ -26,7 +26,7 @@ import Mrope from "pkg/transformers/mrope"
 import Qwen3_5 from "pkg/transformers/qwen3_5"
 import Qwen3_5Vision from "pkg/transformers/qwen3_5_vision"
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 PATCH = 16
 MEAN = [0.5, 0.5, 0.5]

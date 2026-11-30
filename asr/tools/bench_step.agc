@@ -14,10 +14,10 @@
 ## default). With `pick` each step is `Asr.step_pick` with an all-zero mask: the choice runs on the device and only an
 ## id and a log-probability come back, where the default `Asr.step` reads the logits.
 
-import Asr from "../asr"
+import Asr from "../src/asr"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
-import Tokenizer from "../tokenizer"
+import Tokenizer from "../src/tokenizer"
 import TranscribeCheck from "transcribe_check"
 
 ## The ids of whisper-tiny's transcript of jfk.wav (asr/test/fixtures/transcribe_golden.json).
