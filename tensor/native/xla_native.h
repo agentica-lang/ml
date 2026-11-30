@@ -33,7 +33,7 @@ typedef struct {
 /* The rows of the resource table: the TYPE of an_resource_new and an_get_resource. */
 enum { XLA_RESOURCE_Buffer = 0, XLA_RESOURCE_Program = 1, XLA_RESOURCE_Call = 2 };
 
-/* One PJRT buffer on the CPU device of the plugin, destroyed by the free hook.
+/* One PJRT buffer on a device of the plugin, destroyed by the free hook.
 
    Define it, and XLA_Buffer_FREE (a void (*)(void *state), or NULL), before XLA_NATIVE_MODULE.
    A parameter of this type is its state. _new makes one, with zeroed state. _get gives the state of a term
@@ -138,32 +138,40 @@ an_term xla_result_list_Buffer_ok(an_env *env, an_term value);
 /* The machine this module was built for: `x86_64`, `aarch64` or `other`. It loads no plugin. */
 an_term xla_arch(an_env *env);
 
-/* Loads the plugin at `path` and makes its client, once for the process; a later call with the same path does
-   nothing, and with another path is an error. A failure leaves no client, so a later call may try again. On
-   x86_64 a CPU without AVX is an error, before anything loads. */
-an_term xla_open(an_env *env, ng_str path);
+/* Loads the plugin at `path` and makes its client, once for the process; a later call with the same path and
+   `cpu_devices` does nothing, and with others is an error. `cpu_devices` above 0 asks a CPU plugin for that many
+   host devices (its `cpu_device_count`); 0 keeps the plugin's default. A failure leaves no client, so a later call
+   may try again. On x86_64 a CPU without AVX is an error, before anything loads. */
+an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices);
 
-/* A buffer of the row-major `shape` and the dtype `dtype` holding `data`, one value per element. */
-an_term xla_upload(an_env *env, xla_list_Int shape, xla_list_Float data, int64_t dtype);
+/* How many devices the client serves, 0 before `open`. A `device` argument is an index below it. */
+an_term xla_devices(an_env *env);
+
+/* A buffer on `device` of the row-major `shape` and the dtype `dtype` holding `data`, one value per element. */
+an_term xla_upload(an_env *env, xla_list_Int shape, xla_list_Float data, int64_t dtype, int64_t device);
 
 /* A buffer of `shape` from the range at `offset` of the file `path`, which `format` (a `Types.file_code`) holds:
    the call reads and widens it in C, and checks the range against the file. `dtype` is the code of `F32` (0) or
    `F16` (8): a half buffer is made from the widened values, and a value beyond 65504 is an error. */
-an_term xla_load(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, int64_t format, int64_t dtype);
+an_term xla_load(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, int64_t format, int64_t dtype, int64_t device);
 
 /* The same from `data`, the bytes of the range that Agentica read: they must be exactly the range. */
-an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t format, int64_t dtype);
+an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t format, int64_t dtype, int64_t device);
 
-/* A buffer of `shape` and `dtype` with every element `value`, filled in C. */
-an_term xla_filled(an_env *env, xla_list_Int shape, double value, int64_t dtype);
+/* A buffer on `device` of `shape` and `dtype` with every element `value`, filled in C. */
+an_term xla_filled(an_env *env, xla_list_Int shape, double value, int64_t dtype, int64_t device);
+
+/* A copy of `b` on `device`, another device than its own. */
+an_term xla_copy(an_env *env, struct xla_Buffer_state *b, int64_t device);
 
 /* Host readback: the row-major values as doubles, which the caller tags with the tensor's dtype. */
 an_term xla_readback(an_env *env, struct xla_Buffer_state *b);
 
-/* The StableHLO module `text` compiled for one CPU device; it must return `outputs` tensors. `donated` are the
-   inputs the text aliases to an output (`tf.aliasing_output`): a run gives up those buffers, and keeps the others.
-   A program of the same text compiled lately comes from the cache of the process (32 programs), compiled once. */
-an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated);
+/* The StableHLO module `text` compiled for `devices`, which today is one device; it must return `outputs` tensors.
+   `donated` are the inputs the text aliases to an output (`tf.aliasing_output`): a run gives up those buffers, and
+   keeps the others. A program of the same text and devices compiled lately comes from the cache of the process (32
+   programs), compiled once. */
+an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices);
 
 /* An empty call of `p`. */
 an_term xla_call(an_env *env, struct xla_Program_state *p);
@@ -171,8 +179,9 @@ an_term xla_call(an_env *env, struct xla_Program_state *p);
 /* Appends `b` as the next argument of `c`. */
 an_term xla_arg(an_env *env, struct xla_Call_state *c, struct xla_Buffer_state *b);
 
-/* Runs the program of `c` over its arguments, which must be all of them, in order: a new buffer per output. The
-   call runs once: after the run it holds no buffer and no program, whatever the outputs keep it for. */
+/* Runs the program of `c` over its arguments, which must be all of them, in order and on its device: a new buffer
+   per output, on that device. The call runs once: after the run it holds no buffer and no program, whatever the
+   outputs keep it for. */
 an_term xla_execute(an_env *env, struct xla_Call_state *c);
 
 /* How many buffers are alive in the process, for a test. */
@@ -398,7 +407,15 @@ static an_term xla_native_open(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_str a0;
   if (!an_get_string(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
-  return xla_open(env, a0);
+  int64_t a1;
+  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  return xla_open(env, a0, a1);
+}
+
+static an_term xla_native_devices(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  (void)argv;
+  return xla_devices(env);
 }
 
 static an_term xla_native_upload(an_env *env, int argc, const an_term *argv) {
@@ -414,7 +431,9 @@ static an_term xla_native_upload(an_env *env, int argc, const an_term *argv) {
   a1.argument = 2;
   int64_t a2;
   if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
-  return xla_upload(env, a0, a1, a2);
+  int64_t a3;
+  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
+  return xla_upload(env, a0, a1, a2, a3);
 }
 
 static an_term xla_native_load(an_env *env, int argc, const an_term *argv) {
@@ -432,7 +451,9 @@ static an_term xla_native_load(an_env *env, int argc, const an_term *argv) {
   if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
   int64_t a4;
   if (!an_get_int(env, argv[4], &a4)) return an_badarg(env, 4);
-  return xla_load(env, a0, a1, a2, a3, a4);
+  int64_t a5;
+  if (!an_get_int(env, argv[5], &a5)) return an_badarg(env, 5);
+  return xla_load(env, a0, a1, a2, a3, a4, a5);
 }
 
 static an_term xla_native_from_bytes(an_env *env, int argc, const an_term *argv) {
@@ -448,7 +469,9 @@ static an_term xla_native_from_bytes(an_env *env, int argc, const an_term *argv)
   if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
   int64_t a3;
   if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
-  return xla_from_bytes(env, a0, a1, a2, a3);
+  int64_t a4;
+  if (!an_get_int(env, argv[4], &a4)) return an_badarg(env, 4);
+  return xla_from_bytes(env, a0, a1, a2, a3, a4);
 }
 
 static an_term xla_native_filled(an_env *env, int argc, const an_term *argv) {
@@ -462,7 +485,18 @@ static an_term xla_native_filled(an_env *env, int argc, const an_term *argv) {
   if (!an_get_float(env, argv[1], &a1)) return an_badarg(env, 1);
   int64_t a2;
   if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
-  return xla_filled(env, a0, a1, a2);
+  int64_t a3;
+  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
+  return xla_filled(env, a0, a1, a2, a3);
+}
+
+static an_term xla_native_copy(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  struct xla_Buffer_state *a0 = xla_Buffer_get(env, argv[0]);
+  if (!a0) return an_badarg(env, 0);
+  int64_t a1;
+  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  return xla_copy(env, a0, a1);
 }
 
 static an_term xla_native_readback(an_env *env, int argc, const an_term *argv) {
@@ -483,7 +517,11 @@ static an_term xla_native_compile(an_env *env, int argc, const an_term *argv) {
   if (!xla_native_open_list_Int(env, argv[2], &a2, &fail))
     return ng_fail_argument(env, &fail, "List[Int]", 2);
   a2.argument = 3;
-  return xla_compile(env, a0, a1, a2);
+  xla_list_Int a3;
+  if (!xla_native_open_list_Int(env, argv[3], &a3, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 3);
+  a3.argument = 4;
+  return xla_compile(env, a0, a1, a2, a3);
 }
 
 static an_term xla_native_call(an_env *env, int argc, const an_term *argv) {
@@ -523,13 +561,15 @@ static an_term xla_native_compiles(an_env *env, int argc, const an_term *argv) {
 
 static const an_function xla_native_functions[] = {
   {"arch", "() -> String", xla_native_arch, AN_SHORT},
-  {"open", "(String) -> Result[Void]", xla_native_open, AN_DIRTY},
-  {"upload", "(List[Int], List[Float], Int) -> Result[Buffer]", xla_native_upload, AN_DIRTY},
-  {"load", "(String, Int, List[Int], Int, Int) -> Result[Buffer]", xla_native_load, AN_DIRTY},
-  {"from_bytes", "(Bytes, List[Int], Int, Int) -> Result[Buffer]", xla_native_from_bytes, AN_DIRTY},
-  {"filled", "(List[Int], Float, Int) -> Result[Buffer]", xla_native_filled, AN_DIRTY},
+  {"open", "(String, Int) -> Result[Void]", xla_native_open, AN_DIRTY},
+  {"devices", "() -> Int", xla_native_devices, AN_SHORT},
+  {"upload", "(List[Int], List[Float], Int, Int) -> Result[Buffer]", xla_native_upload, AN_DIRTY},
+  {"load", "(String, Int, List[Int], Int, Int, Int) -> Result[Buffer]", xla_native_load, AN_DIRTY},
+  {"from_bytes", "(Bytes, List[Int], Int, Int, Int) -> Result[Buffer]", xla_native_from_bytes, AN_DIRTY},
+  {"filled", "(List[Int], Float, Int, Int) -> Result[Buffer]", xla_native_filled, AN_DIRTY},
+  {"copy", "(Buffer, Int) -> Result[Buffer]", xla_native_copy, AN_DIRTY},
   {"readback", "(Buffer) -> Result[List[Float]]", xla_native_readback, AN_DIRTY},
-  {"compile", "(String, Int, List[Int]) -> Result[Program]", xla_native_compile, AN_DIRTY},
+  {"compile", "(String, Int, List[Int], List[Int]) -> Result[Program]", xla_native_compile, AN_DIRTY},
   {"call", "(Program) -> Call", xla_native_call, AN_SHORT},
   {"arg", "(Call, Buffer) -> Result[Void]", xla_native_arg, AN_SHORT},
   {"execute", "(Call) -> Result[List[Buffer]]", xla_native_execute, AN_DIRTY},
@@ -545,5 +585,5 @@ static const an_function xla_native_functions[] = {
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 13, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 15, NULL, 0, xla_native_resources, 3, LOAD)
 #endif

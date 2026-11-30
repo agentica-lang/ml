@@ -37,10 +37,11 @@ struct Plugin
   sha256: String
 end
 
-## A function compiled by XLA: the program, the tensors that follow the inputs as arguments (what the function read
-## through `Trace.constant`) and the shape and dtype of every output.
+## A function compiled by XLA: the program, the devices it runs on (one today), the tensors that follow the inputs as
+## arguments (what the function read through `Trace.constant`) and the shape and dtype of every output.
 struct Program
   program: XlaRaw.Program
+  devices: List[Types.Device]
   constants: List[Types.Tensor]
   outs: List[Types.Tensor]
   ## The StableHLO text and the inputs it updates in place: a run after `Trace.close` compiles it again.
@@ -49,6 +50,12 @@ struct Program
   ## The program answers one more output, true when an index of a `gather` or a `scatter_add` is outside its rows
   ## (`Stablehlo.Module.checked`).
   checked: Bool
+end
+
+## What a native creation takes: the code of the dtype and the index of the device.
+struct Target
+  code: Int
+  index: Int
 end
 
 ## The pinned plugins, one per machine (Linux only). `tools/install_xla.agc` downloads one, and `plugin_path` finds
@@ -121,15 +128,19 @@ def pick_plugin(loaded: Bool, why: String, given: String) -> Result[String]
   Path.join([try plugin_dir(try plugin()), FILE])
 end
 
-## The one device the XLA backend serves in this process (`XlaDevice.device`).
+## The first device the XLA backend serves in this process (`XlaDevice.device`): `Cpu`, or `Neuron(0)`.
 def device() -> Types.Device = XlaDevice.device()
 
-## True when `device` can hold XLA tensors here: the module is built, the device is the one the plugin serves
-## (`device()`), and the plugin loads.
-def available(device: Types.Device) -> Bool
-  return false if device != device()
-  usable("available").ok?
+## Every device the XLA backend serves in this process: `Cpu` (our plugin), or `Neuron(0)` up to the last NeuronCore
+## `NEURON_RT_VISIBLE_CORES` shows (the plugin of `AGENTICA_ML_NEURON_PLUGIN`); none when the plugin does not load.
+def devices() -> List[Types.Device]
+  return [] if !usable("devices").ok?
+  return [Types.Device.Cpu] if device() == Types.Device.Cpu
+  (0...XlaRaw.devices()).map { |i| Types.Device.Neuron(i) }
 end
+
+## True when `device` can hold XLA tensors here: the module is built, the plugin loads, and it serves `device`.
+def available(device: Types.Device) -> Bool = index_of(device, "available").ok?
 
 ## The answer of every primitive the XLA backend has no eager form of.
 def compiled_only(op: String) -> Result[Types.Tensor]
@@ -140,8 +151,8 @@ end
 
 ## Creation: every element `x`, a storage float already checked for `dtype`.
 def filled(device: Types.Device, shape: List[Int], dtype: Types.Dtype, x: Float, op: String) -> Result[Types.Tensor]
-  code = try ready(device, dtype, op)
-  made(op, shape, dtype) do XlaRaw.filled(shape, x, code) end
+  at = try ready(device, dtype, op)
+  made(op, shape, dtype, device) do XlaRaw.filled(shape, x, at.code, at.index) end
 end
 
 ## Creation: every element `value` (tagged for `dtype`).
@@ -157,8 +168,8 @@ end
 
 ## Creation: row-major `F32` `values` of `shape`; the wrapper checked the count.
 def floats(device: Types.Device, values: List[Float], shape: List[Int]) -> Result[Types.Tensor]
-  code = try ready(device, Types.Dtype.F32, "from_list")
-  made("from_list", shape, Types.Dtype.F32) do XlaRaw.upload(shape, values, code) end
+  at = try ready(device, Types.Dtype.F32, "from_list")
+  made("from_list", shape, Types.Dtype.F32, device) do XlaRaw.upload(shape, values, at.code, at.index) end
 end
 
 ## Creation: row-major `data` of `shape`; the wrapper checked the count. An `F16` value is rounded to nearest even, and
@@ -169,7 +180,7 @@ def from_list(
   shape: List[Int],
   dtype: Types.Dtype,
 ) -> Result[Types.Tensor]
-  code = try ready(device, dtype, "from_list")
+  at = try ready(device, dtype, "from_list")
   values: List[Float] = []
   for v in data
     x = try Types.value_to_float(v, dtype)
@@ -186,7 +197,7 @@ def from_list(
     values = values.push(x)
   end
 
-  made("from_list", shape, dtype) do XlaRaw.upload(shape, values, code) end
+  made("from_list", shape, dtype, device) do XlaRaw.upload(shape, values, at.code, at.index) end
 end
 
 ## Creation: a tensor from a file, `F32` or (with `dtype: F16`) a half weight, read and widened in C straight into the
@@ -199,14 +210,16 @@ def from_file(
   format: Types.FloatFormat,
   dtype: Types.Dtype = Types.Dtype.F32,
 ) -> Result[Types.Tensor]
-  code = try file_dtype(device, dtype, "from_file")
+  at = try file_dtype(device, dtype, "from_file")
   if FileRange.agentica_read?()
     n = try Types.volume(shape)
     bytes = try FileRange.read_range(path, offset, try Types.file_bytes(format, n))
     return from_bytes(device, bytes, shape, format, dtype)
   end
 
-  made("from_file", shape, dtype) do XlaRaw.load(path, offset, shape, Types.file_code(format), code) end
+  made("from_file", shape, dtype, device) do
+    XlaRaw.load(path, offset, shape, Types.file_code(format), at.code, at.index)
+  end
 end
 
 ## Creation: an `F32` (or `F16`) tensor of `shape` from `bytes`, which hold exactly its values as `format` writes them,
@@ -218,8 +231,10 @@ def from_bytes(
   format: Types.FloatFormat,
   dtype: Types.Dtype = Types.Dtype.F32,
 ) -> Result[Types.Tensor]
-  code = try file_dtype(device, dtype, "from_bytes")
-  made("from_bytes", shape, dtype) do XlaRaw.from_bytes(bytes, shape, Types.file_code(format), code) end
+  at = try file_dtype(device, dtype, "from_bytes")
+  made("from_bytes", shape, dtype, device) do
+    XlaRaw.from_bytes(bytes, shape, Types.file_code(format), at.code, at.index)
+  end
 end
 
 ## Host readback: the row-major values tagged with `t`'s dtype.
@@ -239,10 +254,12 @@ def append_file(t: Types.Tensor, path: String) -> Result[Void]
   Reference.append_file(try Reference.from_list(try to_list(t), t.shape, t.dtype), path)
 end
 
-## `t` on `device`: the backend serves one device, so `t` itself.
+## `t` on `device`: `t` itself on its own device, else a copy there.
 def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
-  _ = try served(device, "to_device")
-  ok(t)
+  at = try index_of(device, "to_device")
+  return ok(t) if t.backend == Types.Backend.Xla(device)
+  h = try handle_of(t)
+  made("to_device", t.shape, t.dtype, device) do XlaRaw.copy(h, at) end
 end
 
 ## The XLA handle of `t`, which must not be closed.
@@ -255,17 +272,22 @@ def handle_of(t: Types.Tensor) -> Result[XlaRaw.Buffer]
   end
 end
 
-## The StableHLO `text` compiled, for outputs like the traced `outs`; `constants` must be XLA tensors, and `donated`
-## are the inputs the text aliases to an output. The program comes from the cache of the process when the same text
-## was compiled lately.
+## The StableHLO `text` compiled for `devices` (one today), for outputs like the traced `outs`; `constants` must be
+## XLA tensors, and `donated` are the inputs the text aliases to an output. The program comes from the cache of the
+## process when the same text was compiled lately for the same devices.
 def compile(
   text: String,
   constants: List[Types.Tensor],
   outs: List[Types.Tensor],
   donated: List[Int],
   checked: Bool,
+  devices: List[Types.Device],
 ) -> Result[Program]
-  _ = try usable("compile")
+  indices: List[Int] = []
+  for d in devices
+    indices = indices.push(try index_of(d, "compile"))
+  end
+
   for c in constants
     _ = try handle_of(c)
   end
@@ -275,15 +297,25 @@ def compile(
     _ -> 0
   end
 
-  p = try Native.arena do XlaRaw.compile(text, outs.size + extra, donated) end
-  ok(Program(program: p, constants: constants, outs: outs, text: text, donated: donated, checked: checked))
+  p = try Native.arena do XlaRaw.compile(text, outs.size + extra, donated, indices) end
+  ok(
+    Program(
+      program: p,
+      devices: devices,
+      constants: constants,
+      outs: outs,
+      text: text,
+      donated: donated,
+      checked: checked,
+    ),
+  )
 end
 
 ## One run of `p` over `args` (the inputs, checked by the caller): a new tensor per output.
 ## A run after `Trace.close` takes the program from the cache, or compiles it again.
 def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
   if Native.closed?(p.program)
-    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked)
+    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices)
     values = execute(again, args)
     Native.close(again.program)
     return values
@@ -306,7 +338,7 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
   end
 
   return error("the run gave #{buffers.size} outputs, the program has #{p.outs.size}") if buffers.size != p.outs.size
-  ok((0...buffers.size).map { |i| tensor_of(p.outs[i].shape, p.outs[i].dtype, buffers[i]) })
+  ok((0...buffers.size).map { |i| tensor_of(p.devices[0], p.outs[i].shape, p.outs[i].dtype, buffers[i]) })
 end
 
 ## How many programs the process has compiled, the misses of its cache, for a test; 0 without the module.
@@ -326,7 +358,7 @@ def usable(op: String) -> Result[Bool] = open_at(try plugin_path(), op)
 
 ## The plugin at `path` loaded, or an error that names `op` and says how to install it.
 def open_at(path: String, op: String) -> Result[Bool]
-  case XlaRaw.open(path)
+  case XlaRaw.open(path, XlaDevice.cpu_devices())
     ok(_) -> ok(true)
     error(e) ->
       if path == XlaDevice.plugin_override()
@@ -371,8 +403,8 @@ def run_call(program: XlaRaw.Program, args: List[Types.Tensor]) -> Result[List[X
   XlaRaw.execute(c)
 end
 
-def tensor_of(shape: List[Int], dtype: Types.Dtype, h: XlaRaw.Buffer) -> Types.Tensor
-  Types.Tensor(shape: shape, dtype: dtype, backend: Types.Backend.Xla(device()), handle: Types.Handle.Xla(h))
+def tensor_of(device: Types.Device, shape: List[Int], dtype: Types.Dtype, h: XlaRaw.Buffer) -> Types.Tensor
+  Types.Tensor(shape: shape, dtype: dtype, backend: Types.Backend.Xla(device), handle: Types.Handle.Xla(h))
 end
 
 ## The reference tensor `t` as an XLA tensor.
@@ -381,17 +413,23 @@ def uploaded(device: Types.Device, t: Types.Tensor) -> Result[Types.Tensor]
 end
 
 ## One native creation inside the arena of this call; a native error names the op.
-def made(op: String, shape: List[Int], dtype: Types.Dtype, call: Fn[Result[XlaRaw.Buffer]]) -> Result[Types.Tensor]
+def made(
+  op: String,
+  shape: List[Int],
+  dtype: Types.Dtype,
+  device: Types.Device,
+  call: Fn[Result[XlaRaw.Buffer]],
+) -> Result[Types.Tensor]
   Native.arena do
     case call.call()
-      ok(h) -> ok(tensor_of(shape, dtype, h))
+      ok(h) -> ok(tensor_of(device, shape, dtype, h))
       error(e) -> error("#{op}: #{e.message}")
     end
   end
 end
 
 ## `ready` for what a file makes: `F32`, or `F16` for a half weight.
-def file_dtype(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[Int]
+def file_dtype(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[Target]
   if dtype != Types.Dtype.F32 and dtype != Types.Dtype.F16 and dtype != Types.Dtype.BF16
     return error("#{op}: the XLA backend reads a file as F32, F16 or BF16, got #{Types.dtype_name(dtype)}")
   end
@@ -399,24 +437,36 @@ def file_dtype(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[I
   ready(device, dtype, op)
 end
 
-## The plugin is loaded, the device is the one it serves, and the dtype's code for the native calls.
-def ready(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[Int]
-  _ = try served(device, op)
-  _ = try usable(op)
-  code_of(dtype, op)
+## The plugin is loaded and serves `device`: the dtype's code and the device's index for the native calls.
+def ready(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[Target]
+  index = try index_of(device, op)
+  ok(Target(code: try code_of(dtype, op), index: index))
 end
 
-def served(device: Types.Device, op: String) -> Result[Bool]
-  return ok(true) if device == device()
+## The index of `device` among the plugin's devices, which loads first; `Cpu` under our plugin, `Neuron(i)` under the
+## one of `AGENTICA_ML_NEURON_PLUGIN`.
+def index_of(device: Types.Device, op: String) -> Result[Int]
+  neuron = device() != Types.Device.Cpu
   case device
-    Types.Device.Neuron(0) ->
-      error("#{op}: Neuron(0) needs #{XlaDevice.PLUGIN_ENV}, the path of Neuron's libneuronpjrt.so")
+    Types.Device.Vulkan(i) -> return error("#{op}: the XLA backend runs on Cpu or a NeuronCore, got Vulkan(#{i})")
+    Types.Device.Cpu ->
+      return error("#{op}: #{XlaDevice.PLUGIN_ENV} is set, so the XLA backend serves NeuronCores, not Cpu") if neuron
     Types.Device.Neuron(i) ->
+      if !neuron
+        return error("#{op}: Neuron(#{i}) needs #{XlaDevice.PLUGIN_ENV}, the path of Neuron's libneuronpjrt.so")
+      end
+  end
+
+  _ = try usable(op)
+  case device
+    Types.Device.Neuron(i) ->
+      n = XlaRaw.devices()
+      return ok(i) if i >= 0 and i < n
       error(
-        "#{op}: the XLA backend serves one NeuronCore, Neuron(0): pick it with NEURON_RT_VISIBLE_CORES, got Neuron(#{i})",
+        "#{op}: the XLA plugin serves #{n} devices, Neuron(0) to Neuron(#{n - 1}) (the cores NEURON_RT_VISIBLE_CORES " +
+        "shows), got Neuron(#{i})",
       )
-    Types.Device.Cpu -> error("#{op}: #{XlaDevice.PLUGIN_ENV} is set, so the XLA backend serves Neuron(0), not Cpu")
-    Types.Device.Vulkan(i) -> error("#{op}: the XLA backend runs on Cpu or Neuron(0), got Vulkan(#{i})")
+    _ -> ok(0)
   end
 end
 

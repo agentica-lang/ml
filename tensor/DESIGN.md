@@ -57,8 +57,8 @@ Tensor  = { shape: Shape, dtype: Dtype, backend: Backend, handle: Handle }
   device `i` in ggml's numbering, or `Neuron(i)`, an AWS NeuronCore.
   `Backend.Torch(Device)`, `Backend.Ggml(Device)` and every backend function
   take the device explicitly (§4). `Torch` and `Reference` serve `Cpu` only;
-  `Ggml` serves `Cpu` and `Vulkan`; `Xla` serves one device per process, `Cpu`
-  or, under `AGENTICA_ML_NEURON_PLUGIN`, `Neuron(0)` (§7).
+  `Ggml` serves `Cpu` and `Vulkan`; `Xla` serves `Cpu` or, under
+  `AGENTICA_ML_NEURON_PLUGIN`, every `Neuron(i)` the process sees (§7).
 - `Tensor` values are **immutable**; every op returns a new `Tensor`.
   A training step returns new parameters.
 - `handle` is `Native(TensorHandle)` on the libtorch backend (a
@@ -729,13 +729,18 @@ end
   `stop_grad` through, and every other primitive answers
   `Xla.compiled_only(op)`. `Trace.compile` emits the function as StableHLO
   (§12) and compiles it once; `Trace.run` runs it, with the constants after the
-  inputs. The process loads one plugin and serves its first device: our CPU
-  plugin serves `Device.Cpu`, and AWS's Neuron plugin, named by
-  `AGENTICA_ML_NEURON_PLUGIN` (`src/xla_device.agc`), serves `Device.Neuron(0)`,
-  the first core `NEURON_RT_VISIBLE_CORES` shows. The eager calls and the
-  lowering of `to_device` refuse every other device. The site page
-  `tensor/neuron` is the guide. A compiled program goes
-  in a cache of the process keyed by its text (32 programs, the least recently
+  inputs. The process loads one plugin: our CPU plugin serves `Device.Cpu`,
+  and AWS's Neuron plugin, named by `AGENTICA_ML_NEURON_PLUGIN`
+  (`src/xla_device.agc`), serves `Device.Neuron(i)` for each core
+  `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`). A buffer lives on
+  one device, a program is compiled for a list of devices (one today, a
+  device assignment in its options) and its arguments must be there, and
+  `to_device` copies between them. The lowering of `to_device` accepts only
+  the first device. `AGENTICA_ML_XLA_CPU_DEVICES=n` asks our CPU plugin for
+  `n` host devices, so a test loads it as the override and runs `Neuron(0)`
+  and `Neuron(1)` on one machine. The site page `tensor/neuron` is the guide.
+  A compiled program goes in a cache of the process keyed by its text and
+  device (32 programs, the least recently
   used one that nobody holds leaves first), so `evaluate`, which compiles for
   each call, compiles a retraced function once, and `Trace.close` lets go of
   the program as it ends a ggml pin: a run afterwards finds it in the cache or
