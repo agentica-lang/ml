@@ -3,10 +3,10 @@
 ## by the tests, on the fixtures, and by `tools/tokenizer_check.agc`, on the
 ## real tokenizers.
 
-import WordPiece from "../tokenizer/wordpiece"
-import Bpe from "../tokenizer/bpe"
-import Clip from "../tokenizer/clip"
-import Source from "../tokenizer/source"
+import WordPiece from "../src/tokenizer/wordpiece"
+import Bpe from "../src/tokenizer/bpe"
+import Clip from "../src/tokenizer/clip"
+import Source from "../src/tokenizer/source"
 
 struct Encode
   text: String

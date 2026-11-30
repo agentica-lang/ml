@@ -193,8 +193,7 @@ def trained(
   loader: Data.Loader,
   spearman: Loop.Metric,
 ) -> Result[Train.Fit]
-  (
-    Loop.trainer(loss, params, Optim.adamw(lr: 0.0001))
+  Loop.trainer(loss, params, Optim.adamw(lr: 0.0001))
     |> Loop.metric(spearman)
     |> Loop.checkpoint("runs/minilm", every: 100, keep: 3)
     |> Loop.resume("runs/minilm")
@@ -210,7 +209,6 @@ def trained(
       every: 50,
     )
     |> Loop.run(loader, epochs: 3)
-  )
 end
 ```
 

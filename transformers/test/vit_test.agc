@@ -2,10 +2,10 @@
 ## of the query, key and value projections): the logits of two images match the peer's forward in doubles, on the
 ## reference and on ggml. Run from `transformers/`.
 
-import Lift from "../lift"
+import Lift from "../src/lift"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import ViT from "../vit"
+import ViT from "../src/vit"
 
 ## The reference computes in doubles, as the peer does; ggml in `F32`.
 ABS = 0.000000001

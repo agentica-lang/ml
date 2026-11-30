@@ -3,7 +3,7 @@
 ## printed values are the constants below; `nn/test/cosine_test.agc` covers the cosine on ggml).
 
 import S from "support"
-import Sentence from "../sentence"
+import Sentence from "../src/sentence"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 

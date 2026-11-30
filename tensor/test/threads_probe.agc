@@ -2,7 +2,7 @@
 ## precision of Vulkan: `vulkan_fp16(true)` after it is still allowed.
 
 import Lower from "../src/lower"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 def main() -> Void
   case Lower.cpu_threads()

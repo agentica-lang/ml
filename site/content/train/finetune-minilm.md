@@ -41,18 +41,18 @@ sh tools/fetch_stsb.sh data
 The imports and the knobs. The program trains on `TRAIN_ROWS` pairs of the training split for `EPOCHS` epochs, in batches of `BATCH` pairs, and measures on `VALIDATION_ROWS` validation pairs (each can be given as an argument, below); it prints the step and its loss every `LOG_EVERY` steps. Every sentence is cut or padded to `LENGTH` ids, the same width for every batch, so that a backend that compiles a step for each shape (XLA) compiles it once. In STS-B the longest sentence is 70 tokens in the training split and 53 in the validation split, so 64 cuts only the longest few of the training split; 32 would cut about 4% of its sentences.
 
 ```agentica
-import Bert from "../bert"
+import Bert from "../src/bert"
 import Data from "pkg/train/data"
 import Loop from "pkg/train/loop"
 import Optim from "pkg/train/optim"
 import Params from "pkg/train/params"
 import SafetensorsWrite from "pkg/hub/safetensors_write"
-import Sentence from "../sentence"
+import Sentence from "../src/sentence"
 import Table from "pkg/train/table"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Train from "pkg/train/train"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 TRAIN_ROWS = 1000
 EPOCHS = 1
@@ -298,8 +298,7 @@ def train_epochs(net: Net, rows: List[Pair], validation: List[Pair], options: Op
 
   ends: Channel[Int] = Channel.new(total)
   started = Time.monotonic_ms()
-  fit = (
-    Loop.trainer(->(ps, b) { loss(net, ps, b) }, net.split.trainable, optimizer)
+  fit = Loop.trainer(->(ps, b) { loss(net, ps, b) }, net.split.trainable, optimizer)
     |> Loop.handle(
       Loop.Event.StepCompleted,
       ->(_) {
@@ -322,7 +321,6 @@ def train_epochs(net: Net, rows: List[Pair], validation: List[Pair], options: Op
       steps,
       epochs: options.epochs,
     )
-  )
 
   puts(throughput(ends, started))
   ok(fit)

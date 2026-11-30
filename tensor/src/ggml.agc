@@ -1,5 +1,5 @@
 ## The ggml backend of `tensor/`: tensors on ggml's CPU backend or on a Vulkan
-## device, called from the `Backend.Ggml(device)` arms of `../tensor.agc`
+## device, called from the `Backend.Ggml(device)` arms of `tensor.agc`
 ## (`tensor/DESIGN.md` §2, §7, §8). It lives inside `tensor/` for the reason
 ## `src/torch.agc` does: `Handle.Ggml` names the resource of `ggml_native.agc`.
 ##

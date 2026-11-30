@@ -1,8 +1,8 @@
 ## Every layer on the reference backend against the naive model of
 ## `support.agc` or values worked out by hand.
 
-import Init from "../init"
-import Nn from "../nn"
+import Init from "../src/init"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

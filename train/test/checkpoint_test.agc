@@ -9,7 +9,7 @@ import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Train from "../train"
 import Write from "pkg/hub/safetensors_write"
-import Xla from "pkg/tensor/src/xla"
+import Xla from "pkg/tensor/xla"
 
 INPUTS = [1.0, 2.0, -1.0, 0.5, 0.25, -2.0, 1.5, 1.0]
 TARGETS = [0.5, -1.0, 2.0, 1.0]
@@ -49,11 +49,9 @@ def with_folder(body: Fn[String, Result[Void]]) -> Result[Void]
 end
 
 def trained(backend: Tensor.Backend, dir: String, epochs: Int, every: Int, keep: Int) -> Result[Train.Fit]
-  (
-    Loop.trainer(&linear, try weights(backend), adam())
+  Loop.trainer(&linear, try weights(backend), adam())
     |> Loop.checkpoint(dir, every: every, keep: keep)
     |> Loop.run(try loader(backend), epochs: epochs)
-  )
 end
 
 def bytes(path: String) -> Result[Bytes]
@@ -91,12 +89,10 @@ def test_a_run_keeps_its_last_checkpoints() -> Result[Void]
           ok()
         }
 
-        r = (
-          Loop.trainer(&linear, try weights(backend), adam())
+        r = Loop.trainer(&linear, try weights(backend), adam())
           |> Loop.handle(Loop.Event.StepCompleted, keep_loss)
           |> Loop.checkpoint(dir, every: 2, keep: 2)
           |> Loop.run(try loader(backend), epochs: 3)
-        )
 
         try r
         try Test.eq(try Loop.checkpoints(dir), ["step-0000000004", "step-0000000006"])
@@ -147,11 +143,9 @@ end
 def test_a_checkpoint_every_two_epochs() -> Result[Void]
   with_folder(
     ->(dir: String) {
-      r = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      r = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.checkpoint(dir, every: 2, event: Loop.Event.EpochCompleted)
         |> Loop.run(try loader(S.REF), epochs: 4)
-      )
 
       try r
       try Test.eq(try Loop.checkpoints(dir), ["step-0000000004", "step-0000000008"])
@@ -306,30 +300,24 @@ def test_a_run_resumed_from_a_step_checkpoint_is_the_whole_run() -> Result[Void]
     try with_folder(
       ->(dir: String) {
         places: Channel[List[Int]] = Channel.new(8)
-        whole = (
-          Loop.trainer(&linear, try weights(backend), adam())
+        whole = Loop.trainer(&linear, try weights(backend), adam())
           |> Loop.handle(Loop.Event.StepCompleted, steps_of(places))
           |> try Loop.run(try shuffled(backend), epochs: 4)
-        )
 
         walked = try places_of(places, 8)
 
-        first = (
-          Loop.trainer(&linear, try weights(backend), adam())
+        first = Loop.trainer(&linear, try weights(backend), adam())
           |> Loop.checkpoint(dir, every: 3, keep: 4)
           |> Loop.handle(Loop.Event.StepCompleted, stop_at(3))
           |> try Loop.run(try shuffled(backend), epochs: 4)
-        )
 
         try Test.eq(first.history.size, 2)
         again: Channel[List[Int]] = Channel.new(8)
-        resumed = (
-          Loop.trainer(&linear, try weights(backend), adam())
+        resumed = Loop.trainer(&linear, try weights(backend), adam())
           |> Loop.checkpoint(dir, every: 3, keep: 4)
           |> Loop.handle(Loop.Event.StepCompleted, steps_of(again))
           |> Loop.resume(dir)
           |> try Loop.run(try shuffled(backend), epochs: 4)
-        )
 
         try Test.eq(try places_of(again, 5), walked.drop(3))
         try Test.eq(resumed.history.size, 3)
@@ -350,19 +338,15 @@ def test_a_run_resumed_from_an_epoch_checkpoint_is_the_whole_run() -> Result[Voi
       ->(dir: String) {
         whole = Loop.trainer(&linear, try weights(backend), adam()) |> try Loop.run(try shuffled(backend), epochs: 4)
 
-        first = (
-          Loop.trainer(&linear, try weights(backend), adam())
+        first = Loop.trainer(&linear, try weights(backend), adam())
           |> Loop.checkpoint(dir, every: 1, event: Loop.Event.EpochCompleted)
           |> Loop.handle(Loop.Event.EpochCompleted, stop_at(4))
           |> try Loop.run(try shuffled(backend), epochs: 4)
-        )
 
         try Test.eq(first.history.size, 2)
-        resumed = (
-          Loop.trainer(&linear, try weights(backend), adam())
+        resumed = Loop.trainer(&linear, try weights(backend), adam())
           |> Loop.resume(dir)
           |> try Loop.run(try shuffled(backend), epochs: 4)
-        )
 
         try close(resumed.history, whole.history.drop(2), backend, "history on #{backend}")
         same_weights(resumed, whole, backend)
@@ -377,16 +361,13 @@ end
 def test_a_resumed_run_stopped_mid_epoch_averages_its_own_steps() -> Result[Void]
   with_folder(
     ->(dir: String) {
-      (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.checkpoint(dir, every: 3)
         |> Loop.handle(Loop.Event.StepCompleted, stop_at(3))
         |> try Loop.run(try shuffled(S.REF), epochs: 4)
-      )
 
       losses: Channel[Float] = Channel.new(1)
-      stopped = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      stopped = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.resume(dir)
         |> Loop.handle(
           Loop.Event.StepCompleted,
@@ -396,7 +377,6 @@ def test_a_resumed_run_stopped_mid_epoch_averages_its_own_steps() -> Result[Void
           },
         )
         |> try Loop.run(try shuffled(S.REF), epochs: 4)
-      )
 
       Test.eq(stopped.history, [try losses.recv(0)])
     },
@@ -421,38 +401,30 @@ def test_resume_with_prefetch() -> Result[Void]
     ->(dir: String) {
       data = (try shuffled(S.REF)).with(prefetch: 2)
       whole = try Train.fit(&linear, try weights(S.REF), data, adam(), 4)
-      first = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      first = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.checkpoint(dir, every: 3)
         |> Loop.handle(Loop.Event.StepCompleted, stop_at(3))
         |> try Loop.run(data, epochs: 4)
-      )
 
       try Test.eq(first.history.size, 2)
-      resumed = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      resumed = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.resume(dir)
         |> try Loop.run(data, epochs: 4)
-      )
 
       try close(resumed.history.drop(1), whole.history.drop(2), S.REF, "history with a prefetch")
       try same_weights(resumed, whole, S.REF)
       try Path.remove(dir, 5000)
       try Dir.mkdir_private(dir, 5000)
       batch = ->(e: Int, i: Int) { Data.batch(data, Data.order(data, e), i) }
-      made = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      made = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.checkpoint(dir, every: 3)
         |> Loop.handle(Loop.Event.StepCompleted, stop_at(3))
         |> try Loop.run_batches(batch, 2, epochs: 4, prefetch: 2)
-      )
 
       try Test.eq(made.history.size, 2)
-      later = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      later = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.resume(dir)
         |> try Loop.run_batches(batch, 2, epochs: 4, prefetch: 2)
-      )
 
       try close(later.history.drop(1), whole.history.drop(2), S.REF, "history of run_batches")
       same_weights(later, whole, S.REF)
@@ -465,34 +437,26 @@ end
 def test_resume_without_a_checkpoint_and_with_one_that_does_not_fit() -> Result[Void]
   with_folder(
     ->(dir: String) {
-      fresh = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      fresh = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.resume(dir)
         |> try Loop.run(try shuffled(S.REF), epochs: 2)
-      )
 
       try Test.eq(fresh.history.size, 2)
       try trained(S.REF, dir, 1, 2, 1)
       other = (try shuffled(S.REF)).with(seed: 8)
-      r = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      r = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.resume(dir)
         |> Loop.run(other, epochs: 2)
-      )
 
       try S.expect_error(r, "seed 7")
-      wider = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      wider = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.resume(dir)
         |> Loop.run((try shuffled(S.REF)).with(batch_size: 4), epochs: 2)
-      )
 
       try S.expect_error(wider, "2 batches an epoch, the run has 1")
-      done = (
-        Loop.trainer(&linear, try weights(S.REF), adam())
+      done = Loop.trainer(&linear, try weights(S.REF), adam())
         |> Loop.resume(dir)
         |> try Loop.run(try loader(S.REF), epochs: 1)
-      )
 
       try Test.eq(done.history.size, 0)
       two = try Train.fit(&linear, try weights(S.REF), try loader(S.REF), adam(), 1)

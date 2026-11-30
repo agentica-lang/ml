@@ -4,7 +4,7 @@
 ## against `chat_smolvlm_golden.py` (`fixtures/chat_smolvlm_golden.json`) for the one of SmolVLM, with images.
 ## Run from `transformers/`.
 
-import Chat from "../chat"
+import Chat from "../src/chat"
 
 struct Turn
   role: String

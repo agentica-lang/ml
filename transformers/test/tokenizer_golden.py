@@ -1,6 +1,6 @@
 """Makes the tokenizer fixtures and goldens of `transformers/` with Hugging Face
 `tokenizers`: the ids that its `encode` gives and the text that its `decode`
-gives, for `tokenizer/wordpiece.agc` and `tokenizer/bpe.agc` to match.
+gives, for `src/tokenizer/wordpiece.agc` and `src/tokenizer/bpe.agc` to match.
 
 Manual, not run by the tests: it needs `tokenizers` (0.22.2 was used). Run it
 in a throwaway venv, from `transformers/`, with Python's isolated mode.

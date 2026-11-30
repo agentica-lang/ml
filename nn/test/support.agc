@@ -2,8 +2,8 @@
 ## lists, and a naive model of every layer over plain `List[List[Float]]`
 ## matrices, written without `Tensor.*` so it can be the oracle.
 
-import Init from "../init"
-import Nn from "../nn"
+import Init from "../src/init"
+import Nn from "../src/nn"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 

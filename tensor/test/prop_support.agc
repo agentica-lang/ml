@@ -10,7 +10,7 @@
 ## which JSON encodes, so `Prop` can print the shrunk counterexample.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 ## Cases a property runs on its backend; kept low so the whole suite stays in
 ## seconds.

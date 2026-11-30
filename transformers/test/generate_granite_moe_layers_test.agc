@@ -4,8 +4,8 @@
 ## its golden and compared with themselves, so it asks nothing of Hugging Face. Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Generate from "../generate_granite_moe"
-import GraniteMoe from "../granite_moe"
+import Generate from "../src/generate_granite_moe"
+import GraniteMoe from "../src/granite_moe"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

@@ -12,18 +12,18 @@
 ## agentica tools/finetune_stsb.agc data/all-minilm-l6-v2 data/stsb out [cpu|vulkan|xla|torch [ROWS [EPOCHS [VALIDATION [SECONDS]]]]]
 ## ```
 
-import Bert from "../bert"
+import Bert from "../src/bert"
 import Data from "pkg/train/data"
 import Loop from "pkg/train/loop"
 import Optim from "pkg/train/optim"
 import Params from "pkg/train/params"
 import SafetensorsWrite from "pkg/hub/safetensors_write"
-import Sentence from "../sentence"
+import Sentence from "../src/sentence"
 import Table from "pkg/train/table"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Train from "pkg/train/train"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 TRAIN_ROWS = 1000
 EPOCHS = 1
@@ -243,8 +243,7 @@ def train_epochs(net: Net, rows: List[Pair], validation: List[Pair], options: Op
 
   ends: Channel[Int] = Channel.new(total)
   started = Time.monotonic_ms()
-  fit = (
-    Loop.trainer(->(ps, b) { loss(net, ps, b) }, net.split.trainable, optimizer)
+  fit = Loop.trainer(->(ps, b) { loss(net, ps, b) }, net.split.trainable, optimizer)
     |> Loop.handle(
       Loop.Event.StepCompleted,
       ->(_) {
@@ -267,7 +266,6 @@ def train_epochs(net: Net, rows: List[Pair], validation: List[Pair], options: Op
       steps,
       epochs: options.epochs,
     )
-  )
 
   puts(throughput(ends, started))
   ok(fit)

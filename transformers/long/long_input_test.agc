@@ -7,9 +7,9 @@
 ## them in a step of their own with `--max-steps 400000000`. Run from
 ## `transformers/`: `agentica test --max-steps 400000000 long/`.
 
-import Bpe from "../tokenizer/bpe"
-import Unicode from "../tokenizer/unicode"
-import WordPiece from "../tokenizer/wordpiece"
+import Bpe from "../src/tokenizer/bpe"
+import Unicode from "../src/tokenizer/unicode"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 ## The bound of each test, in milliseconds.
 LIMIT_MS = 10000

@@ -18,8 +18,8 @@
 
 import Lower from "../src/lower"
 import Types from "../src/types"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 ## The rows of the table, the indices and the width of a row: the three cases of ml#102, and one with k near the rows.
 CASES: List[List[Int]] = [[1000, 256, 64], [10000, 1024, 64], [50000, 4096, 64], [10000, 8192, 64]]

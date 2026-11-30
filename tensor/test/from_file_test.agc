@@ -8,8 +8,8 @@
 
 import Conform from "torch_support"
 import FileRange from "../src/file_range"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))

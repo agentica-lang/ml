@@ -4,12 +4,12 @@
 ## cache exactly, and so are the ids, on the reference backend and on ggml's CPU engine; `vulkan_paged_test.agc` runs
 ## the same walk on a Vulkan device. Run from `transformers/`.
 
-import Generate from "../generate"
-import KvDecoder from "../kv_decoder"
+import Generate from "../src/generate"
+import KvDecoder from "../src/kv_decoder"
 import Padded from "pkg/nn/kv"
 import Paged from "pkg/nn/paged"
-import Placement from "../placement"
-import Qwen3 from "../qwen3"
+import Placement from "../src/placement"
+import Qwen3 from "../src/qwen3"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

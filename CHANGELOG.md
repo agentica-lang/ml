@@ -4,8 +4,13 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### asr, vision, whisper
+
+- **Breaking:** asr, vision and whisper ask for Agentica 0.40.0 (ml#302).
+
 ### train
 
+- **Breaking:** train asks for Agentica 0.40.0 (ml#302).
 - `Loop.checkpoint(dir, every:, keep:)` writes the weights, the optimizer state and the position of a run to a new folder, whole or not at all, and keeps the last few; `Loop.checkpoints` and `Loop.read_checkpoint` read them, and `Loop.Info` carries the `state` and the `seed` (ml#402).
 - `Loop.resume(trainer, dir)` goes on from the last checkpoint of `dir`, at its epoch and batch, with the same shuffle; `Train.fit` and `Train.fit_batches` take `skip:` for it (ml#402).
 - A run emits `telemetry` events for handlers that an app attaches: `train.step` (loss, learning rate, step), `train.epoch` (mean loss) and `train.metric` (each `Loop.metric` value), with the run name from the new `run` argument of `Train.fit`, `Train.fit_batches` and `Loop.trainer`; `train` depends on the `telemetry` package (ml#400).
@@ -21,17 +26,20 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### agc-ir
 
+- **Breaking:** agc-ir asks for Agentica 0.40.0 (ml#302).
 - `Element.BF16` (`bf16`).
 - `Element.I8`, `I16` and `U8` (`ui8`), and `Attr.DenseLiteral(payload, type)`, a dense attribute whose payload the dialect formats; an empty `Attr.I64Array` prints as `array<i64>`, the form MLIR parses (ml#417).
 
 ### hub
 
+- **Breaking:** hub asks for Agentica 0.40.0 (ml#302).
 - `weights: BF16` keeps the big matrices of a checkpoint as `BF16` weights on Torch and XLA, and as `F16` on ggml, as `weights: F16` does, where a value beyond 65504 is an error (ggml would multiply a `BF16` weight through an `F32` copy in every step); `Load.weights_from_env` reads `WEIGHTS=bf16` (ml#444).
 - `Load.max_device_bytes_from_env` reads `AGENTICA_ML_MAX_DEVICE_BYTES` for the tools (ml#331).
 - `Load.held_bytes(c, name, weights)` counts the bytes a weight takes on a ggml device under `weights`, without reading it (ml#331).
 
 ### tensor
 
+- **Breaking:** tensor asks for Agentica 0.40.0 and keeps its modules in `src/`: `pkg/tensor/tensor` and `pkg/tensor/trace` are unchanged, an import of `pkg/tensor/src/NAME` becomes `pkg/tensor/NAME` (ml#302).
 - On XLA a program is compiled once for every device and runs on the device of its call (a portable PJRT program), so the NeuronCores of a process share their programs; a plugin that refuses a portable program, or `AGENTICA_ML_XLA_PORTABLE=0`, compiles one per device, as before (ml#508).
 - On a NeuronCore the prompt and decode phases add `--internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10`, and every program is compiled for the scratchpad page of the runtime (`NEURON_SCRATCHPAD_PAGE_SIZE`); `Tensor.xla_scratchpad(bytes)` sets the page before the plugin opens, and `Qwen3.open` asks for one that holds a layer's KV cache of one sequence (ml#508). The programs in Neuron's compile cache compile once more under the new flags.
 - On a NeuronCore each compiled program gets the compiler flags of its phase: `Trace.compile(specs, f, phase)` takes `Trace.Phase.Prompt`, `Decode` or `Any` (the default). A prompt adds `--model-type=transformer -O1` to `NEURON_CC_FLAGS` and a decode step `--model-type=transformer -O2`, as NxD Inference does; `AGENTICA_ML_NEURON_PROMPT_FLAGS` and `AGENTICA_ML_NEURON_DECODE_FLAGS` replace them. The flags are part of what a program is, so the same text with other flags compiles again (ml#490).
@@ -59,6 +67,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### nn
 
+- **Breaking:** nn asks for Agentica 0.40.0 and keeps its modules in `src/`; `pkg/nn/NAME` imports are unchanged (ml#302).
 - `Delta.GatedDeltaNet` takes `sigmoid_gate`, the `output_gate_type: sigmoid` of Qwen4-Exp (ml#436).
 - `NGram` (`pkg/nn/ngram`) computes the hashed n-gram ids of Qwen4-Exp (Qwen3.8-Flash-Next) and embeds them, with the ids of Hugging Face's `Qwen4ExpTextNGramEmbedding` (ml#436).
 - `Nn.Rope` with `inv_freq` takes `neox: false`, which turns the columns `2i` and `2i + 1` together (ml#303).
@@ -70,6 +79,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- **Breaking:** server asks for Agentica 0.40.0 (ml#302).
 - `--warm-context N` compiles the plans of prompts and answers up to `N` tokens before the server listens, on XLA and without `--kv-blocks`, each logged with its ms (ml#477).
 - `--log-level debug` (or `AGENTICA_ML_SERVING_DEBUG=1`) prints a line per scheduler step with its device, rows, positions, KV room, plan (compiled or found) and the split of its time; `/metrics` adds each replica's compiles, plan hits, compile, execute and transfer ms, and the p50 and p95 step time (ml#477).
 - `--backend xla` serves a replica per device of the XLA plugin (each NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`, run so far with our CPU plugin standing in), and the requests go round them in turn; `Server.start` takes the `backends`, and `/metrics` sums the replicas and lists each under `replicas` (ml#477).
@@ -79,14 +89,15 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- **Breaking:** transformers asks for Agentica 0.40.0 and keeps its modules in `src/`: `pkg/transformers/NAME` imports are unchanged, and `pkg/transformers/src/NAME` (Llama) becomes `pkg/transformers/NAME` (ml#302).
 - On XLA a step's plan is one per batch width and KV room: caches grow to their room before a step, and `Generate.step_batch(g, rows, width:)` pads a batch with dropped rows; `Serving` pads batches to the next power of two, up to the rows that can be active, and counts them in `padded_runs` (ml#477).
 - A prompt step compiles as `Trace.Phase.Prompt` and every step over a cache as `Trace.Phase.Decode`, so a NeuronCore compiles each with its own flags (ml#490).
 - `Generate.counters(g)` reports what the compiled steps of a generator cost: compiles, plan hits, and the ms of compiling, running, uploading, fetching and picking (`Stepping.Counters`, ml#477).
 - Fix: speculative decoding no longer fails with `add needs two tensors of one shape` when a verification step grew the KV cache and a rejected draft rolled it back under the old capacity (ml#478).
 - Generation runs on `Backend.Xla(Device.Neuron(0))`, batched rows included; `tools/bench_qwen.agc` takes `BATCH=n` (ml#375, ml#476).
-- `Generate` of `pkg/transformers/src/generate_qwen4_exp` generates with Qwen4-Exp over a cache (attention and QSA indexer keys, delta and PLE states, the n-gram context), with the greedy ids of Hugging Face's `generate`; `KvDecoder.Stepper` takes `inputs` the host makes from the ids fed so far (ml#436).
+- `Generate` of `pkg/transformers/generate_qwen4_exp` generates with Qwen4-Exp over a cache (attention and QSA indexer keys, delta and PLE states, the n-gram context), with the greedy ids of Hugging Face's `generate`; `KvDecoder.Stepper` takes `inputs` the host makes from the ids fed so far (ml#436).
 - `Qwen4Exp` reads the configs Hugging Face accepts (no `layer_types`, no expert sizes, no `indexer_*` fields without indexed layers, an empty `eos_token_id` without PLE, n-gram shards of any sizes), and is tested on XLA and libtorch (ml#466).
-- `Qwen4Exp` (`pkg/transformers/src/qwen4_exp`) loads and runs the text model of a Qwen4-Exp checkpoint (the architecture of Qwen3.8-Flash-Next), with QSA, the hashed n-gram PLE, the hyper-connections and the experts, matching Hugging Face's logits (ml#436).
+- `Qwen4Exp` (`pkg/transformers/qwen4_exp`) loads and runs the text model of a Qwen4-Exp checkpoint (the architecture of Qwen3.8-Flash-Next), with QSA, the hashed n-gram PLE, the hyper-connections and the experts, matching Hugging Face's logits (ml#436).
 - Qwen3.8-27B loads with `Qwen3_5.open`: its config is `qwen3_5`, and the fields it adds (`output_gate_type`, the multi-token-prediction fields) change nothing, as in Hugging Face (ml#436).
 - `Serving.Limits(reuse_prefixes: true)` names the full blocks of each sequence that ends, so a later prompt that starts with them prefills only the rest; `Serving.Stats` counts `reused_tokens` and `prefilled_tokens` (ml#422).
 - `Serving.Limits(kv_blocks:, kv_block_size:)` serves every sequence from one paged pool, with the ids of a cache per sequence; a request waits for the blocks it may hold and fails when the pool could never hold it; the server takes `--kv-blocks` and `--kv-block-size` (ml#92).

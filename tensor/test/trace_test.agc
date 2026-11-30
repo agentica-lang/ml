@@ -4,8 +4,8 @@
 
 import Conform from "torch_support"
 import Support from "support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 ## The step of the central difference: the loss pieces are smooth near every
 ## point below, and doubles keep the quotient well above rounding.

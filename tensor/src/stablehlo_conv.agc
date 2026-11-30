@@ -1,4 +1,4 @@
-import IR from "pkg/agc-ir/src/ir"
+import IR from "pkg/agc-ir/ir"
 
 ## NCHW input and output, OIHW filters, symmetric padding and equal strides on both spatial axes.
 def conv2d(b: IR.Block, input: IR.Value, weight: IR.Value, stride: Int, padding: Int, groups: Int) -> Result[IR.Added]

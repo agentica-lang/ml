@@ -11,10 +11,10 @@
 ## `WEIGHTS=f16` is what a 12 GB machine runs (3.4 GB; see `tools/lfm3_check.agc`). `VULKAN_FP16=0` is the
 ## default of the check. On a shared machine run it as `flock LOCK systemd-run --user --scope -q -p MemoryMax=5G agentica ...`.
 
-import Generate from "../generate_lfm3"
-import Lfm3 from "../lfm3"
+import Generate from "../src/generate_lfm3"
+import Lfm3 from "../src/lfm3"
 import Load from "pkg/hub/load"
-import Source from "../tokenizer/source"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 struct Case

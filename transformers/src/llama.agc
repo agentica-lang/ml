@@ -7,10 +7,10 @@ import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
-import Lift from "../lift"
-import Placement from "../placement"
-import Qwen3 from "../qwen3"
-import Source from "../tokenizer/source"
+import Lift from "lift"
+import Placement from "placement"
+import Qwen3 from "qwen3"
+import Source from "tokenizer/source"
 
 ## The `rope_scaling` object of `config.json` (`llama3` or `default`).
 struct Scaling

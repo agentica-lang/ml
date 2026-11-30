@@ -1,6 +1,6 @@
 ## Opens the Qwen3 model of the folder it is given on `Backend.Xla` and prints the answer (`qwen3_scratchpad_test.agc`).
 
-import Qwen3 from "../../qwen3"
+import Qwen3 from "../../src/qwen3"
 import Tensor from "pkg/tensor/tensor"
 
 def main() -> Void

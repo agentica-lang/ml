@@ -5,8 +5,8 @@
 ## set (the `xla` job of CI sets it), and then they fail.
 
 import Support from "xla_support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 private
 

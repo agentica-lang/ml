@@ -1,7 +1,7 @@
 ## `Sample` against Hugging Face's logits warpers (`sample_golden.py`, `fixtures/sample_golden.json`): the probability of
 ## every id after the temperature, `top_k` and `top_p`, and the properties of the draws. Run from `transformers/`.
 
-import Sample from "../sample"
+import Sample from "../src/sample"
 
 ABS = 0.000000001
 

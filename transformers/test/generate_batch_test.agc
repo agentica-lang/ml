@@ -7,11 +7,11 @@
 ## The cases below run Vulkan and libtorch when this machine has them, and say so when they do not; XLA has its own
 ## wide case in `generate_test.agc`. Run from `transformers/`.
 
-import Generate from "../generate"
-import GgmlRaw from "pkg/tensor/src/ggml_native"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import GgmlRaw from "pkg/tensor/ggml_native"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Serving from "../serving"
+import Serving from "../src/serving"
 import Tensor from "pkg/tensor/tensor"
 
 ## How long a wait for an event may take. The engine is quick; the bound only fails a stuck run.

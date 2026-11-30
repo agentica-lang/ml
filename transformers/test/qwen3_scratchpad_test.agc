@@ -4,7 +4,7 @@
 
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Xla from "pkg/tensor/src/xla"
+import Xla from "pkg/tensor/xla"
 
 def test_a_page_too_small_for_a_layer_cache_is_refused() -> Result[Void]
   return ok() if (try S.xla_backends()).empty?

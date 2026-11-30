@@ -6,8 +6,8 @@
 ## Local only: without the module or a Vulkan device it passes and says so on stderr, unless `TENSOR_REQUIRE_VULKAN`
 ## is set.
 
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))

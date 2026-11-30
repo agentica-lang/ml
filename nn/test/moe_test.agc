@@ -4,8 +4,8 @@
 ## of 6, a tie for the last place that does not change the answer, the gates that do not add up to 1, one token, and 40
 ## tokens (many more than experts). Run from `nn/`.
 
-import Moe from "../moe"
-import Nn from "../nn"
+import Moe from "../src/moe"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

@@ -3,7 +3,7 @@
 ## `mlp`, `embedding` with `positional`, and a gelu encoder block matches a
 ## central difference of the same loss.
 
-import Nn from "../nn"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

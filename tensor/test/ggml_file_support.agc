@@ -1,6 +1,6 @@
 ## Helpers of the tests that write a file for ggml to read (not a test file itself).
 
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 ## The ggml devices of `wanted` that are there. With none, the ggml checks pass by asserting nothing, unless
 ## `TENSOR_REQUIRE_GGML` is set (CI sets it): then a missing module is an error.

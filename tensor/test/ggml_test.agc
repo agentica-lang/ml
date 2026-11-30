@@ -9,7 +9,7 @@
 ## missing module fails every check that needs it.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))

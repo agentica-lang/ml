@@ -4,8 +4,8 @@
 
 import Asr from "../asr"
 import Greedy from "../greedy"
-import Ggml from "pkg/tensor/src/ggml"
-import Lower from "pkg/tensor/src/lower"
+import Ggml from "pkg/tensor/ggml"
+import Lower from "pkg/tensor/lower"
 import Mel from "../mel"
 import Tensor from "pkg/tensor/tensor"
 import Tokenizer from "../tokenizer"

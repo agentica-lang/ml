@@ -2,9 +2,9 @@
 ## (`delta_golden.py`, `fixtures/delta_golden.json`): the whole sequence on the reference, the same sequence in two calls
 ## that carry the state, and the layer on ggml (CPU) against the reference node by node. Run from `nn/`.
 
-import Delta from "../delta"
-import Init from "../init"
-import Nn from "../nn"
+import Delta from "../src/delta"
+import Init from "../src/init"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

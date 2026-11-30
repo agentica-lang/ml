@@ -7,8 +7,8 @@
 ## Whether the freed memory is reused is up to the allocator (glibc here), so
 ## without the fix the test fails on this machine, not by contract.
 
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 

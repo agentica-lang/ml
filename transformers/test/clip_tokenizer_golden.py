@@ -1,5 +1,5 @@
 """Makes the CLIP tokenizer fixture and goldens of `transformers/` with Hugging Face's slow `CLIPTokenizer`, for
-`tokenizer/clip.agc` to match: the ids that `tokenizer(text, truncation=True, max_length=77)` gives (a start and an end
+`src/tokenizer/clip.agc` to match: the ids that `tokenizer(text, truncation=True, max_length=77)` gives (a start and an end
 token around the text, the text cut to 75 tokens), for the strings below.
 
 The slow tokenizer is the reference because it is the one whose cleaning is written in Python (`ftfy` is not installed,

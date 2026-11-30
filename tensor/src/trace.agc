@@ -9,14 +9,14 @@
 ## `grad`, `eval` and `eval_many` are the entry points; a tensor from outside
 ## enters a trace through `constant`.
 
-import GgmlRaw from "src/ggml_native"
-import Graph from "src/graph"
-import Lower from "src/lower"
-import Stablehlo from "src/stablehlo"
+import GgmlRaw from "ggml_native"
+import Graph from "graph"
+import Lower from "lower"
+import Stablehlo from "stablehlo"
 import Tensor from "tensor"
-import Types from "src/types"
-import Windows from "src/windows"
-import Xla from "src/xla"
+import Types from "types"
+import Windows from "windows"
+import Xla from "xla"
 
 export Stablehlo.Module
 export Types.Phase

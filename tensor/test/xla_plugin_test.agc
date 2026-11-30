@@ -2,7 +2,7 @@
 ## `Neuron(0)` (ml#241). Each case runs `fixtures/xla_device_probe.agc` in a process of its own, with its own
 ## environment. Run from `tensor/`.
 
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 import Xla from "../src/xla"
 
 def test_a_plugin_override_serves_neuron_and_loads_that_file() -> Result[Void]

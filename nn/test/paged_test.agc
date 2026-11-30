@@ -2,7 +2,7 @@
 ## against an independent Python model of the same rules (`paged_golden.py`, `fixtures/paged_golden.json`), which
 ## also checks what the tables read back.
 
-import Paged from "../paged"
+import Paged from "../src/paged"
 
 private
 

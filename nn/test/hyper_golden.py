@@ -1,6 +1,6 @@
 """Writes `test/fixtures/hyper_golden.json`: the grouped RMSNorm, the hyper-connection residual and the PLE layer of
-Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), for `test/hyper_test.agc` to compare with `nn/norm.agc`, `nn/hyper.agc` and
-`nn/ple.agc`. An independent model in plain Python: a line-for-line copy of `Qwen4ExpTextRMSNorm` (`1 + weight`, with
+Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), for `test/hyper_test.agc` to compare with `nn/src/norm.agc`, `nn/src/hyper.agc` and
+`nn/src/ple.agc`. An independent model in plain Python: a line-for-line copy of `Qwen4ExpTextRMSNorm` (`1 + weight`, with
 `group_size`), `Qwen4ExpTextGatedResidual.forward` (with and without `block_inject_weight`) and
 `Qwen4ExpTextPLELayer.forward` and `_short_conv` (no padding mask; the n-gram embedding is an input) of Hugging Face's
 `models/qwen4_exp/modular_qwen4_exp.py` (transformers `main`, May 2026), for one sequence. The PLE layer also runs as a

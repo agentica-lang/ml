@@ -5,7 +5,7 @@
 ## Without the ggml module the checks pass by asserting nothing, unless `TENSOR_REQUIRE_GGML` is set (CI sets it).
 
 import Binary from "std/binary"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 F32 = Tensor.FloatFormat.F32
 F16 = Tensor.FloatFormat.F16

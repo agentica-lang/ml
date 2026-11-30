@@ -10,8 +10,8 @@
 ## `TENSOR_REQUIRE_GGML` is set (CI sets it).
 
 import Files from "ggml_file_support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 CPU = Tensor.Device.Cpu
 VULKAN = Tensor.Device.Vulkan(0)

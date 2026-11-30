@@ -5,9 +5,9 @@
 ##
 ##   agentica tools/bench_sample.agc MODEL_DIR [cpu|vulkan] [TOP_K]
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
-import Sample from "../sample"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
+import Sample from "../src/sample"
 import Tensor from "pkg/tensor/tensor"
 
 PROMPT = 128

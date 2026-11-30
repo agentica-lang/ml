@@ -68,12 +68,12 @@
 ##   ggml runs ops only in a traced graph (`Trace`, `README.md`, "The ggml
 ##   backend").
 
-import Ggml from "src/ggml"
-import Graph from "src/graph"
-import Reference from "src/reference"
-import Torch from "src/torch"
-import Types from "src/types"
-import Xla from "src/xla"
+import Ggml from "ggml"
+import Graph from "graph"
+import Reference from "reference"
+import Torch from "torch"
+import Types from "types"
+import Xla from "xla"
 
 export Types.Backend
 export Types.Data

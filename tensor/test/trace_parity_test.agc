@@ -5,8 +5,8 @@
 ## (element domains, index bounds) both show up here.
 
 import Support from "support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 ## One call: its name, its arguments and the function run both ways.
 struct Case

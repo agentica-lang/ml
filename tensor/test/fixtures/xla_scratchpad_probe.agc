@@ -1,7 +1,7 @@
 ## Asks for the scratchpad page of Neuron's runtime before and after the XLA plugin opens, and prints what each answers
 ## (`xla_flags_test.agc`): the page, `NEURON_SCRATCHPAD_PAGE_SIZE`, and the flags of a program.
 
-import Tensor from "../../tensor"
+import Tensor from "../../src/tensor"
 import Xla from "../../src/xla"
 import Types from "../../src/types"
 

@@ -2,7 +2,7 @@
 ## `fixtures/pyjson_golden.json`): each text of the fixture, parsed and written again, is the same text. Run from
 ## `transformers/`.
 
-import Pyjson from "../pyjson"
+import Pyjson from "../src/pyjson"
 
 def test_dumps_writes_the_text_of_python() -> Result[Void]
   texts = try JSON.decode(try File.read_text("test/fixtures/pyjson_golden.json"), List[String])

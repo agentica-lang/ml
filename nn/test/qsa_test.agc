@@ -4,9 +4,9 @@
 ## middle, on the reference and on ggml (CPU); the last rows again from a cache of earlier keys, with M-RoPE positions;
 ## and the attention the mask gates. Run from `nn/`.
 
-import Nn from "../nn"
-import Qsa from "../qsa"
-import RopeLayer from "../rope"
+import Nn from "../src/nn"
+import Qsa from "../src/qsa"
+import RopeLayer from "../src/rope"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

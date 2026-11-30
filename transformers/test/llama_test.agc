@@ -5,7 +5,7 @@
 
 import GenerateLlama from "../src/generate_llama"
 import Llama from "../src/llama"
-import Qwen3 from "../qwen3"
+import Qwen3 from "../src/qwen3"
 import Write from "pkg/hub/safetensors_write"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

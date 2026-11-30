@@ -1,7 +1,7 @@
 ## Derived ops: hand-computed values plus checks against the primitives.
 
 import Support from "support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

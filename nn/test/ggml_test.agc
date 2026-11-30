@@ -2,8 +2,8 @@
 ## gammas, a gated MLP, causal) on ggml (CPU, and Vulkan when it is there) against the reference, node by node
 ## with `Trace.diff`. Where ggml is not built, the test passes, unless `TENSOR_REQUIRE_GGML` is set.
 
-import Init from "../init"
-import Nn from "../nn"
+import Init from "../src/init"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

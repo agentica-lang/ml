@@ -15,10 +15,10 @@
 ## (`generate_test.agc`, `test_a_paired_step_matches_the_rows_decoded_alone`).
 ## Run from `transformers/`.
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Serving from "../serving"
+import Serving from "../src/serving"
 import Tensor from "pkg/tensor/tensor"
 
 def collect(ch: Channel[Serving.Event]) -> Result[List[Int]]

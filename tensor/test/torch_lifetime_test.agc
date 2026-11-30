@@ -5,7 +5,7 @@
 ## eagerly, or a `Plain` tensor that grew a handle, fails here.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 ## Two tensors that leave an arena together: a struct field is one of the
 ## shapes the keep rule reaches.

@@ -12,7 +12,7 @@
 import Conform from "torch_support"
 import Prop from "pkg/prop/prop"
 import Support from "prop_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 ## Libtorch's vectorised math is within an ulp or two of the correctly rounded
 ## value, and an ulp of `F32` is 1.2e-7 relative: one order looser than the

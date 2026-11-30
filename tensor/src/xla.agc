@@ -1,5 +1,5 @@
 ## The XLA backend of `tensor/`: tensors in PJRT buffers of XLA's CPU plugin, called from the `Backend.Xla(device)`
-## arms of `../tensor.agc` (`tensor/DESIGN.md` §7). It lives inside `tensor/` for the reason `src/ggml.agc` does:
+## arms of `tensor.agc` (`tensor/DESIGN.md` §7). It lives inside `tensor/` for the reason `src/ggml.agc` does:
 ## `Handle.Xla` names the resource of `xla_native.agc`.
 ##
 ## XLA computes whole programs, so ops run only there: `Trace.compile` emits the traced function as StableHLO

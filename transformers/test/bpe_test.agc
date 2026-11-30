@@ -3,9 +3,9 @@
 ## `fixtures/bpe.json` (`tokenizer_golden.py`), with the Qwen split pattern.
 ## Run from `transformers/`.
 
-import Chat from "../chat"
-import Bpe from "../tokenizer/bpe"
-import Unicode from "../tokenizer/unicode"
+import Chat from "../src/chat"
+import Bpe from "../src/tokenizer/bpe"
+import Unicode from "../src/tokenizer/unicode"
 import Golden from "golden"
 import S from "support"
 

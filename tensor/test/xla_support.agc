@@ -3,7 +3,7 @@
 ## Without the plugin (`tools/install_xla.agc`) the checks pass by asserting nothing, unless `TENSOR_REQUIRE_XLA` is
 ## set (the `xla` job of CI sets it), and then they fail.
 
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 REF = Tensor.Backend.Reference
 ## The largest gap allowed, relative to the largest reference value of a tensor.

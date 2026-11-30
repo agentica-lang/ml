@@ -1,8 +1,8 @@
 ## `Tensor.adam_step`, the update kernel of Adam: ggml runs it as one `ggml_opt_step_adamw` node, every other backend
 ## composes it. The numbers come from the formula in doubles (Python), at step 3 with a weight decay.
 
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 import S from "support"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)

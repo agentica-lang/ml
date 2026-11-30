@@ -2,11 +2,11 @@
 ## convolution (`ShortConv.short_conv`), the gate of one number per head (`Attention.head_gate`) and the sliding-window
 ## mask (`Nn.causal_mask` with a window, and `Padded.padded_mask` with one). Run from `nn/`.
 
-import Delta from "../delta"
-import Init from "../init"
-import Padded from "../kv"
-import Nn from "../nn"
-import ShortConv from "../short_conv"
+import Delta from "../src/delta"
+import Init from "../src/init"
+import Padded from "../src/kv"
+import Nn from "../src/nn"
+import ShortConv from "../src/short_conv"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

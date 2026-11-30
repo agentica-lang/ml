@@ -4,10 +4,10 @@
 ##
 ##   agentica tools/bench_bert.agc MODEL_DIR [cpu|vulkan] [SEQ] [BATCH] [REPS]
 
-import Bert from "../bert"
+import Bert from "../src/bert"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 def main() -> Void
   args = System.args
