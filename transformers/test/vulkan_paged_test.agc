@@ -7,6 +7,9 @@
 ## runs them, so the job runs `warm_paged` first, outside the 30 s of a test. Run from `transformers/`.
 
 import Paged from "paged_test"
+import Generate from "../generate"
+import Blocks from "pkg/nn/paged"
+import Qwen3 from "../qwen3"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 
@@ -33,6 +36,7 @@ end
 ## Every case of this file, with no test around it: the warm-up step of the software-Vulkan job calls it, so the cases
 ## after it find the shader cache warm.
 def warm_paged() -> Result[Void]
+  try on_vulkan(->(dir: String, b: Tensor.Backend) { probe(dir, b) })
   try test_a_paged_walk_on_vulkan_matches_the_contiguous_cache()
   try test_a_fork_on_vulkan_keeps_the_logits_of_both_sequences()
   try test_a_reused_prefix_on_vulkan_gives_the_ids_of_the_whole_prompt()
@@ -40,6 +44,26 @@ def warm_paged() -> Result[Void]
     IO.print("paged walk on #{backend}\n")
   end
 
+  ok()
+end
+
+## A temporary probe for CI: the multi-token step with and without a reused prefix, and the contiguous multi-token
+## step, against the prompt fed whole.
+def probe(dir: String, b: Tensor.Backend) -> Result[Void]
+  m = try Qwen3.open("#{dir}/tiny", b)
+  g = try Generate.open(m)
+  prompt = [1, 5, 2, 7, 3, 4, 9, 2, 6, 0, 12]
+  whole = try Generate.prefill_paged_logits(g, try Generate.open_pool(g, 24, 4), prompt)
+  head = try Generate.step_paged(g, try Generate.open_pool(g, 24, 4), Blocks.Table(), prompt.take(8))
+  rest = try Generate.step_paged_logits(g, head.pool, head.table, prompt.drop(8))
+  c = try Generate.step(g, Generate.start(), prompt.take(8))
+  picks = try Generate.step_picks(g, c.cache, prompt.drop(8))
+  w = try Generate.step_logits(g, Generate.start(), prompt)
+  IO.print(
+    "PROBE multi-after-paged gap #{Paged.gap(whole.logits, rest.logits)} whole-vs-contiguous gap #{Paged.gap(whole.logits, w.logits)} tops whole #{Paged.top(whole.logits)} rest #{Paged.top(rest.logits)} contiguous-multi picks #{picks.ids}\n",
+  )
+
+  IO.print("PROBE whole #{whole.logits}\nPROBE rest  #{rest.logits}\n")
   ok()
 end
 
