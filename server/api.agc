@@ -66,6 +66,26 @@ RESPONSES_BYTES = 16 * 1024 * 1024
 ## never becomes a token, so the stored answer has no end of its own.
 TURN_END = "<|im_end|>\n"
 
+## The fields of the Responses API that this server cannot honour: each is a 400 that names it, never ignored.
+UNSUPPORTED = [
+  "tools",
+  "tool_choice",
+  "parallel_tool_calls",
+  "n",
+  "text",
+  "reasoning",
+  "truncation",
+  "metadata",
+  "top_logprobs",
+  "instructions",
+  "temperature",
+  "top_p",
+]
+
+## The roles of a turn, and the content parts whose text a turn takes.
+ROLES = ["system", "user", "assistant"]
+TEXT_PARTS = ["input_text", "output_text"]
+
 ## The stop words of a chat answer, as added tokens of the tokenizer: the end of the assistant's turn, and the end
 ## of the text. Absent tokens are absent stops.
 STOP_WORDS = ["<|im_end|>", "<|endoftext|>"]
@@ -174,16 +194,15 @@ struct ChatRequest
 end
 
 # What `POST /v1/responses` reads beside `input` (a text, one user turn, or a list of turns whose content is a text,
-# read from the parsed body): `previous_response_id` the response it continues, and `store: false` keeps the response
-# out of the store. The sampling knobs and `instructions` are read only to be refused; other fields are ignored.
+# read from the parsed body): `model`, which must be the served one, `previous_response_id` the response it continues,
+# and `store: false` keeps the response out of the store. The fields of `UNSUPPORTED` are refused from the parsed body;
+# any other field is ignored.
 struct ResponsesRequest
+  model: Optional[String] = none
   previous_response_id: Optional[String] = none
   max_output_tokens: Optional[Int] = none
   stream: Optional[Bool] = none
   store: Optional[Bool] = none
-  instructions: Optional[String] = none
-  temperature: Optional[Float] = none
-  top_p: Optional[Float] = none
 end
 
 # What the store keeps of a response: the client scope it belongs to, and its tokens (the prompt, then the answer).
@@ -305,9 +324,7 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 
   turns = body.messages.map do |m| Chat.Message(role: m.role, content: m.content) end
-  text = try bad_request("the messages do not fit the chat template", Chat.apply(api.model_type, turns))
-  prompt = try bad_request("the prompt is not encodable", Bpe.encode(api.tok, text))
-  return Bond.bad_request("the prompt encodes to no token") if prompt.empty?
+  prompt = try bad_request("the messages do not fit the chat template", templated(api, turns, ""))
 
   if prompt.size + max_tokens > api.max_positions
     return Bond.bad_request(
@@ -328,13 +345,18 @@ end
 # `previous_response_id` (only in the same client scope, and only for the ChatML template of qwen3).
 def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   body = try Bond.json_body(conn, ResponsesRequest.codec)
+  parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
+  for name in UNSUPPORTED
+    return Bond.bad_request("#{name} is not supported by this server") if parsed.get(name).ok?
+  end
+
+  case body.model
+    some(name) ->
+      return Bond.bad_request("model is #{name}, this server serves #{api.model_name}") if name != api.model_name
+    none -> nil
+  end
+
   return Bond.bad_request("stream must be true: this server only streams") if body.stream != some(true)
-
-  return Bond.bad_request("temperature is not supported: this server is greedy") if body.temperature.some?
-
-  return Bond.bad_request("top_p is not supported: this server is greedy") if body.top_p.some?
-
-  return Bond.bad_request("instructions are not supported: send a system turn in input") if body.instructions.some?
 
   max_tokens = body.max_output_tokens.unwrap_or(api.default_max_tokens)
   return Bond.bad_request("max_output_tokens is #{max_tokens}, needs at least 1") if max_tokens < 1
@@ -343,7 +365,6 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     return Bond.bad_request("max_output_tokens is #{max_tokens}, at most #{api.max_max_tokens}")
   end
 
-  parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
   turns = try input_turns(parsed)
   chars = 0
   for m in turns
@@ -374,8 +395,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     none -> nil
   end
 
-  text = try bad_request("the input does not fit the chat template", Chat.apply(api.model_type, turns))
-  prompt = history + try bad_request("the prompt is not encodable", Bpe.encode(api.tok, closing + text))
+  prompt = history + try bad_request("the input does not fit the chat template", templated(api, turns, closing))
   if prompt.size + max_tokens > api.max_positions
     return Bond.bad_request(
       "the prompt of #{prompt.size} tokens and #{max_tokens} new ones do not fit #{api.max_positions} positions",
@@ -401,20 +421,58 @@ def input_turns(body: JSON.Value) -> Result[List[Chat.Message]]
 
   turns: List[Chat.Message] = []
   for item in try input.list
-    turn = item_turn(item)
-    return Bond.bad_request("a turn of input has a role and a text content") if not turn.ok?
-    turns = turns.push(turn.unwrap!)
+    turns = turns.push(try bad_request("a turn of input", item_turn(item)))
   end
 
   return Bond.bad_request("input holds no turn") if turns.empty?
   ok(turns)
 end
 
+# A turn of `input`: a role of the template, and a text content or a list of `input_text` or `output_text` parts,
+# joined.
 def item_turn(item: JSON.Value) -> Result[Chat.Message]
   role = try (try item.get("role")).string
-  content = try (try item.get("content")).string
-  ok(Chat.Message(role: role, content: content))
+  return error("a turn's role is system, user or assistant, got #{role}") if not ROLES.include?(role)
+
+  content = try item.get("content")
+  return ok(Chat.Message(role: role, content: try content.string)) if content.kind == "string"
+
+  text = ""
+  for part in try content.list
+    kind = try (try part.get("type")).string
+    return error("a content part is input_text or output_text, got #{kind}") if not TEXT_PARTS.include?(kind)
+    text = text + try (try part.get("text")).string
+  end
+
+  ok(Chat.Message(role: role, content: text))
 end
+
+# The ids of the template of `turns` after `closing`: the template's text with its added tokens as their ids, and
+# each turn's content as plain text (`Bpe.encode(added: false)`), so that text a client wrote never becomes a special
+# id. The template is applied to a mark per turn, and the content takes the mark's place.
+def templated(api: Api, turns: List[Chat.Message], closing: String) -> Result[List[Int]]
+  nonce = OpenSSL.Random.hex(8)
+  marked: List[Chat.Message] = []
+  for i in 0...turns.size
+    marked = marked.push(turns[i].with(content: mark(nonce, i)))
+  end
+
+  rest = closing + try Chat.apply(api.model_type, marked)
+  ids: List[Int] = []
+  for i in 0...turns.size
+    pieces = rest.split(mark(nonce, i))
+    return error("the template does not hold turn #{i} once") if pieces.size != 2
+    ids = ids + try Bpe.encode(api.tok, pieces[0])
+    ids = ids + try Bpe.encode(api.tok, turns[i].content, added: false)
+    rest = pieces[1]
+  end
+
+  ids = ids + try Bpe.encode(api.tok, rest)
+  return error("the prompt encodes to no token") if ids.empty?
+  ok(ids)
+end
+
+def mark(nonce: String, i: Int) -> String = "#{String.from_code(57344)}#{nonce}:#{i}#{String.from_code(57345)}"
 
 # The client scope of a request: a hash of its `Authorization` header, empty without one.
 def scope_of(conn: Bond.Conn) -> String

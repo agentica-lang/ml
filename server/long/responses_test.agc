@@ -102,7 +102,7 @@ end
 ## A Responses request of `content` after `previous`, stored when `store`, with `max_output_tokens` (`NEW` by default).
 def body(content: String, previous: Optional[String], store: Bool, max_output_tokens: Int = NEW) -> String
   fields: Map[String, JSON.Value] = {
-    "model": JSON.from("qwen3"),
+    "model": JSON.from("chat-test"),
     "input": JSON.from(content),
     "stream": JSON.from(true),
     "store": JSON.from(store),

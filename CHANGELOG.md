@@ -57,10 +57,12 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- The text of a message is encoded with no added tokens in both routes, so a client cannot write a special id such as `<|im_start|>` (ml#422).
 - `POST /v1/responses` streams an answer in the Responses API shape, and `previous_response_id` continues the stored tokens of a response of the same client; with `--kv-blocks` and the new `--reuse-prefixes` the continuation reuses the KV of the turns before it (ml#422).
 
 ### transformers
 
+- `Bpe.encode(tok, text, added: false)` encodes added tokens in the text as plain text (ml#422).
 - `Serving.Limits(reuse_prefixes: true)` names the full blocks of each sequence that ends, so a later prompt that starts with them prefills only the rest; `Serving.Stats` counts `reused_tokens` and `prefilled_tokens` (ml#422).
 - `Serving.Limits(kv_blocks:, kv_block_size:)` serves every sequence from one paged pool, with the ids of a cache per sequence; a request waits for the blocks it may hold and fails when the pool could never hold it; the server takes `--kv-blocks` and `--kv-block-size` (ml#92).
 - `Generate.step_batch_paged` decodes many sequences of one pool in one graph, with the ids of `step_batch` over their contiguous caches, on the reference backend, ggml's CPU engine and Vulkan (ml#92).

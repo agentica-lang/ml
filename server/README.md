@@ -96,9 +96,16 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 - A client that disconnects is noticed on the next write that fails or times out, never sooner: the sequence is then
   dropped and its slot freed. There is no read of the socket to notice it earlier, so a sequence whose client left
   may hold its slot for a bounded while (the events channel holds 16 pieces, each write waits 10 s at most).
-- `POST /v1/responses` reads `input` (a text, or a list of turns with a `role` and a text `content`),
-  `max_output_tokens` (as `max_tokens`), `stream: true`, `store` (true when absent) and `previous_response_id`, and
-  refuses `instructions`, `temperature` and `top_p`. It streams `response.created`, `response.output_text.delta` events
+- The content of a message is text: it is encoded with no added tokens, so `<|im_start|>` written by a client is
+  its bytes, never the special id; special ids come only from the template. The template is applied to a mark per
+  turn and the content takes its place, so an assistant turn goes in as given (the qwen3 template does not split its
+  `<think>` part out).
+- `POST /v1/responses` reads `input` (a text, or a list of turns with a `role` of `system`, `user` or `assistant` and
+  a `content` that is a text or a list of `input_text` and `output_text` parts), `model` (when given, the served
+  name), `max_output_tokens` (as `max_tokens`), `stream: true`, `store` (true when absent) and
+  `previous_response_id`. Any other part type or role is a 400, and so is each field the server cannot honour:
+  `tools`, `tool_choice`, `parallel_tool_calls`, `n`, `text`, `reasoning`, `truncation`, `metadata`, `top_logprobs`,
+  `instructions`, `temperature` and `top_p`. Other fields are ignored. It streams `response.created`, `response.output_text.delta` events
   and `response.completed`, or `response.incomplete` when `max_output_tokens` cut the answer; a failure after the head
   is an `error` event. The server keeps the tokens of each stored response (prompt and answer) in a store of 16 MiB that
   drops the oldest first, with the client scope: a hash of the `Authorization` header, empty without one.
@@ -108,7 +115,9 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   says nothing of it; the id is a lookup key, not proof. Whether the pool still holds the blocks changes what is
   computed, never the answer. Only the qwen3 template continues; other models are a 400.
 - No authentication: the server listens on loopback only and refuses any other host. The scope of a response is not
-  authentication either: it only keeps clients with different `Authorization` headers apart.
+  authentication either: it only keeps clients with different `Authorization` headers apart. Every client without
+  the header shares the empty scope. An entry too big for the store (over half of it) is not stored, so continuing
+  it is a 404, and any client can push the others' responses out of the store by making new ones.
 - `GET /metrics` returns JSON from `Serving.stats`: `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
   `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,

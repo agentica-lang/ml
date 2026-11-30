@@ -2,6 +2,7 @@
 ## refusals (400), and the 404 of a `previous_response_id` that is unknown or of another client scope. The
 ## continuations themselves, with the paged pool, are in `long/responses_test.agc`. Run from `server/`.
 
+import Api from "../api"
 import Server from "../server"
 import HTTP from "std/http"
 
@@ -30,6 +31,36 @@ def test_an_answer_streams_and_only_its_scope_finds_it() -> Result[Void]
   end
 end
 
+## Every field of the Responses API that the server cannot honour is a 400, as is a model it does not serve.
+def test_every_unsupported_field_is_a_400() -> Result[Void]
+  on_server(
+    ->(port: Int) {
+      names = Api.UNSUPPORTED.map do |name| [name, "1"] end
+      for pair in names.push(["model", "\"another\""])
+        text = "{\"input\": \"hi\", \"stream\": true, \"#{pair[0]}\": #{pair[1]}}"
+        try Test.eq(try status(port, text, ""), 400)
+      end
+
+      ok()
+    },
+  )
+end
+
+## A server stopped right after it refused a request with a 404 ends with no task of it still running.
+def test_a_stop_after_a_404_leaves_no_task() -> Result[Void]
+  on_server(->(port: Int) { Test.eq(try status(port, body("hi", some("resp_404"), true), ""), 404) })
+end
+
+## The server of the fixture, `check` run against its port, and the stop.
+def on_server(check: Fn[Int, Result[Void]]) -> Result[Void]
+  with_chat do |dir|
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
+    result = check.call(Server.local_port(running))
+    try Server.stop(running)
+    result
+  end
+end
+
 def checked(port: Int) -> Result[Void]
   refused = [
     JSON.object({"input": JSON.from("hi"), "stream": JSON.from(false)}),
@@ -38,9 +69,13 @@ def checked(port: Int) -> Result[Void]
     JSON.object({"input": JSON.from(3), "stream": JSON.from(true)}),
     JSON.object({"input": JSON.array([JSON.from({"role": "user"})]), "stream": JSON.from(true)}),
     JSON.object({"input": JSON.array([]), "stream": JSON.from(true)}),
-    JSON.object({"input": JSON.from("hi"), "stream": JSON.from(true), "instructions": JSON.from("be short")}),
-    JSON.object({"input": JSON.from("hi"), "stream": JSON.from(true), "temperature": JSON.from(0.5)}),
-    JSON.object({"input": JSON.from("hi"), "stream": JSON.from(true), "top_p": JSON.from(0.5)}),
+    JSON.object({"input": JSON.array([JSON.from({"role": "tool", "content": "hi"})]), "stream": JSON.from(true)}),
+    JSON.object({
+      "input": JSON.array([
+        JSON.object({"role": JSON.from("user"), "content": JSON.from([{"type": "input_image", "text": "hi"}])}),
+      ]),
+      "stream": JSON.from(true),
+    }),
     JSON.object({"input": JSON.from("hi"), "stream": JSON.from(true), "max_output_tokens": JSON.from(0)}),
     JSON.object({"input": JSON.from("hi"), "stream": JSON.from(true), "max_output_tokens": JSON.from(100_000)}),
   ]
@@ -49,7 +84,10 @@ def checked(port: Int) -> Result[Void]
     try Test.eq(try status(port, JSON.encode(r), ""), 400)
   end
 
-  turns = JSON.array([JSON.from({"role": "user", "content": "hi"})])
+  turns = JSON.array([
+    JSON.object({"role": JSON.from("user"), "content": JSON.from([{"type": "input_text", "text": "hi"}])}),
+  ])
+
   listed = JSON.encode(JSON.object({"input": turns, "stream": JSON.from(true), "max_output_tokens": JSON.from(NEW)}))
 
   owned = try respond(port, listed, "Bearer a")
@@ -66,7 +104,7 @@ end
 ## A Responses request of `content` after `previous`, stored when `store`, with `max_output_tokens` (`NEW` by default).
 def body(content: String, previous: Optional[String], store: Bool, max_output_tokens: Int = NEW) -> String
   fields: Map[String, JSON.Value] = {
-    "model": JSON.from("qwen3"),
+    "model": JSON.from("chat-test"),
     "input": JSON.from(content),
     "stream": JSON.from(true),
     "store": JSON.from(store),

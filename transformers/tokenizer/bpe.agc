@@ -175,10 +175,17 @@ def from_gguf(h: Gguf.Header) -> Result[ByteLevelBpe]
 end
 
 ## The ids of `text`, as `tokenizer.encode` gives them (no tokens are added
-## around it). Added tokens in the text (`<|im_start|>`) are one id each.
-def encode(tok: ByteLevelBpe, text: String) -> Result[List[Int]]
+## around it). Added tokens in the text (`<|im_start|>`) are one id each;
+## with `added: false` they are plain text, as for text a user wrote,
+## which must not reach the model as a special id.
+def encode(tok: ByteLevelBpe, text: String, added: Bool = true) -> Result[List[Int]]
   out: List[Int] = []
-  for part in Added.split(tok.added, Unicode.codepoints(text))
+  parts = [Added.Part.Text(Unicode.codepoints(text))]
+  if added
+    parts = Added.split(tok.added, Unicode.codepoints(text))
+  end
+
+  for part in parts
     case part
       Added.Part.Token(id) -> out = out.push(id)
       Added.Part.Text(chars) ->
