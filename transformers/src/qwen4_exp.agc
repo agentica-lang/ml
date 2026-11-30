@@ -316,6 +316,23 @@ def close_model(m: Qwen4Exp) -> Void
   Lift.close(tensors)
 end
 
+## The experts of a layer over `x` `[rows, width]`: the mixture plus the shared expert, scaled by its gate.
+def experts_of(e: Experts, x: Tensor.Tensor) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(x)
+  gate = try Tensor.broadcast_to(try Tensor.sigmoid(try Nn.dense(e.shared_gate, x)), shape)
+  Tensor.add(try Moe.moe(e.moe, x), try Tensor.mul(gate, try Nn.mlp(e.shared, x)))
+end
+
+## The tensors of `m` as `Trace` constants (`Lift`).
+def traced(m: Qwen4Exp) -> Qwen4Exp
+  m.with(
+    tokens: Lift.embedding(m.tokens),
+    layers: m.layers.map { |l| traced_layer(l) },
+    mixer: traced_hyper(m.mixer),
+    head: Lift.dense(m.head),
+  )
+end
+
 private
 
 struct EosOne
@@ -717,12 +734,6 @@ def attend(a: Indexed, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   Tensor.reshape(try Nn.attention(a.attention, rows, rows, mask: some(bias)), shape)
 end
 
-def experts_of(e: Experts, x: Tensor.Tensor) -> Result[Tensor.Tensor]
-  shape = Tensor.shape(x)
-  gate = try Tensor.broadcast_to(try Tensor.sigmoid(try Nn.dense(e.shared_gate, x)), shape)
-  Tensor.add(try Moe.moe(e.moe, x), try Tensor.mul(gate, try Nn.mlp(e.shared, x)))
-end
-
 ## `xs` is the ids `[batch, seq]`, then the n-gram ids of each row, a tensor per PLE layer.
 def graph(m: Qwen4Exp, xs: List[Tensor.Tensor], last: Bool) -> Result[Tensor.Tensor]
   ids = xs[0]
@@ -756,16 +767,6 @@ def graph(m: Qwen4Exp, xs: List[Tensor.Tensor], last: Bool) -> Result[Tensor.Ten
 
   out = try Tensor.concat(rows, 0)
   Tensor.reshape(out, [batch, Tensor.shape(out)[0] / batch, m.config.vocab_size])
-end
-
-## The tensors of `m` as `Trace` constants (`Lift`).
-def traced(m: Qwen4Exp) -> Qwen4Exp
-  m.with(
-    tokens: Lift.embedding(m.tokens),
-    layers: m.layers.map { |l| traced_layer(l) },
-    mixer: traced_hyper(m.mixer),
-    head: Lift.dense(m.head),
-  )
 end
 
 def traced_hyper(h: Hyper.Hyper) -> Hyper.Hyper

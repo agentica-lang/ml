@@ -7,6 +7,7 @@
 ## `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
+import Generate from "../src/generate_qwen4_exp"
 import Qwen4Exp from "../src/qwen4_exp"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
@@ -32,6 +33,8 @@ struct Golden
   shapes: Map[String, List[Int]]
   rows: List[List[Int]]
   logits: List[Float]
+  generated: List[Int]
+  scores: List[List[Float]]
 end
 
 ## The first sequence only: the reference runs the model in Agentica, and both would pass the step budget of a test.
@@ -63,6 +66,34 @@ def test_the_last_position_alone_is_the_last_row_of_the_logits() -> Result[Void]
       try Test.eq(Tensor.shape(last), [2, 1, VOCAB])
       want = g.logits.drop((SEQ - 1) * VOCAB).take(VOCAB) + g.logits.drop((2 * SEQ - 1) * VOCAB).take(VOCAB)
       try S.expect_close(try S.floats_of(last), want, F32_ABS, F32_REL, "last row")
+      Qwen4Exp.close_model(m)
+      ok()
+    end
+  end
+
+  ok()
+end
+
+## Greedy decoding over the cache (the prompt, then one token at a time: the attention keys, the QSA indexer keys, the
+## delta and PLE states and the n-gram context) gives the ids and the logits of Hugging Face's `generate`.
+def test_greedy_decoding_gives_the_ids_and_logits_of_hugging_face() -> Result[Void]
+  g = try golden()
+  for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
+    try with_model(g, g.config) do |dir|
+      m = try Qwen4Exp.open(dir, backend)
+      gen = try Generate.open(m)
+      try Test.eq(try Generate.generate(gen, g.rows[0], g.generated.size), g.generated)
+      cache = Generate.start()
+      fed = g.rows[0]
+      for i in 0...g.generated.size
+        scored = try Generate.step_logits(gen, cache, fed)
+        try S.expect_close(scored.logits, g.scores[i], F32_ABS, F32_REL, "step #{i}")
+        cache = scored.cache
+        fed = [g.generated[i]]
+      end
+
+      Generate.finish(cache)
+      Generate.close(gen)
       Qwen4Exp.close_model(m)
       ok()
     end

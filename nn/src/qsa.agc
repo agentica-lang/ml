@@ -73,7 +73,9 @@ end
 
 ## The additive mask `[q, k]` of the queries over `keys` (`[k, width]`, the raw keys of every position so far): `0.0`
 ## where a query reads a key and `MASKED` where it does not, causal included, for `Tensor.attention` with no `causal`.
-## The queries are the last `q` positions; `key_positions` are those of the keys (`[k]` or `[3, k]`, `0...k` when none).
+## The queries are the last `q` positions, or the `I32` `query_at` (`[q]`, a key index each: a decode step over a
+## padded cache, whose rows after the query are not read); `key_positions` are those of the keys (`[k]` or `[3, k]`,
+## `0...k` when none).
 ## `F32` throughout: the queries, the keys and the mask. On ggml and XLA it runs inside a trace (`Tensor.top_ids`). The
 ## mask is dense, `[q, k]`, as `Tensor.attention` takes it.
 def mask(
@@ -82,6 +84,7 @@ def mask(
   keys: Tensor.Tensor,
   key_positions: Optional[Tensor.Tensor] = none,
   axes: List[Tensor.Tensor] = [],
+  query_at: Optional[Tensor.Tensor] = none,
 ) -> Result[Tensor.Tensor]
   try check(p)
   q_shape = Tensor.shape(queries)
@@ -96,13 +99,20 @@ def mask(
   return error("qsa: #{q_len} queries over #{k_len} keys") if q_len > k_len
   backend = Tensor.backend(queries)
   square = [q_len, k_len]
-  rows = try arange(k_len - q_len, k_len, [q_len, 1], square, backend)
+  at = case query_at
+    some(t) -> t
+    none -> try Tensor.arange(k_len - q_len, k_len, 1, Tensor.Dtype.I32, backend)
+  end
+
+  return error("qsa: query_at is #{Tensor.shape(at)}, needs [#{q_len}]") if Tensor.shape(at) != [q_len]
+
+  rows = try Tensor.broadcast_to(try Tensor.reshape(at, [q_len, 1]), square)
   later = try Tensor.lt(rows, try arange(0, k_len, [1, k_len], square, backend))
   masked = try Tensor.full(square, Tensor.Values.Float(Attn.MASKED), Tensor.Dtype.F32, backend)
   blocks = k_len / p.ratio
   return Tensor.where(later, masked, try Tensor.zeros(square, Tensor.Dtype.F32, backend)) if blocks == 0
 
-  dropped = try dropped_blocks(p, queries, keys, blocks, key_positions, axes)
+  dropped = try dropped_blocks(p, queries, keys, blocks, at, key_positions, axes)
   spread = try Tensor.broadcast_to(try Tensor.reshape(dropped, [q_len, blocks, 1]), [q_len, blocks, p.ratio])
   tokens = try Tensor.reshape(spread, [q_len, blocks * p.ratio])
   if blocks * p.ratio < k_len
@@ -133,6 +143,7 @@ def dropped_blocks(
   queries: Tensor.Tensor,
   keys: Tensor.Tensor,
   blocks: Int,
+  at: Tensor.Tensor,
   key_positions: Optional[Tensor.Tensor],
   axes: List[Tensor.Tensor],
 ) -> Result[Tensor.Tensor]
@@ -159,8 +170,9 @@ def dropped_blocks(
   scale = try Tensor.full(grid, Tensor.Values.Float(1.0 / Math.sqrt(p.width.to_f)), Tensor.Dtype.F32, backend)
   scores = try Tensor.mul(try Tensor.sum(try Tensor.reshape(dots, [p.heads, q_len, blocks]), some([0])), scale)
 
-  ends = try arange(p.ratio - 1, full, [1, blocks], grid, backend, step: p.ratio)
-  seen = try Tensor.lt(ends, try arange(k_len - q_len + 1, k_len + 1, [q_len, 1], grid, backend))
+  # a block is seen when its last row is at or before the query: `last - 1 < at`
+  before_last = try arange(p.ratio - 2, full - 1, [1, blocks], grid, backend, step: p.ratio)
+  seen = try Tensor.lt(before_last, try Tensor.broadcast_to(try Tensor.reshape(at, [q_len, 1]), grid))
   unseen = try Tensor.full(grid, Tensor.Values.Float(UNSEEN), Tensor.Dtype.F32, backend)
   ranked = try Tensor.where(seen, scores, unseen)
 

@@ -5,4 +5,5 @@ import Src from "src/ple"
 export Src.Ple
 export Src.PleOut
 export Src.ple_start
+export Src.span
 export Src.ple
