@@ -15,7 +15,8 @@ struct Embedding    { table: [rows, width] }
 struct Conv1d       { weight: [out, in, kernel], bias: Optional [out], stride, padding: Int }
 struct Conv2d       { weight: [out, in / groups, kh, kw], bias: Optional [out], stride = 1, padding = 0, groups = 1 }
 enum   Activation   = Relu | Gelu | GeluErf | GeluTanh | Silu
-struct Rope         { base: Float = 10000.0, neox: Bool = true, dims: Optional[Int] = none, zero_tail: Optional[Int] = none, sections: Optional[List[Int]] = none }
+struct Rope         { base: Float = 10000.0, neox: Bool = true, dims: Optional[Int] = none, zero_tail: Optional[Int] = none, sections: Optional[List[Int]] = none,
+                      inv_freq: Optional[List[Float]] = none }
 struct Attention    { query, key, value, output: Dense, heads: Int, kv_heads: Optional[Int] = none,
                       rope: Optional[Rope] = none, query_norm, key_norm: Optional[LayerNorm] = none,
                       gate: Bool = false, scale: Optional[Float] = none, head_gate: Optional[Dense] = none }
@@ -112,6 +113,11 @@ Qwen3.5 turns each pair of the rotated columns by one of three positions (the in
 cut at the limit, built from fills so that it is a graph constant) picks each pair from its axis. Positions of `[seq]`
 are the plain rope, which is what the three rows are for text. `test/layers_test.agc` checks it against the plain rope
 of each row with the pairs picked by hand.
+
+`Rope.inv_freq` gives the frequency of each pair by hand (Llama 3's `llama3` scaling): `cos_sin` makes the cosine and
+sine tables once per step, and the pairs turn by them. It works with `neox: true` (the pairs `(i, i + dims / 2)`) and
+`neox: false` (the pairs `(2i, 2i + 1)`, the layout of a Llama GGUF from llama.cpp's converter); it takes no
+`zero_tail` and no `sections`. `test/rope_test.agc` checks both pairings against `Tensor.rope`.
 
 A compiled decode step has one shape for the prompts of a capacity, so a prompt is padded after its last real token.
 `Padding` makes the padding leave the state as the real tokens left it: `valid` (1.0 real, 0.0 padding) multiplies
