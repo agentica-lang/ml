@@ -1,6 +1,6 @@
 ## Checks greedy generation with the cache (`generate.agc`) against Hugging Face's
 ## `generate` (`test/qwen_golden.py`) on a Qwen3 or Qwen2.5 checkpoint in `float32` on ggml or XLA (a NeuronCore under
-## `AGENTICA_ML_XLA_PLUGIN`): the ids
+## `AGENTICA_ML_NEURON_PLUGIN`): the ids
 ## it adds to each prompt must be the same, and the speed is printed: the first
 ## call (which traces and plans the steps), then a second one with the steps
 ## compiled. Manual (it needs the checkpoint); run from `transformers/`:
