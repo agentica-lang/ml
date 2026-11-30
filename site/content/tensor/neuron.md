@@ -8,19 +8,21 @@ weight: 3
 
 ## Set up
 
-Start the machine from an AWS Deep Learning AMI Neuron (Ubuntu 24.04). It has the Neuron driver, the runtime and the Python environments under `/opt`; the plugin is in the JAX one. Install Agentica from its [release](https://github.com/agentica-lang/agentica/releases) and get the ml packages as usual. Then set four variables:
+Start the machine from an AWS Deep Learning AMI Neuron (Ubuntu 24.04). It has the Neuron driver, the runtime and the Python environments under `/opt`; the plugin is in the JAX one. Install Agentica from its [release](https://github.com/agentica-lang/agentica/releases) and get the ml packages as usual. Then set five variables:
 
 ```sh
 export PATH=/opt/aws_neuronx_venv_jax_0_10/bin:$PATH
 export AGENTICA_ML_NEURON_PLUGIN=/opt/aws_neuronx_venv_jax_0_10/lib/python3.12/site-packages/libneuronxla/libneuronpjrt.so
 export NEURON_RT_VISIBLE_CORES=0
 export NEURON_CC_FLAGS=""
+export NEURON_COMPILE_CACHE_URL=/var/tmp/neuron-compile-cache
 ```
 
 - `PATH` must hold the environment's `bin`: the plugin runs the Neuron compiler, `neuronx-cc`, from there.
 - `AGENTICA_ML_NEURON_PLUGIN` is the Neuron plugin's file. Set and not empty, it replaces our CPU plugin for the whole process and the devices become `Neuron(0)` and up, and `tools/install_xla.agc` is not needed. Empty or unset, the backend loads the CPU plugin.
 - `NEURON_RT_VISIBLE_CORES` picks the NeuronCores of the process, here the first; `0-1` gives it both.
 - `NEURON_CC_FLAGS` passes options to the compiler (see bf16 below).
+- `NEURON_COMPILE_CACHE_URL` is the folder of Neuron's compile cache. This is Neuron's default, set here so that the server, the benches and `tools/neuron-cache.sh` share one folder (see Compile cache below).
 
 The folder of the environment changes with the AMI; `ls /opt` shows it.
 
@@ -40,6 +42,21 @@ x = Tensor.ones([4], Tensor.Dtype.F32, backend).unwrap!
 Each traced function is compiled by `neuronx-cc` when it first runs, which is slower than on the CPU: about 1.6 s for a small program and up to about 40 s for a big one (a training step over a hundred parameters takes 35 s). Opening the plugin takes about 5 s more. Neuron keeps the compiled programs in `/var/tmp/neuron-compile-cache`, so the same function compiles once per machine, and later runs take about 30 ms to load it. Shapes are part of a program: keep batch sizes fixed so that the cache hits.
 
 `agentica test` gives each test 30 s, so on a fresh cache a test whose program compiles longer fails with `RUNTIME-TEST-TIMEOUT`; run it once more when the compile cache has the other programs.
+
+## Compile cache
+
+Neuron keeps each compiled program under `NEURON_COMPILE_CACHE_URL`, in a folder per compiler version (`neuronxcc-<version>/`) and one `MODULE_<hash>+<flags>/` folder per program. The key is a hash of the program (its HLO, with its shapes) and of the compiler flags, so a program with other flags (bf16, a phase of Flags per program below) compiles again. A cold compile costs from seconds to minutes: on an `inf2.xlarge` a batch decode step of Qwen3-0.6B took about 4 minutes, and the same step from the cache took about 1 s.
+
+A new machine starts with an empty cache. `tools/neuron-cache.sh` of the ml repository keeps a copy on your machine, in `.neuron/cache/` (git-ignored), with rsync over ssh:
+
+```sh
+tools/neuron-cache.sh pull HOST   # after a run: HOST's cache to .neuron/cache/neuronxcc-<version>/
+tools/neuron-cache.sh push HOST   # on a new machine, before the first run
+```
+
+The script reads the version of `neuronx-cc` on `HOST` (`NEURONXCC_VERSION` sets it), because a cache only serves the compiler that wrote it. It never deletes a file on either side, and a push keeps the programs `HOST` already has.
+
+The cache does not carry over between NeuronCores yet: a program compiled for `Neuron(0)` compiled again for `Neuron(1)`, 75 s for a decode step that cost 1 s on the first core ([ml#503](https://github.com/agentica-lang/ml/issues/503)).
 
 ## bf16
 
