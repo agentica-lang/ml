@@ -40,24 +40,26 @@ hardware only for what the list below names.
   assignment is a separate compile. Dynamic sizes go through buckets (batch
   width, KV room) plus padding.
 - **The cache key** is the HLO hash plus a flags hash; our device assignment
-  adds to it (#508). Keep the compile cache on the node between runs.
+  adds to it (open issue #508 plans to change that). Keep the compile cache
+  on the node between runs.
 - **Cost** (inf2.xlarge, Qwen3-0.6B): a cold batch-decode plan takes about
   220-250 s. The 26 server plans take about 40 min per core cold, or 115 s
   from the cache.
 - **Flags:** the PJRT plugin (C++) reads `NEURON_CC_FLAGS` at each compile.
-  ml sets flags per program (#502): Prompt `-O1`, Decode `-O2`,
+  ml sets flags per program (merged, #502): Prompt `-O1`, Decode `-O2`,
   `--model-type=transformer`, with per-phase override variables. Planned in
   #508: the modular-flow threshold and the scratchpad page size.
 - **Per-core compiles:** today the same HLO is recompiled for each
   NeuronCore. A device-neutral compile is planned (#508). Warm-up and
   serving rules are planned in #509.
-- **KV cache:** room growth and padding run on XLA only (#501). ggml cannot
-  hold an F16 `full`. On XLA, `set_rows` is aliased in place since #506; the
-  decode step uses it (#491). The scratchpad page must exceed the largest
-  per-layer cache, or aliased views get copied (#508).
+- **KV cache:** room growth and padding run on XLA only (open issue #501).
+  ggml cannot hold an F16 `full`. On XLA, `set_rows` is aliased in place
+  (merged, #506); the decode step uses it (issue #491, open). The
+  scratchpad page must exceed the largest per-layer cache, or aliased views
+  get copied (#508).
 - **The compiler is closed source.** The open levers are the compile flags
   and NKI kernels, which enter the graph as the
-  `AwsNeuronCustomNativeKernel` custom_call (#492).
+  `AwsNeuronCustomNativeKernel` custom_call (a spike, open issue #492).
 
 ## Planning a node run
 

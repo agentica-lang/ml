@@ -31,7 +31,7 @@ neuron-venv/bin/neuronx-cc compile model.hlo_module.pb --framework XLA \
 ```
 
 Use the target recorded in `compile_flags.json` (it was `trn1` on inf2), and
-the flags recorded there.
+pass the same flags the file records, so the result matches the node's.
 
 ## Cost
 
