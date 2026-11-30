@@ -30,6 +30,10 @@ def test_the_routes_on_xla_answer_as_the_reference_does() -> Result[Void]
       seen = try Replicas.settled(port, 5)
       try Test.eq(seen.completed_requests, 5)
       try Test.eq(seen.replicas.size, Tensor.xla_devices().size)
+      if System.env("AGENTICA_ML_XLA_CPU_DEVICES").ok?
+        try Test.assert(seen.replicas.size >= 2, "one replica under AGENTICA_ML_XLA_CPU_DEVICES")
+      end
+
       Test.assert(seen.replicas.all? { |s| s.completed_requests > 0 }, "a replica answered nothing: #{seen}")
     end
   end
