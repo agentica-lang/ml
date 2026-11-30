@@ -32,6 +32,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- On ggml a `gather` reads the rows of an `F16` cache that a `set_rows` wrote, widened to `F32`: how a paged cache reads its pool (ml#92).
 - `exp` on `Backend.Torch` flushes a denormal result to 0 on purpose (an input below -87.33 in `F32`, -708.39 in `F64`; libtorch is 3 to 10 times slower on them), so a masked softmax and the gradient of `gelu_erf` run faster; every result of 1.18e-38 or more is kept. The finite checks of the torch ops are one `aminmax` reduction instead of a boolean temporary and a scan, so `sigmoid` and `gelu_erf` run in half the time (ml#407).
 - `Dtype.BF16`: ggml, libtorch and XLA keep checkpoint weights in 16-bit buffers. `Tensor.from_file(..., dtype: BF16)` preserves BF16 file values and rounds F32 or F16 sources to nearest even. Products with F32 activations widen BF16 weights at compute time, and embeddings can widen only the selected rows.
 - `Backend.Xla` holds `F16` tensors: `Tensor.from_file(..., dtype: F16)`, `from_bytes` and `from_list` make half weights in 16-bit buffers, and a compiled product or lookup widens them to `F32` inside the program; `Qwen3.open(dir, xla, F16)` and the other `weights: F16` models load on XLA (ml#386).
@@ -54,6 +55,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- A paged KV cache for Qwen3: `Generate.open_pool(g, blocks, size)` makes one pool for many sequences, and `Generate.step_paged` and `step_paged_logits` step a sequence through its block table with the logits of the contiguous cache exactly, on the reference backend, ggml's CPU engine and Vulkan; a model with recurrent states and `Placement.Kv.Host` are refused (ml#92).
 - `Qwen3.open(dir, xla, BF16)` keeps a `bfloat16` checkpoint's big matrices as they are stored, and gives the logits of the same checkpoint read as `F32`. `tools/bench_qwen.agc` takes `xla`; on an RTX 4060 the estimated unique weight storage of Qwen3-0.6B is 1.19 GB against 2.38 GB, at the same decode speed (`benchmarks/README.md`).
 - `tools/minilm_finetune.agc` takes `torch`, which fine-tunes MiniLM on libtorch, every weight (ml#203, ml#394).
 - `WordPiece` reads a tokenizer file with a fixed padding (`"strategy": {"Fixed": 128}`) as the padding to the longest, so `sentence-transformers/all-MiniLM-L6-v2` opens; no tokenizer here pads (ml#377).

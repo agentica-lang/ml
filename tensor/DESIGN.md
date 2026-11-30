@@ -542,6 +542,9 @@ end
   into an `attention` and nowhere else: when it starts at the first element,
   flash attention reads it as a view of the cache (the first rows of every
   head, no copy), which is how a decode step reads only the rows in use.
+  A `gather` of the cache that a `set_rows` wrote reads its rows by index,
+  widened to `F32` (`ggml_get_rows`), which `to_dtype` alone takes: how a
+  paged cache reads a sequence's rows from its pool.
   A half weight is for inference: `Trace.value_and_grad` and `grad` refuse
   one (so does `gradients` for a `Constant` one; an `F16` tensor of another
   backend keeps its gradient). Other paths are not guarded: a gradient graph

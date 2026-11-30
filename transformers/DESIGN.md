@@ -81,6 +81,29 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   -ctv q8_0`) and is no faster than `F16` on this iGPU, so it is not here.
 - Chunked prefill is not done: a prompt is one step, to the model's
   `max_position_embeddings`.
+- A paged cache (ml#92) keeps the keys and values of many sequences in one
+  pool: `KvDecoder.open_pool(g, blocks, size)` (`Generate.open_pool`) makes,
+  per layer, `[blocks * size, kv_heads * head_dim]` zeros (`F16` on ggml,
+  `F32` elsewhere), and a sequence is a `Paged.Table` of its blocks
+  (`nn/paged.agc`). `step_paged` and `step_paged_logits` feed a sequence as
+  `step` feeds a cache: the step writes its rows into the pool with
+  `set_rows` (in place on ggml) at the rows of its table, and the attention
+  reads the sequence's rows with a `gather`. It reads the rows `step` reads
+  in the dtype `step` reads them, so the logits are those of the contiguous
+  cache exactly: a one-token step that `step` runs in place reads the rows
+  after the write, kept in `F16`, over the same reach; any other step reads
+  the rows before it widened to `F32` and the new rows in `F32`, over the
+  whole capacity. A prompt is padded to its capacity, so its table grows by
+  that much for the step and is cut to the prompt after it; the rows past a
+  sequence's length are the zero block's. The tests compare every step's
+  logits and ids with the contiguous cache on the reference backend, ggml's
+  CPU engine and Vulkan (`paged_test.agc`, `vulkan_paged_test.agc`). Only a
+  model whose `Stepper` gives a `kv_shape` has one (Qwen3); a model with
+  states (`Stepper.states`) and `Placement.Kv.Host` are refused. A table whose
+  last block is shared and not full is refused too: copy-on-write comes with
+  prefix reuse. The server does not use it yet. An error before a step runs
+  (bad ids, out of blocks) leaves the pool; once it runs, the pool it was
+  given is dead, as a cache is.
 - `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
   and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
   The width used is clamped to `Generate.batch_width` of the backend (10 on every real execution backend: reference,

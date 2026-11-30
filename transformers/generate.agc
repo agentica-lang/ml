@@ -5,6 +5,7 @@
 ## and `close` ends it before `Qwen3.close_model` frees the weights its graphs read.
 
 import Padded from "pkg/nn/kv"
+import Paged from "pkg/nn/paged"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
@@ -34,6 +35,8 @@ end
 type Cache = KvDecoder.Cache
 
 type Scored = KvDecoder.Scored
+
+type Pool = KvDecoder.Pool
 
 ## The two rows of the compatibility wrapper `step_pair`: the id after each cache, and the cache after the step.
 struct Paired
@@ -91,6 +94,20 @@ end
 
 ## Rolls `cache` back to `length` valid tokens (`KvDecoder.rollback`).
 def rollback(cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(cache, length)
+
+## A paged cache of `blocks` blocks of `size` tokens for many sequences of `g` (`KvDecoder.open_pool`).
+def open_pool(g: Generator, blocks: Int, size: Int = 16) -> Result[Pool] = KvDecoder.open_pool(core(g), blocks, size)
+
+## Feeds `ids` to the sequence `table` of `pool`, with the ids `step` gives over a contiguous cache
+## (`KvDecoder.step_paged`).
+def step_paged(g: Generator, pool: Pool, table: Paged.Table, ids: List[Int]) -> Result[KvDecoder.PagedPicked]
+  KvDecoder.step_paged(core(g), pool, table, ids)
+end
+
+## `step_paged` with the logits of the last token fed (`KvDecoder.step_paged_logits`).
+def step_paged_logits(g: Generator, pool: Pool, table: Paged.Table, ids: List[Int]) -> Result[KvDecoder.PagedScored]
+  KvDecoder.step_paged_logits(core(g), pool, table, ids)
+end
 
 ## Whether `step_batch` runs on `backend`: every real execution backend — the reference backend, every ggml device
 ## (the CPU engine, a card, and the software Vulkan device Mesa's llvmpipe a CI runner without one has), libtorch CPU
@@ -328,6 +345,7 @@ def stepper(m: Qwen3.Qwen3, kv: Placement.Kv) -> KvDecoder.Stepper[Qwen3.Qwen3]
     sighted: true,
     rotated: false,
     kv: kv,
+    kv_shape: [m.config.num_key_value_heads, m.config.head_dim],
     traced: ->(p: Qwen3.Qwen3) { Qwen3.traced(p) },
     stepped: ->(p: Qwen3.Qwen3, req: KvDecoder.Request) { stepped(p, req) },
   )
