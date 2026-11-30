@@ -32,7 +32,8 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
-- **Breaking:** `Tensor.Device` has a new variant, so an exhaustive `case` over it needs a `Neuron(i)` arm. `Backend.Xla` runs on an AWS NeuronCore: `AGENTICA_ML_XLA_PLUGIN` names another PJRT plugin, such as Neuron's, the new `Device.Neuron(Int)` is its core and `Tensor.xla_device()` the device of the process; the site has a guide (ml#241).
+- **Breaking:** `Tensor.Device` has a new variant, `Neuron(Int)`, so an exhaustive `case` over it needs its arm (ml#241).
+- `Backend.Xla` runs on an AWS NeuronCore: `AGENTICA_ML_XLA_PLUGIN` names Neuron's PJRT plugin, `Tensor.xla_device()` gives `Neuron(0)` then, and the site has a guide (ml#241).
 - On ggml a `gather` reads the rows of an `F16` cache that a `set_rows` wrote, widened to `F32`: how a paged cache reads its pool (ml#92).
 - `exp` on `Backend.Torch` flushes a denormal result to 0 on purpose (an input below -87.33 in `F32`, -708.39 in `F64`; libtorch is 3 to 10 times slower on them), so a masked softmax and the gradient of `gelu_erf` run faster; every result of 1.18e-38 or more is kept. The finite checks of the torch ops are one `aminmax` reduction instead of a boolean temporary and a scan, so `sigmoid` and `gelu_erf` run in half the time (ml#407).
 - `Dtype.BF16`: ggml, libtorch and XLA keep checkpoint weights in 16-bit buffers. `Tensor.from_file(..., dtype: BF16)` preserves BF16 file values and rounds F32 or F16 sources to nearest even. Products with F32 activations widen BF16 weights at compute time, and embeddings can widen only the selected rows.
