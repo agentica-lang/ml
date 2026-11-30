@@ -186,8 +186,8 @@ def test_the_step_line_names_the_plan_and_splits_the_time() -> Result[Void]
   try Test.assert(Serving.step_line(1, "Cpu", n, zero, zero.with(compiles: 1)).include?("plan=compile"), "compile")
   try Test.assert(Serving.step_line(1, "Cpu", n, zero, zero).include?("plan=none"), "none")
   try Test.eq(Serving.percentile([], 50), 0)
-  try Test.eq(Serving.percentile([40, 10, 30, 20], 50), 20)
-  Test.eq(Serving.percentile([40, 10, 30, 20], 95), 40)
+  try Test.eq(Serving.percentile([10, 20, 30, 40], 50), 20)
+  Test.eq(Serving.percentile([10, 20, 30, 40], 95), 40)
 end
 
 ## `max_batch: 1` is the explicit singleton on XLA and libtorch, now that their default width is two: the scheduler
@@ -469,6 +469,7 @@ def counted_plans(dir: String, backend: Tensor.Backend) -> Result[Void]
   try Test.eq(stats.compiles, twice.compiles)
   try Test.eq(stats.plan_hits, twice.hits)
   try Test.eq(stats.execute_ms, twice.run_ms)
+  try Test.eq([stats.upload_ms, stats.fetch_ms, stats.pick_ms], [twice.upload_ms, twice.fetch_ms, twice.pick_ms])
   Test.assert(stats.step_ms_p50 <= stats.step_ms_p95, "p50 over p95: #{stats}")
 end
 

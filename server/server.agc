@@ -340,7 +340,6 @@ def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result
   end
 end
 
-## The backends of `--backend`: the reference backend, or one `Backend.Xla` per device of the XLA plugin.
 ## Whether the scheduler prints a line per step: `--log-level debug`, or `AGENTICA_ML_SERVING_DEBUG=1`.
 def debug_from(level: String) -> Result[Bool]
   flag = System.env("AGENTICA_ML_SERVING_DEBUG")
@@ -351,6 +350,7 @@ def debug_from(level: String) -> Result[Bool]
   end
 end
 
+## The backends of `--backend`: the reference backend, or one `Backend.Xla` per device of the XLA plugin.
 def backends_from(name: String) -> Result[List[Tensor.Backend]]
   case name
     "reference" -> ok([Tensor.Backend.Reference])

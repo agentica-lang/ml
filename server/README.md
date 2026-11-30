@@ -147,7 +147,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and
   `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
   The compiled steps of each replica's device add `compiles` (each a shape without a plan), `plan_hits`,
-  `compile_ms`, `execute_ms`, `upload_ms`, `fetch_ms` and `pick_ms` (0 on the reference backend), and
+  `compile_ms`, `execute_ms`, `upload_ms`, `fetch_ms` and `pick_ms` (0 on the reference backend; over `--kv-blocks`
+  only the compiles and the runs are counted), and
   `step_ms_p50` and `step_ms_p95` are the median and 95th percentile of its last 256 steps (the slowest replica's at
   the top).
   Queue wait runs from `Serving.submit` to admission; prefill and decode time cover successful `Generate.step` /

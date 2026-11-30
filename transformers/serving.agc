@@ -226,10 +226,9 @@ def step_line(number: Int, device: String, n: StepNote, before: Stepping.Counter
   "#{head} #{plans} #{times} tokens=#{n.tokens}"
 end
 
-## The `p`th percentile (nearest rank) of `xs`, 0 for none.
-def percentile(xs: List[Int], p: Int) -> Int
-  return 0 if xs.empty?
-  sorted = xs.sort
+## The `p`th percentile (nearest rank) of `sorted`, in ascending order, 0 for none.
+def percentile(sorted: List[Int], p: Int) -> Int
+  return 0 if sorted.empty?
   rank = (p * sorted.size + 99) / 100
   sorted[[rank - 1, 0].max.unwrap!]
 end
@@ -867,7 +866,7 @@ def round(a: Args, st: State) -> State
     end
 
     r = active[i]
-    before = Generate.counters(a.g)
+    before = counted_before(a)
     t0 = Time.monotonic_ms()
     case prefill(a, pool, r)
       ok(p) ->
@@ -886,7 +885,8 @@ def round(a: Args, st: State) -> State
           waited = t0 - r.want.submitted_ms
         end
 
-        noted(a, note("prefill", [r], p, waited, t0, t1), before, stats.prefill_requests + stats.decode_steps)
+        number = stats.prefill_requests + stats.decode_steps
+        noted(a, t1 - t0, -> { note(a, "prefill", [r], p, waited, t0, t1) }, before, number)
 
         settled = settle_row(r, p, 0, i, active, stats, t1)
         active = settled.active
@@ -943,7 +943,7 @@ def round(a: Args, st: State) -> State
   off = 0
   for t in ready
     r = active[t - off]
-    before = Generate.counters(a.g)
+    before = counted_before(a)
     t0 = Time.monotonic_ms()
     case Generate.step(a.g, r.cache, [r.last])
       ok(p) ->
@@ -951,12 +951,8 @@ def round(a: Args, st: State) -> State
         decode_ms = [t1 - t0, 0].max.unwrap!
         stats = stats.with(decode_steps: stats.decode_steps + 1, total_decode_ms: stats.total_decode_ms + decode_ms)
         moved = Moved(ids: [p.id], caches: [p.cache], tables: [r.table], pool: pool)
-        noted(
-          a,
-          note("decode", [r], moved, t0 - r.last_ms, t0, t1),
-          before,
-          stats.prefill_requests + stats.decode_steps,
-        )
+        number = stats.prefill_requests + stats.decode_steps
+        noted(a, t1 - t0, -> { note(a, "decode", [r], moved, t0 - r.last_ms, t0, t1) }, before, number)
 
         settled = settle_row(r, moved, 0, t - off, active, stats, t1)
         active = settled.active
@@ -1147,7 +1143,7 @@ def stepped_rows(
   indices: List[Int],
   stats: Stats,
 ) -> Batched
-  before = Generate.counters(a.g)
+  before = counted_before(a)
   t0 = Time.monotonic_ms()
   case decode(a, pool, active, indices)
     ok(m) ->
@@ -1155,7 +1151,7 @@ def stepped_rows(
       decode_ms = [t1 - t0, 0].max.unwrap!
       rows = indices.map { |i| active[i] }
       number = stats.prefill_requests + stats.decode_steps + 1
-      noted(a, note("decode", rows, m, t0 - rows[0].last_ms, t0, t1), before, number)
+      noted(a, t1 - t0, -> { note(a, "decode", rows, m, t0 - rows[0].last_ms, t0, t1) }, before, number)
       # A shared batch of two or more rows, one backend execution where the backend compiles it.
       pair_runs = stats.pair_runs
       if indices.size >= 2
@@ -1239,7 +1235,7 @@ end
 ## Publishes `stats` into `Args.metrics`, replacing the previous snapshot.
 def publish_stats(a: Args, stats: Stats) -> Void
   c = Generate.counters(a.g)
-  times = read_steps(a)
+  sorted = read_steps(a).sort
   synced = stats.with(
     tokens_per_second: tokens_per_second(stats),
     compiles: c.compiles,
@@ -1249,8 +1245,8 @@ def publish_stats(a: Args, stats: Stats) -> Void
     upload_ms: c.upload_ms,
     fetch_ms: c.fetch_ms,
     pick_ms: c.pick_ms,
-    step_ms_p50: percentile(times, 50),
-    step_ms_p95: percentile(times, 95),
+    step_ms_p50: percentile(sorted, 50),
+    step_ms_p95: percentile(sorted, 95),
   )
 
   case a.metrics.recv(COMMAND_WAIT_MS)
@@ -1259,14 +1255,20 @@ def publish_stats(a: Args, stats: Stats) -> Void
   end
 end
 
-## The `StepNote` of a step of `kind` over `rows` that moved them as `m`.
-def note(kind: String, rows: List[Live], m: Moved, waited: Int, started: Int, ended: Int) -> StepNote
+## The `StepNote` of a step of `kind` over `rows` that moved them as `m`. Over a pool the KV room of a row is the
+## tokens its blocks hold.
+def note(a: Args, kind: String, rows: List[Live], m: Moved, waited: Int, started: Int, ended: Int) -> StepNote
+  room = m.caches.map { |c| KvDecoder.cache_rows(c) }
+  if m.pool.some?
+    room = m.tables.map { |t| t.blocks.size * a.limits.kv_block_size }
+  end
+
   StepNote(
     kind: kind,
     rows: rows.size,
     width: rows.size,
     positions: rows.map { |r| [r.cache.length, r.table.length].max.unwrap! },
-    room: m.caches.map { |c| KvDecoder.cache_rows(c) },
+    room: room,
     wait_ms: waited,
     started_ms: started,
     ended_ms: ended,
@@ -1283,18 +1285,26 @@ def read_steps(a: Args) -> List[Int]
   end
 end
 
-## Keeps the time of the step `n` (`STEP_WINDOW` of them) and, with `Limits.debug`, prints its line; `before` are the
-## counters of the generator when it started, `number` the steps so far, this one included.
-def noted(a: Args, n: StepNote, before: Stepping.Counters, number: Int) -> Void
+## The counters of the generator before a step, read only for the debug line of `Limits.debug`.
+def counted_before(a: Args) -> Stepping.Counters
+  return Stepping.Counters() if not a.limits.debug
+  Generate.counters(a.g)
+end
+
+## Keeps the time a step `took` (`STEP_WINDOW` of them) and, with `Limits.debug`, prints its line from the note that
+## `made` gives; `before` are the counters of the generator when it started, `number` the steps so far, this one
+## included.
+def noted(a: Args, took: Int, made: Fn[StepNote], before: Stepping.Counters, number: Int) -> Void
   case a.steps.recv(COMMAND_WAIT_MS)
     ok(v) ->
-      kept = v.push(n.ended_ms - n.started_ms)
+      kept = v.push(took)
       _ = a.steps.send(kept.drop([kept.size - STEP_WINDOW, 0].max.unwrap!), COMMAND_WAIT_MS)
     error(_) -> nil
   end
 
   if a.limits.debug
-    puts(step_line(number, "#{a.g.model.device}", n, before, Generate.counters(a.g)))
+    puts(step_line(number, "#{a.g.model.device}", made.call(), before, Generate.counters(a.g)))
+    IO.flush()
   end
 end
 
