@@ -738,9 +738,10 @@ end
   `to_device` copies between them. A traced `to_device` lowers only to the
   program's own device. A program has the flags of Neuron's compiler of its
   phase (`Trace.Phase`: `Prompt`, `Decode`, `Any`; `src/xla_device.agc`):
-  Neuron's plugin runs `neuronx-cc` with `NEURON_CC_FLAGS` as the variable is
-  when it compiles (it is in the key of its own compile cache too), so a compile
-  sets the variable to its program's flags under a lock and puts it back after;
+  Neuron's plugin reads `NEURON_CC_FLAGS` for `neuronx-cc` and keys its own
+  compile cache by them (whether at each compile is still to be checked on
+  inf2), so a compile with other flags than the opened ones sets the variable
+  under a lock and puts it back after;
   the base of every phase is the variable as it was when the plugin opened. A
   CPU plugin reads no such flags and the environment is left alone. The cache of
   the process keys a program by its text, its flags and its device. `AGENTICA_ML_XLA_CPU_DEVICES=n`, a test knob, asks our

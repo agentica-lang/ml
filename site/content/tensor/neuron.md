@@ -60,7 +60,7 @@ export AGENTICA_ML_NEURON_PROMPT_FLAGS="--auto-cast matmult --model-type=transfo
 export AGENTICA_ML_NEURON_DECODE_FLAGS="--auto-cast matmult --model-type=transformer -O2"
 ```
 
-The same function with other flags is another program, compiled once more; Neuron's compile cache keeps it apart too. The speed of each set on inf2 is not measured yet ([ml#490](https://github.com/agentica-lang/ml/issues/490)).
+The same function with other flags is another program, compiled once more. Neuron's compile cache keys a program by a hash of its flags as well. That the plugin reads the flags at each compile, and the speed of each set, are not checked on inf2 yet ([ml#490](https://github.com/agentica-lang/ml/issues/490)).
 
 ## Check it
 

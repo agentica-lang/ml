@@ -12,6 +12,7 @@ import XlaDevice from "../src/xla_device"
 def test_a_phase_adds_what_nxd_inference_passes_unless_given() -> Result[Void]
   try Test.eq(XlaDevice.flags_for(Trace.Phase.Any, " --auto-cast  matmult ", "", ""), "--auto-cast matmult")
   try Test.eq(XlaDevice.flags_for(Trace.Phase.Prompt, "", "", ""), "--model-type=transformer -O1")
+  try Test.eq(XlaDevice.flags_for(Trace.Phase.Decode, "--optlevel 1", "", ""), "--optlevel 1 --model-type=transformer")
   try Test.eq(
     XlaDevice.flags_for(Trace.Phase.Decode, "--auto-cast matmult", "", ""),
     "--auto-cast matmult --model-type=transformer -O2",
@@ -34,16 +35,24 @@ def test_a_phase_adds_what_nxd_inference_passes_unless_given() -> Result[Void]
 end
 
 ## `AGENTICA_ML_XLA_CC_FLAGS=1` makes our CPU plugin set `NEURON_CC_FLAGS` over each compile as Neuron's does; it is
-## put back after, set or unset as it was.
+## put back after, set or unset as it was. What the variable holds during a compile is not seen from here (our plugin
+## does not read it); that Neuron's plugin reads it at each compile is checked on inf2 (ml#490).
 def test_each_phase_compiles_its_own_program_with_its_own_flags() -> Result[Void]
   return ok() if !try Support.present()
   # a NeuronCore takes one process, this one, so the probe could not open it
   return ok() if Tensor.xla_device() != Tensor.Device.Cpu
   plugin = try Xla.plugin_path()
-  for given in ["--auto-cast matmult", ""]
+  # the probe inherits this process's environment: the case of an unset `NEURON_CC_FLAGS` runs only when it is unset
+  cases = ["--auto-cast matmult"]
+  if !System.env("NEURON_CC_FLAGS").ok?
+    cases = cases.push("")
+  end
+
+  for given in cases
     env = {
       "AGENTICA_ML_NEURON_PLUGIN": plugin,
       "AGENTICA_ML_XLA_CC_FLAGS": "1",
+      "AGENTICA_ML_NEURON_PROMPT_FLAGS": "",
       "AGENTICA_ML_NEURON_DECODE_FLAGS": "--auto-cast none -O2",
     }
 

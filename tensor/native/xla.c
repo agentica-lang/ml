@@ -48,15 +48,19 @@ static int64_t opened_cpu_devices;
 static const PJRT_Api *initialized; /* the plugin whose Plugin_Initialize ran, under `open_lock` */
 static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
 
-/* Neuron's plugin runs `neuronx-cc` with the flags of NEURON_CC_FLAGS as the variable is when it compiles (its compile
-   cache keys a program by them too), so a compile sets the variable to the flags of its program and puts back
-   `opened_cc_flags` after it. `opened_cc_flags` is the variable when the plugin opened; both are set by `xla_open`.
+/* Neuron's plugin (C++, no Python) reads NEURON_CC_FLAGS for `neuronx-cc`, and its compile cache keys a module by a
+   hash of the flags; that it reads the variable at each compile, not once, is still to be checked on inf2 (ml#490).
+   So a compile whose flags differ from `opened_cc_flags` sets the variable to them and puts the opened value back
+   after it; a compile with the opened flags leaves the environment alone. While the variable is set, another thread's
+   `getenv` races the `setenv` (no lock orders them), and a process started then inherits it: the cost of the one way
+   to pass the flags that the plugin has. `opened_cc_flags` is the variable when the plugin opened; both are set by `xla_open`.
    A CPU plugin reads no such variable: `sets_cc_flags` is false and the environment is left alone, unless
    AGENTICA_ML_XLA_CC_FLAGS=1 asks for it (a test, `xla_flags_test.agc`). */
 static char *opened_cc_flags;
 static bool opened_cc_flags_set; /* the variable was there, maybe empty: else a compile unsets it after */
 static bool sets_cc_flags;
-/* Held over a compile that sets the variable, so two compiles never see each other's flags. */
+/* Held over the whole of a compile that sets the variable (minutes on Neuron), so two compiles never see each other's
+   flags: such compiles run one at a time. */
 CC_LOCK_LEVEL(3) static pthread_mutex_t cc_flags_lock = PTHREAD_MUTEX_INITIALIZER;
 
 struct buffer {
@@ -461,18 +465,13 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
 }
 
 an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
-  char why[1400], *copy, *flags;
-  const char *given = getenv("NEURON_CC_FLAGS");
+  char why[1400], *copy, *flags = NULL;
+  const char *given;
   bool ok;
 
   if (cpu_devices < 0) cpu_devices = 0;
   copy = (char *)malloc(path.len + 1);
-  flags = strdup(given != NULL ? given : "");
-  if (copy == NULL || flags == NULL) {
-    free(copy);
-    free(flags);
-    return failed(env, "out of memory");
-  }
+  if (copy == NULL) return failed(env, "out of memory");
   memcpy(copy, path.data, path.len);
   copy[path.len] = '\0';
   pthread_mutex_lock(&open_lock);
@@ -484,6 +483,14 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
     }
     free(copy);
   } else {
+    /* No compile runs before a plugin opens, so the variable is the caller's own here. */
+    given = getenv("NEURON_CC_FLAGS");
+    flags = strdup(given != NULL ? given : "");
+    if (flags == NULL) {
+      pthread_mutex_unlock(&open_lock);
+      free(copy);
+      return failed(env, "out of memory");
+    }
     free(opened_cc_flags);
     opened_cc_flags = flags;
     opened_cc_flags_set = given != NULL;
@@ -914,7 +921,8 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
                                  .program = &program,
                                  .compile_options = (const char *)options,
                                  .compile_options_size = options_size};
-  if (sets_cc_flags) {
+  if (sets_cc_flags && (strlen(opened_cc_flags) != k->flags.len ||
+                        memcmp(opened_cc_flags, k->flags.data, k->flags.len) != 0)) {
     char *flags = (char *)malloc(k->flags.len + 1);
     if (flags == NULL) return *failure = failed(env, "out of memory"), NULL;
     memcpy(flags, k->flags.data, k->flags.len);
@@ -1013,6 +1021,8 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
     free(inputs);
     return an_void(env);
   }
+  /* A CPU plugin compiles the same program whatever the flags: they are not part of its key. */
+  if (!sets_cc_flags) flags = (ng_str){.data = "", .len = 0};
   k = (struct key){.text = text, .flags = flags, .outputs = (size_t)outputs, .device = device};
   p = cache_find(&k);
   if (p == NULL) {

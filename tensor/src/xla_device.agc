@@ -37,7 +37,8 @@ end
 
 ## The flags of `phase`: `prompt` or `decode` as given when set, else `base` (`NEURON_CC_FLAGS`) with what NxD
 ## Inference adds for a transformer: `--model-type=transformer`, and `-O1` for a prompt (a shorter compile) or `-O2`
-## for a decode step (no calls between the modules of the program), unless `base` has a level or a model type. `Any`
+## for a decode step (no calls between the modules of the program), unless `base` has a level (`-ON`, `--optlevel`)
+## or a model type. `Any`
 ## is `base` alone. The tokens are joined by one space, so equal flags are equal strings.
 def flags_for(phase: Types.Phase, base: String, prompt: String, decode: String) -> String
   given = case phase
@@ -53,7 +54,7 @@ def flags_for(phase: Types.Phase, base: String, prompt: String, decode: String) 
     tokens = tokens.push("--model-type=transformer")
   end
 
-  if !tokens.any? { |f| f.size == 3 and f.start_with?("-O") }
+  if !tokens.any? { |f| (f.size == 3 and f.start_with?("-O")) or f.start_with?("--optlevel") }
     level = case phase
       Types.Phase.Prompt -> "-O1"
       _ -> "-O2"

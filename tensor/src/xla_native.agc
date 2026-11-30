@@ -45,8 +45,8 @@ extern module "xla"
   ## A program of the same text, flags and devices compiled lately comes from the cache of the process (32 programs),
   ## compiled once.
   compute def compile(text: String, outputs: Int, donated: List[Int], devices: List[Int], flags: String) -> Result[Program]
-  ## `NEURON_CC_FLAGS` as it was when the plugin opened (as it is now before), the flags a compile restores after it
-  ## sets those of its program.
+  ## `NEURON_CC_FLAGS` as it was when the plugin opened, or its current value before the plugin opens: the flags a
+  ## compile puts back after it sets those of its program.
   def cc_flags() -> String
   ## The arguments of one run of a program, collected by `arg`: it holds each buffer until it is freed, so a buffer
   ## closed meanwhile is still there for the run.
