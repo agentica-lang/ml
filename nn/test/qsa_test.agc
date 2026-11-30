@@ -105,6 +105,7 @@ def test_a_query_at_its_position_over_padded_keys_selects_the_same() -> Result[V
       query = try Tensor.slice(i.queries, [0, at, 0], [c.heads, at + 1, c.width])
       position = try Tensor.from_list([Tensor.Values.Int(at)], [1], Tensor.Dtype.I32, S.REF)
       got = try Qsa.mask(p, query, padded, query_at: some(position))
+      try Test.error?(Qsa.mask(p, query, padded, query_at: some(try Tensor.to_dtype(position, Tensor.Dtype.F32))))
       want = c.mask[at] + [0, 0, 0, 0, 0]
       try expect_mask(got, [want], "#{c.name}, query #{at}")
     end
