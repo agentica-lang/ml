@@ -1109,11 +1109,13 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
     free(kept);
     return failed(env, "out of memory");
   }
-  /* PJRT gives up only the inputs aliased to an output (`tf.aliasing_output`); every other input is listed as kept. */
+  /* PJRT gives up only the inputs aliased to an output (`tf.aliasing_output`); every other input is listed as kept,
+     and so is an aliased one whose buffer is also passed at another position, which PJRT then copies. */
   for (i = 0; i < c->count; i++) {
     args[i] = c->args[i]->b;
     donated = false;
     for (j = 0; j < c->program->ndonated; j++) donated = donated || c->program->donated[j] == (int64_t)i;
+    for (j = 0; donated && j < c->count; j++) donated = j == i || c->args[j]->b != c->args[i]->b;
     if (!donated) kept[nkept++] = (int64_t)i;
   }
   PJRT_Buffer *const *arg_lists[1] = {args};

@@ -35,8 +35,9 @@ struct Module
 end
 
 ## The module of the traced tensors `outs` over the input nodes `inputs` (traced `Input` tensors, in argument order).
-## With `donate`, the moments an `adam_step` updates in place (`Lower.adam_moments`) are aliased to their outputs
-## (`tf.aliasing_output`), so XLA writes the new moment over the old one: a run consumes those inputs. With `checked`,
+## With `donate`, the moments an `adam_step` updates in place (`Lower.adam_moments`) and the caches a `set_rows` writes
+## in place (`Lower.row_donors`) are aliased to their outputs (`tf.aliasing_output`), so XLA writes the new moment or
+## rows over the old tensor: a run consumes those inputs. With `checked`,
 ## a program with a `gather` or a `scatter_add` also answers whether one of its indices is outside the rows
 ## (`Module.checked`), which XLA would clamp or drop: the caller makes that the error the other backends give. The
 ## program runs on `device` (`XlaDevice.device()` when none), the one target a traced `to_device` may name, and is
@@ -63,9 +64,12 @@ def emit(
   aliased: Map[Int, Int] = {}
   if donate
     moments = try Lower.adam_moments(outs, positions)
-    for j in 0...moments.size
+    caches = try Lower.row_donors(outs, positions)
+    for j in 0...outs.size
       if moments[j] >= 0
         aliased = aliased.put(moments[j], j)
+      elsif caches[j] >= 0
+        aliased = aliased.put(caches[j], j)
       end
     end
   end
