@@ -186,6 +186,37 @@ def test_an_attention_reads_the_first_rows_of_an_f16_cache() -> Result[Void]
   end
 end
 
+## A paged cache reads an F16 cache by rows: a `gather` of the cache that a `set_rows` wrote gives its rows, in any order
+## and repeated, widened to F32 and equal to the cache it returns.
+def test_the_rows_a_set_rows_wrote_are_gathered() -> Result[Void]
+  return ok() if !try Support.ggml_present()
+
+  cache = try halved(try floats(odd(48, 5), [6, 8], CPU))
+  fresh = try floats(odd(16, 7), [2, 8], CPU)
+  at = try Tensor.from_list([Tensor.Values.Int(1), Tensor.Values.Int(4)], [2], Tensor.Dtype.I32, CPU)
+  rows = try Tensor.from_list([4, 1, 0, 4].map { |i| Tensor.Values.Int(i) }, [4], Tensor.Dtype.I32, CPU)
+  args = [cache, fresh, at, rows]
+  out = try Trace.run(
+    try Trace.compile(
+      args.map { |t| Trace.spec_of(t) },
+      ->(xs: List[Tensor.Tensor]) {
+        written = try Tensor.set_rows(xs[0], xs[1], xs[2])
+        ok([written, try Tensor.to_dtype(try Tensor.gather(written, xs[3]), Tensor.Dtype.F32)])
+      },
+    ),
+    args,
+  )
+
+  wide = try Support.floats_of(try widened(out[0]))
+  want: List[Float] = []
+  for r in [4, 1, 0, 4]
+    want = want + wide.drop(r * 8).take(8)
+  end
+
+  try Test.eq(try Support.floats_of(out[1]), want)
+  close(wide.drop(8).take(8), odd(16, 7).take(8), HALF, "written row")
+end
+
 def test_an_f16_cache_goes_nowhere_else() -> Result[Void]
   return ok() if !try Support.ggml_present()
 

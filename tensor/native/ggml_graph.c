@@ -994,7 +994,8 @@ static an_term bad_list(an_env *env, int r, const char *text) { return r == -1 ?
    itself as the argument of a transpose or the table of a gather, and the second argument of a matmul (the leaf, or
    the transpose of one: a view, read in place). An F16 cache goes only where `transformers` puts it: the cache leaf
    of a set_rows, the key or value of an attention (a leaf, the result of a set_rows or a cast, or a slice of one of
-   those: the rows in use), and a cast of a leaf to F32. A BF16 weight is never a cache: the leaf itself, its
+   those: the rows in use), a cast of a leaf to F32, and the table of a gather from the result of a set_rows (a paged
+   cache reads its rows by index; ggml_get_rows widens them to F32). A BF16 weight is never a cache: the leaf itself, its
    transpose, its gather table, a cast of the leaf, or the key or value of an attention.
    Any other use would copy or compute on blocks that ggml's ops do not take
    (`ggml_cont` of a quantized view sizes its copy by rows and writes past its buffer), so it is an error before any
@@ -1011,11 +1012,12 @@ static const char *packed_misuse(int64_t op, int i, const struct gnode *x) {
     }
     if (op == OP_SLICE && (x->op == OP_LEAF || x->op == OP_SET_ROWS || x->op == OP_CAST)) return NULL;
     if (op == OP_CAST && x->op == OP_LEAF) return NULL;
+    if (op == OP_GATHER && i == 0 && x->op == OP_SET_ROWS) return NULL;
   }
   if (x->t->type == GGML_TYPE_BF16 && x->op == OP_LEAF &&
       (op == OP_CAST || (op == OP_ATTENTION && (i == 1 || i == 2)))) return NULL;
   if (x->op == OP_LEAF && (op == OP_TRANSPOSE || (op == OP_GATHER && i == 0))) return NULL;
-  return "a quantized, F16 or BF16 weight goes only into the weight of a matmul, a transpose of the weight itself or the table of a gather; an F16 cache only into a set_rows (a leaf), the key or value of an attention, a slice that an attention reads, or a cast (a leaf); a BF16 leaf only into a cast or the key or value of an attention";
+  return "a quantized, F16 or BF16 weight goes only into the weight of a matmul, a transpose of the weight itself or the table of a gather; an F16 cache only into a set_rows (a leaf), the key or value of an attention, a slice that an attention reads, a cast (a leaf) or a gather of the rows a set_rows wrote; a BF16 leaf only into a cast or the key or value of an attention";
 }
 
 an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_list_Int args_list,
