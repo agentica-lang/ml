@@ -174,8 +174,8 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b);
    compiled once. */
 an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices, ng_str flags);
 
-/* `NEURON_CC_FLAGS` as it was when the plugin opened (as it is now before), the flags a compile restores after it
-   sets those of its program. */
+/* `NEURON_CC_FLAGS` as it was when the plugin opened, or its current value before the plugin opens: the flags a
+   compile puts back after it sets those of its program. */
 an_term xla_cc_flags(an_env *env);
 
 /* An empty call of `p`. */
