@@ -97,13 +97,23 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   that much for the step and is cut to the prompt after it; the rows past a
   sequence's length are the zero block's. The tests compare every step's
   logits and ids with the contiguous cache on the reference backend, ggml's
-  CPU engine and Vulkan (`paged_test.agc`, `vulkan_paged_test.agc`). Only a
-  model whose `Stepper` gives a `kv_shape` has one (Qwen3); a model with
-  states (`Stepper.states`) and `Placement.Kv.Host` are refused. A table whose
-  last block is shared and not full is refused too: copy-on-write comes with
-  prefix reuse. The server does not use it yet. An error before a step runs
-  (bad ids, out of blocks) leaves the pool; once it runs, the pool it was
-  given is dead, as a cache is.
+  CPU engine and Vulkan (`paged_test.agc`, `vulkan_paged_test.agc`), a step
+  that reads 768 rows of a capacity of 1024 among them. Only a model whose
+  `Stepper` gives a `kv_shape` has one (Qwen3), on ggml or the reference
+  backend; a model with states (`Stepper.states`), `Placement.Kv.Host`, XLA
+  and libtorch (not tested) are refused. A last block that is shared
+  (`fork_paged`) or named and not full is copied before the step writes into
+  it: on ggml one graph reads its rows and another writes them in place, as a
+  graph may not read the tensor it writes. `prefill_paged` reuses the named
+  blocks a prompt starts with (`Paged.reuse`), feeds the rest in one step,
+  and names the prompt's full blocks (`publish_paged` names more later). On
+  the reference backend its logits are those of the prompt fed whole; on
+  ggml the reused rows are the pool's `F16` where the whole prompt reads
+  `F32`, so the ids are the same and the logits differ by at most 1.4e-4 on
+  the CPU engine and 5.2e-4 on a Vulkan card in the tests (bounded at
+  5e-3). The server does not use it yet. An error before a step runs (bad
+  ids, out of blocks) leaves the pool; once it runs, the pool it was given is
+  dead, as a cache is.
 - `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
   and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
   The width used is clamped to `Generate.batch_width` of the backend (10 on every real execution backend: reference,
