@@ -61,8 +61,8 @@ def served(
     ids = ids.push(try collect(reply))
   end
 
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   Generate.close(g)
   Qwen3.close_model(m)
   ok(Served(ids: ids, pair_runs: runs))
@@ -136,8 +136,8 @@ def test_admission_waits_for_blocks_and_refuses_what_never_fits() -> Result[Void
       try Test.assert((try failure(bad)).include?("outside"), "the bad prompt did not fail on its id")
       got_a = try collect(a)
       got_b = try collect(b)
-      stats = try Serving.stats(server)
       try Serving.stop(server)
+      stats = try Serving.stats(server)
       try Test.eq(stats.pair_runs, 0)
       try Test.eq(stats.completed_requests, 2)
       try Test.eq(got_a, try Generate.generate(g, [1, 5, 2], 4))
@@ -175,8 +175,8 @@ def test_a_cancel_gives_its_blocks_to_a_waiting_request() -> Result[Void]
       try Serving.submit(server, [2, 7, 1], 6, [], b)
       try Serving.cancel(server, a)
       got = try collect(b)
-      stats = try Serving.stats(server)
       try Serving.stop(server)
+      stats = try Serving.stats(server)
       try Test.eq(stats.cancelled_requests, 1)
       try Test.eq(stats.completed_requests, 1)
       try Test.eq(got, try Generate.generate(g, [2, 7, 1], 6))
@@ -204,8 +204,8 @@ def test_a_gone_consumer_gives_its_blocks_to_a_waiting_request() -> Result[Void]
       try Serving.submit(server, [2, 7, 1], 6, [], b)
       a.close
       got = try collect(b)
-      stats = try Serving.stats(server)
       try Serving.stop(server)
+      stats = try Serving.stats(server)
       try Test.eq(stats.disconnected_requests, 1)
       try Test.eq(stats.completed_requests, 1)
       try Test.eq(got, try Generate.generate(g, [2, 7, 1], 6))
@@ -238,8 +238,8 @@ def test_a_step_that_fails_after_it_ran_loses_the_pool_and_a_new_one_serves() ->
       _ = try failure(a)
       try Serving.submit(server, [1, 5, 2], 3, [], c)
       got = try collect(c)
-      stats = try Serving.stats(server)
       try Serving.stop(server)
+      stats = try Serving.stats(server)
       try Test.eq(stats.failed_requests, 2)
       try Test.eq(stats.completed_requests, 1)
       try Test.eq(got, try Generate.generate(g, [1, 5, 2], 3))

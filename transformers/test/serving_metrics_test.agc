@@ -67,7 +67,7 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
     got_f = try collect(f_ch)
     try Test.eq(got_f.size, 2)
 
-    mid = try Serving.stats(server)
+    mid = try settled(server, 3)
     try Test.eq(mid.pending_requests, 0)
     try Test.eq(mid.active_requests, 0)
     try Test.eq(mid.cancelled_requests, 1)
@@ -193,4 +193,19 @@ def collect(ch: Channel[Serving.Event]) -> Result[List[Int]]
   end
 
   ok(ids)
+end
+
+## The counts once the scheduler has published the round that ended the last of `completed` requests: it publishes after
+## a round, so a read right after `Done` may miss it. Errors after `TIMEOUT_MS`.
+def settled(server: Serving.Server, completed: Int) -> Result[Serving.Stats]
+  deadline = Time.monotonic_ms() + TIMEOUT_MS
+  while true
+    stats = try Serving.stats(server)
+    return ok(stats) if stats.completed_requests >= completed and stats.active_requests == 0
+    return error("the counts did not settle in #{TIMEOUT_MS}ms: #{stats}") if Time.monotonic_ms() > deadline
+    pause: Channel[Int] = Channel.new(1)
+    _ = pause.recv(5)
+  end
+
+  error("unreachable")
 end

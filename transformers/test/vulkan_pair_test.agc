@@ -93,8 +93,8 @@ def serving_pair(dir: String, backend: Tensor.Backend) -> Result[Void]
   got_a = try collect(a_ch)
   got_b = try collect(b_ch)
   got_c = try collect(c_ch)
-  runs = (try Serving.stats(server)).pair_runs
   try Serving.stop(server)
+  runs = (try Serving.stats(server)).pair_runs
   Generate.close(g)
   Qwen3.close_model(m)
   try Test.eq(got_a, want_a)
