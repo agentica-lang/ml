@@ -46,7 +46,8 @@ def test_the_selection_matches_hugging_face() -> Result[Void]
   for c in cases
     p = try indexer(c, S.REF)
     x = try S.f32(flat(c.x), [c.seq, c.hidden_size])
-    got = try Qsa.mask(p, (try Qsa.index(p, x)).queries, (try Qsa.index(p, x)).keys)
+    i = try Qsa.index(p, x)
+    got = try Qsa.mask(p, i.queries, i.keys)
     try expect_mask(got, c.mask, c.name)
   end
 
