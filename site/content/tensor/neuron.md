@@ -45,7 +45,7 @@ Each traced function is compiled by `neuronx-cc` when it first runs, which is sl
 
 ## Compile cache
 
-Neuron keeps each compiled program under `NEURON_COMPILE_CACHE_URL`, in a folder per compiler version (`neuronxcc-<version>/`) and one `MODULE_<hash>+<flags>/` folder per program. The key is a hash of the program (its HLO, with its shapes) and of the compiler flags, so a program with other flags (bf16, a phase of Flags per program below) compiles again. A cold compile costs from seconds to minutes: on an `inf2.xlarge` a batch decode step of Qwen3-0.6B took about 4 minutes, and the same step from the cache took about 1 s.
+Neuron keeps each compiled program under `NEURON_COMPILE_CACHE_URL`, in a folder per compiler version (`neuronxcc-<version>/`) and one `MODULE_<program hash>+<flags hash>/` folder per program. The key is a hash of the program (its HLO, with its shapes) and of the compiler flags, so a program with other flags (bf16, a phase of Flags per program below) compiles again. A cold compile costs from seconds to minutes: on an `inf2.xlarge` a batch decode step of Qwen3-0.6B took about 4 minutes, and the same step from the cache took about 1 s.
 
 A new machine starts with an empty cache. `tools/neuron-cache.sh` of the ml repository keeps a copy on your machine, in `.neuron/cache/` (git-ignored), with rsync over ssh:
 
@@ -54,9 +54,9 @@ tools/neuron-cache.sh pull HOST   # after a run: HOST's cache to .neuron/cache/n
 tools/neuron-cache.sh push HOST   # on a new machine, before the first run
 ```
 
-The script reads the version of `neuronx-cc` on `HOST` (`NEURONXCC_VERSION` sets it), because a cache only serves the compiler that wrote it. It never deletes a file on either side, and a push keeps the programs `HOST` already has.
+The script reads the version of `neuronx-cc` on `HOST` (`NEURONXCC_VERSION` sets it), because a cache only serves the compiler that wrote it. It never deletes a file on either side, and a push keeps the programs `HOST` already has. Pull when no run is compiling, so that no program is copied half written.
 
-The cache does not carry over between NeuronCores yet: a program compiled for `Neuron(0)` compiled again for `Neuron(1)`, 75 s for a decode step that cost 1 s on the first core ([ml#503](https://github.com/agentica-lang/ml/issues/503)).
+The cache does not carry over between NeuronCores yet: a program compiled for `Neuron(0)` was compiled again for `Neuron(1)`, 75 s for a decode step that cost 1 s on the first core ([ml#503](https://github.com/agentica-lang/ml/issues/503)).
 
 ## bf16
 
