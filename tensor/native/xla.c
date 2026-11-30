@@ -18,6 +18,7 @@
 #include "pjrt_c_api.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -55,10 +56,20 @@ static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
    `getenv` races the `setenv` (no lock orders them), and a process started then inherits it: the cost of the one way
    to pass the flags that the plugin has. `opened_cc_flags` is the variable when the plugin opened; both are set by `xla_open`.
    A CPU plugin reads no such variable: `sets_cc_flags` is false and the environment is left alone, unless
-   AGENTICA_ML_XLA_CC_FLAGS=1 asks for it (a test, `xla_flags_test.agc`). */
+   AGENTICA_ML_XLA_CC_FLAGS=1 asks for it (a test, `xla_flags_test.agc`). NEURON_SCRATCHPAD_PAGE_SIZE, which
+   `xla_scratchpad` sets before the plugin opens, races other threads' `getenv` the same way. */
 static char *opened_cc_flags;
 static bool opened_cc_flags_set; /* the variable was there, maybe empty: else a compile unsets it after */
 static bool sets_cc_flags;
+/* NEURON_SCRATCHPAD_PAGE_SIZE (MB) when the plugin opened, 0 unset, -1 not a positive number: Neuron's runtime reads
+   it then, and a program's `--hbm-scratchpad-page-size` must match it (`xla_scratchpad`). Set before `api` is
+   published, so read without a lock once `loaded()`. */
+static int64_t opened_page_mb;
+static int64_t page_mb(void);
+/* Whether the plugin compiles a program for no device in particular (`compile_portable_executable`), run on the
+   device of its call: 0 not known yet, 1 it does, -1 it does not and each device compiles its own (atomic). It turns
+   -1 when a portable compile is refused, when a portable run fails, or at open under AGENTICA_ML_XLA_PORTABLE=0. */
+static int portable;
 /* Held over the whole of every compile while `sets_cc_flags` (minutes on Neuron): for reading by a compile with the
    opened flags, for writing by one that sets the variable, so no compile sees another's flags. Compiles with the
    opened flags run together; one that sets the variable runs alone (glibc's default rwlock lets readers go first, so
@@ -101,11 +112,13 @@ struct xla_Buffer_state {
 
 struct xla_Program_state {
   struct program *program;
+  int64_t device; /* where it runs: `program->device`, or any when that is ANY_DEVICE */
 };
 
 struct xla_Call_state {
   bool ran;
   struct program *program;
+  int64_t device;
   struct buffer **args;
   size_t count, cap;
 };
@@ -496,6 +509,9 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
     free(opened_cc_flags);
     opened_cc_flags = flags;
     opened_cc_flags_set = given != NULL;
+    opened_page_mb = page_mb();
+    given = getenv("AGENTICA_ML_XLA_PORTABLE");
+    if (given != NULL && strcmp(given, "0") == 0) __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
     flags = NULL;
     ok = load_plugin(copy, cpu_devices, why, sizeof why);
     if (ok) {
@@ -509,6 +525,38 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
   free(flags);
   if (!ok) return failed(env, why);
   return xla_result_Void_ok(env, an_void(env));
+}
+
+/* NEURON_SCRATCHPAD_PAGE_SIZE in MB, 0 when it is unset or empty, -1 when it is anything else but a positive number. */
+static int64_t page_mb(void) {
+  const char *given = getenv("NEURON_SCRATCHPAD_PAGE_SIZE");
+  char *end;
+  long long v;
+
+  if (given == NULL || *given == '\0') return 0;
+  errno = 0;
+  v = strtoll(given, &end, 10);
+  return *end == '\0' && errno == 0 && v > 0 ? (int64_t)v : -1;
+}
+
+an_term xla_scratchpad(an_env *env, int64_t mb) {
+  int64_t now;
+  char text[24];
+
+  if (loaded() != NULL) return an_int(env, opened_page_mb);
+  pthread_mutex_lock(&open_lock);
+  if (opened_path != NULL) {
+    now = opened_page_mb;
+  } else {
+    /* Before the plugin opens nothing reads the variable, and a value the caller set wins. */
+    now = page_mb();
+    if (now == 0 && getenv("NEURON_SCRATCHPAD_PAGE_SIZE") == NULL && mb > 0) {
+      snprintf(text, sizeof text, "%lld", (long long)mb);
+      if (setenv("NEURON_SCRATCHPAD_PAGE_SIZE", text, 1) == 0) now = mb;
+    }
+  }
+  pthread_mutex_unlock(&open_lock);
+  return an_int(env, now);
 }
 
 an_term xla_cc_flags(an_env *env) {
@@ -867,16 +915,26 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b) {
   return xla_result_list_Float_ok(env, xla_list_Float_end(env, &out));
 }
 
+/* The device of a program compiled for no device in particular (`struct key`, `struct program`). */
+#define ANY_DEVICE (-1)
+
 /* The serialized xla.CompileOptionsProto of a program on the device of global id `id`, into `out` (32 bytes are
    enough); its length. The plugin aborts on an empty one:
    executable_build_options (3) { num_replicas (4): 1, num_partitions (5): 1,
      device_assignment (9) { replica_count (1): 1, computation_count (2): 1,
-       computation_devices (3) { replica_device_ids (1): [id] } } } */
+       computation_devices (3) { replica_device_ids (1): [id] } } }
+   With `id` ANY_DEVICE, a portable program, which runs on the device that `execute_device` names:
+   executable_build_options (3) { num_replicas (4): 1, num_partitions (5): 1 }, compile_portable_executable (4): true */
 static size_t compile_options(int64_t id, uint8_t *out) {
   uint8_t varint[10];
   size_t n = 0, k = 0, i;
   uint64_t v = (uint64_t)id;
 
+  if (id == ANY_DEVICE) {
+    static const uint8_t any[] = {0x1a, 0x04, 0x20, 0x01, 0x28, 0x01, 0x20, 0x01};
+    memcpy(out, any, sizeof any);
+    return sizeof any;
+  }
   do {
     varint[n++] = (uint8_t)((v & 0x7F) | (v > 0x7F ? 0x80 : 0));
     v >>= 7;
@@ -907,7 +965,7 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
   ng_str text = k->text;
   size_t outputs = k->outputs;
   int64_t device = k->device;
-  size_t options_size = compile_options(device_ids[device], options);
+  size_t options_size = compile_options(device == ANY_DEVICE ? ANY_DEVICE : device_ids[device], options);
   const PJRT_Api *a = loaded();
   struct program *p;
   size_t got;
@@ -1010,6 +1068,7 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
 an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices,
                     ng_str flags) {
   struct program *p;
+  struct xla_Program_state *state;
   struct key k;
   int64_t *inputs, x, device = 0;
   size_t n = 0;
@@ -1030,10 +1089,23 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
   }
   /* A CPU plugin compiles the same program whatever the flags: they are not part of its key. */
   if (!sets_cc_flags) flags = (ng_str){.data = "", .len = 0};
-  k = (struct key){.text = text, .flags = flags, .outputs = (size_t)outputs, .device = device};
+  k = (struct key){.text = text,
+                   .flags = flags,
+                   .outputs = (size_t)outputs,
+                   .device = __atomic_load_n(&portable, __ATOMIC_RELAXED) < 0 ? device : ANY_DEVICE};
   p = cache_find(&k);
   if (p == NULL) {
     p = compile_text(env, &k, &failure);
+    /* A plugin that refuses a portable program compiles one per device from then on, if that compiles. When both
+       fail, the error is the per-device one: the program's own where the plugin refuses portable programs, and the
+       same as the portable one where it does not. */
+    if (p == NULL && k.device == ANY_DEVICE && __atomic_load_n(&portable, __ATOMIC_RELAXED) == 0) {
+      k.device = device;
+      p = compile_text(env, &k, &failure);
+      if (p != NULL) __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
+    } else if (p != NULL && k.device == ANY_DEVICE) {
+      __atomic_store_n(&portable, 1, __ATOMIC_RELAXED);
+    }
     if (p == NULL) {
       free(inputs);
       return failure;
@@ -1044,7 +1116,9 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
     p = cache_add(p);
   }
   free(inputs);
-  xla_Program_new(env, &term)->program = p;
+  state = xla_Program_new(env, &term);
+  state->program = p;
+  state->device = device;
   return xla_result_Program_ok(env, term);
 }
 
@@ -1058,6 +1132,7 @@ an_term xla_call(an_env *env, struct xla_Program_state *p) {
   if (p->program != NULL) {
     __atomic_add_fetch(&p->program->refs, 1, __ATOMIC_RELAXED);
     state->program = p->program;
+    state->device = p->device;
   }
   return term;
 }
@@ -1088,14 +1163,14 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   xla_list_Buffer_builder list;
   int64_t *kept;
   size_t i, j, n, nkept = 0;
-  bool short_of_memory = false, donated;
+  bool short_of_memory = false, donated, c_portable;
   int64_t device;
   an_term term;
 
   if (c->ran) return failed(env, "a call runs once");
   if (c->program == NULL) return failed(env, "the program of the call is closed");
   for (i = 0; i < c->count; i++) {
-    if (c->args[i]->device != c->program->device) {
+    if (c->args[i]->device != c->device) {
       return failed(env, "an argument of the run is on another device than its program");
     }
   }
@@ -1130,12 +1205,15 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
                                            .num_devices = 1,
                                            .num_args = c->count,
                                            .output_lists = out_lists,
-                                           .device_complete_events = done};
+                                           .device_complete_events = done,
+                                           .execute_device =
+                                               c->program->device == ANY_DEVICE ? devices[c->device] : NULL};
   err = a->PJRT_LoadedExecutable_Execute(&ex);
   free(args);
   free(kept);
   if (err == NULL) err = await_event(done[0]);
-  device = c->program->device;
+  device = c->device;
+  c_portable = c->program->device == ANY_DEVICE;
   call_clear(c);
   c->ran = true;
   xla_list_Buffer_begin(env, &list, n);
@@ -1153,7 +1231,15 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
     xla_list_Buffer_push(env, &list, term);
   }
   free(outs);
-  if (err != NULL) return pjrt_failed(env, err, "the run failed");
+  if (err != NULL) {
+    /* A plugin that compiles a portable program but cannot run it where `execute_device` says: later compiles are
+       per device (programs held already stay portable; AGENTICA_ML_XLA_PORTABLE=0 sets it from the start). */
+    if (c_portable) {
+      __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
+      return pjrt_failed(env, err, "the run of a portable program failed (set AGENTICA_ML_XLA_PORTABLE=0)");
+    }
+    return pjrt_failed(env, err, "the run failed");
+  }
   if (short_of_memory) return failed(env, "out of memory");
   return xla_result_list_Buffer_ok(env, xla_list_Buffer_end(env, &list));
 }

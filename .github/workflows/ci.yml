@@ -408,6 +408,12 @@ jobs:
           TENSOR_REQUIRE_XLA: '1'
         run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc
 
+      - name: Test the scratchpad page of Qwen3 on XLA
+        working-directory: transformers
+        env:
+          TENSOR_REQUIRE_XLA: '1'
+        run: agentica test --max-steps 200000000 test/qwen3_scratchpad_test.agc
+
       - name: Test Qwen3 F16 weights on XLA
         working-directory: transformers
         env:

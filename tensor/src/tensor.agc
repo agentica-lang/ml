@@ -132,6 +132,10 @@ def xla_device() -> Types.Device = Xla.device()
 ## `NEURON_RT_VISIBLE_CORES` shows; none when the plugin does not load.
 def xla_devices() -> List[Types.Device] = Xla.devices()
 
+## The scratchpad page of Neuron's runtime in MB for aliased buffers of up to `bytes` (`Xla.scratchpad`): set before
+## the XLA plugin opens when the default is too small, else an error that names the value to set.
+def xla_scratchpad(bytes: Int) -> Result[Int] = Xla.scratchpad(bytes)
+
 ## True when `backend` can run on this machine: `Reference` always can, `Torch`
 ## when the native libtorch module is built (`[native.torch] optional = true` in
 ## `agentica.toml`), `Ggml` when the native ggml module is built and, for

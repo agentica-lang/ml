@@ -734,8 +734,11 @@ end
   and AWS's Neuron plugin, named by `AGENTICA_ML_NEURON_PLUGIN`
   (`src/xla_device.agc`), serves `Device.Neuron(i)` for each core
   `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`). A buffer lives on
-  one device, a program is compiled for a list of devices (one today, a
-  device assignment in its options) and its arguments must be there, and
+  one device, a program is compiled with no device of its own (a portable
+  program, `compile_portable_executable`) and runs on the device of its call
+  (`execute_device`), where its arguments must be; a plugin that refuses a
+  portable program compiles one per device (a device assignment in its
+  options) from then on, and
   `to_device` copies between them. A traced `to_device` lowers only to the
   program's own device. A program has the flags of Neuron's compiler of its
   phase (`Trace.Phase`: `Prompt`, `Decode`, `Any`; `src/xla_device.agc`):
@@ -745,7 +748,11 @@ end
   under a lock and puts it back after;
   the base of every phase is the variable as it was when the plugin opened. A
   CPU plugin reads no such flags and the environment is left alone. The cache of
-  the process keys a program by its text, its flags and its device. `AGENTICA_ML_XLA_CPU_DEVICES=n`, a test knob, asks our
+  the process keys a program by its text and its flags, and by its device only
+  where programs are not portable. The scratchpad page
+  (`NEURON_SCRATCHPAD_PAGE_SIZE`) is read by Neuron's runtime when the plugin
+  opens; `Xla.scratchpad` sets it before then, and every program's flags carry
+  it. `AGENTICA_ML_XLA_CPU_DEVICES=n`, a test knob, asks our
   CPU plugin for `n` host devices, so a test loads it as the override and runs
   `Neuron(0)` and `Neuron(1)` on one machine. The site page `tensor/neuron` is
   the guide. A compiled program goes in a cache of the process keyed by its
