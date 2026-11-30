@@ -224,8 +224,9 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int) -> Resul
     Types.Op.Copy -> ok([])
     Types.Op.Contiguous -> ok([])
     Types.Op.ToDevice(Types.Device.Cpu) -> ok([])
+    Types.Op.ToDevice(Types.Device.Neuron(0)) -> ok([])
     Types.Op.ToDevice(device) ->
-      error("XLA runs on the CPU only; cannot lower to_device to #{Types.device_name(device)}")
+      error("XLA runs on Cpu or Neuron(0); cannot lower to_device to #{Types.device_name(device)}")
     Types.Op.Add -> elementwise("add", a, out, first)
     Types.Op.Sub -> elementwise("subtract", a, out, first)
     Types.Op.Mul -> elementwise("multiply", a, out, first)

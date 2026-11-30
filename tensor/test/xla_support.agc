@@ -5,18 +5,31 @@
 
 import Tensor from "../tensor"
 
-XLA = Tensor.Backend.Xla(Tensor.Device.Cpu)
 REF = Tensor.Backend.Reference
 ## The largest gap allowed, relative to the largest reference value of a tensor.
 TOL = 0.000001
 
+## `Backend.Xla` on the device the plugin serves: `Cpu`, or `Neuron(0)` under `AGENTICA_ML_XLA_PLUGIN`.
+def xla() -> Tensor.Backend = Tensor.Backend.Xla(Tensor.xla_device())
+
 ## True when the plugin is there; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
 def present() -> Result[Bool]
-  return ok(true) if Tensor.available(XLA)
+  return ok(true) if Tensor.available(xla())
   flag = System.env("TENSOR_REQUIRE_XLA")
   return ok(false) if !flag.ok?
   return ok(false) if try flag == ""
   error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
+end
+
+## True, with a `SKIP` line on stderr, when the plugin serves a NeuronCore, which fails `what` today (ml#475): the
+## Neuron run skips that check by name and every other run keeps it.
+def neuron_limit?(what: String) -> Bool
+  case Tensor.xla_device()
+    Tensor.Device.Neuron(_) ->
+      IO.warn("SKIP on Neuron (ml#475): #{what}")
+      true
+    _ -> false
+  end
 end
 
 ## `count` floats in `[-scale, scale)` from `seed`.

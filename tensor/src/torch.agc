@@ -867,7 +867,7 @@ end
 def ready(device: Types.Device, op: String) -> Result[Bool]
   case device
     Types.Device.Cpu -> usable(op)
-    Types.Device.Vulkan(i) -> error("#{op}: the torch backend runs on Cpu only, got Vulkan(#{i})")
+    _ -> error("#{op}: the torch backend runs on Cpu only, got #{Types.device_name(device)}")
   end
 end
 

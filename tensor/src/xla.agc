@@ -27,6 +27,9 @@ BF16_MAX = 3.3895313892515355e38
 ## The name of the plugin in the cache.
 FILE = "pjrt_c_api_cpu_plugin.so"
 
+## The variable that names another PJRT plugin, such as Neuron's `libneuronpjrt.so`, in place of our CPU plugin.
+PLUGIN_ENV = "AGENTICA_ML_XLA_PLUGIN"
+
 ## One plugin of the release: the machine it is for, where it is, its size in bytes and its sha256 (the ones of the
 ## release's files; `SHA256SUMS` has the sha256).
 struct Plugin
@@ -108,12 +111,25 @@ end
 ## The folder of the plugin `p` in the cache, named by its sha256.
 def plugin_dir(p: Plugin) -> Result[String] = Path.join([try cache_dir(), p.sha256])
 
-## Where the plugin of this machine is once installed.
-def plugin_path() -> Result[String] = Path.join([try plugin_dir(try plugin()), FILE])
+## The plugin the backend loads: the file of `AGENTICA_ML_XLA_PLUGIN` when it is set and not empty, else ours, where
+## `tools/install_xla.agc` puts it.
+def plugin_path() -> Result[String]
+  given = set_env(PLUGIN_ENV)
+  return ok(given) if not given.empty?
+  Path.join([try plugin_dir(try plugin()), FILE])
+end
 
-## True when `device` can hold XLA tensors here: the module is built, the device is the CPU, and the plugin loads.
+## The one device the XLA backend serves in this process: `Neuron(0)` under `AGENTICA_ML_XLA_PLUGIN` (the first
+## NeuronCore that `NEURON_RT_VISIBLE_CORES` shows), else `Cpu`.
+def device() -> Types.Device
+  return Types.Device.Neuron(0) if not set_env(PLUGIN_ENV).empty?
+  Types.Device.Cpu
+end
+
+## True when `device` can hold XLA tensors here: the module is built, the device is the one the plugin serves
+## (`device()`), and the plugin loads.
 def available(device: Types.Device) -> Bool
-  return false if device != Types.Device.Cpu
+  return false if device != device()
   usable("available").ok?
 end
 
@@ -225,9 +241,9 @@ def append_file(t: Types.Tensor, path: String) -> Result[Void]
   Reference.append_file(try Reference.from_list(try to_list(t), t.shape, t.dtype), path)
 end
 
-## `t` on `device`: the CPU is the only device, so `t` itself.
+## `t` on `device`: the backend serves one device, so `t` itself.
 def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
-  _ = try cpu(device, "to_device")
+  _ = try served(device, "to_device")
   ok(t)
 end
 
@@ -351,7 +367,7 @@ def run_call(program: XlaRaw.Program, args: List[Types.Tensor]) -> Result[List[X
 end
 
 def tensor_of(shape: List[Int], dtype: Types.Dtype, h: XlaRaw.Buffer) -> Types.Tensor
-  Types.Tensor(shape: shape, dtype: dtype, backend: Types.Backend.Xla(Types.Device.Cpu), handle: Types.Handle.Xla(h))
+  Types.Tensor(shape: shape, dtype: dtype, backend: Types.Backend.Xla(device()), handle: Types.Handle.Xla(h))
 end
 
 ## The reference tensor `t` as an XLA tensor.
@@ -378,16 +394,24 @@ def file_dtype(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[I
   ready(device, dtype, op)
 end
 
-## The plugin is loaded, the device is the CPU, and the dtype's code for the native calls.
+## The plugin is loaded, the device is the one it serves, and the dtype's code for the native calls.
 def ready(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[Int]
-  _ = try cpu(device, op)
+  _ = try served(device, op)
   _ = try usable(op)
   code_of(dtype, op)
 end
 
-def cpu(device: Types.Device, op: String) -> Result[Bool]
-  return ok(true) if device == Types.Device.Cpu
-  error("#{op}: the XLA backend runs on the CPU only, got #{Types.device_name(device)}")
+def served(device: Types.Device, op: String) -> Result[Bool]
+  return ok(true) if device == device()
+  case device
+    Types.Device.Neuron(0) -> error("#{op}: Neuron(0) needs #{PLUGIN_ENV}, the path of Neuron's libneuronpjrt.so")
+    Types.Device.Neuron(i) ->
+      error(
+        "#{op}: the XLA backend serves one NeuronCore, Neuron(0): pick it with NEURON_RT_VISIBLE_CORES, got Neuron(#{i})",
+      )
+    Types.Device.Cpu -> error("#{op}: #{PLUGIN_ENV} is set, so the XLA backend serves Neuron(0), not Cpu")
+    Types.Device.Vulkan(i) -> error("#{op}: the XLA backend runs on Cpu or Neuron(0), got Vulkan(#{i})")
+  end
 end
 
 ## The dtype codes of `native/xla.c`.

@@ -59,11 +59,14 @@ struct Block
   bytes: Int
 end
 
-## Where a backend computes: the host CPU, or the Vulkan device of that index
-## (ggml's numbering). `Reference` and `Torch` serve `Cpu` only.
+## Where a backend computes: the host CPU, the Vulkan device of that index
+## (ggml's numbering), or the NeuronCore of that index among the ones
+## `NEURON_RT_VISIBLE_CORES` shows (XLA through Neuron's plugin only).
+## `Reference` and `Torch` serve `Cpu` only.
 enum Device
   Cpu
   Vulkan(Int)
+  Neuron(Int)
 end
 
 enum Backend
@@ -359,6 +362,7 @@ def device_name(device: Device) -> String
   case device
     Device.Cpu -> "Cpu"
     Device.Vulkan(i) -> "Vulkan(#{i})"
+    Device.Neuron(i) -> "Neuron(#{i})"
   end
 end
 

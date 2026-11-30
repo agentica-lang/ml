@@ -90,7 +90,7 @@ def test_xla_rejects_a_device_other_than_cpu() -> Result[Void]
 
   case r
     ok(_) -> error("XLA accepted a Vulkan to_device target")
-    error(e) -> Test.assert(e.message.include?("XLA runs on the CPU only"), e.message)
+    error(e) -> Test.assert(e.message.include?("XLA runs on Cpu or Neuron(0)"), e.message)
   end
 end
 

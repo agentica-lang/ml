@@ -1,0 +1,91 @@
+---
+title: XLA on AWS Neuron
+description: Run Backend.Xla on a NeuronCore of an AWS Inferentia2 or Trainium machine, through Neuron's PJRT plugin.
+weight: 3
+---
+
+`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or any other one that `AGENTICA_ML_XLA_PLUGIN` names. AWS ships one for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
+
+## Set up
+
+Start the machine from an AWS Deep Learning AMI Neuron (Ubuntu 24.04). It has the Neuron driver, the runtime and the Python environments under `/opt`; the plugin is in the JAX one. Install Agentica from its [release](https://github.com/agentica-lang/agentica/releases) and get the ml packages as usual. Then set four variables:
+
+```sh
+export PATH=/opt/aws_neuronx_venv_jax_0_10/bin:$PATH
+export AGENTICA_ML_XLA_PLUGIN=/opt/aws_neuronx_venv_jax_0_10/lib/python3.12/site-packages/libneuronxla/libneuronpjrt.so
+export NEURON_RT_VISIBLE_CORES=0
+export NEURON_CC_FLAGS=""
+```
+
+- `PATH` must hold the environment's `bin`: the plugin runs the Neuron compiler, `neuronx-cc`, from there.
+- `AGENTICA_ML_XLA_PLUGIN` is the plugin's file. Set and not empty, it replaces our CPU plugin for the whole process, and `tools/install_xla.agc` is not needed. Empty or unset, the backend loads the CPU plugin.
+- `NEURON_RT_VISIBLE_CORES` picks the NeuronCore, here the first. A process uses one core.
+- `NEURON_CC_FLAGS` passes options to the compiler (see bf16 below).
+
+The folder of the environment changes with the AMI; `ls /opt` shows it.
+
+## The device
+
+Under `AGENTICA_ML_XLA_PLUGIN` the backend is `Backend.Xla(Device.Neuron(0))`: core 0 of the ones `NEURON_RT_VISIBLE_CORES` shows, so `NEURON_RT_VISIBLE_CORES=1` puts `Neuron(0)` on the second core. `Tensor.xla_device()` gives the device of this process, `Neuron(0)` or `Cpu`, so a program that does not hard-code it runs on both:
+
+```agentica
+backend = Tensor.Backend.Xla(Tensor.xla_device())
+x = Tensor.ones([4], Tensor.Dtype.F32, backend).unwrap!
+```
+
+While the plugin is Neuron's, `Xla(Device.Cpu)` is not available, and the other way round; `Neuron(1)` and up are refused with an error that names `NEURON_RT_VISIBLE_CORES`. To use both cores, run two processes, one per core.
+
+## Compiling
+
+Each traced function is compiled by `neuronx-cc` when it first runs, which is slower than on the CPU: about 1.6 s for a small program and up to about 40 s for a big one (a training step over a hundred parameters takes 35 s). Opening the plugin takes about 5 s more. Neuron keeps the compiled programs in `/var/tmp/neuron-compile-cache`, so the same function compiles once per machine, and later runs take about 30 ms to load it. Shapes are part of a program: keep batch sizes fixed so that the cache hits.
+
+`agentica test` gives each test 30 s, so on a fresh cache a test whose program compiles longer fails with `RUNTIME-TEST-TIMEOUT`; run it once more when the compile cache has the other programs.
+
+## bf16
+
+By default the compiler keeps `F32` (`--auto-cast none`), so the answers match the CPU within 1e-6. For bf16 products, which are faster on a NeuronCore, set:
+
+```sh
+export NEURON_CC_FLAGS="--auto-cast matmult"
+```
+
+The compiler then runs every matrix product of every program it compiles in bf16. The answers move by about 1e-3, so compare with a tolerance to match.
+
+## Check it
+
+From the `tensor` and `train` folders of the ml repository, with the variables set:
+
+```sh
+cd tensor
+TENSOR_REQUIRE_XLA=1 timeout 1800 agentica test --max-steps 10000000 \
+  test/xla_test.agc test/xla_ops_test.agc test/xla_half_test.agc test/xla_bf16_test.agc \
+  test/xla_missing_test.agc test/xla_plugin_test.agc test/from_file_test.agc
+cd ../train
+TENSOR_REQUIRE_XLA=1 timeout 1800 agentica test --max-steps 10000000 \
+  test/fit_test.agc test/schedule_test.agc test/adamw_test.agc test/loop_test.agc \
+  test/resume_test.agc test/checkpoint_test.agc
+```
+
+`TENSOR_REQUIRE_XLA=1` makes a missing plugin a failure, not a pass. Every test passes; on a NeuronCore the checks listed below are skipped, and `agentica test` counts their tests as passed (it shows no output of a test that passes).
+
+## Limits
+
+These checks fail on a NeuronCore today, so the tests skip them there by name (`neuron_limit?` in `tensor/test/xla_support.agc` and `train/test/support.agc`); [ml#475](https://github.com/agentica-lang/ml/issues/475) tracks them:
+
+- `to_dtype` from `F32` to `I32` rounds to the nearest integer instead of truncating toward zero.
+- `scatter_add` and `set_rows` with an index outside the rows fail on the device (`NRT_EXEC_OOB`) instead of answering an error that says so. Indices in range work.
+- `top_ids` does not compile.
+- A product or an attention with `BF16` weights is about 1e-3 from `F32`, as if the weight were not widened first.
+- The training step of a hundred parameters in `fit_test` compiles in about 35 s, past the 30 s of a test ([agentica#2057](https://github.com/agentica-lang/agentica/issues/2057)).
+
+## Speed
+
+On an `inf2.xlarge`, from the first measurements (milliseconds, the median of a run, batch 64 / 256 / 1024):
+
+| | NeuronCore | XLA on the CPU |
+|---|---|---|
+| MLP 784-512-512-10, forward | 0.28 / 0.33 / 0.41 | 0.59 / 1.75 / 6.47 |
+| a training step of that MLP with Adam, F32 | 0.99 / 1.10 / 1.42 | 2.99 / 6.26 / 18.73 |
+| the same step, bf16 products | 0.86 / 0.88 / 0.93 | |
+
+A run costs about 0.2 ms more on a NeuronCore than on the CPU, so small programs are faster on the CPU and the NeuronCore wins as batches grow.

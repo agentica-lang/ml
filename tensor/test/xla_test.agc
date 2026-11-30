@@ -13,7 +13,7 @@ private
 
 def test_an_mlp_forward_compiled_by_xla_matches_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  got = try run_forward(Support.XLA)
+  got = try run_forward(Support.xla())
   want = try run_forward(Support.REF)
   Support.close(got, want)
 end
@@ -22,7 +22,7 @@ end
 ## optimizer's fused node.
 def test_chained_training_steps_compiled_by_xla_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  got = try train(Support.XLA)
+  got = try train(Support.xla())
   want = try train(Support.REF)
   Support.close(got, want)
 end
@@ -31,20 +31,20 @@ end
 def test_floats32_uploads_a_packed_list_to_xla() -> Result[Void]
   return ok() if !try Support.present()
   packed: List[Float32] = [1.5, -2.0, 3.0, 0.1]
-  got = try Tensor.floats32(packed, [2, 2], Support.XLA)
+  got = try Tensor.floats32(packed, [2, 2], Support.xla())
   try Test.eq(
     try Tensor.to_list(got),
     try Tensor.to_list(try Tensor.floats(packed.map { |x| x.to_f }, [2, 2], Support.REF)),
   )
 
-  Test.error?(Tensor.floats32(packed, [3], Support.XLA))
+  Test.error?(Tensor.floats32(packed, [3], Support.xla()))
 end
 
 ## `value_and_grad` on XLA compiles the graph for the call (`Trace.evaluate`).
 def test_value_and_grad_on_xla_matches_the_reference() -> Result[Void]
   return ok() if !try Support.present()
   ys = [0, 3, 1, 2, 3, 0]
-  got = try Trace.value_and_grad(try mlp_args(Support.XLA), mlp_loss(try Support.labels(ys, Support.XLA)))
+  got = try Trace.value_and_grad(try mlp_args(Support.xla()), mlp_loss(try Support.labels(ys, Support.xla())))
   want = try Trace.value_and_grad(try mlp_args(Support.REF), mlp_loss(try Support.labels(ys, Support.REF)))
   Support.close([got.value] + got.grads, [want.value] + want.grads)
 end
@@ -52,9 +52,9 @@ end
 ## Steps that close what they replace keep the number of live buffers flat: a run keeps nothing of its inputs.
 def test_steps_that_close_old_tensors_keep_no_buffer_alive() -> Result[Void]
   return ok() if !try Support.present()
-  a = try mlp_args(Support.XLA)
+  a = try mlp_args(Support.xla())
   params = a.drop(1)
-  fixed = [try Support.floats([0.5], [], Support.XLA), a[0], try Support.labels([0, 3, 1, 2, 3, 0], Support.XLA)]
+  fixed = [try Support.floats([0.5], [], Support.xla()), a[0], try Support.labels([0, 3, 1, 2, 3, 0], Support.xla())]
   step = try Trace.compile((params + fixed).map { |t| Trace.spec_of(t) }, &sgd_step)
   first = 0
   for i in 0...20
@@ -77,7 +77,7 @@ end
 ## find it in the cache of the process, and `eval` per step compiles once.
 def test_a_retrace_and_a_closed_function_compile_nothing_again() -> Result[Void]
   return ok() if !try Support.present()
-  args = try mlp_args(Support.XLA)
+  args = try mlp_args(Support.xla())
   specs = args.map { |t| Trace.spec_of(t) }
   f = try Trace.compile(specs, ->(xs: List[Tensor.Tensor]) { ok([try forward(xs)]) })
   want = try Trace.run(f, args)
@@ -97,7 +97,7 @@ end
 ## dataset at the ids of a batch, and an Adam update whose moments the run takes over (they are consumed).
 def test_gather_and_adam_step_compiled_by_xla_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  got = try gather_and_adam(Support.XLA)
+  got = try gather_and_adam(Support.xla())
   want = try gather_and_adam(Support.REF)
   Support.close(got, want)
 end
@@ -105,10 +105,10 @@ end
 ## An index outside the rows is an error, as on the reference, not a clamped row.
 def test_a_gather_index_outside_the_rows_is_an_error() -> Result[Void]
   return ok() if !try Support.present()
-  table = try Support.floats(Support.uniform(15, 31, 1.0), [5, 3], Support.XLA)
+  table = try Support.floats(Support.uniform(15, 31, 1.0), [5, 3], Support.xla())
   for bad in [[1, 5], [-1, 0]]
     r = Trace.eval(
-      [table, try Support.labels(bad, Support.XLA)],
+      [table, try Support.labels(bad, Support.xla())],
       ->(xs: List[Tensor.Tensor]) { Tensor.gather(xs[0], xs[1]) },
     )
 
@@ -127,7 +127,10 @@ def test_a_narrow_index_dtype_gathers_from_a_larger_table_and_checks_its_bounds(
   values = Support.uniform(600, 41, 1.0)
   ids = [0, 255, 7].map { |i| Tensor.Values.Int(i) }
   got = try Trace.eval(
-    [try Support.floats(values, [300, 2], Support.XLA), try Tensor.from_list(ids, [3], Tensor.Dtype.U8, Support.XLA)],
+    [
+      try Support.floats(values, [300, 2], Support.xla()),
+      try Tensor.from_list(ids, [3], Tensor.Dtype.U8, Support.xla()),
+    ],
     rows,
   )
 
@@ -137,17 +140,17 @@ def test_a_narrow_index_dtype_gathers_from_a_larger_table_and_checks_its_bounds(
   )
 
   try Support.close([got], [want])
-  bad = try Tensor.from_list([Tensor.Values.Int(-1)], [1], Tensor.Dtype.I8, Support.XLA)
-  r = Trace.eval([try Support.floats(Support.uniform(400, 42, 1.0), [200, 2], Support.XLA), bad], rows)
+  bad = try Tensor.from_list([Tensor.Values.Int(-1)], [1], Tensor.Dtype.I8, Support.xla())
+  r = Trace.eval([try Support.floats(Support.uniform(400, 42, 1.0), [200, 2], Support.xla()), bad], rows)
   try Test.assert(!r.ok?, "gather at -1 of 200 rows ran on XLA")
-  past = try Tensor.from_list([Tensor.Values.Int(200)], [1], Tensor.Dtype.U8, Support.XLA)
-  r = Trace.eval([try Support.floats(Support.uniform(200, 43, 1.0), [100, 2], Support.XLA), past], rows)
+  past = try Tensor.from_list([Tensor.Values.Int(200)], [1], Tensor.Dtype.U8, Support.xla())
+  r = Trace.eval([try Support.floats(Support.uniform(200, 43, 1.0), [100, 2], Support.xla()), past], rows)
   Test.assert(!r.ok?, "gather at 200 of 100 rows ran on XLA")
 end
 
 def test_an_adam_step_consumes_the_moments_it_updates() -> Result[Void]
   return ok() if !try Support.present()
-  args = try adam_args(Support.XLA)
+  args = try adam_args(Support.xla())
   f = try Trace.compile(args.map { |t| Trace.spec_of(t) }, &adam)
   _ = try Trace.run(f, args)
   try Test.assert(Tensor.to_list(args[0]).ok?, "the parameter was consumed")
@@ -158,7 +161,7 @@ end
 
 def test_adam_steps_that_consume_their_moments_keep_no_buffer_alive() -> Result[Void]
   return ok() if !try Support.present()
-  args = try adam_args(Support.XLA)
+  args = try adam_args(Support.xla())
   f = try Trace.compile(args.map { |t| Trace.spec_of(t) }, &adam)
   first = 0
   for i in 0...20
@@ -178,7 +181,7 @@ end
 
 def test_an_eager_op_on_xla_is_an_error_naming_it() -> Result[Void]
   return ok() if !try Support.present()
-  a = try Support.floats([1.0, 2.0], [2], Support.XLA)
+  a = try Support.floats([1.0, 2.0], [2], Support.xla())
   r = Tensor.add(a, a)
   try Test.assert(!r.ok?, "an eager add on XLA ran")
   Test.assert(r.message.start_with?("add does not run eagerly on the XLA backend"), r.message)
@@ -187,14 +190,14 @@ end
 def test_the_creation_ops_round_trip() -> Result[Void]
   return ok() if !try Support.present()
   ints = [Tensor.Values.Int(-3), Tensor.Values.Int(7)]
-  try Test.eq(try Tensor.to_list(try Tensor.from_list(ints, [2], Tensor.Dtype.I64, Support.XLA)), ints)
+  try Test.eq(try Tensor.to_list(try Tensor.from_list(ints, [2], Tensor.Dtype.I64, Support.xla())), ints)
   try Test.eq(
-    try Tensor.to_list(try Tensor.arange(0, 3, 1, Tensor.Dtype.I32, Support.XLA)),
+    try Tensor.to_list(try Tensor.arange(0, 3, 1, Tensor.Dtype.I32, Support.xla())),
     [Tensor.Values.Int(0), Tensor.Values.Int(1), Tensor.Values.Int(2)],
   )
 
   Test.eq(
-    try Tensor.to_list(try Tensor.ones([2], Tensor.Dtype.Bool, Support.XLA)),
+    try Tensor.to_list(try Tensor.ones([2], Tensor.Dtype.Bool, Support.xla())),
     [Tensor.Values.Bool(true), Tensor.Values.Bool(true)],
   )
 end
@@ -202,7 +205,7 @@ end
 def test_a_device_other_than_the_cpu_is_an_error() -> Result[Void]
   r = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Vulkan(0)))
   try Test.assert(!r.ok?, "XLA made a tensor on Vulkan")
-  try Test.assert(r.message.include?("the XLA backend runs on the CPU only"), r.message)
+  try Test.assert(r.message.include?("the XLA backend runs on Cpu or Neuron(0)"), r.message)
   Test.assert(!Tensor.available(Tensor.Backend.Xla(Tensor.Device.Vulkan(0))), "XLA says it has a Vulkan device")
 end
 

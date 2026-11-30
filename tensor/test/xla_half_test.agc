@@ -33,7 +33,7 @@ end
 def floats(t: Tensor.Tensor) -> Result[List[Float]] = Support.values(t)
 
 def half(path: String, offset: Int, shape: List[Int], format: Tensor.FloatFormat) -> Result[Tensor.Tensor]
-  Tensor.from_file(path, offset, shape, format, Support.XLA, Tensor.Dtype.F16)
+  Tensor.from_file(path, offset, shape, format, Support.xla(), Tensor.Dtype.F16)
 end
 
 def test_a_half_load_converts_each_format() -> Result[Void]
@@ -46,7 +46,7 @@ def test_a_half_load_converts_each_format() -> Result[Void]
     try Test.eq(try floats(f16), [1.0, -2.0, 0.5, 1.0 / 16777216.0, 65504.0])
     bf16 = try half(path, 25, [1, 3], Tensor.FloatFormat.BF16)
     try Test.eq(try floats(bf16), [1.0, -3.0, 0.5])
-    bytes = try Tensor.from_bytes(try Bytes.from_list([0, 60, 0, 192]), [2], Tensor.FloatFormat.F16, Support.XLA)
+    bytes = try Tensor.from_bytes(try Bytes.from_list([0, 60, 0, 192]), [2], Tensor.FloatFormat.F16, Support.xla())
     try Test.eq(try floats(bytes), [1.0, -2.0])
     ok()
   end
@@ -71,7 +71,7 @@ end
 def test_f16_values_made_from_a_list_round_to_nearest_even() -> Result[Void]
   return ok() if !try Support.present()
   values = [0.1, -0.1, 1.0009765625, 1.00146484375, 0.00000005960464477539063, 1.0 / 33554432.0]
-  t = try Tensor.from_list(values.map { |x: Float| Tensor.Values.Float(x) }, [6], Tensor.Dtype.F16, Support.XLA)
+  t = try Tensor.from_list(values.map { |x: Float| Tensor.Values.Float(x) }, [6], Tensor.Dtype.F16, Support.xla())
   Test.eq(
     try floats(t),
     [0.0999755859375, -0.0999755859375, 1.0009765625, 1.001953125, 0.00000005960464477539063, 0.0],
@@ -83,7 +83,7 @@ end
 def test_a_list_value_beyond_f16_is_an_error_naming_its_element() -> Result[Void]
   return ok() if !try Support.present()
   for bad in [70000.0, 65520.0, -70000.0, Float.from_bits(9218868437227405312)]
-    r = Tensor.from_list(values_of([1.0, bad]), [2], Tensor.Dtype.F16, Support.XLA)
+    r = Tensor.from_list(values_of([1.0, bad]), [2], Tensor.Dtype.F16, Support.xla())
     try Test.assert(!r.ok?, "#{bad} was held as F16")
     try Test.assert(r.message.include?("outside what F16 holds"), r.message)
     try Test.assert(r.message.include?("element 1 "), r.message)
@@ -98,15 +98,15 @@ end
 def test_f16_values_round_trip_and_round_once() -> Result[Void]
   return ok() if !try Support.present()
   exact = [1.0, -2.0, 65504.0, -0.0]
-  t = try Tensor.from_list(values_of(exact), [4], Tensor.Dtype.F16, Support.XLA)
+  t = try Tensor.from_list(values_of(exact), [4], Tensor.Dtype.F16, Support.xla())
   got = try floats(t)
   try Test.eq(got, exact)
   try Test.eq(Float.to_bits(got[3]), Float.to_bits(-0.0))
-  nan = try Tensor.from_list(values_of([Float.from_bits(9221120237041090560)]), [1], Tensor.Dtype.F16, Support.XLA)
+  nan = try Tensor.from_list(values_of([Float.from_bits(9221120237041090560)]), [1], Tensor.Dtype.F16, Support.xla())
   back = (try floats(nan))[0]
   try Test.assert(back != back, "a NaN came back as #{back}")
   ties = [3.0 / 33554432.0, 1.0 + 1.0 / 2048.0 + 1.0 / 1099511627776.0, 1.0 + 1.0 / 2048.0]
-  rounded = try Tensor.from_list(values_of(ties), [3], Tensor.Dtype.F16, Support.XLA)
+  rounded = try Tensor.from_list(values_of(ties), [3], Tensor.Dtype.F16, Support.xla())
   Test.eq(try floats(rounded), [1.0 / 8388608.0, 1.0009765625, 1.0])
 end
 
@@ -143,7 +143,7 @@ end
 def test_a_half_weight_computes_as_the_f32_weight_it_holds() -> Result[Void]
   return ok() if !try Support.present()
   with_bytes(weight_bytes()) do |path|
-    shared = try inputs(Support.XLA)
+    shared = try inputs(Support.xla())
     w = try half(path, 0, [4, 3], Tensor.FloatFormat.F32)
     compiled = try Trace.compile(
       [Trace.spec_of(shared[0]), Trace.spec_of(shared[1]), Trace.spec_of(w)],
@@ -161,8 +161,8 @@ end
 def test_a_rounded_half_weight_stays_within_one_f16_step_of_the_f32_product() -> Result[Void]
   return ok() if !try Support.present()
   values = Support.uniform(12, 3, 1.0)
-  w16 = try Tensor.from_list(values_of(values), [4, 3], Tensor.Dtype.F16, Support.XLA)
-  shared = try inputs(Support.XLA)
+  w16 = try Tensor.from_list(values_of(values), [4, 3], Tensor.Dtype.F16, Support.xla())
+  shared = try inputs(Support.xla())
   compiled = try Trace.compile(
     [Trace.spec_of(shared[0]), Trace.spec_of(w16)],
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },
@@ -190,7 +190,7 @@ end
 ## A half weight is for inference: a gradient over one is an error, as on ggml.
 def test_a_gradient_over_an_f16_weight_is_an_error() -> Result[Void]
   return ok() if !try Support.present()
-  w = try Tensor.from_list(values_of([1.0, 2.0]), [2], Tensor.Dtype.F16, Support.XLA)
+  w = try Tensor.from_list(values_of([1.0, 2.0]), [2], Tensor.Dtype.F16, Support.xla())
   r = Trace.value_and_grad(
     [w],
     ->(xs: List[Tensor.Tensor]) { Tensor.sum(try Tensor.to_dtype(xs[0], Tensor.Dtype.F32), none, false) },

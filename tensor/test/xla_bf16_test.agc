@@ -52,8 +52,8 @@ end
 def test_xla_preserves_signaling_nan_bits_when_loading_bf16() -> Result[Void]
   return ok() if !try Support.present()
   Files.with_file("xla-bf16-bits", try Bytes.from_list([129, 127, 129, 255])) do |path|
-    input = try Tensor.from_file(path, 0, [2], Tensor.FloatFormat.BF16, Support.XLA, Tensor.Dtype.BF16)
-    output = try Tensor.zeros([2], Tensor.Dtype.I16, Support.XLA)
+    input = try Tensor.from_file(path, 0, [2], Tensor.FloatFormat.BF16, Support.xla(), Tensor.Dtype.BF16)
+    output = try Tensor.zeros([2], Tensor.Dtype.I16, Support.xla())
     text = <<~MLIR
       module {
         func.func public @main(%arg0: tensor<2xbf16>) -> tensor<2xi16> {
@@ -92,14 +92,14 @@ end
 def test_bf16_values_made_from_a_list_round_to_nearest_even_once() -> Result[Void]
   return ok() if !try Support.present()
   values = [1.0 + 1.0 / 256.0, 1.0 + 3.0 / 256.0, 1.0 + 1.0 / 256.0 + 1.0 / 1099511627776.0, 0.1, -0.1, MAX]
-  t = try Tensor.from_list(values_of(values), [6], Tensor.Dtype.BF16, Support.XLA)
+  t = try Tensor.from_list(values_of(values), [6], Tensor.Dtype.BF16, Support.xla())
   Test.eq(try floats(t), [1.0, 1.015625, 1.0078125, 0.10009765625, -0.10009765625, MAX])
 end
 
 def test_a_list_value_beyond_bf16_is_an_error_naming_its_element() -> Result[Void]
   return ok() if !try Support.present()
   for bad in [3.4e38, -3.4e38, Float.from_bits(9218868437227405312)]
-    r = Tensor.from_list(values_of([1.0, bad]), [2], Tensor.Dtype.BF16, Support.XLA)
+    r = Tensor.from_list(values_of([1.0, bad]), [2], Tensor.Dtype.BF16, Support.xla())
     try Test.assert(!r.ok?, "#{bad} was held as BF16")
     try Test.assert(r.message.include?("outside what BF16 holds"), r.message)
     try Test.assert(r.message.include?("element 1 "), r.message)
@@ -113,13 +113,13 @@ def test_an_f32_file_rounds_to_bf16_and_refuses_what_it_cannot_hold() -> Result[
   return ok() if !try Support.present()
   bytes = [0.1, -2.5].flat_map { |x: Float| Files.f32_bytes(x) }
   try Files.with_file("xla-bf16", try Bytes.from_list(bytes)) do |path|
-    t = try Tensor.from_file(path, 0, [2], Tensor.FloatFormat.F32, Support.XLA, Tensor.Dtype.BF16)
+    t = try Tensor.from_file(path, 0, [2], Tensor.FloatFormat.F32, Support.xla(), Tensor.Dtype.BF16)
     Test.eq(try floats(t), [0.10009765625, -2.5])
   end
 
   big = [1.0, 3.4e38].flat_map { |x: Float| Files.f32_bytes(x) }
   Files.with_file("xla-bf16", try Bytes.from_list(big)) do |path|
-    r = Tensor.from_file(path, 0, [2], Tensor.FloatFormat.F32, Support.XLA, Tensor.Dtype.BF16)
+    r = Tensor.from_file(path, 0, [2], Tensor.FloatFormat.F32, Support.xla(), Tensor.Dtype.BF16)
     try Test.assert(!r.ok?, "3.4e38 was loaded as BF16")
     try Test.assert(r.message.include?("outside what BF16 holds"), r.message)
     Test.assert(r.message.include?("element 1 "), r.message)
@@ -146,7 +146,7 @@ end
 def test_a_compiled_program_widens_a_bf16_input() -> Result[Void]
   return ok() if !try Support.present()
   values = [1.0, -0.5, 131072.0, 1.0 / 1073741824.0]
-  x = try Tensor.from_list(values_of(values), [2, 2], Tensor.Dtype.BF16, Support.XLA)
+  x = try Tensor.from_list(values_of(values), [2, 2], Tensor.Dtype.BF16, Support.xla())
   compiled = try Trace.compile(
     [Trace.spec_of(x)],
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.to_dtype(xs[0], Tensor.Dtype.F32)]) },
@@ -191,7 +191,7 @@ def bf16_backends() -> Result[List[Tensor.Backend]]
   ].select { |backend| Tensor.available(backend) }
 
   if try Support.present()
-    backends = backends.push(Support.XLA)
+    backends = backends.push(Support.xla())
   end
 
   ok(backends)
@@ -227,6 +227,7 @@ end
 
 def test_a_bf16_weight_computes_as_the_f32_weight_it_holds() -> Result[Void]
   for backend in try bf16_backends()
+    next if backend == Support.xla() and Support.neuron_limit?("a bf16 weight computes as F32")
     try same_weights(backend, 12, [4, 3], 3) do |half, wide|
       shared = try inputs(backend)
       compiled = try Trace.compile(
@@ -250,6 +251,7 @@ end
 ## Grouped-query attention with BF16 keys and values and an `F32` query.
 def test_attention_reads_bf16_keys_and_values() -> Result[Void]
   for backend in try bf16_backends()
+    next if backend == Support.xla() and Support.neuron_limit?("attention computes bf16 keys and values as F32")
     try attention_parity(backend)
   end
 

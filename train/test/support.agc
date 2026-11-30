@@ -6,7 +6,6 @@ REF = Tensor.Backend.Reference
 TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 GGML = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
-XLA = Tensor.Backend.Xla(Tensor.Device.Cpu)
 
 ## The ggml backends this machine has: its CPU backend when the module is
 ## built, and Vulkan device 0 when ggml sees one. With `TENSOR_REQUIRE_GGML`
@@ -26,13 +25,25 @@ end
 ## XLA when its plugin is installed (`tensor/tools/install_xla.agc`). With `TENSOR_REQUIRE_XLA` set to anything but ""
 ## (the `xla` job of CI sets it) a missing plugin is an error.
 def xla_backends() -> Result[List[Tensor.Backend]]
-  return ok([XLA]) if Tensor.available(XLA)
+  xla = Tensor.Backend.Xla(Tensor.xla_device())
+  return ok([xla]) if Tensor.available(xla)
   flag = System.env("TENSOR_REQUIRE_XLA")
   if flag.ok? and try flag != ""
     return error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
   end
 
   ok([])
+end
+
+## True, with a `SKIP` line on stderr, when `backend` is XLA on a NeuronCore, which fails `what` today (ml#475): the
+## Neuron run skips that check by name and every other run keeps it.
+def neuron_limit?(backend: Tensor.Backend, what: String) -> Bool
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Neuron(_)) ->
+      IO.warn("SKIP on Neuron (ml#475): #{what}")
+      true
+    _ -> false
+  end
 end
 
 ## The backends that run a step as one compiled program: ggml's and XLA.

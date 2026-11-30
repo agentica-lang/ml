@@ -41,10 +41,10 @@ end
 
 def test_expert_matmul_rejects_invalid_expert_ids() -> Result[Void]
   return ok() if !try Support.present()
-  weights = try Support.floats(Support.uniform(12, 1, 0.5), [3, 2, 2], Support.XLA)
-  x = try Support.floats([1.0, 2.0], [1, 1, 2], Support.XLA)
+  weights = try Support.floats(Support.uniform(12, 1, 0.5), [3, 2, 2], Support.xla())
+  x = try Support.floats([1.0, 2.0], [1, 1, 2], Support.xla())
   for bad in [-1, 3]
-    ids = try Tensor.from_list([Tensor.Values.Int(bad)], [1, 1], Tensor.Dtype.I32, Support.XLA)
+    ids = try Tensor.from_list([Tensor.Values.Int(bad)], [1, 1], Tensor.Dtype.I32, Support.xla())
     r = Trace.eval([weights, x, ids], ->(xs: List[Tensor.Tensor]) { Tensor.expert_matmul(xs[0], xs[1], xs[2]) })
     try Test.error?(r)
     try Test.assert(r.message.include?("outside the rows"), r.message)
@@ -166,18 +166,26 @@ end
 
 def test_elementwise_ops_and_dtype_conversions_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
+  ints = !Support.neuron_limit?("to_dtype from F32 to I32 truncates")
   agrees(
     ->(b: Tensor.Backend) { ok([try wide(b), try positive(b)]) },
     ->(xs: List[Tensor.Tensor]) {
-      ok([
+      out = [
         try Tensor.sigmoid(xs[0]),
         try Tensor.pow(xs[1], xs[0]),
         try Tensor.clamp(xs[0], -1.5, 2.0),
-        try Tensor.to_dtype(xs[0], Tensor.Dtype.I32),
-        try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), Tensor.Dtype.F32),
         try Tensor.to_dtype(xs[0], Tensor.Dtype.Bool),
         try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.Bool), Tensor.Dtype.F32),
-      ])
+      ]
+
+      return ok(out) if !ints
+      ok(
+        out +
+        [
+          try Tensor.to_dtype(xs[0], Tensor.Dtype.I32),
+          try Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), Tensor.Dtype.F32),
+        ],
+      )
     },
   )
 end
@@ -346,10 +354,11 @@ def test_scatter_add_matches_the_reference_and_checks_its_indices() -> Result[Vo
     },
   )
 
-  updates = try Support.floats(Support.uniform(6, 54, 1.0), [2, 3], Support.XLA)
+  return ok() if Support.neuron_limit?("scatter_add refuses an index outside the rows")
+  updates = try Support.floats(Support.uniform(6, 54, 1.0), [2, 3], Support.xla())
   for bad in [[1, 5], [-1, 0]]
     r = Trace.eval(
-      [try Support.labels(bad, Support.XLA), updates],
+      [try Support.labels(bad, Support.xla()), updates],
       ->(xs: List[Tensor.Tensor]) { Tensor.scatter_add(xs[0], xs[1], 5) },
     )
 
@@ -364,7 +373,7 @@ end
 ## backward is `scatter_add`), compiled by XLA.
 def test_value_and_grad_through_attention_and_an_embedding_matches_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  got = try embedding_gradients(Support.XLA)
+  got = try embedding_gradients(Support.xla())
   want = try embedding_gradients(Support.REF)
   Support.close(got, want)
 end
@@ -396,7 +405,7 @@ end
 ## The gradient of a loss through the ops of a transformer's block, by the rules of `trace.agc`, compiled by XLA.
 def test_value_and_grad_through_the_new_ops_matches_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  got = try gradients(Support.XLA)
+  got = try gradients(Support.xla())
   want = try gradients(Support.REF)
   Support.close(got, want)
 end
@@ -405,6 +414,7 @@ end
 ## lowest index first.
 def test_top_ids_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
+  return ok() if Support.neuron_limit?("top_ids compiles")
   agrees(
     ->(b: Tensor.Backend) {
       ok([
@@ -442,10 +452,11 @@ def test_set_rows_matches_the_reference_for_ranks_two_to_four() -> Result[Void]
     )
   end
 
-  cache = try Support.floats(Support.uniform(12, 94, 1.0), [4, 3], Support.XLA)
-  fresh = try Support.floats(Support.uniform(3, 95, 1.0), [1, 3], Support.XLA)
+  return ok() if Support.neuron_limit?("set_rows refuses a position outside the rows")
+  cache = try Support.floats(Support.uniform(12, 94, 1.0), [4, 3], Support.xla())
+  fresh = try Support.floats(Support.uniform(3, 95, 1.0), [1, 3], Support.xla())
   for bad in [[4], [-1]]
-    positions = try Support.labels(bad, Support.XLA)
+    positions = try Support.labels(bad, Support.xla())
     r = Trace.eval([cache, fresh, positions], ->(xs: List[Tensor.Tensor]) { Tensor.set_rows(xs[0], xs[1], xs[2]) })
 
     try Test.error?(r)
@@ -467,14 +478,14 @@ def test_identity_ops_match_the_reference_and_unsupported_xla_device_is_rejected
     },
   )
 
-  x = try Support.floats(Support.uniform(6, 97, 1.0), [2, 3], Support.XLA)
+  x = try Support.floats(Support.uniform(6, 97, 1.0), [2, 3], Support.xla())
   r = Trace.compile(
     [Trace.spec_of(x)],
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.to_device(xs[0], Tensor.Device.Vulkan(0))]) },
   )
 
   try Test.assert(!r.ok?, "XLA accepted a Vulkan to_device target")
-  Test.assert(r.message.include?("CPU only"), r.message)
+  Test.assert(r.message.include?("XLA runs on Cpu or Neuron(0)"), r.message)
 end
 
 def volume(shape: List[Int]) -> Int = shape.reduce(1) do |acc, d| acc * d end
@@ -512,7 +523,7 @@ def agrees(
   make: Fn[Tensor.Backend, Result[List[Tensor.Tensor]]],
   f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
 ) -> Result[Void]
-  inputs = try make.call(Support.XLA)
+  inputs = try make.call(Support.xla())
   compiled = try Trace.compile(inputs.map { |t| Trace.spec_of(t) }, f)
   got = try Trace.run(compiled, inputs)
   want = try f.call(try make.call(Support.REF))
