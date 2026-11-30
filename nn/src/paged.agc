@@ -6,6 +6,10 @@
 ## of a sequence (the padding of its reach) are its row 0. A block that two tables share (`fork`) is copied before one
 ## of them writes into it (`grow` answers the `Copy`). Every function takes values and answers new ones; out of
 ## blocks is an error, and the inputs are unchanged.
+##
+## A table must come from this pool, and a released table must not be used again: every function checks that the
+## blocks of a table are held, but once a released block is given to another table, a stale table that names it cannot
+## be told apart from a live one. Each function but `pool` costs the blocks of its table, not the blocks of the pool.
 
 ## The reserved block that the padding reads.
 ZERO = 0
@@ -25,10 +29,12 @@ struct Table
   length: Int = 0
 end
 
-## The rows of block `from` copied into block `to`, which the caller makes before the step writes into `to`.
+## The first `rows` rows of block `from` copied into block `to`, which the caller makes before the step writes into
+## `to`.
 struct Copy
   from: Int
   to: Int
+  rows: Int
 end
 
 ## What a change answers: the blocks and the table after it, and the copies to make first.
@@ -53,6 +59,7 @@ def blocks_for(length: Int, size: Int) -> Int = (length + size - 1) / size
 ## enough free blocks.
 def grow(b: Blocks, t: Table, n: Int) -> Result[Held]
   return error("grow takes 0 or more tokens, got #{n}") if n < 0
+  try check(b, t)
   length = t.length + n
   fresh = blocks_for(length, b.size) - t.blocks.size
   last = t.blocks.size - 1
@@ -70,7 +77,7 @@ def grow(b: Blocks, t: Table, n: Int) -> Result[Held]
     to = free.last
     free = free.take(free.size - 1)
     refs = refs.set(to, 1).set(blocks[last], refs[blocks[last]] - 1)
-    copies = [Copy(from: blocks[last], to: to)]
+    copies = [Copy(from: blocks[last], to: to, rows: t.length % b.size)]
     blocks = blocks.set(last, to)
     fresh -= 1
   end
@@ -97,7 +104,8 @@ def fork(b: Blocks, t: Table) -> Result[Held]
   ok(Held(blocks: b.with(refs: refs), table: t))
 end
 
-## The blocks after `t` is done: each is held once less, and a block no table holds is free again.
+## The blocks after `t` is done: each is held once less, and a block no table holds is free again. `t` must not be
+## used after it: its blocks may be given to another table.
 def release(b: Blocks, t: Table) -> Result[Blocks]
   try check(b, t)
   dropped(b, t.blocks)
@@ -114,6 +122,7 @@ end
 
 ## The rows of the pool that hold the tokens `from` to `from + n - 1` of `t`: where a step writes them.
 def slots(b: Blocks, t: Table, from: Int, n: Int) -> Result[List[Int]]
+  try check(b, t)
   if from < 0 or n < 0 or from + n > t.length
     return error("slots needs tokens inside the #{t.length} of the table, got #{n} from #{from}")
   end
@@ -121,13 +130,12 @@ def slots(b: Blocks, t: Table, from: Int, n: Int) -> Result[List[Int]]
   ok((from...(from + n)).map { |p| t.blocks[p / b.size] * b.size + p % b.size })
 end
 
-## The rows of the pool that a step reads for `t` over a `reach` of positions: the row of each token, then row 0 of the
-## zero block for each position past the length.
+## The rows of the pool that a step reads for `t` over a `reach` of positions, at least its length: the row of each
+## token, then row 0 of the zero block for each position past the length.
 def rows(b: Blocks, t: Table, reach: Int) -> Result[List[Int]]
-  return error("rows takes a reach of 0 or more, got #{reach}") if reach < 0
-  used = [reach, t.length].min.unwrap!
-  held = try slots(b, t, 0, used)
-  ok(held + List.repeat(ZERO * b.size, reach - used))
+  return error("rows needs a reach of at least the #{t.length} tokens of the table, got #{reach}") if reach < t.length
+  held = try slots(b, t, 0, t.length)
+  ok(held + List.repeat(ZERO * b.size, reach - t.length))
 end
 
 private

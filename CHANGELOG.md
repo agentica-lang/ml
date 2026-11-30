@@ -50,7 +50,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### nn
 
-- `Paged` (`pkg/nn/src/paged`) keeps the blocks of a paged KV cache: a pool of blocks with ref counts, a table of blocks per sequence, copy-on-write of a shared block, and the pool rows a step writes and reads; no tensors yet (ml#92).
+- `Paged` (`pkg/nn/paged`) keeps the blocks of a paged KV cache: a pool of blocks with ref counts, a table of blocks per sequence, copy-on-write of a shared block, and the pool rows a step writes and reads; no tensors yet (ml#92).
 
 ### transformers
 

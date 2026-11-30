@@ -137,8 +137,9 @@ Init.uniform(shape, limit, seed, backend), Init.glorot_uniform(shape, seed, back
 
 Padded (kv.agc)   the padded KV cache that the decoding models share: capacity, reach, reached,
                   padded_mask (with a `window` for a sliding-window layer), spread_of, written
-Paged (src/paged.agc)  the blocks of a paged KV cache, no tensors: pool, grow,
-                  fork, release, truncate, slots, rows
+Paged (paged.agc) the blocks of a paged KV cache, no tensors: pool, grow, fork,
+                  release, truncate, slots, rows (a table of this pool only;
+                  never reuse a released table)
 ```
 
 Every function returns `Result`; the checks are `tensor/`'s, plus the few
@@ -193,9 +194,13 @@ that are the layer's own (rank of `positional`, table length, heads).
   blocks in order, so a step writes its new rows at `slots` and reads its
   `rows`. Block 0 is never given out: its rows stay zero, and the padding of
   a reach reads it. A block that two tables share (`fork`) is copied before
-  one of them writes into it (`grow` answers the `Copy`). Out of blocks is an
-  error, and the inputs are unchanged. The tensors of the pool are the
-  decoder's.
+  one of them writes into it (`grow` answers the `Copy` of its first rows).
+  Out of blocks is an error, and the inputs are unchanged. Every function
+  refuses a table whose blocks are not held, but a table must come from this
+  pool and must not be used after its release: once a freed block is given
+  to another table, a stale table that names it looks live. Each operation
+  costs the blocks of its table, not of the pool. The tensors of the pool
+  are the decoder's.
 - **Attention is `Tensor.attention`.** `attention` splits the projections into
   heads with `reshape` and `permute`, applies the query and key norms, then
   `rope` (positions `0...seq` of each input, so a cross-attention gets rope
