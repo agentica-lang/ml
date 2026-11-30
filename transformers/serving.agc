@@ -393,8 +393,8 @@ def batch_width(g: Generate.Generator, limits: Limits) -> Int
   [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
 end
 
-## The widths of the batch graphs a run of `g` under `limits` takes (`bucket` of each count of rows), the ones a warm-up
-## compiles: `[1]` where it does not batch.
+## The widths of the batch graphs a run of `g` under `limits` takes where it pads (`Generate.buckets?`; `bucket` of
+## each count of rows), the ones a warm-up compiles: `[1]` where it does not batch.
 def widths(g: Generate.Generator, limits: Limits) -> List[Int]
   widest = batch_width(g, limits)
   return [1] if widest < 1

@@ -18,7 +18,8 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 
-## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
+## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many
+## graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
 struct Warmup
   widths: List[Int]
   compiles: Int

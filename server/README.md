@@ -90,7 +90,7 @@ logged as `warming DEVICE: ... compile_ms=...`. On Neuron, where a plan compiles
 (the Neuron compile cache keeps it for the next start), serving without it compiles while requests wait. The flag
 works on XLA only (elsewhere it does nothing) and is refused with `--kv-blocks`, whose paged steps it does not cover.
 Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` decodes per batch width, so
-`--warm-context 128 --max-batch 4` is 26 plans, about 40 minutes cold on an `inf2.xlarge` NeuronCore and 2 minutes
+`--warm-context 128 --max-active 4 --max-batch 4` is 26 plans, about 40 minutes cold on an `inf2.xlarge` NeuronCore and 2 minutes
 from the compile cache.
 
 ```sh
@@ -156,7 +156,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `replicas` (so `tokens_per_second` is the sum of their rates, and `rejected_requests` counts each replica's
   refusals, one request refused by two counting twice): `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
-  `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,
+  `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `padded_runs`, `first_token_requests`, `generated_tokens`,
   `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and
   `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
   The compiled steps of each replica's device add `compiles` (each a shape without a plan), `plan_hits`,

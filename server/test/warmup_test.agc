@@ -43,32 +43,48 @@ end
 def test_warm_context_leaves_nothing_to_compile() -> Result[Void]
   return ok() if !try xla_present()
   with_chat do |dir|
-    running = try Server.start(
-      "#{dir}/chat",
-      "chat-test",
-      "127.0.0.1",
-      0,
-      Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4),
-      Server.Auth(),
-      Server.xla_backends(),
-      warm: 64,
-    )
-
-    warmed = running.replicas.map { |r| Generate.compiles(r.generator) }
-    port = Server.local_port(running)
     prompts = ["a", "count to five", "name a colour, then a fruit", "say yes"]
-    tasks = prompts.map { |p| Task.spawn do Replicas.answer_to(port, p, 12) end }
-    answers: List[Result[String]] = tasks.map { |t| Task.await(t) }
-    after = running.replicas.map { |r| Generate.compiles(r.generator) }
-    context = running.replicas.map { |r| r.warmup.context_compiles }
-    try Server.stop(running)
-    for a in answers
-      try a
-    end
-
-    try Test.assert(context.all? { |c| c > 0 }, "the context warm-up compiled nothing: #{context}")
-    Test.eq(after, warmed)
+    limits = Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4)
+    _ = try warm_run(dir, limits, Server.xla_backends(), prompts)
+    ok()
   end
+end
+
+## Three streams on one warmed replica of width 4 step padded to 4 rows and compile nothing more either.
+def test_warm_context_covers_padded_batches() -> Result[Void]
+  return ok() if !try xla_present()
+  with_chat do |dir|
+    prompts = ["a", "count to five", "name a colour, then a fruit"]
+    limits = Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4)
+    padded = try warm_run(dir, limits, Server.xla_backends().take(1), prompts)
+    Test.assert(padded > 0, "no padded batch ran")
+  end
+end
+
+## A server on `backends` warmed for 64 tokens under `limits` answers 12 tokens to each of `prompts` at once with no compile
+## after the warm-up; the answer is how many of its steps ran padded (`Serving.Stats.padded_runs`).
+def warm_run(dir: String, limits: Serving.Limits, backends: List[Tensor.Backend], prompts: List[String]) -> Result[Int]
+  running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends, warm: 64)
+
+  warmed = running.replicas.map { |r| Generate.compiles(r.generator) }
+  port = Server.local_port(running)
+  tasks = prompts.map { |p| Task.spawn do Replicas.answer_to(port, p, 12) end }
+  answers: List[Result[String]] = tasks.map { |t| Task.await(t) }
+  after = running.replicas.map { |r| Generate.compiles(r.generator) }
+  context = running.replicas.map { |r| r.warmup.context_compiles }
+  padded = 0
+  for r in running.replicas
+    padded += (try Serving.stats(r.serving)).padded_runs
+  end
+
+  try Server.stop(running)
+  for a in answers
+    try a
+  end
+
+  try Test.assert(context.all? { |c| c > 0 }, "the context warm-up compiled nothing: #{context}")
+  try Test.eq(after, warmed)
+  ok(padded)
 end
 
 ## True when our XLA plugin loads; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
