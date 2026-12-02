@@ -154,7 +154,8 @@ end
 ## - `compiles`, `plan_hits`: the compiled steps of the generator (its device): plans compiled, each a step whose shape
 ##   had none (a miss), and steps that found theirs; `compile_ms`, `execute_ms`: the ms of the compiles and of the runs;
 ##   `upload_ms`, `fetch_ms`, `pick_ms`: around the runs, building the inputs on the device, reading the picks and the
-##   cache back, and choosing the ids (`Stepping.Counters`; 0 on a backend that does not compile).
+##   cache back, and choosing the ids (`Stepping.Counters`; 0 on a backend that does not compile); `refused_plans`: the
+##   steps refused because their plan was missing from sealed plans (`Generate.seal`).
 ## - `step_ms_p50`, `step_ms_p95`: the median and the 95th percentile of the last `STEP_WINDOW` prefill and decode
 ##   steps, in ms.
 struct Stats
@@ -299,13 +300,15 @@ def start(
   )
 end
 
-## Waits until the `prepare` of `start` ended: its error when it failed (the scheduler has ended then, and `g` is the
-## caller's again), else `ok()` at once for a scheduler started without one.
+## Waits until the `prepare` of `start` ended: its error when it failed, once the scheduler's task has ended (`g` is
+## the caller's again), else `ok()`; at once for a scheduler started without one.
 def ready(s: Server) -> Result[Void]
+  ended = false
   got = s.prepared.recv(COMMAND_WAIT_MS)
   while not got.ok?
     case Task.await(s.task, 1)
       Await.Done(_) ->
+        ended = true
         got = s.prepared.recv(0)
         return error("serving: the scheduler ended before it was ready") if not got.ok?
       _ -> got = s.prepared.recv(COMMAND_WAIT_MS)
@@ -316,6 +319,10 @@ def ready(s: Server) -> Result[Void]
   # put back, so a second call answers the same
   _ = s.prepared.send(why, 0)
   return ok() if why == ""
+  if not ended
+    _ = Task.await(s.task)
+  end
+
   error(why)
 end
 

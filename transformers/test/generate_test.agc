@@ -865,12 +865,13 @@ end
 
 ## Sealed plans compile nothing more (ml#509): a step whose plan is warmed runs, one whose plan is missing fails with
 ## `Stepping.NOT_WARMED` and is counted, and the plans are unchanged.
-def test_sealed_plans_refuse_a_step_they_do_not_hold() -> Result[Void]
+def test_sealed_plans_on_xla_refuse_a_step_they_do_not_hold() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
-      g = try Generate.open(try Qwen3.open("#{dir}/tiny", backend))
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
       Generate.finish((try Generate.step(g, Generate.start(), [1, 5, 2])).cache)
-      Generate.seal(g)
+      try Generate.seal(g)
       compiles = Generate.compiles(g)
       Generate.finish((try Generate.step(g, Generate.start(), [4, 4, 9])).cache)
       refused = Generate.step(g, Generate.start(), List.repeat(1, 9))
@@ -879,6 +880,7 @@ def test_sealed_plans_refuse_a_step_they_do_not_hold() -> Result[Void]
       try Test.eq(Generate.counters(g).refused, 1)
       try Test.eq(Generate.compiles(g), compiles)
       Generate.close(g)
+      Qwen3.close_model(m)
     end
 
     ok()

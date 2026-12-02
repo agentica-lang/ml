@@ -93,7 +93,7 @@ Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` dec
 `--warm-context 128 --max-active 4 --max-batch 4` is 26 plans, about 40 minutes cold on an `inf2.xlarge` NeuronCore and 2 minutes
 from the compile cache.
 
-The replicas warm up at once, each in a task of its own, and with `--warm-context` every other replica takes the plans
+The replicas warm up at once, each in the task of its scheduler (which keeps the plans it compiles), and with `--warm-context` every other replica takes the plans
 in the opposite order, so that a shared compile cache fills from both ends. Each replica ends its warm-up with one
 line, `warmed DEVICE: plans=N compile_ms=MS wall_ms=MS`. Then, on a NeuronCore with `--warm-context`, the plans are
 sealed: the server compiles nothing while it serves. A request whose prompt and `max_tokens` go past the room of the
@@ -169,7 +169,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
   The compiled steps of each replica's device add `compiles` (each a shape without a plan), `plan_hits`,
   `compile_ms`, `execute_ms`, `upload_ms`, `fetch_ms` and `pick_ms` (0 on the reference backend; over `--kv-blocks`
-  only the compiles and the runs are counted), and
+  only the compiles and the runs are counted), `refused_plans` (steps refused by sealed plans) and
+  `not_warmed_requests` (requests past the warmed tokens, for the whole server; see `--warm-context` above), and
   `step_ms_p50` and `step_ms_p95` are the median and 95th percentile of its last 256 steps (the slowest replica's at
   the top).
   Queue wait runs from `Serving.submit` to admission; prefill and decode time cover successful `Generate.step` /

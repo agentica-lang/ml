@@ -385,11 +385,9 @@ def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 ## True when a prompt of `prompt` tokens and `max_tokens` new ones goes past the tokens the replicas warmed, whose
-## plans are sealed: it is refused before it reaches a scheduler, and counted.
+## plans are sealed: it is refused before it reaches a scheduler (`not_warmed`).
 def past_warmed?(api: Api, prompt: Int, max_tokens: Int) -> Bool
-  return false if api.warmed_tokens == 0 or prompt + max_tokens <= api.warmed_tokens
-  _ = api.counters.add("not_warmed", 1)
-  true
+  api.warmed_tokens > 0 and prompt + max_tokens > api.warmed_tokens
 end
 
 ## The default budget of a request that names none, cut to the tokens warmed after a prompt of `prompt` tokens, so a
@@ -399,7 +397,9 @@ def warmed_default(api: Api, prompt: Int, budget: Int) -> Int
   [budget, api.warmed_tokens - prompt].min.unwrap!
 end
 
+## The 503 of a request past the warmed tokens, counted as `not_warmed_requests`.
 def not_warmed(api: Api, prompt: Int, max_tokens: Int) -> String
+  _ = api.counters.add("not_warmed", 1)
   (
     "#{Stepping.NOT_WARMED}: the prompt of #{prompt} tokens and #{max_tokens} new ones go past the #{api.warmed_tokens} tokens warmed (--warm-context)"
   )

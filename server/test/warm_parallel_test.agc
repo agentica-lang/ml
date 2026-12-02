@@ -82,6 +82,22 @@ def test_a_request_past_the_warmed_tokens_is_refused_unless_compiled_on_demand()
   end
 end
 
+## Sealed after the basic warm-up only (room 8), there is no bound at the head: the prefill's step is refused, and the
+## first event's `plan_not_warmed` is a 503 too.
+def test_a_step_that_sealed_plans_refuse_is_a_503() -> Result[Void]
+  return ok() if !try two_devices()
+  Replicas.with_chat do |dir|
+    with_server("#{dir}/chat", some(false), 0) do |running|
+      port = Server.local_port(running)
+      res = try post(port, 2)
+      try Test.eq(res.status, 503)
+      try Test.assert((try HTTP.text(res.body, res.headers)).include?("plan_not_warmed"), "the 503 has no code")
+      seen = try Replicas.settled(port, 0)
+      Test.eq(seen.replicas.map { |s| s.refused_plans }.sum, 1)
+    end
+  end
+end
+
 private
 
 ## True with two XLA devices or more; with `TENSOR_REQUIRE_XLA` set, a missing plugin is an error, never a pass.
@@ -100,8 +116,13 @@ def two_devices() -> Result[Bool]
   ok(false)
 end
 
-## `body` over a server with a replica per XLA device, warmed up to `WARM` tokens, stopped after it.
-def with_server(dir: String, on_demand: Optional[Bool], body: Fn[Server.Running, Result[Void]]) -> Result[Void]
+## `body` over a server with a replica per XLA device, warmed up to `warm` tokens, stopped after it.
+def with_server(
+  dir: String,
+  on_demand: Optional[Bool],
+  warm: Int = WARM,
+  body: Fn[Server.Running, Result[Void]],
+) -> Result[Void]
   limits = Serving.Limits(max_active: 4, max_batch: 2, max_pending: 4)
   running = try Server.start(
     dir,
@@ -111,7 +132,7 @@ def with_server(dir: String, on_demand: Optional[Bool], body: Fn[Server.Running,
     limits,
     Server.Auth(),
     Server.xla_backends(),
-    warm: WARM,
+    warm: warm,
     compile_on_demand: on_demand,
   )
 

@@ -237,11 +237,12 @@ def counters(plans: Channel[Plans]) -> Counters
   end
 end
 
-## Seals `plans`: from now on a step whose plan is missing is refused (`NOT_WARMED`), not compiled.
-def seal(plans: Channel[Plans]) -> Void
+## Seals `plans`: from now on a step whose plan is missing is refused (`NOT_WARMED`), not compiled. An error when the
+## plans could not be taken in time.
+def seal(plans: Channel[Plans]) -> Result[Void]
   case take_plans(plans)
-    some(p) -> _ = plans.send(p.with(sealed: true), 0)
-    none -> nil
+    some(p) -> plans.send(p.with(sealed: true), 0)
+    none -> error("the plans could not be taken to seal them")
   end
 end
 

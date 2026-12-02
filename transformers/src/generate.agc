@@ -84,9 +84,7 @@ def counters(g: Generator) -> Stepping.Counters = KvDecoder.counters(core(g))
 
 ## Compiles no more plans for `g`: a later step whose plan is missing fails with `Stepping.NOT_WARMED`, so a server
 ## that warmed its plans never compiles while it serves.
-def seal(g: Generator) -> Void
-  Stepping.seal(g.plans)
-end
+def seal(g: Generator) -> Result[Void] = Stepping.seal(g.plans)
 
 ## Ends the pins of the compiled steps of `g`, which a later call compiles again. Call it before
 ## `Qwen3.close_model(g.model)`.

@@ -68,11 +68,12 @@ end
 ## before the model loads. Decode batch sizes `1..min(max_active, max_batch, batch_limit)` are warmed up at a
 ## representative initial cache shape before reporting ready; a warm-up failure closes the generator and model without
 ## starting the scheduler or HTTP listener, and closes the replicas already started. `limits` holds for each replica.
-## The models open one after the other, then the replicas warm up at once, each in a task of its own, and with `warm`
-## the odd ones take the plans in the opposite order, so that a shared compile cache fills from both ends (ml#509).
-## Then, unless `compile_on_demand` (by default: on a NeuronCore with `warm`), the plans are sealed (`Generate.seal`):
-## a request that needs more than the `warm` tokens warmed is a 503 `plan_not_warmed`, and a step whose plan is still
-## missing fails with that code, never compiling while the server serves.
+## The models open one after the other, then the replicas warm up at once, each in its scheduler's task (which keeps
+## the plans it compiles), and the odd ones take the plans in the opposite order, so that a shared compile cache fills
+## from both ends (ml#509). Then, unless `compile_on_demand` (by default: on a NeuronCore with `warm`), the plans are
+## sealed (`Generate.seal`): a request past the room of the `warm` tokens is a 503 `plan_not_warmed`, and a step whose
+## plan is still missing fails with that code, never compiling while the server serves. Sealed with `warm` 0 (only by
+## `compile_on_demand: some(false)`), there is no bound at the head: a request past the basic warm-up fails then.
 def start(
   dir: String,
   model_name: String,
@@ -149,7 +150,12 @@ def start(
   warmed_tokens = 0
   if sealed
     for o in opened
-      Generate.seal(o.generator)
+      case Generate.seal(o.generator)
+        ok(_) -> nil
+        error(e) ->
+          _ = undo_started(opened, started, started.map { |_| true })
+          return error("#{o.backend}: #{e.message}")
+      end
     end
 
     if warm > 0 and Generate.buckets?(opened[0].generator)
