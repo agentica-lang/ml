@@ -5,7 +5,9 @@
    release xla-c9276de87e15), which `load_plugin` accepts.
 
    One client serves the process, with every device it can address; a `device` argument is an index into them. A
-   buffer lives on one device, and a program is compiled for one and runs there. A buffer and a program are
+   buffer lives on one device, and a program is compiled for one and runs there, or for several (`parts`,
+   ml#250): XLA's SPMD partitioner splits it as its Shardy annotations (`sdy.sharding`) say, and a run takes each
+   device's shards. A buffer and a program are
    refcounted, so a run (`Call`) holds what it reads even when its handle is closed meanwhile. */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -103,6 +105,8 @@ struct program {
   PJRT_LoadedExecutable *exe;
   size_t outputs;
   int64_t device;
+  int64_t *parts; /* the devices of a program split over several (SPMD), `nparts` of them; NULL for one */
+  size_t nparts;
   char *text; /* the key with `flags`, `len` bytes */
   size_t len;
   char *flags; /* the flags of Neuron's compiler it was compiled with, `flags_len` bytes */
@@ -227,19 +231,23 @@ static void program_release(struct program *p) {
   free(p->text);
   free(p->flags);
   free(p->donated);
+  free(p->parts);
   free(p);
 }
 
-/* What a program is in the cache: its text and flags, its outputs and its device. */
+/* What a program is in the cache: its text and flags, its outputs and its device, or its devices (`parts`). */
 struct key {
   ng_str text;
   ng_str flags;
   size_t outputs;
   int64_t device;
+  const int64_t *parts;
+  size_t nparts;
 };
 
 static bool same_key(const struct program *p, const struct key *k) {
   return p->len == k->text.len && p->flags_len == k->flags.len && p->outputs == k->outputs && p->device == k->device &&
+         p->nparts == k->nparts && (k->nparts == 0 || memcmp(p->parts, k->parts, k->nparts * sizeof *k->parts) == 0) &&
          memcmp(p->text, k->text.data, k->text.len) == 0 && memcmp(p->flags, k->flags.data, k->flags.len) == 0;
 }
 
@@ -278,7 +286,9 @@ static struct program *cache_add(struct program *p) {
   struct key k = {.text = {.data = p->text, .len = p->len},
                   .flags = {.data = p->flags, .len = p->flags_len},
                   .outputs = p->outputs,
-                  .device = p->device};
+                  .device = p->device,
+                  .parts = p->parts,
+                  .nparts = p->nparts};
 
   pthread_mutex_lock(&cache_lock);
   listed = cache_lookup(&k);
@@ -1002,6 +1012,63 @@ static size_t compile_options(int64_t id, uint8_t *out) {
   return k;
 }
 
+/* `v` as a protobuf varint into `out`; its length (at most 10). */
+static size_t varint(uint64_t v, uint8_t *out) {
+  size_t n = 0;
+
+  do {
+    out[n++] = (uint8_t)((v & 0x7F) | (v > 0x7F ? 0x80 : 0));
+    v >>= 7;
+  } while (v != 0);
+  return n;
+}
+
+/* The serialized xla.CompileOptionsProto of a program split over the `n` devices of indices `parts`, into `out`
+   (16 * n + 80 bytes are enough); its length:
+   executable_build_options (3) { num_replicas (4): 1, num_partitions (5): n, use_spmd_partitioning (6): true,
+     device_assignment (9) { replica_count (1): 1, computation_count (2): n,
+       computation_devices (3) { replica_device_ids (1): [ids[i]] } for each i } }
+   and use_shardy_partitioner (19): true, since the annotations are Shardy's (`sdy.sharding`). Without the device
+   assignment the compile fails (`PartitionId`, the Neuron spike of ml#80). */
+static size_t spmd_options(const int64_t *parts, size_t n, uint8_t *out) {
+  uint8_t *assign = out + 48, id[10], *build;
+  size_t a = 0, b = 0, k = 0, i, m;
+
+  assign[a++] = 0x08;
+  assign[a++] = 0x01;
+  assign[a++] = 0x10;
+  a += varint(n, assign + a);
+  for (i = 0; i < n; i++) {
+    m = varint((uint64_t)device_ids[parts[i]], id);
+    assign[a++] = 0x1a;
+    assign[a++] = (uint8_t)(2 + m);
+    assign[a++] = 0x0a;
+    assign[a++] = (uint8_t)m;
+    memcpy(assign + a, id, m);
+    a += m;
+  }
+  /* the header of the build options goes in the 48 bytes before `assign`, then both move to the start */
+  uint8_t head[32];
+  head[b++] = 0x20;
+  head[b++] = 0x01;
+  head[b++] = 0x28;
+  b += varint(n, head + b);
+  head[b++] = 0x30;
+  head[b++] = 0x01;
+  head[b++] = 0x4a;
+  b += varint(a, head + b);
+  /* use_shardy_partitioner (19), after the device assignment */
+  assign[a++] = 0x98;
+  assign[a++] = 0x01;
+  assign[a++] = 0x01;
+  build = out;
+  build[k++] = 0x1a;
+  k += varint(b + a, build + k);
+  memmove(build + k + b, assign, a);
+  memcpy(build + k, head, b);
+  return k + b + a;
+}
+
 /* Sets NEURON_CC_FLAGS to `flags`, or to what it was at open when they are the opened ones. */
 static bool set_cc_flags(const char *flags) {
   if (strcmp(flags, opened_cc_flags) != 0) return setenv("NEURON_CC_FLAGS", flags, 1) == 0;
@@ -1059,15 +1126,22 @@ static void gate_leave(void) {
 
 /* A new program of `k` compiled by the plugin, or NULL with the error term in `failure`. */
 static struct program *compile_text(an_env *env, const struct key *k, an_term *failure) {
-  uint8_t options[32];
+  uint8_t one[32], *options = one;
   ng_str text = k->text;
-  size_t outputs = k->outputs;
+  size_t outputs = k->outputs, options_size;
   int64_t device = k->device;
-  size_t options_size = compile_options(device == ANY_DEVICE ? ANY_DEVICE : device_ids[device], options);
   const PJRT_Api *a = loaded();
   struct program *p;
   size_t got;
   PJRT_Error *err;
+
+  if (k->nparts > 0) {
+    options = (uint8_t *)malloc(16 * k->nparts + 80);
+    if (options == NULL) return *failure = failed(env, "out of memory"), NULL;
+    options_size = spmd_options(k->parts, k->nparts, options);
+  } else {
+    options_size = compile_options(device == ANY_DEVICE ? ANY_DEVICE : device_ids[device], options);
+  }
 
   PJRT_Program program = {.struct_size = PJRT_Program_STRUCT_SIZE,
                           .code = (char *)text.data,
@@ -1081,10 +1155,19 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
                                  .compile_options_size = options_size};
   if (sets_cc_flags) {
     char *flags = (char *)malloc(k->flags.len + 1);
-    if (flags == NULL) return *failure = failed(env, "out of memory"), NULL;
-    memcpy(flags, k->flags.data, k->flags.len);
-    flags[k->flags.len] = '\0';
-    if (!gate_enter(flags)) return *failure = failed(env, "cannot set NEURON_CC_FLAGS for the compile"), NULL;
+    const char *problem = NULL;
+
+    if (flags == NULL) {
+      problem = "out of memory";
+    } else {
+      memcpy(flags, k->flags.data, k->flags.len);
+      flags[k->flags.len] = '\0';
+      if (!gate_enter(flags)) problem = "cannot set NEURON_CC_FLAGS for the compile";
+    }
+    if (problem != NULL) {
+      if (options != one) free(options);
+      return *failure = failed(env, problem), NULL;
+    }
     if (compile_delay_ms > 0) {
       struct timespec d = {.tv_sec = compile_delay_ms / 1000, .tv_nsec = (compile_delay_ms % 1000) * 1000000};
       (void)nanosleep(&d, NULL);
@@ -1094,6 +1177,7 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
   } else {
     err = a->PJRT_Client_Compile(&cc);
   }
+  if (options != one) free(options);
   if (err != NULL) return *failure = pjrt_failed(env, err, "XLA did not compile the program"), NULL;
   p = (struct program *)calloc(1, sizeof *p);
   if (p != NULL) {
@@ -1119,6 +1203,15 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
   p->exe = cc.executable;
   p->outputs = outputs;
   p->device = device;
+  if (k->nparts > 0) {
+    p->parts = (int64_t *)malloc(k->nparts * sizeof *p->parts);
+    if (p->parts == NULL) {
+      program_release(p);
+      return *failure = failed(env, "out of memory"), NULL;
+    }
+    memcpy(p->parts, k->parts, k->nparts * sizeof *p->parts);
+    p->nparts = k->nparts;
+  }
   memcpy(p->text, text.data, text.len);
   p->len = text.len;
   memcpy(p->flags, k->flags.data, k->flags.len);
@@ -1156,21 +1249,43 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
   struct program *p;
   struct xla_Program_state *state;
   struct key k;
-  int64_t *inputs, x, device = 0;
-  size_t n = 0;
+  int64_t *inputs, *parts, x, device = 0;
+  size_t n = 0, nparts = 0, i;
   int code;
   an_term term, failure;
 
   if (loaded() == NULL) return failed(env, "the XLA plugin is not loaded");
-  if (devices.len != 1) return failed(env, "a program runs on one device");
+  if (devices.len == 0) return failed(env, "a program runs on one device or more");
   if (flags.len > 0 && memchr(flags.data, '\0', flags.len) != NULL) return failed(env, "the compiler flags hold a NUL");
-  if (xla_list_Int_next(env, &devices, &device) < 0) return an_void(env);
-  if (!device_ok(env, device, &failure)) return failure;
+  parts = (int64_t *)malloc(devices.len * sizeof *parts);
+  if (parts == NULL) return failed(env, "out of memory");
+  while ((code = xla_list_Int_next(env, &devices, &x)) == 1) {
+    if (!device_ok(env, x, &failure)) {
+      free(parts);
+      return failure;
+    }
+    for (i = 0; i < nparts; i++) {
+      if (parts[i] == x) {
+        free(parts);
+        return failed(env, "a device is twice in the devices of a program");
+      }
+    }
+    parts[nparts++] = x;
+  }
+  if (code < 0 || nparts == 0) {
+    free(parts);
+    return code < 0 ? an_void(env) : failed(env, "a program runs on one device or more");
+  }
+  device = parts[0];
   inputs = (int64_t *)malloc((donated.len ? donated.len : 1) * sizeof *inputs);
-  if (inputs == NULL) return failed(env, "out of memory");
+  if (inputs == NULL) {
+    free(parts);
+    return failed(env, "out of memory");
+  }
   while ((code = xla_list_Int_next(env, &donated, &x)) == 1) inputs[n++] = x;
   if (code < 0) {
     free(inputs);
+    free(parts);
     return an_void(env);
   }
   /* A CPU plugin compiles the same program whatever the flags: they are not part of its key. */
@@ -1178,7 +1293,9 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
   k = (struct key){.text = text,
                    .flags = flags,
                    .outputs = (size_t)outputs,
-                   .device = __atomic_load_n(&portable, __ATOMIC_RELAXED) < 0 ? device : ANY_DEVICE};
+                   .device = nparts > 1 || __atomic_load_n(&portable, __ATOMIC_RELAXED) < 0 ? device : ANY_DEVICE,
+                   .parts = nparts > 1 ? parts : NULL,
+                   .nparts = nparts > 1 ? nparts : 0};
   p = cache_find(&k);
   if (p == NULL) {
     p = compile_text(env, &k, &failure);
@@ -1194,6 +1311,7 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
     }
     if (p == NULL) {
       free(inputs);
+      free(parts);
       return failure;
     }
     p->donated = inputs;
@@ -1202,6 +1320,7 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
     p = cache_add(p);
   }
   free(inputs);
+  free(parts);
   state = xla_Program_new(env, &term);
   state->program = p;
   state->device = device;
@@ -1243,44 +1362,65 @@ an_term xla_arg(an_env *env, struct xla_Call_state *c, struct xla_Buffer_state *
 
 an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   const PJRT_Api *a = loaded();
-  PJRT_Buffer **args, **outs;
-  PJRT_Event *done[1] = {NULL};
-  PJRT_Error *err;
+  PJRT_Buffer **args, **outs, *const **arg_lists;
+  PJRT_Buffer ***out_lists;
+  PJRT_Event **done;
+  PJRT_Error *err, *waited;
   xla_list_Buffer_builder list;
-  int64_t *kept;
-  size_t i, j, n, nkept = 0;
+  int64_t *kept, *on;
+  size_t i, j, d, n, per, parts, nkept = 0;
   bool short_of_memory = false, donated, c_portable;
-  int64_t device;
+  int64_t one;
   an_term term;
 
   if (c->ran) return failed(env, "a call runs once");
   if (c->program == NULL) return failed(env, "the program of the call is closed");
+  /* a program split over several devices takes the arguments of each in turn, device-major, and answers so */
+  parts = c->program->nparts > 0 ? c->program->nparts : 1;
+  one = c->device;
+  on = c->program->nparts > 0 ? c->program->parts : &one;
+  if (c->count % parts != 0) return failed(env, "a split run takes the same number of arguments on each device");
+  per = c->count / parts;
   for (i = 0; i < c->count; i++) {
-    if (c->args[i]->device != c->device) {
+    if (c->args[i]->device != on[i / (per ? per : 1)]) {
       return failed(env, "an argument of the run is on another device than its program");
     }
   }
   n = c->program->outputs;
   args = (PJRT_Buffer **)malloc((c->count ? c->count : 1) * sizeof *args);
-  outs = (PJRT_Buffer **)calloc(n ? n : 1, sizeof *outs);
-  kept = (int64_t *)malloc((c->count ? c->count : 1) * sizeof *kept);
-  if (args == NULL || outs == NULL || kept == NULL) {
+  outs = (PJRT_Buffer **)calloc(n * parts ? n * parts : 1, sizeof *outs);
+  kept = (int64_t *)malloc((per ? per : 1) * sizeof *kept);
+  arg_lists = (PJRT_Buffer *const **)malloc(parts * sizeof *arg_lists);
+  out_lists = (PJRT_Buffer ***)malloc(parts * sizeof *out_lists);
+  done = (PJRT_Event **)calloc(parts, sizeof *done);
+  if (args == NULL || outs == NULL || kept == NULL || arg_lists == NULL || out_lists == NULL || done == NULL) {
     free(args);
     free(outs);
     free(kept);
+    free(arg_lists);
+    free(out_lists);
+    free(done);
     return failed(env, "out of memory");
   }
   /* PJRT gives up only the inputs aliased to an output (`tf.aliasing_output`); every other input is listed as kept,
-     and so is an aliased one whose buffer is also passed at another position, which PJRT then copies. */
-  for (i = 0; i < c->count; i++) {
-    args[i] = c->args[i]->b;
+     and so is an aliased one whose buffer is also passed at another position, which PJRT then copies. The list
+     holds for every device, so a position is kept when it is on any of them. */
+  for (i = 0; i < c->count; i++) args[i] = c->args[i]->b;
+  for (i = 0; i < per; i++) {
     donated = false;
     for (j = 0; j < c->program->ndonated; j++) donated = donated || c->program->donated[j] == (int64_t)i;
-    for (j = 0; donated && j < c->count; j++) donated = j == i || c->args[j]->b != c->args[i]->b;
+    for (d = 0; donated && d < parts; d++) {
+      /* count is parts * per, checked above; the bound is spelled out for clang's analyzer */
+      for (j = 0; donated && j < per && d * per + per <= c->count; j++) {
+        donated = j == i || args[d * per + j] != args[d * per + i];
+      }
+    }
     if (!donated) kept[nkept++] = (int64_t)i;
   }
-  PJRT_Buffer *const *arg_lists[1] = {args};
-  PJRT_Buffer **out_lists[1] = {outs};
+  for (d = 0; d < parts; d++) {
+    arg_lists[d] = args + d * per;
+    out_lists[d] = outs + d * n;
+  }
   PJRT_ExecuteOptions options = {.struct_size = PJRT_ExecuteOptions_STRUCT_SIZE,
                                  .non_donatable_input_indices = kept,
                                  .num_non_donatable_input_indices = nkept};
@@ -1288,26 +1428,34 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
                                            .executable = c->program->exe,
                                            .options = &options,
                                            .argument_lists = arg_lists,
-                                           .num_devices = 1,
-                                           .num_args = c->count,
+                                           .num_devices = parts,
+                                           .num_args = per,
                                            .output_lists = out_lists,
                                            .device_complete_events = done,
                                            .execute_device =
                                                c->program->device == ANY_DEVICE ? devices[c->device] : NULL};
   err = a->PJRT_LoadedExecutable_Execute(&ex);
+  for (d = 0; d < parts; d++) {
+    waited = await_event(done[d]);
+    if (waited != NULL && err == NULL) {
+      err = waited;
+    } else if (waited != NULL) {
+      char ignored[8];
+      message_of(a, waited, ignored, sizeof ignored);
+    }
+  }
   free(args);
   free(kept);
-  if (err == NULL) err = await_event(done[0]);
-  device = c->device;
+  free(arg_lists);
+  free(out_lists);
+  free(done);
   c_portable = c->program->device == ANY_DEVICE;
-  call_clear(c);
-  c->ran = true;
-  xla_list_Buffer_begin(env, &list, n);
-  for (i = 0; i < n; i++) {
+  xla_list_Buffer_begin(env, &list, n * parts);
+  for (i = 0; i < n * parts; i++) {
     struct buffer *b;
 
     if (outs[i] == NULL) continue;
-    b = buffer_new(outs[i], device);
+    b = buffer_new(outs[i], on[i / (n ? n : 1)]);
     if (b == NULL) {
       buffer_drop(a, outs[i]);
       short_of_memory = true;
@@ -1317,6 +1465,8 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
     xla_list_Buffer_push(env, &list, term);
   }
   free(outs);
+  call_clear(c);
+  c->ran = true;
   if (err != NULL) {
     /* A plugin that compiles a portable program but cannot run it where `execute_device` says: later compiles are
        per device (programs held already stay portable; AGENTICA_ML_XLA_PORTABLE=0, or Neuron's plugin, sets it from the

@@ -39,7 +39,9 @@ extern module "xla"
   compute def copy(b: Buffer, device: Int) -> Result[Buffer]
   ## Host readback: the row-major values as doubles, which the caller tags with the tensor's dtype.
   compute def readback(b: Buffer) -> Result[List[Float]]
-  ## The StableHLO module `text` compiled for `devices`, which today is one device; it must return `outputs` tensors.
+  ## The StableHLO module `text` compiled for `devices`: one, or several for a module split by its Shardy annotations
+  ## (`sdy.sharding`, `mhlo.num_partitions` of them; XLA's SPMD partitioner, ml#250); it must return `outputs`
+  ## tensors.
   ## `donated` are the inputs the text aliases to an output (`tf.aliasing_output`): a run gives up those buffers, and
   ## keeps the others. `flags` are the flags of Neuron's compiler for this program, which a CPU plugin does not read.
   ## A program of the same text and flags compiled lately comes from the cache of the process (32 programs), compiled
@@ -59,8 +61,9 @@ extern module "xla"
   ## Appends `b` as the next argument of `c`.
   def arg(c: Call, b: Buffer) -> Result[Void]
   ## Runs the program of `c` over its arguments, which must be all of them, in order and on its device: a new buffer
-  ## per output, on that device. The call runs once: after the run it holds no buffer and no program, whatever the
-  ## outputs keep it for.
+  ## per output, on that device. A program split over several devices takes the arguments of its first device,
+  ## then those of the next, each that device's shard, and answers its outputs the same way. The call runs once:
+  ## after the run it holds no buffer and no program, whatever the outputs keep it for.
   compute def execute(c: Call) -> Result[List[Buffer]]
   ## How many buffers are alive in the process, for a test.
   def buffers() -> Int

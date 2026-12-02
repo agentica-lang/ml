@@ -742,8 +742,13 @@ end
   compiles a portable program but cannot run it on a core past the first
   (ml#508; `AGENTICA_ML_XLA_PORTABLE=1` tries anyway), and
   `to_device` copies between them. A traced `to_device` lowers only to the
-  program's own device. A program has the flags of Neuron's compiler of its
-  phase (`Trace.Phase`: `Prompt`, `Decode`, `Any`; `src/xla_device.agc`):
+  program's own device. In the native layer a program may also be split over
+  several devices (ml#250): XLA's SPMD partitioner, with Shardy's annotations
+  (`sdy.sharding`, `use_shardy_partitioner`; GSPMD's `mhlo.sharding` is
+  deprecated in XLA) and a device assignment of those devices, and a run takes
+  each device's shards in turn (`test/xla_spmd_test.agc`). A program has the
+  flags of Neuron's compiler of its phase (`Trace.Phase`: `Prompt`, `Decode`,
+  `Any`; `src/xla_device.agc`):
   Neuron's plugin reads `NEURON_CC_FLAGS` for `neuronx-cc` and keys its own
   compile cache by them (whether at each compile is still to be checked on
   inf2), so the compiles pass a gate (`gate_enter`): those with the flags
