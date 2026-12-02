@@ -41,7 +41,7 @@ Each traced function is compiled by `neuronx-cc` when it first runs, which is sl
 
 `agentica test` gives each test 30 s, so on a fresh cache a test whose program compiles longer fails with `RUNTIME-TEST-TIMEOUT`; run it once more when the compile cache has the other programs.
 
-The chat server of the `server` package compiles its plans before it serves with `--warm-context N`: its replicas, one per core, warm up at once, and each logs a summary line, `warmed DEVICE: plans=N compile_ms=MS wall_ms=MS`. After that it compiles nothing: a request past the KV room of the `N` tokens warmed (128 for 100) is a 503 `plan_not_warmed`, counted in `/metrics` (`not_warmed_requests`, and `refused_plans` per replica), unless `--compile-on-demand` ([ml#509](https://github.com/agentica-lang/ml/issues/509)). The server README has the details. On the cores, the warm-up times are not measured yet.
+The chat server of the `server` package compiles its plans before it serves with `--warm-context N`: its replicas, one per core, warm up at once, and each logs a summary line, `warmed DEVICE: plans=N compile_ms=MS wall_ms=MS`. After that it compiles nothing: a request past the KV room of the `N` tokens warmed (128 for 100) is a 503 `plan_not_warmed`, counted in `/metrics` (`not_warmed_requests`, and `refused_plans` per replica), unless `--compile-on-demand` ([ml#509](https://github.com/agentica-lang/ml/issues/509)). The server README has the details. On an `inf2.xlarge`, Qwen3-0.6B with `--warm-context 32 --max-active 2 --max-batch 2` (12 plans per core) was ready after 1451 s on a fresh compile cache, the compiles running one at a time, and after 110 s from the cache, each replica warming in about 91 s at once; nine streams then compiled nothing.
 
 ## bf16
 
