@@ -24,11 +24,11 @@ COPY_MS = 600_000
 enum Store
   Local
   Folder(String)
-  S3(S3.Bucket)
+  S3(S3.Access)
 end
 
 ## The store `url` names: empty or `local`, `file:///path`, or `s3://BUCKET/PREFIX` with the credentials of the
-## environment (`S3.bucket_of`).
+## environment (`S3.access_of`).
 def store_of(url: String) -> Result[Store]
   return ok(Store.Local) if url == "" or url == "local"
   if url.start_with?("file://")
@@ -41,13 +41,29 @@ def store_of(url: String) -> Result[Store]
   end
 
   if url.start_with?("s3://")
-    case S3.bucket_of(url, S3.env())
+    case S3.access_of(url, S3.env())
       ok(b) -> return ok(Store.S3(b))
       error(e) -> return error("--compile-cache #{e.message}")
     end
   end
 
   error("--compile-cache #{url}: local, file:///path or s3://BUCKET/PREFIX")
+end
+
+## Whether `store` is `Local`: Neuron's local cache alone.
+def local?(store: Store) -> Bool
+  case store
+    Store.Local -> true
+    _ -> false
+  end
+end
+
+## An error naming the complete entries of `root` that `before` does not: the programs compiled since `before` was
+## read.
+def none_added(root: String, before: List[String]) -> Result[Void]
+  added = (try entries(root)).select { |e| !before.include?(e) }
+  return ok() if added.empty?
+  error("#{added.size} programs were compiled, not found in the compile cache: #{added.join(", ")}")
 end
 
 ## The folder of Neuron's local compile cache: `NEURON_COMPILE_CACHE_URL`, or `DEFAULT_ROOT`.
@@ -160,7 +176,7 @@ def files_of(dir: String) -> Result[List[String]]
 end
 
 ## The complete entries of bucket `b` under this family, each with its files, `model.done` last.
-def remote(b: S3.Bucket) -> Result[Map[String, List[String]]]
+def remote(b: S3.Access) -> Result[Map[String, List[String]]]
   shelf = "#{family()}/"
   files: Map[String, List[String]] = {}
   for key in try S3.list(b, shelf)
@@ -182,7 +198,7 @@ def remote(b: S3.Bucket) -> Result[Map[String, List[String]]]
 end
 
 ## Gets into `root` the complete entries of `b` that `root` lacks.
-def fetched(b: S3.Bucket, root: String) -> Result[List[String]]
+def fetched(b: S3.Access, root: String) -> Result[List[String]]
   have = try entries(root)
   store = try remote(b)
   out: List[String] = []
@@ -197,7 +213,7 @@ def fetched(b: S3.Bucket, root: String) -> Result[List[String]]
   ok(out)
 end
 
-def got(b: S3.Bucket, entry: String, names: List[String], part: String) -> Result[Void]
+def got(b: S3.Access, entry: String, names: List[String], part: String) -> Result[Void]
   for name in names
     try S3.get(b, "#{family()}/#{entry}/#{name}", try Path.join([part, name]))
   end
@@ -207,7 +223,7 @@ end
 
 ## Puts into `b` the complete entries of `root` that are not in `before` and that `b` lacks, each file of an entry
 ## before its `model.done`, so a reader never takes half an entry.
-def uploaded(b: S3.Bucket, root: String, before: List[String]) -> Result[List[String]]
+def uploaded(b: S3.Access, root: String, before: List[String]) -> Result[List[String]]
   have = try remote(b)
   out: List[String] = []
   for entry in try entries(root)

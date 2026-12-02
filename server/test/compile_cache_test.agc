@@ -93,15 +93,74 @@ def test_a_store_that_cannot_be_read_fails_the_start() -> Result[Void]
   end
 end
 
+## `prepare` puts every complete program of the local cache that the store lacks, also those compiled before it ran,
+## once; then a server with `require_precompiled` starts from the store, since its warm-up compiles nothing new.
+def test_prepare_fills_the_store_that_a_required_start_uses() -> Result[Void]
+  with_folders do |store, local|
+    folder = try CompileCache.store_of("file://#{store}")
+    try entry(local, "MODULE_1+aa", true)
+    try entry(local, "MODULE_2+aa", false)
+    Replicas.with_chat do |dir|
+      chat = "#{dir}/chat"
+      limits = Serving.Limits(max_active: 1, max_batch: 1)
+      on = [Tensor.Backend.Reference]
+      try Test.eq(try Server.prepare(chat, limits, on, 0, folder, local), ["#{VERSION}/MODULE_1+aa"])
+      try Test.eq(try Server.prepare(chat, limits, on, 0, folder, local), [])
+      fresh = "#{local}/fresh"
+      running = try Server.start(
+        chat,
+        "chat-test",
+        "127.0.0.1",
+        0,
+        limits,
+        Server.Auth(),
+        on,
+        compile_cache: folder,
+        cache_root: fresh,
+        require_precompiled: true,
+      )
+
+      answered = Replicas.answer(Server.local_port(running))
+      stop = Server.stop(running)
+      try Test.assert((try answered).size > 0, "the server answered nothing")
+      try stop
+      Test.eq(try CompileCache.entries(fresh), ["#{VERSION}/MODULE_1+aa"])
+    end
+  end
+end
+
+## `--require-precompiled` refuses a warm-up that added programs to the local cache, and names them.
+def test_programs_compiled_in_the_warm_up_are_named() -> Result[Void]
+  with_folders do |_, local|
+    try entry(local, "MODULE_1+aa", true)
+    before = try CompileCache.entries(local)
+    try CompileCache.none_added(local, before)
+    try entry(local, "MODULE_2+aa", true)
+    try entry(local, "MODULE_3+aa", false)
+    added = CompileCache.none_added(local, before)
+    Test.assert(
+      !added.ok? and
+      added.message.include?("MODULE_2+aa") and
+      !added.message.include?("MODULE_1+aa") and
+      !added.message.include?("MODULE_3"),
+      added.message,
+    )
+  end
+end
+
 ## `--compile-cache` takes `local` (the default) or `file:///path` (and `s3://`, `s3_test.agc`); anything else is an
 ## error that names it.
 def test_the_store_comes_from_its_url() -> Result[Void]
-  try Test.eq(try CompileCache.store_of("local"), CompileCache.Store.Local)
-  try Test.eq(try CompileCache.store_of(""), CompileCache.Store.Local)
-  try Test.eq(try CompileCache.store_of("file:///srv/cache"), CompileCache.Store.Folder("/srv/cache"))
+  try Test.assert(CompileCache.local?(try CompileCache.store_of("local")), "local is not Local")
+  try Test.assert(CompileCache.local?(try CompileCache.store_of("")), "the default is not Local")
+  case try CompileCache.store_of("file:///srv/cache")
+    CompileCache.Store.Folder(path) -> try Test.eq(path, "/srv/cache")
+    _ -> return error("file:///srv/cache is not a folder store")
+  end
+
   for bad in ["file://cache", "gs://bucket/prefix", "/srv/cache"]
     got = CompileCache.store_of(bad)
-    try Test.assert(!got.ok? and got.message.include?(bad), "#{bad}: #{got}")
+    try Test.assert(!got.ok? and got.message.include?(bad), "#{bad}: #{got.message}")
   end
 
   ok()

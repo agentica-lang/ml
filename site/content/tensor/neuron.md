@@ -124,7 +124,11 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 
 On an `inf2.xlarge`, Qwen3-0.6B with `--warm-context 32 --max-active 2 --max-batch 2` (12 plans per core) was ready after 1451 s on a fresh cache and after 110 s from the cache. Eight streams at once were all answered, both cores took requests, nothing compiled after the warm-up, and the two cores summed about 140 tokens per second (a step at the 50th percentile took 25 ms) ([ml#477](https://github.com/agentica-lang/ml/issues/477)).
 
+### Precompiled programs
+
 To start a new machine from programs compiled before, `--compile-cache file:///path` names a folder, such as a shared mount that only the servers can write to, and `--compile-cache s3://BUCKET/PREFIX` an S3 bucket, with the credentials of the environment: the server copies the programs it holds into Neuron's local cache before the warm-up, and the new ones back after it ([ml#524](https://github.com/agentica-lang/ml/issues/524); the server README has the details). By default only Neuron's local cache is used.
+
+A build step can fill the store first: `--prepare` runs the same warm-up as the server with the same flags, puts every program of the local cache that the store lacks, and exits without serving. Give it a local cache of its own (`NEURON_COMPILE_CACHE_URL`) so that only this configuration's programs go up. Whether it runs on a machine without NeuronCores is not checked yet. A server started with `--require-precompiled` then fails at start, naming the programs, when its warm-up had to compile one that neither cache held.
 
 `GET /metrics` sums the replicas and lists each one under `replicas`, so `completed_requests` there shows that both cores answered. `test/xla_serve_test.agc` checks the routes on the cores against the reference backend:
 

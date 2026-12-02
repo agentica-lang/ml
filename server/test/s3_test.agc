@@ -100,30 +100,43 @@ end
 
 ## `s3://BUCKET/PREFIX` with the environment: the region (`us-east-1` without one, an empty variable as unset), the
 ## endpoint (`http(s)://HOST[:PORT]` only), the session token; missing credentials are an error that names the
-## variables, never their values.
+## variables, never their values, and the bucket prints without the secret or the token.
 def test_the_bucket_comes_from_its_url_and_the_environment() -> Result[Void]
   env = {"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "shh"}
-  b = try S3.bucket_of("s3://models/neuron/cache/", env)
-  try Test.eq([b.name, b.prefix, b.region, b.endpoint, b.token], ["models", "neuron/cache", "us-east-1", "", ""])
+  a = try S3.access_of("s3://models/neuron/cache/", env)
+  b = a.bucket
+  try Test.eq([b.name, b.prefix, b.region, b.endpoint, a.token()], ["models", "neuron/cache", "us-east-1", "", ""])
+  try Test.eq(a.secret(), "shh")
   more = (
     env.put("AWS_DEFAULT_REGION", "eu-west-1")
       .put("AWS_ENDPOINT_URL", "http://127.0.0.1:9000")
       .put("AWS_SESSION_TOKEN", "tok")
   )
 
-  c = try S3.bucket_of("s3://models", more)
-  try Test.eq([c.prefix, c.region, c.endpoint, c.token], ["", "eu-west-1", "http://127.0.0.1:9000", "tok"])
-  d = try S3.bucket_of("s3://models", more.put("AWS_REGION", "us-west-2").put("AWS_ENDPOINT_URL_S3", "http://s3:1"))
+  c = try S3.access_of("s3://models", more)
+  try Test.eq(
+    [c.bucket.prefix, c.bucket.region, c.bucket.endpoint, c.token()],
+    ["", "eu-west-1", "http://127.0.0.1:9000", "tok"],
+  )
+
+  for shown in [c.bucket.inspect, "#{c.bucket}"]
+    try Test.assert(!shown.include?("shh") and !shown.include?("tok"), "a credential shows: #{shown}")
+  end
+
+  d = (
+    try S3.access_of("s3://models", more.put("AWS_REGION", "us-west-2").put("AWS_ENDPOINT_URL_S3", "http://s3:1"))
+  ).bucket
+
   try Test.eq([d.region, d.endpoint], ["us-west-2", "http://s3:1"])
-  missing = S3.bucket_of("s3://models", {"AWS_ACCESS_KEY_ID": "id"})
-  try Test.assert(!missing.ok? and missing.message.include?("AWS_SECRET_ACCESS_KEY"), "#{missing}")
-  try Test.assert(!S3.bucket_of("s3://", env).ok?, "a URL with no bucket was taken")
+  missing = S3.access_of("s3://models", {"AWS_ACCESS_KEY_ID": "id"})
+  try Test.assert(!missing.ok? and missing.message.include?("AWS_SECRET_ACCESS_KEY"), missing.message)
+  try Test.assert(!S3.access_of("s3://", env).ok?, "a URL with no bucket was taken")
   try Test.eq(S3.encoded("a b/ü~+=,@"), "a%20b%2F%C3%BC~%2B%3D%2C%40")
-  e = try S3.bucket_of("s3://models", env.put("AWS_REGION", "").put("AWS_DEFAULT_REGION", "eu-west-1"))
-  try Test.eq(e.region, "eu-west-1")
+  e = try S3.access_of("s3://models", env.put("AWS_REGION", "").put("AWS_DEFAULT_REGION", "eu-west-1"))
+  try Test.eq(e.bucket.region, "eu-west-1")
   for bad in ["http://s3:1/base", "ftp://s3:1", "s3:1"]
-    got = S3.bucket_of("s3://models", env.put("AWS_ENDPOINT_URL_S3", bad))
-    try Test.assert(!got.ok? and got.message.include?(bad), "#{bad}: #{got}")
+    got = S3.access_of("s3://models", env.put("AWS_ENDPOINT_URL_S3", bad))
+    try Test.assert(!got.ok? and got.message.include?(bad), "#{bad}: #{got.message}")
   end
 
   ok()
@@ -131,8 +144,8 @@ end
 
 private
 
-def bucket(endpoint: String, secret: String) -> Result[S3.Bucket]
-  S3.bucket_of(
+def bucket(endpoint: String, secret: String) -> Result[S3.Access]
+  S3.access_of(
     "s3://cache/team/neuron",
     {
       "AWS_ACCESS_KEY_ID": KEY_ID,
