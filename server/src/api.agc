@@ -40,6 +40,7 @@
 
 import Bond from "pkg/bond/bond"
 import Serving from "pkg/transformers/serving"
+import Stepping from "pkg/transformers/stepping"
 import Chat from "pkg/transformers/chat"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
@@ -108,6 +109,8 @@ struct Api
   answer_timeout_ms: Int = ANSWER_TIMEOUT_MS
   responses: Optional[Cache.Store] = none
   api_key: Optional[String] = none
+  ## The tokens of prompt and answer whose plans the replicas warmed and sealed (`Server.start`); 0 for no bound.
+  warmed_tokens: Int = 0
 end
 
 ## What the next delta owes the stream: the text to emit now, the text sent so far (holding back the trailing run of
@@ -377,7 +380,22 @@ def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     end
   end
 
-  ok(Bond.json(conn, 200, JSON.object(summed(each).put("replicas", JSON.array(each)))))
+  out = summed(each).put("not_warmed_requests", JSON.from(api.counters.get("not_warmed").unwrap_or(0)))
+  ok(Bond.json(conn, 200, JSON.object(out.put("replicas", JSON.array(each)))))
+end
+
+## True when a prompt of `prompt` tokens and `max_tokens` new ones goes past the tokens the replicas warmed, whose
+## plans are sealed: it is refused before it reaches a scheduler, and counted.
+def past_warmed?(api: Api, prompt: Int, max_tokens: Int) -> Bool
+  return false if api.warmed_tokens == 0 or prompt + max_tokens <= api.warmed_tokens
+  _ = api.counters.add("not_warmed", 1)
+  true
+end
+
+def not_warmed(api: Api, prompt: Int, max_tokens: Int) -> String
+  (
+    "#{Stepping.NOT_WARMED}: the prompt of #{prompt} tokens and #{max_tokens} new ones go past the #{api.warmed_tokens} tokens warmed (--warm-context)"
+  )
 end
 
 def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
@@ -423,6 +441,10 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     return Bond.bad_request(
       "the prompt of #{prompt.size} tokens and #{max_tokens} new ones do not fit #{api.max_positions} positions",
     )
+  end
+
+  if past_warmed?(api, prompt.size, max_tokens)
+    return ok(Bond.halt(conn, 503, not_warmed(api, prompt.size, max_tokens)))
   end
 
   reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
@@ -496,6 +518,10 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     return Bond.bad_request(
       "the prompt of #{prompt.size} tokens and #{max_tokens} new ones do not fit #{api.max_positions} positions",
     )
+  end
+
+  if past_warmed?(api, prompt.size, max_tokens)
+    return ok(Bond.halt(conn, 503, not_warmed(api, prompt.size, max_tokens)))
   end
 
   reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
@@ -614,7 +640,7 @@ def stream_answer(
       case first
         Serving.Event.Failed(message) ->
           reply.close
-          capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has"]
+          capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has", Stepping.NOT_WARMED]
           return ok(Bond.halt(conn, 503, message)) if capacity.any? { |c| message.include?(c) }
 
           return ok(Bond.halt(conn, 500, message))

@@ -4,6 +4,15 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### server
+
+- The replicas warm up at once, each logs a `warmed DEVICE: ...` summary line, and with `--warm-context` every other replica takes the plans in the opposite order (ml#509).
+- On a NeuronCore with `--warm-context` the server compiles nothing while it serves: a request past the warmed tokens is a 503 `plan_not_warmed`, counted in `/metrics` as `not_warmed_requests`; `--compile-on-demand` compiles it instead (ml#509).
+
+### transformers
+
+- `Generate.seal(g)`: a later step whose plan is missing fails with `Stepping.NOT_WARMED` instead of compiling, counted as `Stepping.Counters.refused` and in `Serving.Stats.refused_plans` (ml#509).
+
 ## [0.8.0] - 2026-12-01
 
 ### asr

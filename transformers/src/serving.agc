@@ -182,6 +182,7 @@ struct Stats
   compiles: Int = 0
   plan_hits: Int = 0
   compile_ms: Int = 0
+  refused_plans: Int = 0
   execute_ms: Int = 0
   upload_ms: Int = 0
   fetch_ms: Int = 0
@@ -1266,6 +1267,7 @@ def publish_stats(a: Args, stats: Stats) -> Void
     compiles: c.compiles,
     plan_hits: c.hits,
     compile_ms: c.compile_ms,
+    refused_plans: c.refused,
     execute_ms: c.run_ms,
     upload_ms: c.upload_ms,
     fetch_ms: c.fetch_ms,

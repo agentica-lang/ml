@@ -93,6 +93,14 @@ Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` dec
 `--warm-context 128 --max-active 4 --max-batch 4` is 26 plans, about 40 minutes cold on an `inf2.xlarge` NeuronCore and 2 minutes
 from the compile cache.
 
+The replicas warm up at once, each in a task of its own, and with `--warm-context` every other replica takes the plans
+in the opposite order, so that a shared compile cache fills from both ends. Each replica ends its warm-up with one
+line, `warmed DEVICE: plans=N compile_ms=MS wall_ms=MS`. Then, on a NeuronCore with `--warm-context`, the plans are
+sealed: the server compiles nothing while it serves. A request whose prompt and `max_tokens` go past the room of the
+warmed tokens (the capacity of `N`: 128 for 100) is a 503 `plan_not_warmed` before the head, counted in `/metrics`
+as `not_warmed_requests`, and a step whose plan is missing anyway fails with the same code, counted per replica as
+`refused_plans`. `--compile-on-demand` keeps compiling such a plan while requests wait, as every other backend does.
+
 ```sh
 curl -s http://127.0.0.1:8080/health
 # {"status":"ok"}

@@ -55,8 +55,10 @@ hardware only for what the list below names.
 - **Per-core compiles:** a program is compiled once, portable, and run on
   the core of its call (#508). Whether Neuron's plugin takes a portable
   program is checked on the node only; if it refuses, ml falls back to one
-  compile per core, and `AGENTICA_ML_XLA_PORTABLE=0` forces that. Warm-up
-  and serving rules are planned in #509.
+  compile per core, and `AGENTICA_ML_XLA_PORTABLE=0` forces that. The
+  server's replicas warm at once, and with `--warm-context` on Neuron its
+  plans are sealed: no compile while serving, a 503 `plan_not_warmed`
+  instead, unless `--compile-on-demand` (#509).
 - **KV cache:** room growth and padding run on XLA only (open issue #501).
   ggml cannot hold an F16 `full`. On XLA, `set_rows` is aliased in place
   (merged, #506); the decode step uses it (issue #491, open). The

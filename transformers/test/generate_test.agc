@@ -863,6 +863,28 @@ def test_a_paired_step_on_xla_matches_the_rows_decoded_alone() -> Result[Void]
   end
 end
 
+## Sealed plans compile nothing more (ml#509): a step whose plan is warmed runs, one whose plan is missing fails with
+## `Stepping.NOT_WARMED` and is counted, and the plans are unchanged.
+def test_sealed_plans_refuse_a_step_they_do_not_hold() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      g = try Generate.open(try Qwen3.open("#{dir}/tiny", backend))
+      Generate.finish((try Generate.step(g, Generate.start(), [1, 5, 2])).cache)
+      Generate.seal(g)
+      compiles = Generate.compiles(g)
+      Generate.finish((try Generate.step(g, Generate.start(), [4, 4, 9])).cache)
+      refused = Generate.step(g, Generate.start(), List.repeat(1, 9))
+      try Test.assert(!refused.ok?, "a step past the sealed plans ran")
+      try Test.assert(refused.message.start_with?(Stepping.NOT_WARMED), refused.message)
+      try Test.eq(Generate.counters(g).refused, 1)
+      try Test.eq(Generate.compiles(g), compiles)
+      Generate.close(g)
+    end
+
+    ok()
+  end
+end
+
 ## A wide XLA batch: four rows share one compiled forward, match their singleton ids, and the scheduler batches all four
 ## with `max_batch: 4` instead of stepping them alone.
 def test_a_wide_xla_batch_matches_singleton_and_the_scheduler() -> Result[Void]

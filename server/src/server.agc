@@ -25,6 +25,9 @@ struct Warmup
   compiles: Int
   ## The plans that `--warm-context` compiled after (`warm_context`), 0 without it.
   context_compiles: Int = 0
+  ## When the warm-up of the replica began and ended (`Time.monotonic_ms`): the replicas warm at once.
+  began_ms: Int = 0
+  ended_ms: Int = 0
 end
 
 ## How the server checks its clients (ml#457). With `api_key` every route needs `Authorization: Bearer <key>`; without
@@ -65,6 +68,11 @@ end
 ## before the model loads. Decode batch sizes `1..min(max_active, max_batch, batch_limit)` are warmed up at a
 ## representative initial cache shape before reporting ready; a warm-up failure closes the generator and model without
 ## starting the scheduler or HTTP listener, and closes the replicas already started. `limits` holds for each replica.
+## The models open one after the other, then the replicas warm up at once, each in a task of its own, and with `warm`
+## the odd ones take the plans in the opposite order, so that a shared compile cache fills from both ends (ml#509).
+## Then, unless `compile_on_demand` (by default: on a NeuronCore with `warm`), the plans are sealed (`Generate.seal`):
+## a request that needs more than the `warm` tokens warmed is a 503 `plan_not_warmed`, and a step whose plan is still
+## missing fails with that code, never compiling while the server serves.
 def start(
   dir: String,
   model_name: String,
@@ -74,6 +82,7 @@ def start(
   auth: Auth = Auth(),
   backends: List[Tensor.Backend] = [],
   warm: Int = 0,
+  compile_on_demand: Optional[Bool] = none,
 ) -> Result[Running]
   try check_auth(host, auth)
 
@@ -95,12 +104,24 @@ def start(
     end
   end
 
-  tasks = opened.map { |o| Task.spawn do warmed(o, limits, warm) end }
+  tasks = (0...opened.size).map { |i| Task.spawn do warmed(opened[i], limits, warm, i % 2 == 1) end }
   results: List[Result[Warmup]] = tasks.map { |t| Task.await(t) }
   for r in results
     if not r.ok?
       close_opened(opened)
       return error(r.message)
+    end
+  end
+
+  sealed = not compile_on_demand.unwrap_or(not (warm > 0 and on.any? { |b| neuron?(b) }))
+  warmed_tokens = 0
+  if sealed
+    for o in opened
+      Generate.seal(o.generator)
+    end
+
+    if warm > 0
+      warmed_tokens = warm_rooms(warm, opened[0].model.config.max_position_embeddings).last
     end
   end
 
@@ -134,6 +155,7 @@ def start(
     answer_timeout_ms: answer_timeout_ms,
     responses: some(Cache.memory(Api.RESPONSES_BYTES)),
     api_key: auth.api_key,
+    warmed_tokens: warmed_tokens,
   )
 
   case Bond.start(Api.app(api), host, port)
@@ -150,14 +172,33 @@ def open_replica(dir: String, backend: Tensor.Backend) -> Result[Opened]
   ok(Opened(model: model, generator: generator, backend: backend))
 end
 
-def warmed(o: Opened, limits: Serving.Limits, warm: Int) -> Result[Warmup]
+## The warm-up of one replica (`warmup`, then `warm_context` with `warm`, in the `reverse` order for the odd ones),
+## and one summary line: the plans it compiled, their ms and the time it took.
+def warmed(o: Opened, limits: Serving.Limits, warm: Int, reverse: Bool) -> Result[Warmup]
+  began = Time.monotonic_ms
+  before = Generate.counters(o.generator)
   w = try warmup(o.generator, limits)
   if warm > 0 and Generate.buckets?(o.generator)
-    context = try warm_context(o.generator, limits, warm, "#{o.backend}")
+    context = try warm_context(o.generator, limits, warm, "#{o.backend}", reverse)
     w = w.with(context_compiles: context)
   end
 
-  ok(w)
+  ended = Time.monotonic_ms
+  after = Generate.counters(o.generator)
+  puts(
+    "warmed #{o.backend}: plans=#{after.compiles - before.compiles} compile_ms=#{after.compile_ms - before.compile_ms} wall_ms=#{ended - began}",
+  )
+
+  IO.flush()
+  ok(w.with(began_ms: began, ended_ms: ended))
+end
+
+## True on a NeuronCore, where a plan compiles for minutes.
+def neuron?(backend: Tensor.Backend) -> Bool
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Neuron(_)) -> true
+    _ -> false
+  end
 end
 
 def close_opened(opened: List[Opened]) -> Void
@@ -165,21 +206,6 @@ def close_opened(opened: List[Opened]) -> Void
     Generate.close(o.generator)
     Qwen3.close_model(o.model)
   end
-end
-
-## One replica on `backend`: the model, its generator, the warm-up and the scheduler, each undone when the next fails.
-def replica(dir: String, backend: Tensor.Backend, limits: Serving.Limits, warm: Int = 0) -> Result[Replica]
-  return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
-  model = try Qwen3.open(dir, backend)
-  generator = try undone(model, Generate.open(model))
-  warmed = try undone2(model, generator, warmup(generator, limits))
-  if warm > 0 and Generate.buckets?(generator)
-    context = try undone2(model, generator, warm_context(generator, limits, warm, "#{backend}"))
-    warmed = warmed.with(context_compiles: context)
-  end
-
-  serving = try undone2(model, generator, Serving.start(generator, limits))
-  ok(Replica(serving: serving, generator: generator, model: model, warmup: warmed))
 end
 
 ## `Backend.Xla` on every device the XLA plugin serves: each NeuronCore that `NEURON_RT_VISIBLE_CORES` shows, or the
@@ -283,15 +309,19 @@ end
 ## the growth of a cache of each smaller room to it; and for every batch width of the run (`Serving.widths`) the decode
 ## step that grows a cache of half the room to it, which takes the plan of that width and room. A plan that compiles is
 ## logged with its ms, as `warming DEVICE: ...`. The answer is how many plans compiled; the caches are finished.
-def warm_context(g: Generate.Generator, limits: Serving.Limits, context: Int, device: String) -> Result[Int]
+def warm_context(
+  g: Generate.Generator,
+  limits: Serving.Limits,
+  context: Int,
+  device: String,
+  reverse: Bool = false,
+) -> Result[Int]
   start = Generate.compiles(g)
-  positions = g.model.config.max_position_embeddings
-  rooms: List[Int] = []
-  r = 8
-  while true
-    rooms = rooms.push([r, positions].min.unwrap!)
-    break if r >= context or r >= positions
-    r *= 2
+  rooms = warm_rooms(context, g.model.config.max_position_embeddings)
+  widths = Serving.widths(g, limits)
+  if reverse
+    rooms = rooms.reverse
+    widths = widths.reverse
   end
 
   for room in rooms
@@ -311,13 +341,26 @@ def warm_context(g: Generate.Generator, limits: Serving.Limits, context: Int, de
     end
   end
 
-  for w in Serving.widths(g, limits)
+  for w in widths
     for room in rooms
       try warmed_by(g, device, "decode width=#{w} room=#{room}") do decoded(g, w, [room / 2, 1].max.unwrap!) end
     end
   end
 
   ok(Generate.compiles(g) - start)
+end
+
+## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.
+def warm_rooms(context: Int, positions: Int) -> List[Int]
+  rooms: List[Int] = []
+  r = 8
+  while true
+    rooms = rooms.push([r, positions].min.unwrap!)
+    break if r >= context or r >= positions
+    r *= 2
+  end
+
+  rooms
 end
 
 ## Runs `body` and logs `what` when it compiled plans of `g`, with their ms.
@@ -386,6 +429,13 @@ def parser() -> OP.Parser
         default: "0",
         help: (
           "compile the plans of prompts and answers up to this many tokens before serving (0: none; XLA only, without --kv-blocks)"
+        ),
+      ),
+      Opt(
+        name: "compile-on-demand",
+        kind: Kind.Flag,
+        help: (
+          "compile a plan a request needs while serving; by default a NeuronCore with --warm-context refuses it (503 plan_not_warmed)"
         ),
       ),
       Opt(
@@ -496,6 +546,12 @@ def context_from(n: Int) -> Result[Int]
   ok(n)
 end
 
+## `--compile-on-demand` given, or the default of `start` (none).
+def on_demand_from(flag: Bool) -> Optional[Bool]
+  return some(true) if flag
+  none
+end
+
 ## Whether the scheduler prints a line per step: `--log-level debug`, or `AGENTICA_ML_SERVING_DEBUG=1`.
 def debug_from(level: String) -> Result[Bool]
   flag = System.env("AGENTICA_ML_SERVING_DEBUG")
@@ -531,7 +587,8 @@ end
 
 ## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
-## [--reuse-prefixes] [--warm-context N] [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
+## [--reuse-prefixes] [--warm-context N] [--compile-on-demand] [--log-level info|debug] [--api-key-env NAME]
+## [--no-auth]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -555,6 +612,7 @@ def main() -> Void
     auth_from(OP.optional_string(options, "api-key-env").unwrap_or(""), OP.flag(options, "no-auth")).unwrap!,
     backends_from(OP.string(options, "backend")).unwrap!,
     warm: context_from(OP.int(options, "warm-context")).unwrap!,
+    compile_on_demand: on_demand_from(OP.flag(options, "compile-on-demand")),
   ).unwrap!
 
   model_dir = OP.string(options, "model")
