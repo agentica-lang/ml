@@ -385,8 +385,8 @@ def check_multi_ids(limit: Int, vocab: Int, length: Int, ids: List[Int]) -> Resu
 end
 
 ## Whether a step writes its row into the cache with `Tensor.set_rows` (`keys`, its first tensor of
-## `[1, heads, rows, width]`): on `Ggml` and `Xla`, one token after a cache that already has the `room` rows of the step.
-## On `Ggml` the step writes the cache's own tensors (`keeps_tensors?`); on `Xla` the run consumes them and answers new
+## `[1, heads, rows, width]`): on `Ggml` and `Xla`, one token after a cache that already has the `room` rows of the
+## step. On `Ggml` the step writes the cache's own tensors (`keeps_tensors?`); on `Xla` the run consumes them and answers new
 ## tensors over the same buffers (ml#491).
 def in_place?(backend: Tensor.Backend, keys: List[Tensor.Tensor], width: Int, room: Int) -> Bool
   case backend

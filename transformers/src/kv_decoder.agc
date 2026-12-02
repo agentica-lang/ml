@@ -909,11 +909,9 @@ def advance[M](
   Lift.close(fed)
   Lift.close(feed.own)
   Lift.close(cache.states)
-  # A step in place on ggml keeps the tensors of `cache` as the ones of the new cache; any other step is done
-  # with them,
-  # and on XLA a step in place consumed them (a tensor closed twice is fine, as when the step failed after it
-  # closed its
-  # outputs).
+  # A step in place on ggml keeps the tensors of `cache` as the ones of the new cache. Any other step is done with
+  # them, and on XLA a step in place consumed them (a tensor closed twice is fine, as when the step failed after it
+  # closed its outputs).
   if not keeps or not outs.ok?
     Lift.close(held)
   end
@@ -935,8 +933,8 @@ end
 
 ## The graph of one step as a compiled function of its inputs on `Ggml` or `Xla`; `in_place` writes the new row with
 ## `Tensor.set_rows`: into the cache's own tensors on `Ggml`, which come back as the keys and values of the new one, and
-## into the buffers of the cache on `Xla`, whose run consumes the old tensors. Its attention reads the first `reach` rows of the
-## cache. Each reach is a graph of its own, and a capacity keeps one: a step takes the graph of a larger reach when
+## into the buffers of the cache on `Xla`, whose run consumes the old tensors. Its attention reads the first `reach`
+## rows of the cache. Each reach is a graph of its own, and a capacity keeps one: a step takes the graph of a larger reach when
 ## there is one (its mask hides the rows after the length), and compiling the graph of a reach ends the graphs of the
 ## smaller ones.
 def compiled_step[M](
