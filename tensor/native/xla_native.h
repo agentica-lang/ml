@@ -167,7 +167,8 @@ an_term xla_copy(an_env *env, struct xla_Buffer_state *b, int64_t device);
 /* Host readback: the row-major values as doubles, which the caller tags with the tensor's dtype. */
 an_term xla_readback(an_env *env, struct xla_Buffer_state *b);
 
-/* The StableHLO module `text` compiled for `devices`, which today is one device; it must return `outputs` tensors.
+/* The StableHLO module `text` compiled for `devices`: one, or several for a module split by its `mhlo.sharding`
+   annotations (`mhlo.num_partitions` of them, XLA's SPMD partitioner, ml#250); it must return `outputs` tensors.
    `donated` are the inputs the text aliases to an output (`tf.aliasing_output`): a run gives up those buffers, and
    keeps the others. `flags` are the flags of Neuron's compiler for this program, which a CPU plugin does not read.
    A program of the same text and flags compiled lately comes from the cache of the process (32 programs), compiled
@@ -189,7 +190,8 @@ an_term xla_call(an_env *env, struct xla_Program_state *p);
 an_term xla_arg(an_env *env, struct xla_Call_state *c, struct xla_Buffer_state *b);
 
 /* Runs the program of `c` over its arguments, which must be all of them, in order and on its device: a new buffer
-   per output, on that device. The call runs once: after the run it holds no buffer and no program, whatever the
+   per output, on that device. A program split over several devices takes the arguments of its first device, then
+   those of the next, each that device's shard, and answers its outputs the same way. The call runs once: after the run it holds no buffer and no program, whatever the
    outputs keep it for. */
 an_term xla_execute(an_env *env, struct xla_Call_state *c);
 
