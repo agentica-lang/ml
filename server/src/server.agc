@@ -26,7 +26,7 @@ MEET_MS = 86_400_000
 struct Warmup
   widths: List[Int]
   compiles: Int
-  ## The plans that `--warm-context` compiled after (`warm_context`), 0 without it.
+  ## The plans that `--warm-context` compiled besides those of `widths` (`warm_grouped`), 0 without it.
   context_compiles: Int = 0
   ## When the warm-up of the replica began and ended (`Time.monotonic_ms`): the replicas warm at once.
   began_ms: Int = 0
@@ -119,7 +119,12 @@ def start(
   # Each warm-up runs in the task of its replica's scheduler, which keeps the plans it compiles; all run at once.
   started: List[Serving.Server] = []
   outs: List[Channel[Warmup]] = []
-  meeting = meeting_of(opened.size)
+  # with `--warm-context` the warm-ups meet after each group of plans of one flags (ml#521)
+  meeting: Optional[Meeting] = none
+  if warm > 0 and Generate.buckets?(opened[0].generator)
+    meeting = some(meeting_of(opened.size))
+  end
+
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
@@ -129,13 +134,14 @@ def start(
         started = started.push(serving)
         outs = outs.push(out)
       error(e) ->
-        abandon(meeting)
+        abandon_any(meeting)
         _ = undo_started(opened, started)
         close_opened(opened.drop(i))
         return error(e.message)
     end
   end
 
+  watch_ready(started, meeting)
   failure = ""
   for i in 0...started.size
     r = Serving.ready(started[i])
@@ -205,22 +211,21 @@ def open_replica(dir: String, backend: Tensor.Backend) -> Result[Opened]
   ok(Opened(model: model, generator: generator, backend: backend))
 end
 
-## The warm-up of replica `i` (`warmup`, or `warm_grouped` with `warm`, in the reverse order for the odd ones),
-## sent to `out`, and one summary line: the plans it compiled, their ms and the time it took.
+## The warm-up of replica `i` (`warmup`, or `warm_grouped` with `warm` when the replicas meet, in the reverse order
+## for the odd ones), sent to `out`, and one summary line: the plans it compiled, their ms and the time it took.
 def warmed_into(
   o: Opened,
   limits: Serving.Limits,
   warm: Int,
   i: Int,
-  meeting: Meeting,
+  meeting: Optional[Meeting],
   out: Channel[Warmup],
 ) -> Result[Void]
   began = Time.monotonic_ms
   before = Generate.counters(o.generator)
-  reverse = i % 2 == 1
-  w = case warm > 0 and Generate.buckets?(o.generator)
-    true -> try warm_grouped(o, limits, warm, i, meeting)
-    _ -> try warmup(o.generator, limits, reverse)
+  w = case meeting
+    some(m) -> try warm_grouped(o, limits, warm, i, m)
+    none -> try warmup(o.generator, limits, i % 2 == 1)
   end
 
   ended = Time.monotonic_ms
@@ -464,6 +469,33 @@ def meet(m: Meeting, i: Int) -> Void
   end
 
   _ = m.go[i].recv(MEET_MS)
+end
+
+## Waits until every replica of `started` said its warm-up ended, and abandons `meeting` when the task of one ended
+## first (a crash), so the others do not wait at it for a replica that will not come.
+def watch_ready(started: List[Serving.Server], meeting: Optional[Meeting]) -> Void
+  return if meeting.none?
+  while true
+    waiting = false
+    for s in started
+      next if not s.prepared.empty?
+      case Task.await(s.task, 100)
+        Await.Done(_) ->
+          abandon_any(meeting)
+          return
+        _ -> waiting = true
+      end
+    end
+
+    return if not waiting
+  end
+end
+
+def abandon_any(meeting: Optional[Meeting]) -> Void
+  case meeting
+    some(m) -> abandon(m)
+    none -> nil
+  end
 end
 
 ## Ends the meeting for a replica that will not come: every `meet` returns at once.

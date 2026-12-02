@@ -125,7 +125,7 @@ def test_a_sealed_server_on_the_reference_backend_answers() -> Result[Void]
 end
 
 ## The replicas' warm-ups meet after each group of plans (ml#521): a `meet` waits until every replica met as many times,
-## twice in a row, and after `abandon` a `meet` returns at once.
+## twice in a row, and after `abandon` a `meet` returns at once, or ends when it waits already.
 def test_the_warm_ups_meet_after_each_group() -> Result[Void]
   m = Server.meeting_of(2)
   passed: Channel[Int] = Channel.new(2)
@@ -148,7 +148,30 @@ def test_the_warm_ups_meet_after_each_group() -> Result[Void]
   Server.abandon(gone)
   began = Time.monotonic_ms
   Server.meet(gone, 0)
-  Test.assert(Time.monotonic_ms - began < 1000, "a meet waited after abandon")
+  try Test.assert(Time.monotonic_ms - began < 1000, "a meet waited after abandon")
+
+  # a replica already waiting at the meeting when another one will not come
+  left = Server.meeting_of(2)
+  waiting = Task.spawn do Server.meet(left, 0) end
+  Task.sleep(100)
+  Server.abandon(left)
+  case Task.await(waiting, 5000)
+    Await.Done(_) -> ok()
+    _ -> error("a meet still waits after abandon")
+  end
+end
+
+## The grouped warm-up of `--warm-context` (ml#521) runs its prompts, growths and decode steps on one replica alone,
+## which meets nobody but itself; on the reference backend nothing compiles.
+def test_the_grouped_warm_up_runs_every_group() -> Result[Void]
+  with_chat do |dir|
+    o = try Server.open_replica("#{dir}/chat", Tensor.Backend.Reference)
+    w = Server.warm_grouped(o, Serving.Limits(max_active: 2, max_batch: 2), 16, 0, Server.meeting_of(1))
+    Generate.close(o.generator)
+    Qwen3.close_model(o.model)
+    try Test.eq((try w).widths, [1, 2])
+    ok()
+  end
 end
 
 ## Over a paged pool the warm-up steps the widths whose sequences fit in it: 3 usable blocks of 4 hold one 1-token

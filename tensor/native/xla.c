@@ -78,11 +78,12 @@ static int portable;
 /* The gate of the compiles while `sets_cc_flags` (minutes each on Neuron, ml#521): the compiles inside it all have
    the flags `gate_flags`, which NEURON_CC_FLAGS holds, so no compile sees another's flags. A compile with those flags
    joins the ones running, up to `gate_bound` at once; one with other flags waits until none runs, then sets the
-   variable. While one waits for other flags, a compile that came after it does not join, so it is not starved: only
-   those that waited before the last switch still do (`gate_era`). The last to leave puts the opened value back. */
+   variable. While one waits for other flags, a compile that came after it does not join, and when the gate empties
+   only such a waiter goes in, so it is not starved; those that waited before the last switch of the flags still join
+   (`gate_era`). The last to leave puts the opened value back, and `gate_flags` keeps the last flags. */
 CC_LOCK_LEVEL(3) static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_changed = PTHREAD_COND_INITIALIZER;
-static char *gate_flags;      /* the flags of the compiles inside, NULL when none runs */
+static char *gate_flags;      /* the flags of the compiles inside, or of the last ones; NULL before the first */
 static size_t gate_inside;
 static size_t gate_switchers; /* waiting compiles whose flags are not `gate_flags` */
 static uint64_t gate_era;     /* one more at each switch of the flags */
@@ -1018,9 +1019,9 @@ static bool gate_enter(char *flags) {
   pthread_mutex_lock(&gate_lock);
   came = gate_era;
   for (;;) {
-    bool same = gate_inside > 0 && strcmp(gate_flags, flags) == 0;
-    if (gate_inside == 0) break;
-    if (same && gate_inside < gate_bound && (gate_switchers == 0 || came < gate_era)) break;
+    bool same = gate_flags != NULL && strcmp(gate_flags, flags) == 0;
+    if (gate_inside == 0 && (counted || gate_switchers == 0)) break;
+    if (gate_inside > 0 && same && gate_inside < gate_bound && (gate_switchers == 0 || came < gate_era)) break;
     if (!same && !counted) gate_switchers++;
     if (same && counted) gate_switchers--;
     counted = !same;
@@ -1029,7 +1030,7 @@ static bool gate_enter(char *flags) {
   if (counted) gate_switchers--;
   if (gate_inside == 0) {
     ok = set_cc_flags(flags);
-    if (ok) {
+    if (ok && (gate_flags == NULL || strcmp(gate_flags, flags) != 0)) {
       free(gate_flags);
       gate_flags = flags;
       flags = NULL;
@@ -1041,8 +1042,8 @@ static bool gate_enter(char *flags) {
     if (gate_inside > gate_peak) gate_peak = gate_inside;
   } else {
     (void)set_cc_flags(opened_cc_flags);
-    pthread_cond_broadcast(&gate_changed);
   }
+  pthread_cond_broadcast(&gate_changed);
   pthread_mutex_unlock(&gate_lock);
   free(flags);
   return ok;
@@ -1051,11 +1052,7 @@ static bool gate_enter(char *flags) {
 /* Leaves the gate; the last compile out puts the opened flags back. */
 static void gate_leave(void) {
   pthread_mutex_lock(&gate_lock);
-  if (--gate_inside == 0) {
-    (void)set_cc_flags(opened_cc_flags);
-    free(gate_flags);
-    gate_flags = NULL;
-  }
+  if (--gate_inside == 0) (void)set_cc_flags(opened_cc_flags);
   pthread_cond_broadcast(&gate_changed);
   pthread_mutex_unlock(&gate_lock);
 }
