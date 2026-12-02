@@ -364,7 +364,8 @@ end
 
 ## `--prepare`: the start of a server of this configuration on a free loopback port, which fetches, warms up and puts
 ## every program of the local cache that `compile_cache` lacks (`put_all`), then its stop; the answer is the programs
-## it put. A build step runs it to fill the store before the servers start.
+## it put. A build step runs it to fill the store before the servers start. It needs a store; a stop that fails once
+## the store is filled is a warning.
 def prepare(
   dir: String,
   limits: Serving.Limits,
@@ -373,6 +374,10 @@ def prepare(
   compile_cache: CompileCache.Store,
   cache_root: String = "",
 ) -> Result[List[String]]
+  if CompileCache.local?(compile_cache)
+    return error("--prepare needs --compile-cache file:///path or s3://BUCKET/PREFIX")
+  end
+
   running = try start(
     dir,
     "prepare",
@@ -387,7 +392,11 @@ def prepare(
     put_all: true,
   )
 
-  try stop(running)
+  stopped = stop(running)
+  if not stopped.ok?
+    IO.warn("prepare: the server did not stop cleanly: #{stopped.message}")
+  end
+
   ok(running.stored)
 end
 
@@ -851,6 +860,11 @@ def main() -> Void
 
   store = CompileCache.store_of(OP.string(options, "compile-cache")).unwrap!
   if OP.flag(options, "prepare")
+    if OP.flag(options, "require-precompiled")
+      IO.warn("--prepare compiles what the store lacks: drop --require-precompiled")
+      System.exit(2)
+    end
+
     stored = prepare(
       OP.string(options, "model"),
       limits,

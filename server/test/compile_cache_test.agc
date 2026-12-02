@@ -129,6 +129,33 @@ def test_prepare_fills_the_store_that_a_required_start_uses() -> Result[Void]
   end
 end
 
+## `prepare` needs a store, and fails when the store cannot take the programs; its servers are undone either way.
+def test_prepare_fails_without_a_store_it_can_fill() -> Result[Void]
+  with_folders do |store, local|
+    try entry(local, "MODULE_1+aa", true)
+    shelf = "#{store}/#{CompileCache.family()}/#{VERSION}"
+    try Dir.mkdir(shelf)
+    try File.chmod(shelf, 0o555)
+    Replicas.with_chat do |dir|
+      chat = "#{dir}/chat"
+      limits = Serving.Limits(max_active: 1, max_batch: 1)
+      on = [Tensor.Backend.Reference]
+      storeless = Server.prepare(chat, limits, on, 0, CompileCache.Store.Local, local)
+      try Test.assert(!storeless.ok? and storeless.message.include?("--compile-cache"), storeless.message)
+      folder = CompileCache.Store.Folder(store)
+      # a user who may write anywhere (root) cannot be refused this way
+      if !Dir.mkdir("#{shelf}/probe").ok?
+        refused = Server.prepare(chat, limits, on, 0, folder, local)
+        try Test.assert(!refused.ok? and refused.message.include?("not stored"), refused.message)
+      end
+
+      try File.chmod(shelf, 0o755)
+      _ = Path.remove("#{shelf}/probe")
+      Test.eq(try Server.prepare(chat, limits, on, 0, folder, local), ["#{VERSION}/MODULE_1+aa"])
+    end
+  end
+end
+
 ## `--require-precompiled` refuses a warm-up that added programs to the local cache, and names them.
 def test_programs_compiled_in_the_warm_up_are_named() -> Result[Void]
   with_folders do |_, local|
