@@ -1241,10 +1241,12 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   free(outs);
   if (err != NULL) {
     /* A plugin that compiles a portable program but cannot run it where `execute_device` says: later compiles are
-       per device (programs held already stay portable; AGENTICA_ML_XLA_PORTABLE=0 sets it from the start). */
+       per device (programs held already stay portable; AGENTICA_ML_XLA_PORTABLE=0, or Neuron's plugin, sets it from the
+       start). */
     if (c_portable) {
       __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
-      return pjrt_failed(env, err, "the run of a portable program failed (set AGENTICA_ML_XLA_PORTABLE=0)");
+      return pjrt_failed(env, err,
+                         "the run of a portable program failed (set AGENTICA_ML_XLA_PORTABLE=0, or unset =1)");
     }
     return pjrt_failed(env, err, "the run failed");
   }

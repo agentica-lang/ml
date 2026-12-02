@@ -39,12 +39,14 @@ hardware only for what the list below names.
 - **Compiles are ahead of time.** Every distinct shape, flag set and device
   assignment is a separate compile. Dynamic sizes go through buckets (batch
   width, KV room) plus padding.
-- **The cache key** is the HLO hash plus a flags hash. A device assignment
-  adds to it; ml compiles portable programs (no device, #508) only where the
-  plugin runs them, not on Neuron. Keep the compile cache on the node between runs.
+- **The cache key** is the HLO hash plus a flags hash. On the inf2 core 1
+  found core 0's compiles in Neuron's compile cache (12 new modules for 24
+  plans of two cores, #519), so per-core compiles do not double a cold
+  start. Keep the compile cache on the node between runs.
 - **Cost** (inf2.xlarge, Qwen3-0.6B): a cold batch-decode plan takes about
-  220-250 s. The 26 server plans take about 40 min per core cold, or 115 s
-  from the cache.
+  220-250 s. The 12 plans of `--warm-context 32 --max-batch 2` took 1451 s
+  cold for both cores (one compile at a time, ml#521), or 110 s from the
+  cache.
 - **Flags:** the PJRT plugin (C++) reads `NEURON_CC_FLAGS` at each compile.
   ml sets flags per program (#502, #508): Prompt `-O1`, Decode `-O2`,
   `--model-type=transformer` and the modular-flow threshold, with per-phase

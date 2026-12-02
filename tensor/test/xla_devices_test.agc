@@ -1,7 +1,8 @@
 ## `Backend.Xla` on several devices of one plugin (ml#477): our CPU plugin, loaded as the override with two host
 ## devices (`AGENTICA_ML_XLA_CPU_DEVICES=2`), serves `Neuron(0)` and `Neuron(1)` as Neuron's plugin serves two
-## NeuronCores: one portable program serves both devices, compiled once (ml#508), and with
-## `AGENTICA_ML_XLA_PORTABLE=0`, as for a plugin that refuses portable programs, each device compiles its own.
+## NeuronCores. Our plugin runs one portable program on both devices, compiled once (ml#508); with
+## `AGENTICA_ML_XLA_PORTABLE=0`, as on Neuron's plugin or one that refuses portable programs, each device compiles its
+## own.
 ## `fixtures/xla_devices_probe.agc` runs in a process of its own, with that environment. Run from `tensor/`.
 
 import Support from "xla_support"
