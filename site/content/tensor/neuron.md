@@ -33,7 +33,7 @@ backend = Tensor.Backend.Xla(Tensor.xla_device())
 x = Tensor.ones([4], Tensor.Dtype.F32, backend).unwrap!
 ```
 
-`Tensor.xla_devices()` lists them all: with `NEURON_RT_VISIBLE_CORES=0-1`, `Neuron(0)` and `Neuron(1)`. A tensor lives on one core, a compiled function runs on the core of its inputs and constants, and `Tensor.to_device` copies a tensor to another core. A program is compiled once for every core, with no core of its own (a portable PJRT program), and runs on the core of the call ([ml#508](https://github.com/agentica-lang/ml/issues/508)); a plugin that refuses that compiles each program once per core, as before, and so does every process under `AGENTICA_ML_XLA_PORTABLE=0`. A portable program whose run fails switches the process to per-core compiles for the programs it compiles after. Two cores in one process have run only with our CPU plugin standing in for Neuron's so far (two host devices, in CI), and whether Neuron's plugin takes a portable program is not checked on inf2 yet. A core past the last is refused with an error that names `NEURON_RT_VISIBLE_CORES`. While the plugin is Neuron's, `Xla(Device.Cpu)` is not available, and the other way round. A NeuronCore takes one process: two processes cannot share a core.
+`Tensor.xla_devices()` lists them all: with `NEURON_RT_VISIBLE_CORES=0-1`, `Neuron(0)` and `Neuron(1)`. A tensor lives on one core, a compiled function runs on the core of its inputs and constants, and `Tensor.to_device` copies a tensor to another core. Each core compiles its own copy of a program, and a function runs on the core of its call: Neuron's plugin compiles a program with no core of its own (a portable PJRT program) but cannot run it on a core past the first, so ml does not ask it for one ([ml#508](https://github.com/agentica-lang/ml/issues/508)); `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway. Our CPU plugin compiles one portable program for every device; a portable program whose run fails switches the process to per-core compiles for the programs it compiles after. Two NeuronCores in one process ran on an `inf2.xlarge` (ml#485, ml#509), each with its own compiles. A core past the last is refused with an error that names `NEURON_RT_VISIBLE_CORES`. While the plugin is Neuron's, `Xla(Device.Cpu)` is not available, and the other way round. A NeuronCore takes one process: two processes cannot share a core.
 
 ## Compiling
 
@@ -112,11 +112,10 @@ The chat server of the `server` package (its README has the routes and the optio
 
 ```sh
 export NEURON_RT_VISIBLE_CORES=0-1
-export AGENTICA_ML_XLA_PORTABLE=0
 agentica src/server.agc --model ~/models/qwen3-0.6b --backend xla --port 8080 --max-active 4 --max-batch 4 --warm-context 128
 ```
 
-Before it says `serving ... with 2 replicas`, the server compiles the decode steps of its batch widths and, with `--warm-context 128`, every plan of prompts and answers up to 128 tokens (the server README has the plans). `AGENTICA_ML_XLA_PORTABLE=0` makes each core compile its own plans: Neuron's plugin compiles a portable program but cannot run it on core 1 ([ml#508](https://github.com/agentica-lang/ml/issues/508)). Core 1 then finds core 0's compiles in Neuron's compile cache. A cold decode plan of Qwen3-0.6B takes about 4 minutes, and the compiles run one at a time, so a fresh cache takes long; later starts find the programs in the cache. Without `--warm-context`, a plan compiles while its request waits. Then stream an answer:
+Before it says `serving ... with 2 replicas`, the server compiles the decode steps of its batch widths and, with `--warm-context 128`, every plan of prompts and answers up to 128 tokens (the server README has the plans). Each core compiles its own plans ([ml#508](https://github.com/agentica-lang/ml/issues/508)), and core 1 finds core 0's compiles in Neuron's compile cache. A cold decode plan of Qwen3-0.6B takes about 4 minutes, and the compiles run one at a time, so a fresh cache takes long; later starts find the programs in the cache. Without `--warm-context`, a plan compiles while its request waits. Then stream an answer:
 
 ```sh
 curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
@@ -128,7 +127,7 @@ On an `inf2.xlarge`, Qwen3-0.6B with `--warm-context 32 --max-active 2 --max-bat
 `GET /metrics` sums the replicas and lists each one under `replicas`, so `completed_requests` there shows that both cores answered. `test/xla_serve_test.agc` checks the routes on the cores against the reference backend:
 
 ```sh
-AGENTICA_ML_XLA_PORTABLE=0 NEURON_CC_FLAGS="" TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 10000000 test/xla_serve_test.agc
+NEURON_CC_FLAGS="" TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 10000000 test/xla_serve_test.agc
 ```
 
 It passes on both cores of an `inf2.xlarge`.

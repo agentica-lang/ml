@@ -738,7 +738,9 @@ end
   program, `compile_portable_executable`) and runs on the device of its call
   (`execute_device`), where its arguments must be; a plugin that refuses a
   portable program compiles one per device (a device assignment in its
-  options) from then on, and
+  options) from then on, and so does Neuron's plugin from its open: it
+  compiles a portable program but cannot run it on a core past the first
+  (ml#508; `AGENTICA_ML_XLA_PORTABLE=1` tries anyway), and
   `to_device` copies between them. A traced `to_device` lowers only to the
   program's own device. A program has the flags of Neuron's compiler of its
   phase (`Trace.Phase`: `Prompt`, `Decode`, `Any`; `src/xla_device.agc`):

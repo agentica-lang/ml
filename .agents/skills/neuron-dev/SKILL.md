@@ -39,12 +39,14 @@ hardware only for what the list below names.
 - **Compiles are ahead of time.** Every distinct shape, flag set and device
   assignment is a separate compile. Dynamic sizes go through buckets (batch
   width, KV room) plus padding.
-- **The cache key** is the HLO hash plus a flags hash. A device assignment
-  adds to it, so ml compiles portable programs (no device, #508) where the
-  plugin takes them. Keep the compile cache on the node between runs.
+- **The cache key** is the HLO hash plus a flags hash. On the inf2 core 1
+  found core 0's compiles in Neuron's compile cache (12 new modules for 24
+  plans of two cores, #519), so per-core compiles do not double a cold
+  start. Keep the compile cache on the node between runs.
 - **Cost** (inf2.xlarge, Qwen3-0.6B): a cold batch-decode plan takes about
-  220-250 s. The 26 server plans take about 40 min per core cold, or 115 s
-  from the cache.
+  220-250 s. The 12 plans of `--warm-context 32 --max-batch 2` took 1451 s
+  cold for both cores (one compile at a time, ml#521), or 110 s from the
+  cache.
 - **Flags:** the PJRT plugin (C++) reads `NEURON_CC_FLAGS` at each compile.
   ml sets flags per program (#502, #508): Prompt `-O1`, Decode `-O2`,
   `--model-type=transformer` and the modular-flow threshold, with per-phase
@@ -52,13 +54,14 @@ hardware only for what the list below names.
   node run compiles cold. Every program also gets
   `--hbm-scratchpad-page-size`, which must match `NEURON_SCRATCHPAD_PAGE_SIZE`
   when the runtime opens (`Tensor.xla_scratchpad`).
-- **Per-core compiles:** a program is compiled once, portable, and run on
-  the core of its call (#508). Whether Neuron's plugin takes a portable
-  program is checked on the node only; if it refuses, ml falls back to one
-  compile per core, and `AGENTICA_ML_XLA_PORTABLE=0` forces that. The
-  server's replicas warm at once, and with `--warm-context` on Neuron its
-  plans are sealed: no compile while serving, a 503 `plan_not_warmed`
-  instead, unless `--compile-on-demand` (#509).
+- **Per-core compiles:** Neuron's plugin compiles a portable program but
+  cannot run it on core 1 ("cannot reserve thunk execution on a null
+  device", inf2, neuronx-cc 2.28), so on Neuron each core compiles its own
+  program (#508); `AGENTICA_ML_XLA_PORTABLE=1` tries portable anyway. Our
+  CPU plugin compiles one portable program for every device. The server's
+  replicas warm at once, and with `--warm-context` on Neuron its plans are
+  sealed: no compile while serving, a 503 `plan_not_warmed` instead, unless
+  `--compile-on-demand` (#509).
 - **KV cache:** room growth and padding run on XLA only (open issue #501).
   ggml cannot hold an F16 `full`. On XLA, `set_rows` is aliased in place
   (#506), and the one-row and batch decode steps write the cache with it
