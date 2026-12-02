@@ -13,6 +13,7 @@ import {Opt, Kind} from "std/option_parser"
 import Api from "api"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
+import CompileCache from "compile_cache"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
@@ -85,6 +86,8 @@ end
 ## sealed (`Generate.seal`): a request past the room of the `warm` tokens is a 503 `plan_not_warmed`, and a step whose
 ## plan is still missing fails with that code, never compiling while the server serves. Sealed with `warm` 0 (only by
 ## `compile_on_demand: some(false)`), there is no bound at the head: a request past the basic warm-up fails then.
+## With a `compile_cache` store, the programs it has are fetched into Neuron's local cache (`cache_root`, by default
+## `CompileCache.local_root()`) before the warm-up, and those the warm-up added are stored after it (ml#524).
 def start(
   dir: String,
   model_name: String,
@@ -95,6 +98,8 @@ def start(
   backends: List[Tensor.Backend] = [],
   warm: Int = 0,
   compile_on_demand: Optional[Bool] = none,
+  compile_cache: CompileCache.Store = CompileCache.Store.Local,
+  cache_root: String = "",
 ) -> Result[Running]
   try check_auth(host, auth)
 
@@ -106,6 +111,18 @@ def start(
   end
 
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
+  root = cache_root
+  if root == "" and compile_cache != CompileCache.Store.Local
+    root = try CompileCache.local_root()
+  end
+
+  fetched = try CompileCache.fetch(compile_cache, root)
+  if compile_cache != CompileCache.Store.Local
+    puts("compile cache: #{fetched.size} programs fetched into #{root}")
+    IO.flush()
+  end
+
+  cached = try CompileCache.entries(root)
   opened: List[Opened] = []
   for backend in on
     case open_replica(dir, backend)
@@ -153,6 +170,15 @@ def start(
   if failure != ""
     _ = undo_started(opened, started)
     return error(failure)
+  end
+
+  # a store that cannot take the new programs costs the next start their compiles, not this one its serving
+  put = CompileCache.put(compile_cache, root, cached)
+  if not put.ok?
+    IO.warn("compile cache: the new programs were not stored: #{put.message}")
+  elsif compile_cache != CompileCache.Store.Local
+    puts("compile cache: #{put.unwrap!.size} programs stored")
+    IO.flush()
   end
 
   replicas: List[Replica] = []
@@ -595,6 +621,13 @@ def parser() -> OP.Parser
         ),
       ),
       Opt(
+        name: "compile-cache",
+        default: "local",
+        help: (
+          "where compiled programs are kept beside Neuron's local cache: local (only it), or file:///path (fetched before the warm-up, the new ones stored after)"
+        ),
+      ),
+      Opt(
         name: "log-level",
         default: "info",
         help: "info, or debug: a line per scheduler step (also AGENTICA_ML_SERVING_DEBUG=1)",
@@ -758,6 +791,7 @@ def main() -> Void
     backends_from(OP.string(options, "backend")).unwrap!,
     warm: context_from(OP.int(options, "warm-context")).unwrap!,
     compile_on_demand: on_demand_from(OP.flag(options, "compile-on-demand")),
+    compile_cache: CompileCache.store_of(OP.string(options, "compile-cache")).unwrap!,
   ).unwrap!
 
   model_dir = OP.string(options, "model")
