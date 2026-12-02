@@ -62,7 +62,10 @@ class Selection(unittest.TestCase):
         out = self.select("pull_request", "transformers/src/qwen3.agc")
         # server/ depends on transformers/ directly, so the change runs its job beside transformers/ and vision/.
         self.assertEqual(out["packages"], ["server", "transformers", "vision"])
-        self.assertEqual([out[k] for k in ("xla", "torch", "ggml_arm64", "vulkan")], ["false", "false", "true", "true"])
+        self.assertEqual([out[k] for k in ("xla", "torch", "ggml_arm64", "vulkan")], ["true", "false", "true", "true"])
+
+    def test_the_xla_job_runs_for_the_server(self):
+        self.assertEqual(self.select("pull_request", "server/src/server.agc")["xla"], "true")
 
 
 if __name__ == "__main__":

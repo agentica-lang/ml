@@ -14,7 +14,8 @@ from pathlib import Path
 
 # The packages whose tests each extra job runs.
 EXTRA_JOBS = {
-    "xla": {"tensor", "train"},
+    # The xla job also runs the XLA cases of transformers/ and the server replicas (ci.yml).
+    "xla": {"tensor", "train", "transformers", "server"},
     "torch": {"tensor"},
     "ggml_arm64": {"tensor", "transformers"},
     # The software Vulkan job runs the pairing case of transformers/ (test/vulkan_pair_test.agc).
