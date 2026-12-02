@@ -7,6 +7,9 @@ All packages are released together at one version, each on its own tag, `<packag
 ### tensor
 
 - On Neuron's plugin each NeuronCore compiles its own programs from the start: the plugin compiles a portable program but cannot run it on core 1. `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway (ml#508).
+### transformers
+
+- On XLA, a decode step of one row and a batch step write their new keys and values into the cache in place (`set_rows`, aliased): the run reuses the cache's buffers instead of writing a whole new cache. Qwen3-0.6B on an inf2.xlarge NeuronCore decodes 8% faster with one row and 26% faster with four (ml#491).
 
 ## [0.8.0] - 2026-12-01
 
@@ -63,7 +66,7 @@ All packages are released together at one version, each on its own tag, `<packag
 - On a NeuronCore the prompt and decode phases add `--internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10`, and every program is compiled for the scratchpad page of the runtime (`NEURON_SCRATCHPAD_PAGE_SIZE`); `Tensor.xla_scratchpad(bytes)` sets the page before the plugin opens, and `Qwen3.open` asks for one that holds a layer's KV cache of one sequence (ml#508). The programs in Neuron's compile cache compile once more under the new flags.
 - On a NeuronCore each compiled program gets the compiler flags of its phase: `Trace.compile(specs, f, phase)` takes `Trace.Phase.Prompt`, `Decode` or `Any` (the default). A prompt adds `--model-type=transformer -O1` to `NEURON_CC_FLAGS` and a decode step `--model-type=transformer -O2`, as NxD Inference does; `AGENTICA_ML_NEURON_PROMPT_FLAGS` and `AGENTICA_ML_NEURON_DECODE_FLAGS` replace them. The flags are part of what a program is, so the same text with other flags compiles again (ml#490).
 - On XLA, a compiled function writes a `set_rows` into its cache in place when the cache is an input that nothing else reads and the result is an output, as ggml does: the run consumes the old cache tensor, even when it fails, and answers the new one. Any other cache is copied, as before (ml#491).
-- `Backend.Xla` serves every NeuronCore the process sees, `Neuron(0)`, `Neuron(1)` and up (`Tensor.xla_devices()`); a compiled function runs on the core of its inputs, and `to_device` copies between cores; two cores have run with our CPU plugin standing in, not yet on an inf2 (ml#477).
+- `Backend.Xla` serves every NeuronCore the process sees, `Neuron(0)`, `Neuron(1)` and up (`Tensor.xla_devices()`); a compiled function runs on the core of its inputs, and `to_device` copies between cores; the two cores of an `inf2.xlarge` have served Qwen3-0.6B, one server replica per core (ml#477).
 - On a NeuronCore, `top_ids` compiles (`chlo.top_k`), `to_dtype` from a float to an integer truncates, an index of `scatter_add` or `set_rows` outside the rows is the usual error, and half weights compute as `F32` (ml#475). In the text of `Trace.stablehlo` those indices are clamped into the rows, so an index outside them writes the nearest row where XLA dropped it.
 - **Breaking:** `Tensor.Device` has a new variant, `Neuron(Int)`, so an exhaustive `case` over it needs its arm (ml#241).
 - `Backend.Xla` runs on an AWS NeuronCore: `AGENTICA_ML_NEURON_PLUGIN` names Neuron's PJRT plugin, `Tensor.xla_device()` gives `Neuron(0)` then, and the site has a guide (ml#241).

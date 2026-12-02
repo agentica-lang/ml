@@ -60,7 +60,8 @@ hardware only for what the list below names.
   and serving rules are planned in #509.
 - **KV cache:** room growth and padding run on XLA only (open issue #501).
   ggml cannot hold an F16 `full`. On XLA, `set_rows` is aliased in place
-  (merged, #506); the decode step uses it (issue #491, open). The
+  (#506), and the one-row and batch decode steps write the cache with it
+  (#491: +8% tok/s for 1 row, +26% for 4, Qwen3-0.6B; bf16 cache still open). The
   scratchpad page must hold the largest per-layer cache, or aliased views
   get copied: `Qwen3.open` asks for one that holds one sequence (#508).
 - **The compiler is closed source.** The open levers are the compile flags

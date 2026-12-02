@@ -305,8 +305,9 @@ def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[Lis
     Lift.close(b.fed)
   end
 
-  # A batch step never writes in place: the caches it was given are dead, even when the step fails (a tensor closed
-  # twice is fine, as when the step failed after it closed its outputs).
+  # The caches a batch step was given are dead, even when the step fails: on XLA a step in place consumed them, and
+  # elsewhere the step copied them (a tensor closed twice is fine, as when the step failed after it closed
+  # its outputs).
   for cache in caches
     Lift.close(cache.keys + cache.values)
   end
@@ -693,14 +694,21 @@ def hosted_batch(s: KvDecoder.Stepper[Qwen3.Qwen3], outs: List[Tensor.Tensor]) -
 end
 
 ## One batch step on `Ggml` or `Xla`: one compiled graph over the rows, kept in the plans of `c` under a key of its own
-## (no single-row key has the `batch` prefix, and the rows' shapes are in the key in order). The graph takes the rows as
-## a step that is not in place does and makes the batch's tensors itself (`batch_of_rows`), so a round binds only the
-## rows' own tensors: one execution of the backend, nothing eager around it.
+## (no single-row key has the `batch` prefix, and the rows' shapes are in the key in order). The graph makes the batch's
+## tensors itself from the rows' own (`batch_of_rows`, or on XLA `batch_in_place`), so a round binds only the rows' own
+## tensors: one execution of the backend, nothing eager around it.
 def compiled_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[Tensor.Tensor]]
   s = c.stepper
   mode = Stepping.Head.Pick
   # Every row holds the room of the batch already (`step_batch` grew them), so the shape is the width and the room.
   key = "batch " + rows.map { |r| Stepping.plan_key(1, r.rows, r.room, r.room, mode) }.join(" ")
+  # On XLA, when every row holds the room already, each row's cache is written in place (`batch_in_place`); the rows
+  # and rooms are in the key, so the plan is the same graph every time.
+  in_place = case s.backend
+    Tensor.Backend.Xla(_) -> rows.all? { |r| r.rows == r.room }
+    _ -> false
+  end
+
   args: List[Tensor.Tensor] = []
   for r in rows
     args = args + r.fed + r.keys + r.values
@@ -713,6 +721,7 @@ def compiled_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[Li
     [],
     args.map { |t| Trace.spec_of(t) },
     ->(xs: List[Tensor.Tensor]) {
+      return batch_in_place(s.traced.call(c.model), xs, rows.size, s.layers, c.usable) if in_place
       batch_over(s, c.model, xs, rows, s.layers, c.usable, Stepping.half_cache?(s.backend))
     },
     Trace.Phase.Decode,
@@ -738,6 +747,61 @@ def batch_over(
   fed = try batch_of_rows(xs, layers, room)
   outs = try batched(s.traced.call(model), fed, usable, compiled)
   batch_outputs(outs, layers, compiled, rows.map { |r| r.room })
+end
+
+## One batch step over `xs` on XLA that writes each row's new key and value into the row's own cache with
+## `Tensor.set_rows` (ml#491): the run consumes the rows' caches and answers new tensors over the same buffers. Each
+## layer reads the batch's cache as the rows' written caches stacked, every row at the room of the batch. The outputs
+## are those of `batch_over`: per row its pick `[1]`, then its keys and values.
+def batch_in_place(
+  m: Qwen3.Qwen3,
+  xs: List[Tensor.Tensor],
+  n: Int,
+  layers: Int,
+  usable: Int,
+) -> Result[List[Tensor.Tensor]]
+  stride = 3 + 2 * layers
+  at: List[Tensor.Tensor] = []
+  for r in 0...n
+    at = at.push(xs[r * stride + 1])
+  end
+
+  positions = try Tensor.concat(at, 0)
+  ids = try Tensor.concat((0...n).map { |r| xs[r * stride] }, 0)
+  picks = try Tensor.concat((0...n).map { |r| xs[r * stride + 2] }, 0)
+  room = Tensor.shape(xs[3])[2]
+  start = try batch_start(m, ids, positions, room)
+  h = start.hidden
+  keys: List[List[Tensor.Tensor]] = (0...n).map { |_| [] }
+  values: List[List[Tensor.Tensor]] = (0...n).map { |_| [] }
+  for i in 0...layers
+    b = m.stack.blocks[i]
+    heads = try batch_heads(b.attention, try Nn.layer_norm(b.norm1, h), positions)
+    shape = Tensor.shape(heads.key)
+    row_keys: List[Tensor.Tensor] = []
+    row_values: List[Tensor.Tensor] = []
+    for r in 0...n
+      base = r * stride
+      from = [r, 0, 0, 0]
+      to = [r + 1, shape[1], shape[2], shape[3]]
+      k = try Tensor.set_rows(xs[base + 3 + i], try Tensor.slice(heads.key, from, to), at[r])
+      v = try Tensor.set_rows(xs[base + 3 + layers + i], try Tensor.slice(heads.value, from, to), at[r])
+      row_keys = row_keys.push(k)
+      row_values = row_values.push(v)
+      keys = keys.set(r, keys[r].push(k))
+      values = values.set(r, values[r].push(v))
+    end
+
+    h = try batch_rest(b, h, heads.query, try Tensor.concat(row_keys, 0), try Tensor.concat(row_values, 0), start.mask)
+  end
+
+  heads = try batch_head(m, h, picks, usable)
+  out: List[Tensor.Tensor] = []
+  for r in 0...n
+    out = out + [heads[r]] + keys[r] + values[r]
+  end
+
+  ok(out)
 end
 
 ## The rows of a batch step as one batch: the ids `[n]`, the positions `[n]` (in row order) and the picks `[n, 1]`,

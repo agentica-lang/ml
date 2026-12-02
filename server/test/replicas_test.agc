@@ -50,7 +50,7 @@ end
 
 ## Two concurrent requests on a server with a replica per XLA device: both devices answer, with the same greedy text.
 def test_each_xla_device_serves_a_replica() -> Result[Void]
-  return ok() if !try xla_present()
+  return ok() if !try Replicas.xla_present(Tensor.Device.Cpu)
   # a NeuronCore takes one process, this one, so the probe could not open it
   return ok() if Tensor.xla_device() != Tensor.Device.Cpu
   Replicas.with_chat do |dir|
@@ -92,12 +92,4 @@ def stopped(r: Server.Replica) -> Result[Void]
   Generate.close(r.generator)
   Qwen3.close_model(r.model)
   ok()
-end
-
-## True when our XLA plugin loads; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
-def xla_present() -> Result[Bool]
-  return ok(true) if Tensor.available(Tensor.Backend.Xla(Tensor.Device.Cpu))
-  flag = System.env("TENSOR_REQUIRE_XLA")
-  return ok(false) if !flag.ok? or flag.unwrap! == ""
-  error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
 end
