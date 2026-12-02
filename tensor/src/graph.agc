@@ -1,5 +1,5 @@
 ## The recording side of tracing (`tensor/DESIGN.md` §10.2): the `Trace` arms
-## of `../tensor.agc` call these after the wrapper's checks, so a traced op is
+## of `tensor.agc` call these after the wrapper's checks, so a traced op is
 ## checked exactly as an eager one and only records a node.
 ##
 ## A node's `id` is a `Ref`: unique within a run and ordered by creation, so

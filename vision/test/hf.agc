@@ -2,7 +2,7 @@
 ## (the pixels that the image processor made, and the best 10 logits), the images through `vision`, and the gaps.
 
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 SIZE = 224
 GRID = 8

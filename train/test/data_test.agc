@@ -2,13 +2,13 @@
 ## batch, the prefetch task giving what the synchronous path builds, and the
 ## task ending on every path (the runner fails a test that leaves one running).
 
-import Data from "../data"
-import Loss from "../loss"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loss from "../src/loss"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Train from "../train"
+import Train from "../src/train"
 
 ROWS = 10
 

@@ -4,16 +4,16 @@
 ## state holds the trainable tensors alone, and the trainable part saved to a safetensors file reads back as it was.
 ## Run from `train/`.
 
-import Data from "../data"
+import Data from "../src/data"
 import Hub from "pkg/hub/hub"
-import Loss from "../loss"
+import Loss from "../src/loss"
 import Nn from "pkg/nn/nn"
-import Optim from "../optim"
-import Params from "../params"
+import Optim from "../src/optim"
+import Params from "../src/params"
 import Prop from "pkg/prop/prop"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 import Write from "pkg/hub/safetensors_write"
 
 ## The reference computes in doubles and the peer in `F32`.

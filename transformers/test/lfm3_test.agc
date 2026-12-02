@@ -5,7 +5,7 @@
 ## `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Lfm3 from "../lfm3"
+import Lfm3 from "../src/lfm3"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

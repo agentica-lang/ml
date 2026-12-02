@@ -6,7 +6,7 @@
 
 import Prop from "pkg/prop/prop"
 import Support from "prop_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

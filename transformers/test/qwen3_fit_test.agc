@@ -2,8 +2,8 @@
 ## written by the safetensors writer (three blocks of 128 bytes, a table of 320, a norm of 32) and, on a Vulkan device, the
 ## free memory the device reports. Pure, but for the device check, which passes without a card.
 
-import Placement from "../placement"
-import Qwen3 from "../qwen3"
+import Placement from "../src/placement"
+import Qwen3 from "../src/qwen3"
 import Tensor from "pkg/tensor/tensor"
 import Write from "pkg/hub/safetensors_write"
 

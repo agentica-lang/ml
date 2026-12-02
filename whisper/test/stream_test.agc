@@ -2,8 +2,8 @@
 ## energy gate, the window boundaries, the timestamp offsetting and the
 ## overlap merge. Real decodes are in `live/stream_live_test.agc`.
 
-import Stream from "../stream"
-import Whisper from "../whisper"
+import Stream from "../src/stream"
+import Whisper from "../src/whisper"
 
 private
 

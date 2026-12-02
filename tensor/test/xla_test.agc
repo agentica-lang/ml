@@ -4,8 +4,8 @@
 ## Without the plugin (`tools/install_xla.agc`) the checks pass by asserting nothing, unless `TENSOR_REQUIRE_XLA` is
 ## set (the `xla` job of CI sets it), and then they fail.
 
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 import Xla from "../src/xla"
 import Support from "xla_support"
 

@@ -2,7 +2,7 @@
 ## binary file lives in git.
 
 import Binary from "std/binary"
-import Wav from "../wav"
+import Wav from "../src/wav"
 
 private
 

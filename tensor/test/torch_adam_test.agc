@@ -5,7 +5,7 @@
 ## which is what the checks below allow. Run from `tensor/`.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 import Torch from "../src/torch"
 
 WIDTH = 5000

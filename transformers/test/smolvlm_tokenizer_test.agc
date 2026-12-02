@@ -5,7 +5,7 @@
 ## which is not in the repository, so it runs only when `SMOLVLM_MODEL` names its folder. Run from `transformers/`:
 ## `SMOLVLM_MODEL=SmolVLM-256M-Instruct agentica test test/smolvlm_tokenizer_test.agc`.
 
-import Bpe from "../tokenizer/bpe"
+import Bpe from "../src/tokenizer/bpe"
 import Golden from "golden"
 
 def test_the_ids_and_the_text_are_those_of_tokenizers() -> Result[Void]

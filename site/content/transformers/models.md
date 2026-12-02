@@ -309,10 +309,10 @@ Lift.close([features])
 
 ## Qwen4-Exp
 
-`Qwen4Exp.open(dir, backend)` (`pkg/transformers/src/qwen4_exp`) loads the text model of a Qwen4-Exp checkpoint (`model_type: "qwen4_exp"`, the architecture of `Qwen/Qwen3.8-Flash-Next`) from the folder of its official repository (`config.json`, and `model.safetensors` or its index; `F32` in memory). `Qwen4Exp.run(m, rows, last)` is the forward over whole sequences, as `Qwen3_5.run` is, with no cache, and `Qwen4Exp.close_model(m)` frees the weights; `Generate` of `pkg/transformers/src/generate_qwen4_exp` generates with a cache.
+`Qwen4Exp.open(dir, backend)` (`pkg/transformers/qwen4_exp`) loads the text model of a Qwen4-Exp checkpoint (`model_type: "qwen4_exp"`, the architecture of `Qwen/Qwen3.8-Flash-Next`) from the folder of its official repository (`config.json`, and `model.safetensors` or its index; `F32` in memory). `Qwen4Exp.run(m, rows, last)` is the forward over whole sequences, as `Qwen3_5.run` is, with no cache, and `Qwen4Exp.close_model(m)` frees the weights; `Generate` of `pkg/transformers/generate_qwen4_exp` generates with a cache.
 
 ```agentica
-import Qwen4Exp from "pkg/transformers/src/qwen4_exp"
+import Qwen4Exp from "pkg/transformers/qwen4_exp"
 import Tensor from "pkg/tensor/tensor"
 
 def main() -> Void
@@ -326,7 +326,7 @@ end
 - The mixer is a Gated DeltaNet (`linear_attention`; its gated norm gates by `sigmoid` with `output_gate_type: "sigmoid"`) or a gated attention whose keys QSA picks (`Qsa`; `full_attention` in a checkpoint reads as `indexed_attention`, as in Hugging Face). The layers of `ple_layer_ids` first add the per-layer embedding of the hashed n-grams of the tokens (`NGram`, `Ple`).
 - The loader stacks the experts (one tensor per expert in the file) and joins the `split_ngram_parts` shards of each n-gram table. The n-gram table of Qwen3.8-Flash-Next is about 90 GiB, so this release checks the model only on tiny random checkpoints.
 - Against Hugging Face's `Qwen4ExpForCausalLM` (transformers 5.22.2, `float32`) on a tiny random model (4 layers, PLE on 2, QSA dropping keys, 2 streams, 4 experts), the logits of every position of two prompts with EOS inside match on ggml CPU, XLA and libtorch (1e-3), and those of the first prompt on the reference (1e-4).
-- Generation: `Generate.open(m)` of `pkg/transformers/src/generate_qwen4_exp` is the generator of a Qwen4-Exp model, with `generate`, `step`, `step_logits`, `step_top`, `finish` and `close` as in [Generation](generation.md#generation). The cache of an indexed layer is the padded KV cache described there plus the raw keys of its QSA indexer (`F32`); a linear layer keeps the two states of its delta net, and a PLE layer the last rows of the input of its dilated convolution, which do not grow. The host hashes the n-grams of each step from the ids fed before. The 14 greedy ids and the logits of each step of Hugging Face's `generate` on the tiny model match on ggml CPU (1e-3); the reference is not run, as the model in Agentica is too slow for a test of 14 steps.
+- Generation: `Generate.open(m)` of `pkg/transformers/generate_qwen4_exp` is the generator of a Qwen4-Exp model, with `generate`, `step`, `step_logits`, `step_top`, `finish` and `close` as in [Generation](generation.md#generation). The cache of an indexed layer is the padded KV cache described there plus the raw keys of its QSA indexer (`F32`); a linear layer keeps the two states of its delta net, and a PLE layer the last rows of the input of its dilated convolution, which do not grow. The host hashes the n-grams of each step from the ids fed before. The 14 greedy ids and the logits of each step of Hugging Face's `generate` on the tiny model match on ggml CPU (1e-3); the reference is not run, as the model in Agentica is too slow for a test of 14 steps.
 - The rules of Hugging Face's `validate_architecture` are errors (QSA fields, PLE only on linear layers, `hc_count` of 2 or more, the experts), and so are a `model_type` other than `qwen4_exp`, an activation other than `silu` and a `rope_type` other than `default`. A config reads with Hugging Face's defaults: `layer_types` from `full_attention_interval`, expert sizes of 512, no `indexer_*` fields when no layer is indexed, and n-gram shards of any sizes. The vision tower and the multi-token-prediction layers are not read, and the model cannot be fine-tuned with `train/`.
 
 ## Granite MoE
@@ -373,12 +373,12 @@ end
 
 ## Llama
 
-`Llama.open(dir, backend, weights, layers_on_device)` (`pkg/transformers/src/llama`) loads `LlamaForCausalLM` (`model_type: "llama"`, Llama 3.x and compatible checkpoints) from a Hugging Face folder (`config.json`, `model.safetensors` or its index), and `LlamaGguf.open(path, backend, weights, layers_on_device)` (`pkg/transformers/src/llama_gguf`) loads the same `Llama.Llama` from a GGUF file (`general.architecture: "llama"`). `Llama.run(m, rows, last)` runs the forward pass over sequences, and `GenerateLlama` (`pkg/transformers/src/generate_llama`) generates with a KV cache over `KvDecoder`.
+`Llama.open(dir, backend, weights, layers_on_device)` (`pkg/transformers/llama`) loads `LlamaForCausalLM` (`model_type: "llama"`, Llama 3.x and compatible checkpoints) from a Hugging Face folder (`config.json`, `model.safetensors` or its index), and `LlamaGguf.open(path, backend, weights, layers_on_device)` (`pkg/transformers/llama_gguf`) loads the same `Llama.Llama` from a GGUF file (`general.architecture: "llama"`). `Llama.run(m, rows, last)` runs the forward pass over sequences, and `GenerateLlama` (`pkg/transformers/generate_llama`) generates with a KV cache over `KvDecoder`.
 
 ```agentica {mode="fragment"}
-import GenerateLlama from "pkg/transformers/src/generate_llama"
-import Llama from "pkg/transformers/src/llama"
-import LlamaGguf from "pkg/transformers/src/llama_gguf"
+import GenerateLlama from "pkg/transformers/generate_llama"
+import Llama from "pkg/transformers/llama"
+import LlamaGguf from "pkg/transformers/llama_gguf"
 import Tensor from "pkg/tensor/tensor"
 
 backend = Tensor.Backend.Ggml(Tensor.Device.Cpu)

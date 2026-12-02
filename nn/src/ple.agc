@@ -1,12 +1,12 @@
 ## The per-layer embedding (PLE) of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), as Hugging Face's `Qwen4ExpTextPLELayer`
-## computes it: what a PLE layer adds to the hyper-connection stream (`nn/hyper.agc`) from the token's hashed n-gram
+## computes it: what a PLE layer adds to the hyper-connection stream (`nn/src/hyper.agc`) from the token's hashed n-gram
 ## embedding, an input. The embedding gives one value `[width]` and one key per copy of the stream; the key and
 ## the normed copy give a gate `g` per copy, which scales the value by `sigmoid(sign(g) * sqrt(max(|g|, 1e-6)))`. The
 ## gated values, normed, go through a depthwise convolution dilated by the n-gram size, and its `silu` is added.
 
-import Delta from "../delta"
-import Linear from "../linear"
-import Norm from "../norm"
+import Delta from "delta"
+import Linear from "linear"
+import Norm from "norm"
 import Tensor from "pkg/tensor/tensor"
 
 ## `key` `[streams * width, embed]` and `value` `[width, embed]` project the n-gram embedding (`Dense`, no bias,

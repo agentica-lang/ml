@@ -7,7 +7,7 @@
 ## the assembly rather than repeating it.
 
 import Support from "support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

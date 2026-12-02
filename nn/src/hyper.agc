@@ -4,8 +4,8 @@
 ## block's input `[tokens, width]`. After it, `inject` adds the block's output to every copy, each with its own weight.
 ## The mixer at the end of the model is a `Hyper` without `inject`.
 
-import Linear from "../linear"
-import Norm from "../norm"
+import Linear from "linear"
+import Norm from "norm"
 import Tensor from "pkg/tensor/tensor"
 
 ## `norm` is the grouped RMS norm of the stream (`group` the width, `1 + weight` as stored); `down`

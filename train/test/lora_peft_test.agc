@@ -6,7 +6,7 @@
 ## wrote, is `lora_golden.py check` (manual: it needs torch and peft). Run from `train/`.
 
 import Hub from "pkg/hub/hub"
-import Lora from "../lora"
+import Lora from "../src/lora"
 import Nn from "pkg/nn/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

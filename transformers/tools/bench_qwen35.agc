@@ -6,8 +6,8 @@
 ##
 ## `VULKAN_FP16=0` makes Vulkan multiply in exact `float32` (fp16 is the default). The weights are `F32`.
 
-import Generate from "../generate_qwen35"
-import Qwen3_5 from "../qwen3_5"
+import Generate from "../src/generate_qwen35"
+import Qwen3_5 from "../src/qwen3_5"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
 

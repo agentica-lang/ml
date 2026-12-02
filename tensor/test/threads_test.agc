@@ -2,7 +2,7 @@
 ## above ggml's 512 threads, leaves the default (the physical cores), and asking does not fix Vulkan's precision. The choice is made once per process, so each case is a process of its own. Without
 ## the ggml module the checks pass by asserting nothing, unless `TENSOR_REQUIRE_GGML` is set (CI sets it).
 
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 def test_tensor_threads_sets_the_threads_and_a_bad_value_leaves_the_default() -> Result[Void]
   return ok() if !try present()

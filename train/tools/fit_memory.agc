@@ -6,10 +6,10 @@
 ## /usr/bin/time -v agentica tools/fit_memory.agc STEPS 2>&1 | grep -e "^steps" -e "Maximum resident"
 ## ```
 
-import Data from "../data"
-import Optim from "../optim"
+import Data from "../src/data"
+import Optim from "../src/optim"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 
 VALUES = 16000000
 

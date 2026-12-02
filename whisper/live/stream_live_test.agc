@@ -16,9 +16,9 @@
 ## agentica test live/
 ## ```
 
-import Whisper from "../whisper"
-import Mic from "../mic"
-import Stream from "../stream"
+import Whisper from "../src/whisper"
+import Mic from "../src/mic"
+import Stream from "../src/stream"
 
 private
 

@@ -5,7 +5,7 @@
 ## `fixtures/xla_devices_probe.agc` runs in a process of its own, with that environment. Run from `tensor/`.
 
 import Support from "xla_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 import Xla from "../src/xla"
 
 def test_each_device_compiles_runs_and_moves_its_own_tensors() -> Result[Void]

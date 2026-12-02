@@ -2,7 +2,7 @@
 ## the same values, malformed files are refused with a reason, and a sharded
 ## index finds each tensor in its shard.
 
-import Hub from "../hub"
+import Hub from "../src/hub"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

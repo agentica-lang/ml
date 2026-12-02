@@ -18,12 +18,12 @@ checks, formats and tests. `Tensor.available(Tensor.Backend.Torch(Tensor.Device.
 answers whether this machine has it, and the dispatch arm answers
 `error("backend not available")` when it does not.
 
-- `tensor.agc` — the public API. Every op returns `Result` (`error`, never a
+- `src/tensor.agc` — the public API. Every op returns `Result` (`error`, never a
   halt), validates shape/dtype/backend/device before it dispatches
   (`DESIGN.md` §9), and dispatches by value over the `Backend` arms: four
   compute backends (`Reference`, `Torch`, `Ggml`, `Xla`), the `Trace` recorder
   that records a node instead of computing (§7, §10).
-- `trace.agc` — tracing and gradients: `value_and_grad`, `grad`, `eval` and
+- `src/trace.agc` — tracing and gradients: `value_and_grad`, `grad`, `eval` and
   `eval_many` (several outputs, one evaluation) call a function written against
   `tensor.agc` with tensors of the `Trace` backend, derive the gradient graph
   with the same ops and run it on a real backend (`DESIGN.md` §10).

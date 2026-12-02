@@ -3,13 +3,13 @@
 ## in a process of its own, with our CPU plugin loaded as the override with two host devices, as Neuron's plugin
 ## serves two NeuronCores. Run from `server/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Replicas from "replicas_support"
 import Tensor from "pkg/tensor/tensor"
-import Xla from "pkg/tensor/src/xla"
+import Xla from "pkg/tensor/xla"
 
 ## Two requests in a row go to the two replicas, one each, and `/metrics` sums them.
 def test_two_replicas_take_a_request_each() -> Result[Void]

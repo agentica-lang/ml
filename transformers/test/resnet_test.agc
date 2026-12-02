@@ -3,8 +3,8 @@
 ## batch norms with statistics of their own: the logits of two images match the peer's forward in doubles, with the
 ## batch norms not folded, on the reference and on ggml. Run from `transformers/`.
 
-import Lift from "../lift"
-import ResNet from "../resnet"
+import Lift from "../src/lift"
+import ResNet from "../src/resnet"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

@@ -19,13 +19,13 @@
 ## `xla` (XLA; the installed PJRT plugin chooses CPU or CUDA); CASE runs only
 ## that case's index.
 
-import Asr from "../asr"
+import Asr from "../src/asr"
 import Binary from "std/binary"
 import Load from "pkg/hub/load"
-import Lower from "pkg/tensor/src/lower"
+import Lower from "pkg/tensor/lower"
 import Tensor from "pkg/tensor/tensor"
-import Xla from "pkg/tensor/src/xla"
-import Tokenizer from "../tokenizer"
+import Xla from "pkg/tensor/xla"
+import Tokenizer from "../src/tokenizer"
 
 GOLDEN = "test/fixtures/transcribe_golden.json"
 ## The gap allowed on the language probability.

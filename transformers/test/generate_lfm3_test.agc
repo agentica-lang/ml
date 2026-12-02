@@ -5,10 +5,10 @@
 ## ids, 14 new ones, crossing the capacities 8, 16 and 32, gives the official ids and logits. Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Generate from "../generate_lfm3"
-import Lfm3 from "../lfm3"
+import Generate from "../src/generate_lfm3"
+import Lfm3 from "../src/lfm3"
 import S from "support"
-import Sample from "../sample"
+import Sample from "../src/sample"
 import Tensor from "pkg/tensor/tensor"
 
 ## The golden is in `float32`, the reference in doubles; ggml keeps its cache in `F16`.

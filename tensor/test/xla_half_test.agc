@@ -12,8 +12,8 @@
 
 import Files from "ggml_file_support"
 import Support from "xla_support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 ## One F16 mantissa step: the relative error of rounding a weight to F16.
 STEP = 0.00048828125

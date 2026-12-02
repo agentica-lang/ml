@@ -5,7 +5,7 @@
 ##
 ##   agentica tools/bench_clip.agc MODEL_DIR [cpu|vulkan] [BATCH] [REPS] [image|text]
 
-import Clip from "../clip"
+import Clip from "../src/clip"
 import Tensor from "pkg/tensor/tensor"
 
 SIDE = 224

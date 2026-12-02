@@ -8,8 +8,8 @@
 
 import Files from "ggml_file_support"
 import Support from "prop_support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 ## The seed of the sample whose runs are counted.
 SEED = 20261124

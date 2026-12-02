@@ -1,5 +1,5 @@
 """Writes `test/fixtures/ngram_golden.json`: the hashed n-gram ids of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436) and the
-embedding rows they pick, for `test/ngram_test.agc` to compare with `nn/ngram.agc`. An independent model in plain
+embedding rows they pick, for `test/ngram_test.agc` to compare with `nn/src/ngram.agc`. An independent model in plain
 Python: a line-for-line copy of `_splitmix64`, `_build_layer_multipliers`, `_is_prime`, `_find_nth_prime_after` and
 `Qwen4ExpTextNGramEmbedding` (its `__init__`, `_shift_right_ignore_eos` and `forward`, one row and no batch) of
 Hugging Face's `models/qwen4_exp/modular_qwen4_exp.py` (transformers 5.22.2), with Python integers in place

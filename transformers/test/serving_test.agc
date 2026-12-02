@@ -5,11 +5,11 @@
 ## queue refuses, and the stop ends the task (even a submit racing it is answered). Every wait is a channel wait with a
 ## generous bound, never a sleep. Run from `transformers/`.
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Serving from "../serving"
-import Stepping from "../stepping"
+import Serving from "../src/serving"
+import Stepping from "../src/stepping"
 import Tensor from "pkg/tensor/tensor"
 
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.

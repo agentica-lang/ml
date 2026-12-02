@@ -4,7 +4,7 @@
 ## of 4 by 4 positions) match what Hugging Face's `Qwen3_5VisionModel` gave, on the reference and on ggml (CPU). Run from
 ## `transformers/`.
 
-import Qwen3_5Vision from "../qwen3_5_vision"
+import Qwen3_5Vision from "../src/qwen3_5_vision"
 import Write from "pkg/hub/safetensors_write"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

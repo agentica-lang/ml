@@ -7,10 +7,10 @@
 ##   python -I test/granite_moe_check_golden.py MODEL_DIR > GOLDEN.json
 ##   agentica tools/granite_moe_check.agc MODEL_DIR GOLDEN.json [cpu|vulkan]
 
-import GraniteMoe from "../granite_moe"
+import GraniteMoe from "../src/granite_moe"
 import Load from "pkg/hub/load"
-import Lift from "../lift"
-import Source from "../tokenizer/source"
+import Lift from "../src/lift"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The gap that passes: `float32` through 24 layers.

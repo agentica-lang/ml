@@ -5,7 +5,7 @@
 ##   agentica tools/to_gguf.agc MODEL_DIR OUT.gguf [F32|F16|BF16]
 
 import Tensor from "pkg/tensor/tensor"
-import Qwen3Gguf from "../qwen3_gguf"
+import Qwen3Gguf from "../src/qwen3_gguf"
 
 def main() -> Void
   args = System.args

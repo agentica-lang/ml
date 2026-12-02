@@ -1,9 +1,9 @@
 ## The GGUF reader against the Python peer: every type of key-value and of tensor reads as the peer wrote it, the names
 ## are Hugging Face's, malformed files are refused with a reason, and a header longer than the first read is read whole.
 
-import Gguf from "../gguf"
-import Hub from "../hub"
-import Load from "../load"
+import Gguf from "../src/gguf"
+import Hub from "../src/hub"
+import Load from "../src/load"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

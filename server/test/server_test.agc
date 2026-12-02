@@ -8,8 +8,8 @@
 ## (`Fake`, `BurstJob`) need the tokenizer alone: no model step, and what a refusing, breaking, out-of-vocabulary or
 ## gone scheduler leaves a client is still real Bond and real HTTP.
 
-import Api from "../api"
-import Server from "../server"
+import Api from "../src/api"
+import Server from "../src/server"
 import Bond from "pkg/bond/bond"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"

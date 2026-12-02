@@ -31,7 +31,7 @@ struct Drawn
   state: Int
 end
 
-## The state of the generator of `s`: Park-Miller's minimal standard (`x = 48271 x mod 2^31-1`, as `nn/init.agc`), never
+## The state of the generator of `s`: Park-Miller's minimal standard (`x = 48271 x mod 2^31-1`, as `nn/src/init.agc`), never
 ## 0. The first three states after `seed + 1` are skipped: a small seed would otherwise give a first draw near 0, which
 ## is the largest id.
 def start(s: Sampling) -> Int

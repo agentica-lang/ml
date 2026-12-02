@@ -2,7 +2,7 @@
 ## the width rule that libtorch would otherwise wrap silently.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

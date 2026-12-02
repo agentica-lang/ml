@@ -4,11 +4,11 @@
 ## embedding of a padded batch match the peer's forward in doubles, on the
 ## reference and on ggml. Run from `transformers/`.
 
-import Bert from "../bert"
-import Lift from "../lift"
+import Bert from "../src/bert"
+import Lift from "../src/lift"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 ## The reference computes in doubles, as the peer does.
 ABS = 0.000000001

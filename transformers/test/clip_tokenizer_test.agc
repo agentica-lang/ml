@@ -2,7 +2,7 @@
 ## with the tiny tokenizer of `fixtures/clip` (cleaning, case, contractions, digits, CJK, control characters, the
 ## special tokens, truncation at 77). Run from `transformers/`.
 
-import Clip from "../tokenizer/clip"
+import Clip from "../src/tokenizer/clip"
 import Golden from "golden"
 
 FIXTURE = "test/fixtures/clip"

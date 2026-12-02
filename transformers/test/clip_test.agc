@@ -2,7 +2,7 @@
 ## images and of four rows of text ids (one with the end token twice), their scaled cosines and the probabilities of
 ## each text match the peer's forward in doubles, on the reference and on ggml. Run from `transformers/`.
 
-import Clip from "../clip"
+import Clip from "../src/clip"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

@@ -2,7 +2,7 @@
 ## the rank-0 case, and the reductions the reference refuses.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

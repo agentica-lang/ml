@@ -1,7 +1,7 @@
 ## Helpers of the tests (not a test file itself): editing a fixture file, a
 ## folder of fixtures from a Python peer, tensors from lists, and comparing floats.
 
-import Generate from "../generate"
+import Generate from "../src/generate"
 import Tensor from "pkg/tensor/tensor"
 
 REF = Tensor.Backend.Reference

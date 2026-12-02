@@ -5,10 +5,10 @@
 ## `inject`, the injection, and PLE whole and as a prefill then single tokens; on the reference and on ggml (CPU). Run
 ## from `nn/`.
 
-import Delta from "../delta"
-import Hyper from "../hyper"
-import Nn from "../nn"
-import Ple from "../ple"
+import Delta from "../src/delta"
+import Hyper from "../src/hyper"
+import Nn from "../src/nn"
+import Ple from "../src/ple"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

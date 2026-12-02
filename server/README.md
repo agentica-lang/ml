@@ -7,10 +7,10 @@ reference CPU backend or on XLA with a replica per device (`--backend xla`). Lat
 sampling) are not here; `--kv-blocks` keeps every sequence in one paged KV pool, and `--reuse-prefixes` lets a
 continued response reuse the KV of the turns before it.
 
-- `server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
+- `src/server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
   order, warms up representative decode batch sizes and lends the generator to its scheduler, then starts the HTTP
   server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
-- `api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
+- `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
 - `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc` and `test/replicas_test.agc` — the tests,
   against the fixture `test/chat_peer.py` writes.
@@ -23,7 +23,7 @@ continued response reuse the KV of the turns before it.
 cd server
 agentica install                     # the lock is committed; this fetches the pinned packages
 python3 -I test/chat_peer.py         # prints a temporary folder that holds chat/
-agentica server.agc --model /tmp/agentica-chat-XXXXXXXX/chat --port 8080 --max-active 10 --max-batch 10
+agentica src/server.agc --model /tmp/agentica-chat-XXXXXXXX/chat --port 8080 --max-active 10 --max-batch 10
 ```
 
 `--model` is a folder with `config.json`, `model.safetensors` and `tokenizer.json`; `--name` is the model name in
@@ -38,7 +38,7 @@ on), and the bounds below hold for each replica.
 
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 
-- Reached directly, with a key: `ML_API_KEY=... agentica server.agc --model DIR --host 0.0.0.0 --api-key-env
+- Reached directly, with a key: `ML_API_KEY=... agentica src/server.agc --model DIR --host 0.0.0.0 --api-key-env
   ML_API_KEY`. The key comes from the environment variable that `--api-key-env` names, never from the command line;
   a variable that is not set, or an empty key, stops the start. Every route, `/health` and `/metrics` included, then
   needs `Authorization: Bearer <key>` (the scheme in any case); anything else is a 401 with `WWW-Authenticate: Bearer`

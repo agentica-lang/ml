@@ -4,7 +4,7 @@
 ## with no model, no engine call and no network. The native error paths are in
 ## `whisper_test.agc`; real inference is in `live/`.
 
-import Whisper from "../whisper"
+import Whisper from "../src/whisper"
 
 private
 

@@ -13,11 +13,11 @@
 ## classes, trained by Adam on ROWS random rows in batches of BATCH, with PREFETCH batches built ahead (0 builds each one
 ## when it is taken); EPOCHS defaults to 4.
 
-import Data from "../data"
-import Loss from "../loss"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loss from "../src/loss"
+import Optim from "../src/optim"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 
 IN = 256
 CLASSES = 10

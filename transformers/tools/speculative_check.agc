@@ -8,9 +8,9 @@
 ## `NEW=n` sets the new tokens (64), and `WEIGHTS` the weights as in `bench_qwen.agc`. The prompts are raw text,
 ## without the chat template, so the acceptance rate says how drafts fare on such text, not in a chat.
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
-import Bpe from "../tokenizer/bpe"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
+import Bpe from "../src/tokenizer/bpe"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
 

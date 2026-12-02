@@ -2,8 +2,8 @@
 ## refuses. The numbers are checked by the goldens of `train/` (IREE's outputs).
 
 import Support from "support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 import XlaDevice from "../src/xla_device"
 
 private

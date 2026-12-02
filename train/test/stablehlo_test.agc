@@ -5,12 +5,12 @@
 ## `train/`.
 
 import Cases from "../tools/stablehlo_cases"
-import Data from "../data"
-import Optim from "../optim"
+import Data from "../src/data"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Train from "../train"
+import Train from "../src/train"
 
 FIXTURES = "test/fixtures/stablehlo"
 ## The programs run in `F32`, the reference in doubles.

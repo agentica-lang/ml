@@ -5,8 +5,8 @@
 ## `AGENTICA_ML_HALF_BITS=1` makes the program widen by the bits, as on a NeuronCore.
 
 import Files from "../ggml_file_support"
-import Tensor from "../../tensor"
-import Trace from "../../trace"
+import Tensor from "../../src/tensor"
+import Trace from "../../src/trace"
 
 def main() -> Void
   for format in [Tensor.FloatFormat.F16, Tensor.FloatFormat.BF16]

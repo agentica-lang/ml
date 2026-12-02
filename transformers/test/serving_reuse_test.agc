@@ -5,10 +5,10 @@
 ## the same prompt: on ggml's CPU engine when it is built (the reused rows are the pool's `F16`, so a near tie could
 ## flip an id; these prompts have none), and exactly on the reference backend. Run from `transformers/`.
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Serving from "../serving"
+import Serving from "../src/serving"
 import Tensor from "pkg/tensor/tensor"
 
 ## How long a wait for an event may take. The bound only fails a stuck run.

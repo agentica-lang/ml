@@ -16,7 +16,7 @@
 ## the first failure and exits 1. CI runs exactly this after building the
 ## engine and downloading the models.
 
-import Whisper from "../whisper"
+import Whisper from "../src/whisper"
 
 ## The multilingual model `tools/fetch-model.sh` downloads for this case.
 MODEL_PATH = "models/ggml-small.bin"

@@ -270,7 +270,7 @@ Lora.open(dir, backend) -> Result[Adapter]
   every epoch and calls `on_epoch` after each, and `on_step` after each step (a hook answers `Continue` or `Stop`, or an `error`); a caller logs from there
   (`std/logger` or `puts`). `fit` itself prints nothing.
 - **A batch is one op per tensor.** The epoch's order is a Fisher-Yates
-  permutation drawn in Agentica with the Park-Miller generator of `nn/init.agc`,
+  permutation drawn in Agentica with the Park-Miller generator of `nn/src/init.agc`,
   from the seed and the epoch, so a run repeats and epochs differ (`std`
   `Random` has no seedable generator of its own). Seeds below `2^20` and
   epochs below 2048 give distinct starting states; larger ones wrap, `s` and

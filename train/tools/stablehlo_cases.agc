@@ -2,12 +2,12 @@
 ## `fit` (a relu MLP, softmax cross-entropy and Adam), with the arguments their runs start from. The text is checked
 ## into `test/fixtures/stablehlo/`; IREE's outputs for it are the goldens (`make iree-goldens`).
 
-import Data from "../data"
-import Loss from "../loss"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loss from "../src/loss"
+import Optim from "../src/optim"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Train from "../train"
+import Train from "../src/train"
 
 ## The run of the fit step the goldens record: its steps, so the bias corrections of Adam change from one to the next.
 STEPS = 3

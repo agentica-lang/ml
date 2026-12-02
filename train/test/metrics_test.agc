@@ -2,15 +2,15 @@
 ## no code with `events.agc` (`tfevents_peer.py`: it recomputes every CRC and decodes the protobuf by hand), and `fit`
 ## reporting through a run. Run from `train/`.
 
-import Crc32c from "../crc32c"
-import Data from "../data"
-import Loss from "../loss"
-import Metrics from "../metrics"
-import Optim from "../optim"
+import Crc32c from "../src/crc32c"
+import Data from "../src/data"
+import Loss from "../src/loss"
+import Metrics from "../src/metrics"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Train from "../train"
+import Train from "../src/train"
 
 ## A step beyond 2^31, which a varint writes in five bytes.
 STEP = 3000000000

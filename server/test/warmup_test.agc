@@ -1,7 +1,7 @@
 ## Startup warm-up tests for `Server`: configurable batch widths, actual execution before readiness, and cleanup on
 ## warm-up failure. Run from `server/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"

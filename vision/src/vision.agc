@@ -298,7 +298,7 @@ end
 
 private
 
-## The seed of the random steps starts the generator of Park-Miller, as in `train/data.agc`.
+## The seed of the random steps starts the generator of Park-Miller, as in `train/src/data.agc`.
 MODULUS = 2147483647
 MULTIPLIER = 48271
 SUFFIXES = [".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".gif"]

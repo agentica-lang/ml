@@ -14,7 +14,7 @@
 ## agentica test live/mic_live_test.agc
 ## ```
 
-import Mic from "../mic"
+import Mic from "../src/mic"
 
 private
 

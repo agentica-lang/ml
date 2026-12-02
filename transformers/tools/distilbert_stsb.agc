@@ -25,15 +25,15 @@
 ## graph of its shape, which a median leaves out.
 
 import Data from "pkg/train/data"
-import DistilBert from "../distilbert"
-import Lift from "../lift"
+import DistilBert from "../src/distilbert"
+import Lift from "../src/lift"
 import Lora from "pkg/train/lora"
 import Optim from "pkg/train/optim"
 import Params from "pkg/train/params"
-import Sentence from "../sentence"
+import Sentence from "../src/sentence"
 import Tensor from "pkg/tensor/tensor"
 import Train from "pkg/train/train"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 MAX_LENGTH = 128
 LR = 0.00002

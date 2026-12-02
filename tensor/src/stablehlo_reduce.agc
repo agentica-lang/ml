@@ -1,4 +1,4 @@
-import IR from "pkg/agc-ir/src/ir"
+import IR from "pkg/agc-ir/ir"
 
 COMBINERS = ["add", "maximum", "minimum", "or"]
 
