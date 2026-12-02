@@ -7,6 +7,9 @@
 ##
 ## - `Local` (the default): Neuron's local cache alone, as without a store; both calls do nothing.
 ## - `Folder(path)` (`file:///path`): a folder, for a shared mount.
+## - `S3(bucket)` (`s3://BUCKET/PREFIX`): an S3 bucket (`S3`), its credentials from the environment.
+
+import S3 from "s3"
 
 ## Neuron's local compile cache when `NEURON_COMPILE_CACHE_URL` does not name another folder.
 DEFAULT_ROOT = "/var/tmp/neuron-compile-cache"
@@ -21,9 +24,11 @@ COPY_MS = 600_000
 enum Store
   Local
   Folder(String)
+  S3(S3.Bucket)
 end
 
-## The store `url` names: empty or `local`, or `file:///path`.
+## The store `url` names: empty or `local`, `file:///path`, or `s3://BUCKET/PREFIX` with the credentials of the
+## environment (`S3.bucket_of`).
 def store_of(url: String) -> Result[Store]
   return ok(Store.Local) if url == "" or url == "local"
   if url.start_with?("file://")
@@ -35,7 +40,14 @@ def store_of(url: String) -> Result[Store]
     return ok(Store.Folder(path))
   end
 
-  error("--compile-cache #{url}: local or file:///path")
+  if url.start_with?("s3://")
+    case S3.bucket_of(url, S3.env())
+      ok(b) -> return ok(Store.S3(b))
+      error(e) -> return error("--compile-cache #{e.message}")
+    end
+  end
+
+  error("--compile-cache #{url}: local, file:///path or s3://BUCKET/PREFIX")
 end
 
 ## The folder of Neuron's local compile cache: `NEURON_COMPILE_CACHE_URL`, or `DEFAULT_ROOT`.
@@ -75,6 +87,7 @@ def fetch(store: Store, root: String) -> Result[List[String]]
   case store
     Store.Local -> ok([])
     Store.Folder(path) -> copied(try Path.join([path, family()]), root)
+    Store.S3(b) -> fetched(b, root)
   end
 end
 
@@ -84,6 +97,7 @@ def put(store: Store, root: String, before: List[String]) -> Result[List[String]
   case store
     Store.Local -> ok([])
     Store.Folder(path) -> copied(root, try Path.join([path, family()]), before)
+    Store.S3(b) -> uploaded(b, root, before)
   end
 end
 
@@ -94,25 +108,27 @@ def copied(from: String, to: String, skip: List[String] = []) -> Result[List[Str
   have = try entries(to)
   out: List[String] = []
   for entry in try entries(from)
-    next if have.include?(entry) or skip.include?(entry) or !try copied_entry(from, to, entry)
+    next if have.include?(entry) or skip.include?(entry)
+    source = try Path.join([from, entry])
+    next if !try placed(to, entry, ->(part: String) { filled_part(source, part) })
     out = out.push(entry)
   end
 
   ok(out)
 end
 
-## Copies `entry` of `from` into `to`: its regular files, lock files left out, into a folder of this writer's own
-## beside the place (host, process and a random number, so writers on a shared mount never share one), `model.done`
-## last, then renamed into place, so a reader never sees half an entry. False when another writer put it there first;
-## on an error the folder is removed.
-def copied_entry(from: String, to: String, entry: String) -> Result[Bool]
+## Puts `entry` into `to`: `fill` writes its files into a folder of this writer's own beside the place (host, process
+## and a random number, so writers on a shared mount never share one), `model.done` last, then it is renamed into
+## place, so a reader never sees half an entry. False when another writer put it there first; on an error the folder
+## is removed.
+def placed(to: String, entry: String, fill: Fn[String, Result[Void]]) -> Result[Bool]
   words = entry.split("/")
   parent = try Path.join([to, words[0]])
   try Dir.mkdir(parent)
   host = System.hostname().unwrap_or("host")
   part = try Path.join([parent, ".#{words[1]}.part-#{host}-#{System.pid}-#{Random.int(0, 999_999_999)}"])
   try Dir.mkdir(part)
-  filled = filled_part(try Path.join([from, words[0], words[1]]), part)
+  filled = fill.call(part)
   if not filled.ok?
     _ = Path.remove(part)
     return error(filled.message)
@@ -123,13 +139,86 @@ def copied_entry(from: String, to: String, entry: String) -> Result[Bool]
   ok(false)
 end
 
+## Copies the regular files of the entry folder `source` into `part`, lock files left out and `model.done` last.
 def filled_part(source: String, part: String) -> Result[Void]
-  names = (try Dir.list(source)).select { |n| !n.end_with?(".lock") and n != DONE }
-  for name in names + [DONE]
-    file = try Path.join([source, name])
-    next if (try File.stat(file)).kind != "file"
-    try File.copy(file, try Path.join([part, name]), COPY_MS)
+  for name in try files_of(source)
+    try File.copy(try Path.join([source, name]), try Path.join([part, name]), COPY_MS)
   end
 
   ok()
+end
+
+## The regular files of the entry folder `dir`, lock files left out, `model.done` last.
+def files_of(dir: String) -> Result[List[String]]
+  out: List[String] = []
+  for name in try Dir.list(dir)
+    next if name.end_with?(".lock") or name == DONE or (try File.stat(try Path.join([dir, name]))).kind != "file"
+    out = out.push(name)
+  end
+
+  ok(out.push(DONE))
+end
+
+## The complete entries of bucket `b` under this family, each with its files, `model.done` last.
+def remote(b: S3.Bucket) -> Result[Map[String, List[String]]]
+  shelf = "#{family()}/"
+  files: Map[String, List[String]] = {}
+  for key in try S3.list(b, shelf)
+    words = key.slice(shelf.length, key.length - shelf.length).split("/")
+    next if words.size != 3 or !words[0].start_with?("neuronxcc-") or !words[1].start_with?("MODULE_")
+    next if words[2].end_with?(".lock") or words[2].empty?
+    entry = "#{words[0]}/#{words[1]}"
+    files = files.put(entry, files.get(entry).unwrap_or([]).push(words[2]))
+  end
+
+  out: Map[String, List[String]] = {}
+  for entry in files.keys
+    names = files[entry]
+    next if !names.include?(DONE)
+    out = out.put(entry, names.select { |n| n != DONE }.push(DONE))
+  end
+
+  ok(out)
+end
+
+## Gets into `root` the complete entries of `b` that `root` lacks.
+def fetched(b: S3.Bucket, root: String) -> Result[List[String]]
+  have = try entries(root)
+  store = try remote(b)
+  out: List[String] = []
+  for entry in store.keys.sort
+    next if have.include?(entry)
+    names = store[entry]
+    fill = ->(part: String) { got(b, entry, names, part) }
+    next if !try placed(root, entry, fill)
+    out = out.push(entry)
+  end
+
+  ok(out)
+end
+
+def got(b: S3.Bucket, entry: String, names: List[String], part: String) -> Result[Void]
+  for name in names
+    try S3.get(b, "#{family()}/#{entry}/#{name}", try Path.join([part, name]))
+  end
+
+  ok()
+end
+
+## Puts into `b` the complete entries of `root` that are not in `before` and that `b` lacks, each file of an entry
+## before its `model.done`, so a reader never takes half an entry.
+def uploaded(b: S3.Bucket, root: String, before: List[String]) -> Result[List[String]]
+  have = try remote(b)
+  out: List[String] = []
+  for entry in try entries(root)
+    next if before.include?(entry) or have.has_key?(entry)
+    dir = try Path.join([root, entry])
+    for name in try files_of(dir)
+      try S3.put(b, "#{family()}/#{entry}/#{name}", try Path.join([dir, name]))
+    end
+
+    out = out.push(entry)
+  end
+
+  ok(out)
 end
