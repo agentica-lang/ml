@@ -4,6 +4,10 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### transformers
+
+- On XLA, a decode step of one row and a batch step write their new keys and values into the cache in place (`set_rows`, aliased): the run reuses the cache's buffers instead of writing a whole new cache. The Neuron speed is not measured yet (ml#491).
+
 ## [0.8.0] - 2026-12-01
 
 ### asr

@@ -863,6 +863,44 @@ def test_a_paired_step_on_xla_matches_the_rows_decoded_alone() -> Result[Void]
   end
 end
 
+## On XLA a decode step of one row and a batch step write the new rows into the cache in place (ml#491): every cache
+## input of their programs is aliased to an output, a prompt's none, and the ids are the ones each row decodes alone.
+def test_xla_decode_steps_write_the_cache_in_place() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want_a = try standalone(dir, [1, 5, 2], 3)
+      want_b = try standalone(dir, [4, 4, 9], 2)
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      layers = m.config.num_hidden_layers
+      a = try Generate.step(g, Generate.start(), [1, 5, 2])
+      b = try Generate.step(g, Generate.start(), [4, 4, 9])
+      s = try Generate.step(g, a.cache, [a.id])
+      made = try Generate.step_batch(
+        g,
+        [Generate.BatchRow(cache: s.cache, id: s.id), Generate.BatchRow(cache: b.cache, id: b.id)],
+      )
+
+      try Test.eq([a.id, s.id, made[0].id], want_a)
+      try Test.eq([b.id, made[1].id], want_b)
+      Generate.finish(made[0].cache)
+      Generate.finish(made[1].cache)
+      plans = try g.plans.recv(1000)
+      try g.plans.send(plans, 0)
+      donated: Map[String, Int] = {}
+      for key in plans.graphs.keys
+        donated = donated.put(key, plans.graphs[key].xla.unwrap!.donated.size)
+      end
+
+      try Test.assert(donated.values.sort == [0, 2 * layers, 4 * layers], "the donated inputs: #{donated}")
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
 ## A wide XLA batch: four rows share one compiled forward, match their singleton ids, and the scheduler batches all four
 ## with `max_batch: 4` instead of stepping them alone.
 def test_a_wide_xla_batch_matches_singleton_and_the_scheduler() -> Result[Void]
