@@ -113,7 +113,7 @@ export NEURON_RT_VISIBLE_CORES=0-1
 agentica src/server.agc --model ~/models/qwen3-0.6b --backend xla --port 8080 --max-active 4 --max-batch 4 --warm-context 128
 ```
 
-Before it says `serving ... with 2 replicas`, the server compiles the decode steps of its batch widths and, with `--warm-context 128`, every plan of prompts and answers up to 128 tokens (the server README has the plans). A plan is compiled once for both cores (see The device above). On a fresh compile cache that takes about 40 minutes; later starts find the programs in the cache. Without `--warm-context`, a plan compiles while its request waits. Then stream an answer:
+Before it says `serving ... with 2 replicas`, the server compiles the decode steps of its batch widths and, with `--warm-context 128`, every plan of prompts and answers up to 128 tokens (the server README has the plans). A portable plan compiles once for both cores (see The device above; not yet run on the cores). On a fresh compile cache that takes about 40 minutes per compile set; later starts find the programs in the cache. Without `--warm-context`, a plan compiles while its request waits. Then stream an answer:
 
 ```sh
 curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
