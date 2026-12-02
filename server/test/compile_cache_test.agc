@@ -93,12 +93,13 @@ def test_a_store_that_cannot_be_read_fails_the_start() -> Result[Void]
   end
 end
 
-## `--compile-cache` takes `local` (the default) or `file:///path`; anything else is an error that names it.
+## `--compile-cache` takes `local` (the default) or `file:///path` (and `s3://`, `s3_test.agc`); anything else is an
+## error that names it.
 def test_the_store_comes_from_its_url() -> Result[Void]
   try Test.eq(try CompileCache.store_of("local"), CompileCache.Store.Local)
   try Test.eq(try CompileCache.store_of(""), CompileCache.Store.Local)
   try Test.eq(try CompileCache.store_of("file:///srv/cache"), CompileCache.Store.Folder("/srv/cache"))
-  for bad in ["file://cache", "s3://bucket/prefix", "/srv/cache"]
+  for bad in ["file://cache", "gs://bucket/prefix", "/srv/cache"]
     got = CompileCache.store_of(bad)
     try Test.assert(!got.ok? and got.message.include?(bad), "#{bad}: #{got}")
   end

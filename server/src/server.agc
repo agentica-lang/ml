@@ -624,7 +624,7 @@ def parser() -> OP.Parser
         name: "compile-cache",
         default: "local",
         help: (
-          "where compiled programs are kept beside Neuron's local cache: local (only it), or file:///path (fetched before the warm-up, the new ones stored after)"
+          "where compiled programs are kept beside Neuron's local cache: local (only it), file:///path or s3://BUCKET/PREFIX (fetched before the warm-up, the new ones stored after)"
         ),
       ),
       Opt(

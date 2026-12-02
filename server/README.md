@@ -111,7 +111,12 @@ Neuron's cache (`neuronxcc-VERSION/MODULE_.../`, complete once it holds `model.d
 flags under the compiler's version. The local cache is `NEURON_COMPILE_CACHE_URL`, which must then be a folder, or
 `/var/tmp/neuron-compile-cache`; an unfinished entry there is left as it is. Without the option (`local`) nothing
 changes. A store that cannot take the new programs is a warning; one that cannot give its programs fails the start.
-The NeuronCores run what the store holds, so only the servers should be able to write to it. A server stopped while
+`--compile-cache s3://BUCKET/PREFIX` keeps them in an S3 bucket, under `PREFIX/inf2/...`, with the same rules. The
+requests are signed (AWS Signature Version 4) with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary
+credentials, `AWS_SESSION_TOKEN`; the region is `AWS_REGION` or `AWS_DEFAULT_REGION` (`us-east-1` without), and
+`AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL` names an S3-compatible service instead of AWS (path style). The
+credentials never reach a log or an error. The NeuronCores run what the store holds, so only the servers should be
+able to write to it. A server stopped while
 it copies leaves a `.MODULE_....part-HOST-PID-N` folder, which is safe to delete.
 
 ```sh
