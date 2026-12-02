@@ -32,6 +32,9 @@ struct Module
   ## The flags of Neuron's compiler for this program (those of its phase, `XlaDevice.flags_for`), which the text
   ## depends on (`XlaDevice.half_by_bits?`).
   flags: String = ""
+  ## A program split over several devices (`emit` with `splits`): those devices, and how each output lies over them.
+  devices: List[Types.Device] = []
+  splits: List[Types.Split] = []
 end
 
 ## The module of the traced tensors `outs` over the input nodes `inputs` (traced `Input` tensors, in argument order).
@@ -42,6 +45,11 @@ end
 ## (`Module.checked`), which XLA would clamp or drop: the caller makes that the error the other backends give. The
 ## program runs on `device` (`XlaDevice.device()` when none), the one target a traced `to_device` may name, and is
 ## compiled with `flags` (`Module.flags`; when none, those of `Phase.Any` from the environment).
+##
+## With `splits` (one per input, ml#250), or a constant that is a split XLA tensor, the program is split over their
+## devices by XLA's SPMD partitioner: every input and constant must then lie over the same devices, each argument is
+## annotated with its split (Shardy's `sdy.sharding` over a one-axis mesh), an output aliased to an input lies as it
+## does, and every other output is whole on each device (`Module.splits`).
 def emit(
   inputs: List[Types.Tensor],
   outs: List[Types.Tensor],
@@ -49,6 +57,7 @@ def emit(
   checked: Bool = false,
   device: Optional[Types.Device] = none,
   flags: Optional[String] = none,
+  splits: List[Optional[Types.Split]] = [],
 ) -> Result[Module]
   return error("a StableHLO program needs at least one output") if outs.empty?
   given = flags.unwrap_or(XlaDevice.compiler_flags(Types.Phase.Any))
@@ -74,15 +83,39 @@ def emit(
     end
   end
 
+  if !splits.empty? and splits.size != inputs.size
+    return error("emit: #{splits.size} splits for #{inputs.size} inputs")
+  end
+
+  nodes = try Lower.walk(outs, positions)
+  # every argument's split, the inputs' then the constants', in argument order
+  lies = splits
+  if lies.empty?
+    lies = inputs.map { |_| none }
+  end
+
+  for t in nodes
+    n = try Graph.node_of(t)
+    case n.op
+      Types.Op.Constant(c) -> lies = lies.push(split_of(c))
+      _ -> nil
+    end
+  end
+
+  mesh = try mesh_of(lies)
   params: List[String] = []
   for i in 0...inputs.size
     shown = try type_of(inputs[i])
-    attr = ""
+    attrs: List[String] = []
     if aliased.has_key?(i)
-      attr = " {tf.aliasing_output = #{aliased[i]} : i32}"
+      attrs = attrs.push("tf.aliasing_output = #{aliased[i]} : i32")
     end
 
-    params = params.push("%arg#{i}: #{shown}#{attr}")
+    if !mesh.empty?
+      attrs = attrs.push(sharding(lies[i].unwrap!.axis, inputs[i].shape.size))
+    end
+
+    params = params.push("%arg#{i}: #{shown}#{attributes(attrs)}")
   end
 
   constants: List[Types.Tensor] = []
@@ -90,15 +123,21 @@ def emit(
   bounds: List[String] = []
   helpers: List[String] = []
   next = 0
-  for t in try Lower.walk(outs, positions)
+  for t in nodes
     n = try Graph.node_of(t)
     case n.op
       Types.Op.Input -> nil
       Types.Op.Constant(c) ->
-        arg = "%arg#{inputs.size + constants.size}"
+        at = inputs.size + constants.size
+        arg = "%arg#{at}"
         names = names.put(n.id, arg)
         shown = try type_of(t)
-        params = params.push("#{arg}: #{shown}")
+        attrs: List[String] = []
+        if !mesh.empty?
+          attrs = attrs.push(sharding(lies[at].unwrap!.axis, t.shape.size))
+        end
+
+        params = params.push("#{arg}: #{shown}#{attributes(attrs)}")
         constants = constants.push(c)
       _ ->
         wide = try widened(t, n, n.args.map { |a| names[Graph.id_of(a)] }, next, on.by_bits)
@@ -145,6 +184,23 @@ def emit(
 
   results = outs.map { |o| names[Graph.id_of(o)] }
   types = try types_of(outs)
+  lying: List[Types.Split] = []
+  if !mesh.empty?
+    sources: Map[Int, Int] = {}
+    for i in aliased.keys
+      sources = sources.put(aliased[i], i)
+    end
+
+    for j in 0...outs.size
+      lie = Types.Split(devices: mesh)
+      if sources.has_key?(j)
+        lie = lies[sources[j]].unwrap!
+      end
+
+      lying = lying.push(lie)
+    end
+  end
+
   if !bounds.empty?
     flag = bounds[0]
     for f in bounds.drop(1)
@@ -158,15 +214,39 @@ def emit(
     types = types.push("tensor<i1>")
   end
 
+  shown = types
+  head = ["module {"]
+  if !mesh.empty?
+    # the flag of `checked` is a scalar, whole on each device
+    ranks = outs.map { |o| o.shape.size }.push(0)
+    axes = lying.map { |l| l.axis }.push(none)
+    shown = (0...types.size).map { |j| "#{types[j]} {#{sharding(axes[j], ranks[j])}}" }
+    head = [
+      "module attributes {mhlo.num_partitions = #{mesh.size} : i32, mhlo.num_replicas = 1 : i32} {",
+      "  sdy.mesh @mesh = <[\"m\"=#{mesh.size}]>",
+    ]
+  end
+
   text = (
-    ["module {", "  func.func public @main(#{params.join(", ")}) -> (#{types.join(", ")}) {"] +
+    head +
+    ["  func.func public @main(#{params.join(", ")}) -> (#{shown.join(", ")}) {"] +
     body +
     ["    func.return #{results.join(", ")} : #{types.join(", ")}", "  }"] +
     helpers +
     ["}", ""]
   ).join("\n")
 
-  ok(Module(text: text, constants: constants, donated: aliased.keys.sort, checked: !bounds.empty?, flags: given))
+  ok(
+    Module(
+      text: text,
+      constants: constants,
+      donated: aliased.keys.sort,
+      checked: !bounds.empty?,
+      flags: given,
+      devices: mesh,
+      splits: lying,
+    ),
+  )
 end
 
 private
@@ -1647,3 +1727,53 @@ def type_of(t: Types.Tensor) -> Result[String] = tensor_type(t.shape, t.dtype)
 def tensor_type(shape: List[Int], dtype: Types.Dtype) -> Result[String] = ok(IR.show_type(try ir_type(shape, dtype)))
 
 def ints(xs: List[Int]) -> String = "[#{xs.map { |x| x.to_s }.join(", ")}]"
+
+## The devices a program over arguments that lie as `lies` is split over: none when no argument is split, else those of
+## the split ones, which every argument must lie over.
+def mesh_of(lies: List[Optional[Types.Split]]) -> Result[List[Types.Device]]
+  mesh: List[Types.Device] = []
+  for l in lies
+    case l
+      some(s) ->
+        if mesh.empty?
+          mesh = s.devices
+        elsif s.devices != mesh
+          return error("emit: the split arguments lie over different devices")
+        end
+
+      none -> nil
+    end
+  end
+
+  return ok(mesh) if mesh.empty?
+  for i in 0...lies.size
+    return error("emit: argument #{i} is on one device, the others are split: split it too") if lies[i].none?
+  end
+
+  ok(mesh)
+end
+
+## The split of a constant: that of a split XLA tensor, none for any other.
+def split_of(t: Types.Tensor) -> Optional[Types.Split]
+  case t.handle
+    Types.Handle.XlaSplit(p) -> some(p.split)
+    _ -> none
+  end
+end
+
+## Shardy's annotation of a tensor of rank `rank` split along `axis` over the mesh, or whole on each device.
+def sharding(axis: Optional[Int], rank: Int) -> String
+  dims = (0...rank).map { |d| if_split(axis, d) }
+  "sdy.sharding = #sdy.sharding<@mesh, [#{dims.join(", ")}]>"
+end
+
+def if_split(axis: Optional[Int], d: Int) -> String
+  return "{\"m\"}" if axis == some(d)
+  "{}"
+end
+
+## ` {a, b}` for the attributes `attrs`, or nothing for none.
+def attributes(attrs: List[String]) -> String
+  return "" if attrs.empty?
+  " {#{attrs.join(", ")}}"
+end

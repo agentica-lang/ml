@@ -37,8 +37,9 @@ struct Plugin
   sha256: String
 end
 
-## A function compiled by XLA: the program, the devices it runs on (one today), the tensors that follow the inputs as
-## arguments (what the function read through `Trace.constant`) and the shape and dtype of every output.
+## A function compiled by XLA: the program, the devices it runs on (one, or those of a split program), the tensors that
+## follow the inputs as arguments (what the function read through `Trace.constant`) and the shape and dtype of every
+## output.
 struct Program
   program: XlaRaw.Program
   devices: List[Types.Device]
@@ -52,6 +53,8 @@ struct Program
   checked: Bool
   ## The flags of Neuron's compiler it was compiled with (`Stablehlo.Module.flags`).
   flags: String = ""
+  ## How each output lies over `devices` in a split program (`Stablehlo.Module.splits`); empty on one device.
+  splits: List[Types.Split] = []
 end
 
 ## What a native creation takes: the code of the dtype and the index of the device.
@@ -241,10 +244,8 @@ end
 
 ## Host readback: the row-major values tagged with `t`'s dtype.
 def to_list(t: Types.Tensor) -> Result[List[Types.Values]]
-  read = XlaRaw.readback(try handle_of(t))
-  return error("to_list: #{read.message}") if !read.ok?
   out: List[Types.Values] = []
-  for x in read.unwrap!
+  for x in try read(t)
     out = out.push(try Types.float_to_value(x, t.dtype))
   end
 
@@ -256,9 +257,14 @@ def append_file(t: Types.Tensor, path: String) -> Result[Void]
   Reference.append_file(try Reference.from_list(try to_list(t), t.shape, t.dtype), path)
 end
 
-## `t` on `device`: `t` itself on its own device, else a copy there.
+## `t` on `device`: `t` itself on its own device, else a copy there. A split tensor is put together there.
 def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
   at = try index_of(device, "to_device")
+  case t.handle
+    Types.Handle.XlaSplit(_) -> return from_list(device, try to_list(t), t.shape, t.dtype)
+    _ -> nil
+  end
+
   return ok(t) if t.backend == Types.Backend.Xla(device)
   h = try handle_of(t)
   made("to_device", t.shape, t.dtype, device) do XlaRaw.copy(h, at) end
@@ -270,14 +276,102 @@ def handle_of(t: Types.Tensor) -> Result[XlaRaw.Buffer]
     Types.Handle.Xla(h) ->
       return error("the XLA tensor is closed") if Native.closed?(h)
       ok(h)
+    Types.Handle.XlaSplit(_) -> error("a split XLA tensor has a buffer per device, not one")
     _ -> error("a #{Types.backend_name(t.backend)} tensor has no XLA buffer")
   end
 end
 
-## The StableHLO `text` compiled for `devices` (one today), for outputs like the traced `outs`; `constants` must be
-## XLA tensors, and `donated` are the inputs the text aliases to an output. `flags` are the flags of Neuron's compiler
-## for this program (`XlaDevice.compiler_flags`). The program comes from the cache of the process when the same text
-## was compiled lately with the same flags for the same devices.
+## `values` (of `shape` and `dtype`, row-major) over `devices` (ml#250): split evenly along `axis`, a part on each in
+## order, or a whole copy on each with no axis. The tensor's backend is `Xla` of the first device; only a compiled
+## function (`Trace.compile`) computes with it, split by XLA's SPMD partitioner.
+def split(
+  values: List[Types.Values],
+  shape: List[Int],
+  dtype: Types.Dtype,
+  devices: List[Types.Device],
+  axis: Optional[Int],
+) -> Result[Types.Tensor]
+  return error("split: no devices") if devices.empty?
+  for i in 0...devices.size
+    return error("split: #{Types.device_name(devices[i])} is named twice") if devices.drop(i + 1).include?(devices[i])
+  end
+
+  part = shape
+  outer = 1
+  inner = 1
+  rows = 1
+  case axis
+    some(a) ->
+      return error("split: axis #{a} of a tensor of rank #{shape.size}") if a < 0 or a >= shape.size
+      if shape[a] % devices.size != 0
+        return error("split: #{shape[a]} along axis #{a} does not split evenly over #{devices.size} devices")
+      end
+
+      rows = shape[a] / devices.size
+      part = shape.take(a).push(rows) + shape.drop(a + 1)
+      outer = try Types.volume(shape.take(a))
+      inner = try Types.volume(shape.drop(a + 1))
+    none -> nil
+  end
+
+  buffers: List[XlaRaw.Buffer] = []
+  for k in 0...devices.size
+    mine = values
+    if !axis.none?
+      mine = []
+      for o in 0...outer
+        mine = mine + values.drop((o * devices.size + k) * rows * inner).take(rows * inner)
+      end
+    end
+
+    made = from_list(devices[k], mine, part, dtype)
+    if not made.ok?
+      for b in buffers
+        Native.close(b)
+      end
+
+      return error(made.message)
+    end
+
+    buffers = buffers.push(try handle_of(made.unwrap!))
+  end
+
+  ok(
+    Types.Tensor(
+      shape: shape,
+      dtype: dtype,
+      backend: Types.Backend.Xla(devices[0]),
+      handle: Types.Handle.XlaSplit(Types.Parts(buffers: buffers, split: Types.Split(devices: devices, axis: axis))),
+    ),
+  )
+end
+
+## How `t` lies over devices: its split, or none for a tensor on one device.
+def split_of(t: Types.Tensor) -> Optional[Types.Split]
+  case t.handle
+    Types.Handle.XlaSplit(p) -> some(p.split)
+    _ -> none
+  end
+end
+
+## Closes the buffers of the XLA tensor `t`; another tensor is left as it is.
+def close(t: Types.Tensor) -> Void
+  case t.handle
+    Types.Handle.Xla(h) -> Native.close(h)
+    Types.Handle.XlaSplit(p) ->
+      for h in p.buffers
+        Native.close(h)
+      end
+
+    _ -> nil
+  end
+end
+
+## The StableHLO `text` compiled for `devices`, for outputs like the traced `outs`; `constants` must be XLA tensors on
+## them, and `donated` are the inputs the text aliases to an output. With `splits` (one per output) the text is split
+## over `devices` (`Stablehlo.Module.splits`), and its constants are split over the same devices. `flags` are the
+## flags of Neuron's compiler for this program (`XlaDevice.compiler_flags`). The program comes from the cache of the
+## process when the same text was compiled lately with the same flags for the same devices.
 def compile(
   text: String,
   constants: List[Types.Tensor],
@@ -286,8 +380,12 @@ def compile(
   checked: Bool,
   devices: List[Types.Device],
   flags: String = "",
+  splits: List[Types.Split] = [],
 ) -> Result[Program]
-  return error("compile: a program runs on one device, got #{devices.size}") if devices.size != 1
+  if splits.empty? and devices.size != 1
+    return error("compile: a program that is not split runs on one device, got #{devices.size}")
+  end
+
   indices: List[Int] = []
   for d in devices
     indices = indices.push(try index_of(d, "compile"))
@@ -295,6 +393,18 @@ def compile(
 
   for i in 0...constants.size
     c = constants[i]
+    if !splits.empty?
+      on = split_of(c).map { |s| s.devices }.unwrap_or([])
+      if on != devices
+        return error(
+          "compile: constant #{i} is not split over the devices of the program " +
+          "(#{devices.map { |d| Types.device_name(d) }.join(", ")})",
+        )
+      end
+
+      next
+    end
+
     _ = try handle_of(c)
     if c.backend != Types.Backend.Xla(devices[0])
       return error(
@@ -319,6 +429,7 @@ def compile(
       donated: donated,
       checked: checked,
       flags: flags,
+      splits: splits,
     ),
   )
 end
@@ -371,18 +482,28 @@ end
 ## A run after `Trace.close` takes the program from the cache, or compiles it again.
 def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
   if Native.closed?(p.program)
-    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices, p.flags)
+    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices, p.flags, p.splits)
     values = execute(again, args)
     Native.close(again.program)
     return values
   end
 
-  buffers = try Native.arena do run_call(p.program, args + p.constants) end
+  parts = 1
+  if !p.splits.empty?
+    parts = p.devices.size
+  end
+
+  buffers = try Native.arena do run_call(p.program, args + p.constants, !p.splits.empty?, parts) end
+  each = buffers.size / parts
   if p.checked and !buffers.empty?
-    flag = buffers.last
-    buffers = buffers.take(buffers.size - 1)
-    read = XlaRaw.readback(flag)
-    Native.close(flag)
+    flags = (0...parts).map { |d| buffers[d * each + each - 1] }
+    buffers = (0...buffers.size).select { |i| i % each != each - 1 }.map { |i| buffers[i] }
+    each = each - 1
+    read = XlaRaw.readback(flags[0])
+    for f in flags
+      Native.close(f)
+    end
+
     if !read.ok? or read.unwrap! != [0.0]
       for b in buffers
         Native.close(b)
@@ -393,8 +514,26 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
     end
   end
 
-  return error("the run gave #{buffers.size} outputs, the program has #{p.outs.size}") if buffers.size != p.outs.size
-  ok((0...buffers.size).map { |i| tensor_of(p.devices[0], p.outs[i].shape, p.outs[i].dtype, buffers[i]) })
+  return error("the run gave #{each} outputs per device, the program has #{p.outs.size}") if each != p.outs.size
+
+  if p.splits.empty?
+    return ok((0...buffers.size).map { |i| tensor_of(p.devices[0], p.outs[i].shape, p.outs[i].dtype, buffers[i]) })
+  end
+
+  out: List[Types.Tensor] = []
+  for i in 0...each
+    mine = (0...parts).map { |d| buffers[d * each + i] }
+    out = out.push(
+      Types.Tensor(
+        shape: p.outs[i].shape,
+        dtype: p.outs[i].dtype,
+        backend: Types.Backend.Xla(p.devices[0]),
+        handle: Types.Handle.XlaSplit(Types.Parts(buffers: mine, split: p.splits[i])),
+      ),
+    )
+  end
+
+  ok(out)
 end
 
 ## How many programs the process has compiled, the misses of its cache, for a test; 0 without the module.
@@ -457,13 +596,61 @@ def set_env(name: String) -> String
   end
 end
 
-def run_call(program: XlaRaw.Program, args: List[Types.Tensor]) -> Result[List[XlaRaw.Buffer]]
+## A run of `program` over `args`; a `split` one over `parts` devices takes each device's parts in turn, and answers
+## its outputs the same way.
+def run_call(program: XlaRaw.Program, args: List[Types.Tensor], split: Bool, parts: Int) -> Result[List[XlaRaw.Buffer]]
   c = XlaRaw.call(program)
-  for t in args
-    try XlaRaw.arg(c, try handle_of(t))
+  for d in 0...parts
+    for i in 0...args.size
+      case args[i].handle
+        Types.Handle.XlaSplit(held) ->
+          return error("argument #{i} is split, the program is not: compile it over split inputs") if !split
+          return error("argument #{i} is split over another number of devices") if held.buffers.size != parts
+          return error("the XLA tensor is closed") if Native.closed?(held.buffers[d])
+          try XlaRaw.arg(c, held.buffers[d])
+        _ ->
+          return error("argument #{i} is on one device, the program is split: split it (Tensor.split_over)") if split
+          try XlaRaw.arg(c, try handle_of(args[i]))
+      end
+    end
   end
 
   XlaRaw.execute(c)
+end
+
+## The row-major values of `t` as floats, the parts of a split tensor put together.
+def read(t: Types.Tensor) -> Result[List[Float]]
+  case t.handle
+    Types.Handle.XlaSplit(held) ->
+      parts: List[List[Float]] = []
+      for h in held.buffers
+        return error("to_list: the XLA tensor is closed") if Native.closed?(h)
+        r = XlaRaw.readback(h)
+        return error("to_list: #{r.message}") if !r.ok?
+        parts = parts.push(r.unwrap!)
+      end
+
+      case held.split.axis
+        none -> ok(parts[0])
+        some(a) ->
+          outer = try Types.volume(t.shape.take(a))
+          return ok([]) if outer == 0
+          chunk = parts[0].size / outer
+          out: List[Float] = []
+          for o in 0...outer
+            for part in parts
+              out = out + part.drop(o * chunk).take(chunk)
+            end
+          end
+
+          ok(out)
+      end
+
+    _ ->
+      r = XlaRaw.readback(try handle_of(t))
+      return error("to_list: #{r.message}") if !r.ok?
+      ok(r.unwrap!)
+  end
 end
 
 def tensor_of(device: Types.Device, shape: List[Int], dtype: Types.Dtype, h: XlaRaw.Buffer) -> Types.Tensor
