@@ -14,6 +14,9 @@ DEFAULT_ROOT = "/var/tmp/neuron-compile-cache"
 ## The marker of a complete entry, written last by the compiler.
 DONE = "model.done"
 
+## How long one file of an entry may take to copy: a NEFF can be hundreds of MB on a network mount.
+COPY_MS = 600_000
+
 ## Where a store keeps the compiled programs.
 enum Store
   Local
@@ -86,30 +89,47 @@ end
 
 private
 
-## Copies the entries of `from` that `to` lacks and `skip` does not name, each whole: into a folder of its own beside
-## the place, renamed into it once every file is there, so a reader never sees half an entry.
+## Copies the entries of `from` that `to` lacks and `skip` does not name, each whole (`copied_entry`).
 def copied(from: String, to: String, skip: List[String] = []) -> Result[List[String]]
   have = try entries(to)
   out: List[String] = []
   for entry in try entries(from)
-    next if have.include?(entry) or skip.include?(entry)
-    words = entry.split("/")
-    parent = try Path.join([to, words[0]])
-    try Dir.mkdir(parent)
-    part = try Path.join([parent, ".#{words[1]}.part-#{System.pid}"])
-    _ = Path.remove(part)
-    try Dir.mkdir(part)
-    source = try Path.join([from, words[0], words[1]])
-    for name in try Dir.list(source)
-      next if name.end_with?(".lock")
-      try File.copy(try Path.join([source, name]), try Path.join([part, name]))
-    end
-
-    case Path.rename(part, try Path.join([parent, words[1]]))
-      ok(_) -> out = out.push(entry)
-      error(_) -> _ = Path.remove(part)
-    end
+    next if have.include?(entry) or skip.include?(entry) or !try copied_entry(from, to, entry)
+    out = out.push(entry)
   end
 
   ok(out)
+end
+
+## Copies `entry` of `from` into `to`: its regular files, lock files left out, into a folder of this writer's own
+## beside the place (host, process and a random number, so writers on a shared mount never share one), `model.done`
+## last, then renamed into place, so a reader never sees half an entry. False when another writer put it there first;
+## on an error the folder is removed.
+def copied_entry(from: String, to: String, entry: String) -> Result[Bool]
+  words = entry.split("/")
+  parent = try Path.join([to, words[0]])
+  try Dir.mkdir(parent)
+  host = System.hostname().unwrap_or("host")
+  part = try Path.join([parent, ".#{words[1]}.part-#{host}-#{System.pid}-#{Random.int(0, 999_999_999)}"])
+  try Dir.mkdir_private(part)
+  filled = filled_part(try Path.join([from, words[0], words[1]]), part)
+  if not filled.ok?
+    _ = Path.remove(part)
+    return error(filled.message)
+  end
+
+  return ok(true) if Path.rename(part, try Path.join([parent, words[1]])).ok?
+  _ = Path.remove(part)
+  ok(false)
+end
+
+def filled_part(source: String, part: String) -> Result[Void]
+  names = (try Dir.list(source)).select { |n| !n.end_with?(".lock") and n != DONE }
+  for name in names + [DONE]
+    file = try Path.join([source, name])
+    next if (try File.stat(file)).kind != "file"
+    try File.copy(file, try Path.join([part, name]), COPY_MS)
+  end
+
+  ok()
 end

@@ -49,12 +49,47 @@ def test_the_new_programs_go_to_the_store_once() -> Result[Void]
     try entry(local, "MODULE_2+aa", true)
     try entry(local, "MODULE_2+bb", true)
     try entry(local, "MODULE_3+aa", false)
+    # the folder of another writer that is copying the same entry is left alone
+    foreign = "#{store}/#{CompileCache.family()}/#{VERSION}/.MODULE_2+aa.part-other-1-2"
+    try Dir.mkdir(foreign)
+    try File.write_text("#{foreign}/model.done", "")
     try Test.eq(try CompileCache.put(folder, local, before), ["#{VERSION}/MODULE_2+aa", "#{VERSION}/MODULE_2+bb"])
+    try Test.eq(try Dir.list(foreign), ["model.done"])
+    try Test.eq(
+      try Dir.list("#{store}/#{CompileCache.family()}/#{VERSION}/MODULE_2+aa"),
+      ["compile_flags.json", "model.done", "model.neff"],
+    )
+
     try Test.eq(try CompileCache.put(folder, local, before), [])
     fresh = "#{local}/fresh"
     try Test.eq(try CompileCache.fetch(folder, fresh), ["#{VERSION}/MODULE_2+aa", "#{VERSION}/MODULE_2+bb"])
     try Test.eq(try CompileCache.fetch(folder, fresh), [])
     Test.eq(try CompileCache.fetch(CompileCache.Store.Local, fresh), [])
+  end
+end
+
+## A store that cannot give its programs fails the start, which names the store's folder.
+def test_a_store_that_cannot_be_read_fails_the_start() -> Result[Void]
+  with_folders do |store, local|
+    try Dir.mkdir(store)
+    try File.write_text("#{store}/#{CompileCache.family()}", "not a folder")
+    Replicas.with_chat do |dir|
+      started = Server.start(
+        "#{dir}/chat",
+        "chat-test",
+        "127.0.0.1",
+        0,
+        compile_cache: CompileCache.Store.Folder(store),
+        cache_root: local,
+      )
+
+      case started
+        ok(running) ->
+          _ = Server.stop(running)
+          error("the start went on past a store it could not read")
+        error(e) -> Test.assert(e.message.include?(store), e.message)
+      end
+    end
   end
 end
 
