@@ -1,14 +1,17 @@
 ## The S3 adapter of the compile-cache store (ml#524): list, get and put of objects with requests signed by AWS
 ## Signature Version 4 (HMAC-SHA256, `OpenSSL.HMAC`), on `std/http`. A bucket of AWS is reached at
-## `https://BUCKET.s3.REGION.amazonaws.com`, and one of another endpoint (`AWS_ENDPOINT_URL_S3`, a peer in the tests)
-## at `ENDPOINT/BUCKET`. The credentials come from the environment and never reach a log or an error.
+## `https://BUCKET.s3.REGION.amazonaws.com` (`https://s3.REGION.amazonaws.com/BUCKET` for a name with dots, which
+## the certificate does not cover), and one of another endpoint (`AWS_ENDPOINT_URL_S3`, a peer in the tests) at
+## `ENDPOINT/BUCKET`. The credentials come from the environment (not the instance role) and never reach a log or an
+## error.
 
 import HTTP from "std/http"
 
 ## A body of a put goes in pieces of this many bytes.
 PIECE = 1_048_576
 
-## How long a request may take: an object can be hundreds of MB.
+## How long a request waits for the head of its answer (a put sends its whole body first, hundreds of MB for a NEFF),
+## and each read or piece of a body at most.
 REQUEST_MS = 600_000
 
 ## A bucket and the prefix of the keys in it, with the credentials that sign its requests.
@@ -32,24 +35,29 @@ def bucket_of(url: String, env: Map[String, String]) -> Result[Bucket]
   return error("#{url}: not an s3://BUCKET/PREFIX URL") if !url.start_with?("s3://")
   path = url.slice(5, url.length - 5).split("/").select { |p| !p.empty? }
   return error("#{url}: no bucket") if path.empty?
-  key_id = env.get("AWS_ACCESS_KEY_ID").unwrap_or("")
-  secret = env.get("AWS_SECRET_ACCESS_KEY").unwrap_or("")
+  key_id = set(env, "AWS_ACCESS_KEY_ID", "")
+  secret = set(env, "AWS_SECRET_ACCESS_KEY", "")
   return error("#{url}: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") if key_id.empty? or secret.empty?
-  region = env.get("AWS_REGION").unwrap_or(env.get("AWS_DEFAULT_REGION").unwrap_or(""))
-  if region.empty?
-    region = "us-east-1"
+  region = set(env, "AWS_REGION", set(env, "AWS_DEFAULT_REGION", "us-east-1"))
+  endpoint = set(env, "AWS_ENDPOINT_URL_S3", set(env, "AWS_ENDPOINT_URL", "")).strip
+  if endpoint.end_with?("/")
+    endpoint = endpoint.slice(0, endpoint.length - 1)
   end
 
-  endpoint = env.get("AWS_ENDPOINT_URL_S3").unwrap_or(env.get("AWS_ENDPOINT_URL").unwrap_or(""))
+  words = endpoint.split("://")
+  if !endpoint.empty? and (words.size != 2 or !["http", "https"].include?(words[0]) or words[1].include?("/"))
+    return error("#{url}: the endpoint #{endpoint} is not http(s)://HOST[:PORT]")
+  end
+
   ok(
     Bucket(
       name: path[0],
       prefix: path.drop(1).join("/"),
       region: region,
-      endpoint: endpoint.strip,
+      endpoint: endpoint,
       key_id: key_id,
       secret: secret,
-      token: env.get("AWS_SESSION_TOKEN").unwrap_or(""),
+      token: set(env, "AWS_SESSION_TOKEN", ""),
     ),
   )
 end
@@ -88,13 +96,7 @@ def list(b: Bucket, prefix: String) -> Result[List[String]]
       query = query.push(["continuation-token", token])
     end
 
-    stream = try HTTP.open(
-      "GET",
-      url_of(b, "", query),
-      "".bytes,
-      signed(b, "GET", "", query, EMPTY_HASH),
-      HTTP.ClientOptions(timeout_ms: REQUEST_MS),
-    )
+    stream = try HTTP.open("GET", url_of(b, "", query), "".bytes, signed(b, "GET", "", query, EMPTY_HASH), options())
 
     body = try HTTP.text(try whole(stream), stream.headers)
     if stream.status != 200
@@ -112,42 +114,39 @@ end
 
 ## Writes the object `key` (after the bucket's prefix) to the file `path`.
 def get(b: Bucket, key: String, path: String) -> Result[Void]
-  stream = try HTTP.open(
-    "GET",
-    url_of(b, key, []),
-    "".bytes,
-    signed(b, "GET", key, [], EMPTY_HASH),
-    HTTP.ClientOptions(timeout_ms: REQUEST_MS),
-  )
+  stream = try HTTP.open("GET", url_of(b, key, []), "".bytes, signed(b, "GET", key, [], EMPTY_HASH), options())
 
-  out = try File.open(path, "write")
-  while true
-    case stream.body.recv(REQUEST_MS)
-      ok(piece) -> try File.write_bytes(out, piece)
-      error(_) -> break
-    end
+  if stream.status != 200
+    body = HTTP.text(whole(stream).unwrap_or("".bytes)).unwrap_or("")
+    return error("s3: getting #{b.name}/#{key_of(b, key)} gave #{stream.status}: #{code_of(body)}")
   end
 
-  try File.close(out)
-  try Task.await(stream.done)
-  return error("s3: getting #{b.name}/#{key_of(b, key)} gave #{stream.status}") if stream.status != 200
-  ok()
+  written = into_file(stream, path)
+  if not written.ok?
+    Task.cancel(stream.done)
+    return written
+  end
+
+  Task.await(stream.done)
 end
 
 ## Puts the file `path` as the object `key` (after the bucket's prefix).
 def put(b: Bucket, key: String, path: String) -> Result[Void]
   size = (try File.stat(path)).size_bytes
   pieces: Channel[Bytes] = Channel.new(4)
-  Task.spawn do fed(path, pieces) end
-  response = try HTTP.upload(
+  feeder = Task.spawn do fed(path, pieces) end
+  uploaded = HTTP.upload(
     "PUT",
     url_of(b, key, []),
     pieces,
     size,
     signed(b, "PUT", key, [], "UNSIGNED-PAYLOAD"),
-    HTTP.ClientOptions(timeout_ms: REQUEST_MS),
+    options(),
   )
 
+  # the reading of the file is the cause when it failed
+  try Task.await(feeder)
+  response = try uploaded
   return ok() if response.status == 200
   error(
     "s3: putting #{b.name}/#{key_of(b, key)} gave #{response.status}: #{code_of(HTTP.text(response.body).unwrap_or(""))}",
@@ -155,16 +154,9 @@ def put(b: Bucket, key: String, path: String) -> Result[Void]
 end
 
 ## The headers of AWS Signature Version 4 for a request to the object `key` (empty for the bucket) with `query` and
-## a payload of hash `payload` (hex), at `at` (now by default).
-def signed(
-  b: Bucket,
-  method: String,
-  key: String,
-  query: List[List[String]],
-  payload: String,
-  at: Optional[Time.DateTime] = none,
-) -> List[HTTP.Header]
-  now = at.unwrap_or(Time.now())
+## a payload of hash `payload` (hex), now.
+def signed(b: Bucket, method: String, key: String, query: List[List[String]], payload: String) -> List[HTTP.Header]
+  now = Time.now()
   stamp = now.strftime("%Y%m%dT%H%M%SZ")
   day = now.strftime("%Y%m%d")
   heads = [["host", host_of(b)], ["x-amz-content-sha256", payload], ["x-amz-date", stamp]]
@@ -214,6 +206,8 @@ private
 ## The SHA-256 of an empty payload.
 EMPTY_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
+def options() -> HTTP.ClientOptions = HTTP.ClientOptions(timeout_ms: REQUEST_MS, read_timeout_ms: REQUEST_MS)
+
 ## The whole body of `stream`.
 def whole(stream: HTTP.Stream) -> Result[Bytes]
   body = "".bytes
@@ -228,16 +222,55 @@ def whole(stream: HTTP.Stream) -> Result[Bytes]
   ok(body)
 end
 
+## The pieces of the file `path` sent to `into`, which closes on every path.
 def fed(path: String, into: Channel[Bytes]) -> Result[Void]
-  file = try File.open(path)
+  case File.open(path)
+    ok(file) ->
+      sent = sent_from(file, into)
+      _ = File.close(file)
+      into.close
+      sent
+    error(e) ->
+      into.close
+      error(e.message)
+  end
+end
+
+def sent_from(file: File.Handle, into: Channel[Bytes]) -> Result[Void]
   while true
     piece = try File.read_bytes(file, PIECE)
-    break if piece.size == 0
-    try into.send(piece, REQUEST_MS)
+    return ok() if piece.size == 0
+    # a closed channel is an upload that ended: its answer says why
+    return ok() if !into.send(piece, REQUEST_MS).ok?
   end
 
-  try File.close(file)
   ok()
+end
+
+## The body of `stream` written to the file `path`, which is closed either way.
+def into_file(stream: HTTP.Stream, path: String) -> Result[Void]
+  out = try File.open(path, "write")
+  written = written_from(stream, out)
+  _ = File.close(out)
+  written
+end
+
+def written_from(stream: HTTP.Stream, out: File.Handle) -> Result[Void]
+  while true
+    case stream.body.recv(REQUEST_MS)
+      ok(piece) -> try File.write_bytes(out, piece)
+      error(_) -> return ok()
+    end
+  end
+
+  ok()
+end
+
+## The variable `name` of `env`, or `otherwise` when it is unset or empty.
+def set(env: Map[String, String], name: String, otherwise: String) -> String
+  v = env.get(name).unwrap_or("")
+  return otherwise if v.empty?
+  v
 end
 
 ## The full key of `key` under the bucket's prefix; with an empty `key`, the prefix and its `/`.
@@ -247,9 +280,13 @@ def key_of(b: Bucket, key: String) -> String
 end
 
 def host_of(b: Bucket) -> String
-  return "#{b.name}.s3.#{b.region}.amazonaws.com" if b.endpoint.empty?
-  b.endpoint.split("://").last.split("/")[0]
+  return b.endpoint.split("://").last if !b.endpoint.empty?
+  return "s3.#{b.region}.amazonaws.com" if !virtual?(b)
+  "#{b.name}.s3.#{b.region}.amazonaws.com"
 end
+
+## Whether the bucket is the host's first label: on AWS, unless its name has dots.
+def virtual?(b: Bucket) -> Bool = b.endpoint.empty? and !b.name.include?(".")
 
 ## The path of a request for `key`: `/KEY` on AWS, `/BUCKET/KEY` on an endpoint; the bucket's own for an empty key.
 def path_of(b: Bucket, key: String) -> String
@@ -258,14 +295,14 @@ def path_of(b: Bucket, key: String) -> String
     object = encoded(key_of(b, key), true)
   end
 
-  return "/#{object}" if b.endpoint.empty?
+  return "/#{object}" if virtual?(b)
   "/#{encoded(b.name)}/#{object}"
 end
 
 def url_of(b: Bucket, key: String, query: List[List[String]]) -> String
   origin = "https://#{host_of(b)}"
   if !b.endpoint.empty?
-    origin = b.endpoint.split("/").take(3).join("/")
+    origin = b.endpoint
   end
 
   q = canonical_query(query)
@@ -273,8 +310,11 @@ def url_of(b: Bucket, key: String, query: List[List[String]]) -> String
   "#{origin}#{path_of(b, key)}?#{q}"
 end
 
+## The query as SigV4 signs it: names and values encoded, sorted by name then value (a space sorts below every
+## character of an encoded text).
 def canonical_query(query: List[List[String]]) -> String
-  query.map { |p| "#{encoded(p[0])}=#{encoded(p[1])}" }.sort.join("&")
+  pairs = query.map { |p| [encoded(p[0]), encoded(p[1])] }.sort_by { |p| "#{p[0]} #{p[1]}" }
+  pairs.map { |p| "#{p[0]}=#{p[1]}" }.join("&")
 end
 
 ## The texts of the elements `name` of an XML answer, in order, with the five entities read.

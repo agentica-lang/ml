@@ -12,9 +12,10 @@ import Replicas from "replicas_support"
 VERSION = "neuronxcc-2.28.0.0+test"
 KEY_ID = "AKIDPEERTEST"
 SECRET = "peer/secret+key"
+TOKEN = "session/token+1"
 
-## The new programs go to the bucket, each file before its `model.done`, once; a server on a new machine starts from
-## them, over listings of several pages, and still answers.
+## The new programs go to the bucket, each file before its `model.done`, once, signed with a session token; a server
+## on a new machine starts from them, over listings of several pages, and still answers.
 def test_a_server_starts_from_the_programs_of_a_bucket() -> Result[Void]
   with_peer do |endpoint|
     b = try bucket(endpoint, SECRET)
@@ -28,7 +29,7 @@ def test_a_server_starts_from_the_programs_of_a_bucket() -> Result[Void]
       try Test.eq(try CompileCache.put(store, first, []), [])
       shelf = "team/neuron/#{CompileCache.family()}/#{VERSION}"
       try Test.eq(
-        try peer_keys(endpoint),
+        try peer_lines(endpoint, "_keys"),
         [
           "#{shelf}/MODULE_1+aa/compile_flags.json",
           "#{shelf}/MODULE_1+aa/model.done",
@@ -38,6 +39,13 @@ def test_a_server_starts_from_the_programs_of_a_bucket() -> Result[Void]
           "#{shelf}/MODULE_2+aa/model.neff",
         ],
       )
+
+      order = try peer_lines(endpoint, "_puts")
+      for m in ["MODULE_1+aa", "MODULE_2+aa"]
+        done = order.index("#{shelf}/#{m}/model.done").unwrap_or(-1)
+        neff = order.index("#{shelf}/#{m}/model.neff").unwrap_or(-1)
+        try Test.assert(neff >= 0 and done > neff, "#{m}: model.done was put before model.neff: #{order}")
+      end
 
       Replicas.with_chat do |dir|
         running = try Server.start(
@@ -90,8 +98,9 @@ def test_a_wrong_secret_fails_the_start_without_showing_it() -> Result[Void]
   end
 end
 
-## `s3://BUCKET/PREFIX` with the environment: the region (`us-east-1` without one), the endpoint, the session token;
-## missing credentials are an error that names the variables, never their values.
+## `s3://BUCKET/PREFIX` with the environment: the region (`us-east-1` without one, an empty variable as unset), the
+## endpoint (`http(s)://HOST[:PORT]` only), the session token; missing credentials are an error that names the
+## variables, never their values.
 def test_the_bucket_comes_from_its_url_and_the_environment() -> Result[Void]
   env = {"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "shh"}
   b = try S3.bucket_of("s3://models/neuron/cache/", env)
@@ -109,7 +118,15 @@ def test_the_bucket_comes_from_its_url_and_the_environment() -> Result[Void]
   missing = S3.bucket_of("s3://models", {"AWS_ACCESS_KEY_ID": "id"})
   try Test.assert(!missing.ok? and missing.message.include?("AWS_SECRET_ACCESS_KEY"), "#{missing}")
   try Test.assert(!S3.bucket_of("s3://", env).ok?, "a URL with no bucket was taken")
-  Test.eq(S3.encoded("a b/ü~"), "a%20b%2F%C3%BC~")
+  try Test.eq(S3.encoded("a b/ü~+=,@"), "a%20b%2F%C3%BC~%2B%3D%2C%40")
+  e = try S3.bucket_of("s3://models", env.put("AWS_REGION", "").put("AWS_DEFAULT_REGION", "eu-west-1"))
+  try Test.eq(e.region, "eu-west-1")
+  for bad in ["http://s3:1/base", "ftp://s3:1", "s3:1"]
+    got = S3.bucket_of("s3://models", env.put("AWS_ENDPOINT_URL_S3", bad))
+    try Test.assert(!got.ok? and got.message.include?(bad), "#{bad}: #{got}")
+  end
+
+  ok()
 end
 
 private
@@ -122,19 +139,20 @@ def bucket(endpoint: String, secret: String) -> Result[S3.Bucket]
       "AWS_SECRET_ACCESS_KEY": secret,
       "AWS_REGION": "us-test-1",
       "AWS_ENDPOINT_URL_S3": endpoint,
+      "AWS_SESSION_TOKEN": TOKEN,
     },
   )
 end
 
-## The keys the peer holds, as `GET /_keys` lists them.
-def peer_keys(endpoint: String) -> Result[List[String]]
-  response = try HTTP.get_response("#{endpoint}/_keys")
+## The keys the peer holds (`_keys`), or the keys in the order they were put (`_puts`).
+def peer_lines(endpoint: String, list: String) -> Result[List[String]]
+  response = try HTTP.get_response("#{endpoint}/#{list}")
   ok((try HTTP.text(response.body)).strip.split("\n"))
 end
 
 ## Runs `body` with the endpoint of a fresh peer, then ends the peer.
 def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
-  peer = try Process.spawn("python3", ["-I", "test/s3_peer.py", "cache", KEY_ID, SECRET, "us-test-1"])
+  peer = try Process.spawn("python3", ["-I", "test/s3_peer.py", "cache", KEY_ID, SECRET, "us-test-1", TOKEN])
   line = Process.read_line(peer, 30_000).unwrap_or("")
   result: Result[Void] = error("s3_peer.py did not start: #{line}")
   if line.start_with?("port ")

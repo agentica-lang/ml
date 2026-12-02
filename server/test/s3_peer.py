@@ -3,10 +3,14 @@
 It serves one bucket, path style, on 127.0.0.1 and a free port, and prints `port N`. Every request must carry a valid
 AWS Signature Version 4, checked here from the request as received (a separate implementation of the signing of
 `src/s3.agc`); a wrong one is a 403 `SignatureDoesNotMatch`. It knows ListObjectsV2 (two keys per page, so a listing
-takes the continuation token), GET and PUT of an object. `GET /_keys` (unsigned) lists the keys, one per line. It ends
-when its stdin closes.
+takes the continuation token), GET and PUT of an object. `GET /_keys` and `GET /_puts` (unsigned) list the keys, and
+the keys in the order they were put, one per line. It ends when its stdin closes.
 
-Usage: python3 s3_peer.py BUCKET KEY_ID SECRET REGION
+The canonical request is built as S3 builds it: from the decoded path, encoded again, and the query sorted by
+encoded name then value; the signed headers must be sorted and hold every `x-amz-*` header sent. With TOKEN, every
+request must carry it as a signed `x-amz-security-token`.
+
+Usage: python3 s3_peer.py BUCKET KEY_ID SECRET REGION [TOKEN]
 """
 
 import hashlib
@@ -19,8 +23,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape
 
 BUCKET, KEY_ID, SECRET, REGION = sys.argv[1:5]
+TOKEN = sys.argv[5] if len(sys.argv) > 5 else ""
 PAGE = 2
 OBJECTS = {}
+PUTS = []
 LOCK = threading.Lock()
 
 
@@ -52,11 +58,16 @@ def check_signature(handler, body):
     if payload != "UNSIGNED-PAYLOAD" and payload != hashlib.sha256(body).hexdigest():
         return "payload hash"
     names = fields["SignedHeaders"].split(";")
-    if "host" not in names or "x-amz-date" not in names or "x-amz-content-sha256" not in names:
-        return "unsigned required header"
+    if names != sorted(names) or not {"host", "x-amz-date", "x-amz-content-sha256"} <= set(names):
+        return "signed headers unsorted or missing one"
+    if any(h.lower().startswith("x-amz-") and h.lower() not in names for h in handler.headers.keys()):
+        return "an x-amz- header is not signed"
+    if TOKEN and handler.headers.get("x-amz-security-token") != TOKEN:
+        return "session token"
     path, _, raw_query = handler.path.partition("?")
+    path = urllib.parse.quote(urllib.parse.unquote(path), safe="/-_.~")
     pairs = urllib.parse.parse_qsl(raw_query, keep_blank_values=True)
-    query = "&".join(sorted(quote(k) + "=" + quote(v) for k, v in pairs))
+    query = "&".join(k + "=" + v for k, v in sorted((quote(k), quote(v)) for k, v in pairs))
     headers = "".join(n + ":" + " ".join(handler.headers.get(n, "").split()) + "\n" for n in names)
     canonical = "\n".join([handler.command, path, query, headers, ";".join(names), payload])
     to_sign = "\n".join([
@@ -91,9 +102,10 @@ class Handler(BaseHTTPRequestHandler):
         return parts[0], (parts[1] if len(parts) > 1 else "")
 
     def do_GET(self):
-        if self.path == "/_keys":
+        if self.path in ("/_keys", "/_puts"):
             with LOCK:
-                self.answer(200, "".join(k + "\n" for k in sorted(OBJECTS)).encode(), "text/plain")
+                keys = sorted(OBJECTS) if self.path == "/_keys" else PUTS
+                self.answer(200, "".join(k + "\n" for k in keys).encode(), "text/plain")
             return
         why = check_signature(self, b"")
         if why:
@@ -142,6 +154,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         with LOCK:
             OBJECTS[key] = body
+            PUTS.append(key)
         self.answer(200)
 
 
