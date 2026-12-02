@@ -153,7 +153,11 @@ def test_the_warm_ups_meet_after_each_group() -> Result[Void]
   # a replica already waiting at the meeting when another one will not come
   left = Server.meeting_of(2)
   waiting = Task.spawn do Server.meet(left, 0) end
-  Task.sleep(100)
+  case Task.await(waiting, 200)
+    Await.Done(_) -> return error("a meet passed alone")
+    _ -> nil
+  end
+
   Server.abandon(left)
   case Task.await(waiting, 5000)
     Await.Done(_) -> ok()

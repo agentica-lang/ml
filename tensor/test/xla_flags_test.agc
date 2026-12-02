@@ -162,9 +162,15 @@ def test_compiles_with_the_same_flags_run_at_once() -> Result[Void]
     "AGENTICA_ML_NEURON_DECODE_FLAGS": "-O2",
   }
 
-  Test.eq(
+  try Test.eq(
     try run_probe("xla_compile_gate_probe", env),
     ["same 2", "different 1", "three 2", "order prompt prompt decode late-prompt", "NEURON_CC_FLAGS after unset"],
+  )
+
+  # with room for a third compile, the late prompt still does not join the first two while the decode waits
+  Test.eq(
+    try run_probe("xla_compile_gate_probe", env.put("AGENTICA_ML_XLA_COMPILES", "3")),
+    ["same 2", "different 1", "three 3", "order prompt prompt decode late-prompt", "NEURON_CC_FLAGS after unset"],
   )
 end
 
