@@ -117,13 +117,14 @@ end
 
 ## The running scheduler: its inbox, its task, and its bounds. `stop` ends the task and closes the inbox. `metrics`
 ## holds the latest `Stats` snapshot published by the scheduler task, which `stats` reads without blocking on a stopped
-## server.
+## server. `prepared` answers once, when the `prepare` of `start` ended: "" when it went well, else its error.
 struct Server
   inbox: Channel[Command]
   task: Task[Result[Void]]
   limits: Limits
   metrics: Channel[Stats]
   inbox_rejected: Channel[Int]
+  prepared: Channel[String]
 end
 
 ## Scheduler serving metrics snapshot:
@@ -153,7 +154,8 @@ end
 ## - `compiles`, `plan_hits`: the compiled steps of the generator (its device): plans compiled, each a step whose shape
 ##   had none (a miss), and steps that found theirs; `compile_ms`, `execute_ms`: the ms of the compiles and of the runs;
 ##   `upload_ms`, `fetch_ms`, `pick_ms`: around the runs, building the inputs on the device, reading the picks and the
-##   cache back, and choosing the ids (`Stepping.Counters`; 0 on a backend that does not compile).
+##   cache back, and choosing the ids (`Stepping.Counters`; 0 on a backend that does not compile); `refused_plans`: the
+##   steps refused because their plan was missing from sealed plans (`Generate.seal`).
 ## - `step_ms_p50`, `step_ms_p95`: the median and the 95th percentile of the last `STEP_WINDOW` prefill and decode
 ##   steps, in ms.
 struct Stats
@@ -182,6 +184,7 @@ struct Stats
   compiles: Int = 0
   plan_hits: Int = 0
   compile_ms: Int = 0
+  refused_plans: Int = 0
   execute_ms: Int = 0
   upload_ms: Int = 0
   fetch_ms: Int = 0
@@ -238,8 +241,14 @@ end
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
 ## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` is the first thing it runs;
 ## with `kv_blocks` the pool is opened next (on a backend that batches, `Generate.pairs`), and the scheduler closes it
-## when it ends.
-def start(g: Generate.Generator, limits: Limits) -> Result[Server]
+## when it ends. `prepare` (a warm-up) runs in the scheduler's task before it serves, so the plans it compiles live as
+## long as the scheduler: a plan compiled in a task that ends is closed with it. `ready` waits for it; when it fails the
+## scheduler ends with its error and the pool is not opened.
+def start(
+  g: Generate.Generator,
+  limits: Limits,
+  prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none,
+) -> Result[Server]
   try check_limits(limits)
 
   pool: Optional[Generate.Pool] = none
@@ -247,7 +256,15 @@ def start(g: Generate.Generator, limits: Limits) -> Result[Server]
     # A pool is stepped in batches (`step_paged` alone for one row): the rounds without batches keep caches.
     return error("serving: kv_blocks needs a backend that batches, not #{g.model.device}") if not Generate.pairs(g)
 
-    pool = some(try Generate.open_pool(g, limits.kv_blocks, limits.kv_block_size))
+    # After a `prepare`, which may open a pool of its own for its warm-up, the task opens it.
+    if prepare.none?
+      pool = some(try Generate.open_pool(g, limits.kv_blocks, limits.kv_block_size))
+    end
+  end
+
+  prepared: Channel[String] = Channel.new(1)
+  if prepare.none?
+    try prepared.send("", COMMAND_WAIT_MS)
   end
 
   width = batch_width(g, limits)
@@ -263,13 +280,50 @@ def start(g: Generate.Generator, limits: Limits) -> Result[Server]
       inbox: inbox,
       task: Task.spawn(
         &serve,
-        Args(g: g, limits: limits, batch_width: width, inbox: inbox, metrics: metrics, steps: steps, pool: pool),
+        Args(
+          g: g,
+          limits: limits,
+          batch_width: width,
+          inbox: inbox,
+          metrics: metrics,
+          steps: steps,
+          pool: pool,
+          prepare: prepare,
+          prepared: prepared,
+        ),
       ),
       limits: limits,
       metrics: metrics,
       inbox_rejected: inbox_rejected,
+      prepared: prepared,
     ),
   )
+end
+
+## Waits until the `prepare` of `start` ended: its error when it failed, once the scheduler's task has ended (`g` is
+## the caller's again), else `ok()`; at once for a scheduler started without one.
+def ready(s: Server) -> Result[Void]
+  ended = false
+  got = s.prepared.recv(COMMAND_WAIT_MS)
+  while not got.ok?
+    case Task.await(s.task, 1)
+      Await.Done(_) ->
+        ended = true
+        got = s.prepared.recv(0)
+        return error("serving: the scheduler ended before it was ready") if not got.ok?
+      _ -> got = s.prepared.recv(COMMAND_WAIT_MS)
+    end
+  end
+
+  why = got.unwrap!
+  # put back, so a second call answers the same
+  _ = s.prepared.send(why, 0)
+  return ok() if why == ""
+  if not ended
+    _ = Task.await(s.task)
+  end
+
+  error(why)
 end
 
 ## Whether a run can take `limits`: `max_active` is 1 or more, `max_pending` is 0 to `MAX_PENDING` (the inbox is
@@ -415,6 +469,9 @@ struct Args
   steps: Channel[List[Int]]
   ## The pool of `Limits.kv_blocks`, none for a cache per sequence.
   pool: Optional[Generate.Pool] = none
+  ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
+  prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none
+  prepared: Channel[String]
 end
 
 ## A live sequence: what it asked, the cache after its last step (empty over a pool), its table of the pool (empty
@@ -493,7 +550,35 @@ struct Moved
 end
 
 def serve(a: Args) -> Result[Void]
-  st = State(active: [], pending: [], stopped: false, stats: Stats(), pool: a.pool)
+  pool = a.pool
+  case a.prepare
+    some(f) ->
+      made = f.call(a.g)
+      if made.ok? and a.limits.kv_blocks > 0
+        opened = Generate.open_pool(a.g, a.limits.kv_blocks, a.limits.kv_block_size)
+        if opened.ok?
+          pool = some(opened.unwrap!)
+        else
+          made = error(opened.message)
+        end
+      end
+
+      if not made.ok?
+        why = made.message
+        if why == ""
+          why = "serving: the preparation failed"
+        end
+
+        a.inbox.close
+        _ = a.prepared.send(why, COMMAND_WAIT_MS)
+        return error(why)
+      end
+
+      _ = a.prepared.send("", COMMAND_WAIT_MS)
+    none -> nil
+  end
+
+  st = State(active: [], pending: [], stopped: false, stats: Stats(), pool: pool)
   while true
     if not st.pending.empty?
       st = expire(st)
@@ -1266,6 +1351,7 @@ def publish_stats(a: Args, stats: Stats) -> Void
     compiles: c.compiles,
     plan_hits: c.hits,
     compile_ms: c.compile_ms,
+    refused_plans: c.refused,
     execute_ms: c.run_ms,
     upload_ms: c.upload_ms,
     fetch_ms: c.fetch_ms,

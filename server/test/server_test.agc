@@ -924,6 +924,7 @@ def fake_server(script: Fake) -> Serving.Server
     limits: Serving.Limits(),
     metrics: fake_metrics(),
     inbox_rejected: fake_counter(),
+    prepared: Channel.new(1),
   )
 end
 
@@ -956,6 +957,7 @@ def burst_server(count: Int, closed: Channel[Bool]) -> Serving.Server
     limits: Serving.Limits(),
     metrics: fake_metrics(),
     inbox_rejected: fake_counter(),
+    prepared: Channel.new(1),
   )
 end
 

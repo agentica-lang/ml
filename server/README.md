@@ -8,11 +8,12 @@ sampling) are not here; `--kv-blocks` keeps every sequence in one paged KV pool,
 continued response reuse the KV of the turns before it.
 
 - `src/server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
-  order, warms up representative decode batch sizes and lends the generator to its scheduler, then starts the HTTP
-  server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
+  order, then lends each generator to its scheduler, whose task warms it up first (all replicas at once), then starts
+  the HTTP server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
 - `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
-- `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc` and `test/replicas_test.agc` — the tests,
+- `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc`, `test/replicas_test.agc` and
+  `test/warm_parallel_test.agc` — the tests,
   against the fixture `test/chat_peer.py` writes.
 - `test/chat_peer.py` — a tiny random Qwen3 (the builder and config of `transformers/test/qwen_peer.py`) with a
   vocabulary of every byte, so the chat template encodes; standard library only.
@@ -93,6 +94,14 @@ Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` dec
 `--warm-context 128 --max-active 4 --max-batch 4` is 26 plans, about 40 minutes cold on an `inf2.xlarge` NeuronCore and 2 minutes
 from the compile cache.
 
+The replicas warm up at once, each in the task of its scheduler (which keeps the plans it compiles), and with `--warm-context` every other replica takes the plans
+in the opposite order, so that a shared compile cache fills from both ends. Each replica ends its warm-up with one
+line, `warmed DEVICE: plans=N compile_ms=MS wall_ms=MS`. Then, on a NeuronCore with `--warm-context`, the plans are
+sealed: the server compiles nothing while it serves. A request whose prompt and `max_tokens` go past the room of the
+warmed tokens (the capacity of `N`: 128 for 100) is a 503 `plan_not_warmed` before the head, counted in `/metrics`
+as `not_warmed_requests`, and a step whose plan is missing anyway fails with the same code, counted per replica as
+`refused_plans`. `--compile-on-demand` keeps compiling such a plan while requests wait, as every other backend does.
+
 ```sh
 curl -s http://127.0.0.1:8080/health
 # {"status":"ok"}
@@ -161,7 +170,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
   The compiled steps of each replica's device add `compiles` (each a shape without a plan), `plan_hits`,
   `compile_ms`, `execute_ms`, `upload_ms`, `fetch_ms` and `pick_ms` (0 on the reference backend; over `--kv-blocks`
-  only the compiles and the runs are counted), and
+  only the compiles and the runs are counted), `refused_plans` (steps refused by sealed plans) and
+  `not_warmed_requests` (requests past the warmed tokens, for the whole server; see `--warm-context` above), and
   `step_ms_p50` and `step_ms_p95` are the median and 95th percentile of its last 256 steps (the slowest replica's at
   the top).
   Queue wait runs from `Serving.submit` to admission; prefill and decode time cover successful `Generate.step` /

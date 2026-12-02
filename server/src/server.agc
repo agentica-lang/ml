@@ -25,6 +25,9 @@ struct Warmup
   compiles: Int
   ## The plans that `--warm-context` compiled after (`warm_context`), 0 without it.
   context_compiles: Int = 0
+  ## When the warm-up of the replica began and ended (`Time.monotonic_ms`): the replicas warm at once.
+  began_ms: Int = 0
+  ended_ms: Int = 0
 end
 
 ## How the server checks its clients (ml#457). With `api_key` every route needs `Authorization: Bearer <key>`; without
@@ -43,6 +46,13 @@ struct Replica
   warmup: Warmup
 end
 
+## A model and its generator on one backend, before its warm-up and its scheduler.
+struct Opened
+  model: Qwen3.Qwen3
+  generator: Generate.Generator
+  backend: Tensor.Backend
+end
+
 ## What the server borrows while it runs: everything `stop` undoes, in reverse.
 struct Running
   server: HTTP.Server
@@ -56,8 +66,15 @@ end
 ## `no_auth`; an empty key, or a key with `no_auth`, is refused. `limits` bounds the
 ## scheduler (two active, four pending, two per batch and 30 s queue wait when the caller names none), and is checked
 ## before the model loads. Decode batch sizes `1..min(max_active, max_batch, batch_limit)` are warmed up at a
-## representative initial cache shape before reporting ready; a warm-up failure closes the generator and model without
-## starting the scheduler or HTTP listener, and closes the replicas already started. `limits` holds for each replica.
+## representative initial cache shape before reporting ready; a warm-up failure ends its scheduler, stops the others,
+## closes every generator and model, and names the device in its error; no HTTP listener starts. `limits` holds for
+## each replica.
+## The models open one after the other, then the replicas warm up at once, each in its scheduler's task (which keeps
+## the plans it compiles), and the odd ones take the plans in the opposite order, so that a shared compile cache fills
+## from both ends (ml#509). Then, unless `compile_on_demand` (by default: on a NeuronCore with `warm`), the plans are
+## sealed (`Generate.seal`): a request past the room of the `warm` tokens is a 503 `plan_not_warmed`, and a step whose
+## plan is still missing fails with that code, never compiling while the server serves. Sealed with `warm` 0 (only by
+## `compile_on_demand: some(false)`), there is no bound at the head: a request past the basic warm-up fails then.
 def start(
   dir: String,
   model_name: String,
@@ -67,6 +84,7 @@ def start(
   auth: Auth = Auth(),
   backends: List[Tensor.Backend] = [],
   warm: Int = 0,
+  compile_on_demand: Optional[Bool] = none,
 ) -> Result[Running]
   try check_auth(host, auth)
 
@@ -77,13 +95,70 @@ def start(
     on = [Tensor.Backend.Reference]
   end
 
-  replicas: List[Replica] = []
+  return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
+  opened: List[Opened] = []
   for backend in on
-    case replica(dir, backend, limits, warm)
-      ok(r) -> replicas = replicas.push(r)
+    case open_replica(dir, backend)
+      ok(o) -> opened = opened.push(o)
       error(e) ->
-        _ = close_replicas(replicas)
+        close_opened(opened)
         return error(e.message)
+    end
+  end
+
+  # Each warm-up runs in the task of its replica's scheduler, which keeps the plans it compiles; all run at once.
+  started: List[Serving.Server] = []
+  outs: List[Channel[Warmup]] = []
+  for i in 0...opened.size
+    o = opened[i]
+    out: Channel[Warmup] = Channel.new(1)
+    reverse = i % 2 == 1
+    prepare = ->(g: Generate.Generator) { warmed_into(o.with(generator: g), limits, warm, reverse, out) }
+    case Serving.start(o.generator, limits, prepare: some(prepare))
+      ok(serving) ->
+        started = started.push(serving)
+        outs = outs.push(out)
+      error(e) ->
+        _ = undo_started(opened, started)
+        close_opened(opened.drop(i))
+        return error(e.message)
+    end
+  end
+
+  failure = ""
+  for i in 0...started.size
+    r = Serving.ready(started[i])
+    if not r.ok? and failure == ""
+      failure = "#{opened[i].backend}: #{r.message}"
+    end
+  end
+
+  if failure != ""
+    _ = undo_started(opened, started)
+    return error(failure)
+  end
+
+  replicas: List[Replica] = []
+  for i in 0...opened.size
+    o = opened[i]
+    w = outs[i].recv(0)
+    replicas = replicas.push(Replica(serving: started[i], generator: o.generator, model: o.model, warmup: w.unwrap!))
+  end
+
+  sealed = not compile_on_demand.unwrap_or(not (warm > 0 and on.any? { |b| neuron?(b) }))
+  warmed_tokens = 0
+  if sealed
+    for o in opened
+      case Generate.seal(o.generator)
+        ok(_) -> nil
+        error(e) ->
+          _ = undo_started(opened, started)
+          return error("#{o.backend}: #{e.message}")
+      end
+    end
+
+    if warm > 0 and Generate.buckets?(opened[0].generator)
+      warmed_tokens = warm_rooms(warm, opened[0].model.config.max_position_embeddings).last
     end
   end
 
@@ -102,6 +177,7 @@ def start(
     answer_timeout_ms: answer_timeout_ms,
     responses: some(Cache.memory(Api.RESPONSES_BYTES)),
     api_key: auth.api_key,
+    warmed_tokens: warmed_tokens,
   )
 
   case Bond.start(Api.app(api), host, port)
@@ -112,19 +188,66 @@ def start(
   end
 end
 
-## One replica on `backend`: the model, its generator, the warm-up and the scheduler, each undone when the next fails.
-def replica(dir: String, backend: Tensor.Backend, limits: Serving.Limits, warm: Int = 0) -> Result[Replica]
-  return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
+def open_replica(dir: String, backend: Tensor.Backend) -> Result[Opened]
   model = try Qwen3.open(dir, backend)
   generator = try undone(model, Generate.open(model))
-  warmed = try undone2(model, generator, warmup(generator, limits))
-  if warm > 0 and Generate.buckets?(generator)
-    context = try undone2(model, generator, warm_context(generator, limits, warm, "#{backend}"))
-    warmed = warmed.with(context_compiles: context)
+  ok(Opened(model: model, generator: generator, backend: backend))
+end
+
+## The warm-up of one replica (`warmup`, then `warm_context` with `warm`, in the `reverse` order for the odd ones),
+## sent to `out`, and one summary line: the plans it compiled, their ms and the time it took.
+def warmed_into(o: Opened, limits: Serving.Limits, warm: Int, reverse: Bool, out: Channel[Warmup]) -> Result[Void]
+  began = Time.monotonic_ms
+  before = Generate.counters(o.generator)
+  w = try warmup(o.generator, limits, reverse)
+  if warm > 0 and Generate.buckets?(o.generator)
+    context = try warm_context(o.generator, limits, warm, "#{o.backend}", reverse)
+    w = w.with(context_compiles: context)
   end
 
-  serving = try undone2(model, generator, Serving.start(generator, limits))
-  ok(Replica(serving: serving, generator: generator, model: model, warmup: warmed))
+  ended = Time.monotonic_ms
+  after = Generate.counters(o.generator)
+  puts(
+    "warmed #{o.backend}: plans=#{after.compiles - before.compiles} compile_ms=#{after.compile_ms - before.compile_ms} wall_ms=#{ended - began}",
+  )
+
+  IO.flush()
+  out.send(w.with(began_ms: began, ended_ms: ended), 0)
+end
+
+## Undoes the schedulers `started` of `opened` after a failed start: each one whose warm-up went well is stopped (after
+## it ended), the others ended already; then each generator and model is closed.
+def undo_started(opened: List[Opened], started: List[Serving.Server]) -> Result[Void]
+  failed: Result[Void] = ok()
+  for i in 0...started.size
+    if Serving.ready(started[i]).ok?
+      stopped = Serving.stop(started[i])
+      if not stopped.ok?
+        failed = stopped
+        next
+      end
+    end
+
+    Generate.close(opened[i].generator)
+    Qwen3.close_model(opened[i].model)
+  end
+
+  failed
+end
+
+## True on a NeuronCore, where a plan compiles for minutes.
+def neuron?(backend: Tensor.Backend) -> Bool
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Neuron(_)) -> true
+    _ -> false
+  end
+end
+
+def close_opened(opened: List[Opened]) -> Void
+  for o in opened
+    Generate.close(o.generator)
+    Qwen3.close_model(o.model)
+  end
 end
 
 ## `Backend.Xla` on every device the XLA plugin serves: each NeuronCore that `NEURON_RT_VISIBLE_CORES` shows, or the
@@ -171,7 +294,7 @@ end
 ## batch width. Any caches created during warm-up are finished on both success and failure. With `limits.kv_blocks`
 ## the same steps run over a pool of that size (`step_paged`, `step_batch_paged`), opened for the warm-up and closed
 ## after it, up to the widths whose sequences fit in it.
-def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warmup]
+def warmup(generator: Generate.Generator, limits: Serving.Limits, reverse: Bool = false) -> Result[Warmup]
   try Serving.check_limits(limits)
   targets = Serving.widths(generator, limits)
   max_width = targets.last
@@ -191,8 +314,13 @@ def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warm
     end
   end
 
+  order = targets
+  if reverse
+    order = targets.reverse
+  end
+
   widths: List[Int] = []
-  for w in targets
+  for w in order
     if w == 1
       case Generate.step(generator, caches[0], [0])
         ok(picked) ->
@@ -228,15 +356,19 @@ end
 ## the growth of a cache of each smaller room to it; and for every batch width of the run (`Serving.widths`) the decode
 ## step that grows a cache of half the room to it, which takes the plan of that width and room. A plan that compiles is
 ## logged with its ms, as `warming DEVICE: ...`. The answer is how many plans compiled; the caches are finished.
-def warm_context(g: Generate.Generator, limits: Serving.Limits, context: Int, device: String) -> Result[Int]
+def warm_context(
+  g: Generate.Generator,
+  limits: Serving.Limits,
+  context: Int,
+  device: String,
+  reverse: Bool = false,
+) -> Result[Int]
   start = Generate.compiles(g)
-  positions = g.model.config.max_position_embeddings
-  rooms: List[Int] = []
-  r = 8
-  while true
-    rooms = rooms.push([r, positions].min.unwrap!)
-    break if r >= context or r >= positions
-    r *= 2
+  rooms = warm_rooms(context, g.model.config.max_position_embeddings)
+  widths = Serving.widths(g, limits)
+  if reverse
+    rooms = rooms.reverse
+    widths = widths.reverse
   end
 
   for room in rooms
@@ -256,13 +388,26 @@ def warm_context(g: Generate.Generator, limits: Serving.Limits, context: Int, de
     end
   end
 
-  for w in Serving.widths(g, limits)
+  for w in widths
     for room in rooms
       try warmed_by(g, device, "decode width=#{w} room=#{room}") do decoded(g, w, [room / 2, 1].max.unwrap!) end
     end
   end
 
   ok(Generate.compiles(g) - start)
+end
+
+## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.
+def warm_rooms(context: Int, positions: Int) -> List[Int]
+  rooms: List[Int] = []
+  r = 8
+  while true
+    rooms = rooms.push([r, positions].min.unwrap!)
+    break if r >= context or r >= positions
+    r *= 2
+  end
+
+  rooms
 end
 
 ## Runs `body` and logs `what` when it compiled plans of `g`, with their ms.
@@ -331,6 +476,13 @@ def parser() -> OP.Parser
         default: "0",
         help: (
           "compile the plans of prompts and answers up to this many tokens before serving (0: none; XLA only, without --kv-blocks)"
+        ),
+      ),
+      Opt(
+        name: "compile-on-demand",
+        kind: Kind.Flag,
+        help: (
+          "compile a plan a request needs while serving; by default a NeuronCore with --warm-context refuses it (503 plan_not_warmed)"
         ),
       ),
       Opt(
@@ -424,21 +576,16 @@ def undone[T](model: Qwen3.Qwen3, result: Result[T]) -> Result[T]
   end
 end
 
-# `Serving.start` failed after the model and the generator were opened: closes both and reports the reason.
-def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result[T]) -> Result[T]
-  case result
-    ok(v) -> ok(v)
-    error(e) ->
-      Generate.close(generator)
-      Qwen3.close_model(model)
-      error(e.message)
-  end
-end
-
 ## The tokens `--warm-context` warms: 0 or more.
 def context_from(n: Int) -> Result[Int]
   return error("--warm-context is #{n}: 0 or more tokens") if n < 0
   ok(n)
+end
+
+## `--compile-on-demand` given, or the default of `start` (none).
+def on_demand_from(flag: Bool) -> Optional[Bool]
+  return some(true) if flag
+  none
 end
 
 ## Whether the scheduler prints a line per step: `--log-level debug`, or `AGENTICA_ML_SERVING_DEBUG=1`.
@@ -476,7 +623,8 @@ end
 
 ## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
-## [--reuse-prefixes] [--warm-context N] [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
+## [--reuse-prefixes] [--warm-context N] [--compile-on-demand] [--log-level info|debug] [--api-key-env NAME]
+## [--no-auth]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -500,6 +648,7 @@ def main() -> Void
     auth_from(OP.optional_string(options, "api-key-env").unwrap_or(""), OP.flag(options, "no-auth")).unwrap!,
     backends_from(OP.string(options, "backend")).unwrap!,
     warm: context_from(OP.int(options, "warm-context")).unwrap!,
+    compile_on_demand: on_demand_from(OP.flag(options, "compile-on-demand")),
   ).unwrap!
 
   model_dir = OP.string(options, "model")
