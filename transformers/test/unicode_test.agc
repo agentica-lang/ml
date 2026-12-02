@@ -1,7 +1,7 @@
 ## `tokenizer/unicode.agc` against Python's `unicodedata` (`unicode_peer.py`).
 ## Run from `transformers/`.
 
-import Unicode from "../tokenizer/unicode"
+import Unicode from "../src/tokenizer/unicode"
 
 ## The characters Unicode 15.1 added (CJK extension I, the ideographic
 ## description characters U+2FFC..U+2FFF, U+31EF): left out of the samples, so

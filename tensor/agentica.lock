@@ -4,21 +4,21 @@ version = 1
 name = "agc-ir"
 git = "https://github.com/agentica-lang/ml"
 subdir = "agc-ir"
-tag = "agc-ir-0.1.0"
+tag = "agc-ir-0.8.0"
 workspace = true
 
 [[package]]
 name = "native-gen"
 git = "https://github.com/agentica-lang/packages"
 subdir = "native-gen"
-tag = "native-gen-0.5.0"
-commit = "32ebb6ea25d60e0f7a44e811c1f280db76c3e882"
-hash = "sha256:c1be453b21abab840feaa03242f0be32c1145fefe068dc131c8ce7c1b7b80652"
+tag = "native-gen-0.6.0"
+commit = "1908c5afad7b47059cc27b9271c7659ad0061dbf"
+hash = "sha256:fe2c24d565d80375887b791bbf8d89968f1af128e086b3881989ae629166d301"
 
 [[package]]
 name = "prop"
 git = "https://github.com/agentica-lang/packages"
 subdir = "prop"
-tag = "prop-0.4.2"
-commit = "6e90cee2207bce255455b14e025379d95a99a599"
-hash = "sha256:a5f4a0f1aefb90b51c750c015ccad6baaf1c273131db45d1b5d409ccd64f06b4"
+tag = "prop-0.5.0"
+commit = "0b82ea8a8c11cd97dbc7f36793e592302f8d2370"
+hash = "sha256:33ad28d526ea6415a5f51237d45f9a14881792684fcec046185eebf233374f10"

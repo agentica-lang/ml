@@ -8,7 +8,7 @@
 ## stderr. On a build without Vulkan the choice changes nothing.
 
 import Model from "vulkan_mlp"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 VULKAN = Tensor.Device.Vulkan(0)
 ## The F32 bound of `ggml_vulkan_mlp_test.agc`: fp16 must be past it.

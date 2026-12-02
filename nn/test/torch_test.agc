@@ -2,8 +2,8 @@
 ## the same output within `F32` rounding. Where libtorch is not installed, the
 ## test asserts that absence instead (`tensor/README.md`, "CI").
 
-import Init from "../init"
-import Nn from "../nn"
+import Init from "../src/init"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

@@ -5,8 +5,8 @@
 ## Local only: without a Vulkan device it passes and says so on stderr.
 
 import Ggml from "../src/ggml"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
 FREELIST_CAP = 32

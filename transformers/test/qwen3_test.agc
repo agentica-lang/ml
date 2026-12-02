@@ -3,13 +3,13 @@
 ## own `lm_head`: the logits of every position match the peer's forward in
 ## doubles, on the reference and on ggml. Run from `transformers/`.
 
-import Qwen3 from "../qwen3"
-import Qwen3Gguf from "../qwen3_gguf"
-import Bpe from "../tokenizer/bpe"
-import Generate from "../generate"
-import Lift from "../lift"
-import Ggml from "pkg/tensor/src/ggml"
-import GgmlRaw from "pkg/tensor/src/ggml_native"
+import Qwen3 from "../src/qwen3"
+import Qwen3Gguf from "../src/qwen3_gguf"
+import Bpe from "../src/tokenizer/bpe"
+import Generate from "../src/generate"
+import Lift from "../src/lift"
+import Ggml from "pkg/tensor/ggml"
+import GgmlRaw from "pkg/tensor/ggml_native"
 import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
 import S from "support"

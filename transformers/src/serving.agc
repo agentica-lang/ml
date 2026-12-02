@@ -40,6 +40,7 @@
 import Generate from "generate"
 import KvDecoder from "kv_decoder"
 import Paged from "pkg/nn/paged"
+import Stepping from "stepping"
 
 ## How long the idle scheduler waits for a command before looking again. A command wakes the wait at once.
 IDLE_WAIT_MS = 30000
@@ -57,6 +58,9 @@ MAX_QUEUE_WAIT_MS = 86_400_000
 ## The most requests that may wait: the inbox holds `max_pending + 1` commands and a channel holds at most 1_048_576
 ## values, so a longer queue cannot be built. `check_limits` refuses it before the channel exists.
 MAX_PENDING = 1_048_575
+
+## How many of the last step times the p50 and p95 of `Stats` come from.
+STEP_WINDOW = 256
 
 ## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, at most
 ## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default), and a queued request
@@ -80,6 +84,8 @@ struct Limits
   kv_blocks: Int = 0
   kv_block_size: Int = 16
   reuse_prefixes: Bool = false
+  ## One line per step on standard output (`step_line`): what ran, on which device, and where its time went.
+  debug: Bool = false
 end
 
 ## What a request hears: every new id in turn, then the end, or the reason it ended. `Done` carries no ids: the tokens
@@ -122,6 +128,7 @@ end
 
 ## Scheduler serving metrics snapshot:
 ## - `pair_runs`: completed shared decode steps of two or more rows, prefills excluded.
+## - `padded_runs`: those of them whose graph had padding rows (`graph_width`).
 ## - `pending_requests`: requests currently waiting in the pending queue (`0` when idle or stopped).
 ## - `active_requests`: requests currently admitted and stepping (`0` when idle or stopped).
 ## - `admitted_requests`: requests admitted to an active slot.
@@ -143,8 +150,15 @@ end
 ## - `reused_tokens`: prompt tokens taken from the published blocks of earlier sequences (`Limits.reuse_prefixes`).
 ## - `tokens_per_second`: `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when elapsed or
 ##   token count is `0`.
+## - `compiles`, `plan_hits`: the compiled steps of the generator (its device): plans compiled, each a step whose shape
+##   had none (a miss), and steps that found theirs; `compile_ms`, `execute_ms`: the ms of the compiles and of the runs;
+##   `upload_ms`, `fetch_ms`, `pick_ms`: around the runs, building the inputs on the device, reading the picks and the
+##   cache back, and choosing the ids (`Stepping.Counters`; 0 on a backend that does not compile).
+## - `step_ms_p50`, `step_ms_p95`: the median and the 95th percentile of the last `STEP_WINDOW` prefill and decode
+##   steps, in ms.
 struct Stats
   pair_runs: Int = 0
+  padded_runs: Int = 0
   pending_requests: Int = 0
   active_requests: Int = 0
   admitted_requests: Int = 0
@@ -165,6 +179,60 @@ struct Stats
   tokens_per_second: Float = 0.0
   prefilled_tokens: Int = 0
   reused_tokens: Int = 0
+  compiles: Int = 0
+  plan_hits: Int = 0
+  compile_ms: Int = 0
+  execute_ms: Int = 0
+  upload_ms: Int = 0
+  fetch_ms: Int = 0
+  pick_ms: Int = 0
+  step_ms_p50: Int = 0
+  step_ms_p95: Int = 0
+end
+
+## One step of the scheduler, for its debug line: a `prefill` or a `decode`, the rows it ran (`rows` of a graph of
+## `width` rows), the tokens each row's cache held before it and the rows each holds after (the KV room), how long the
+## first row waited for it (since its submit for a prefill, since its last step for a decode), when it started and
+## ended, and the tokens it gave.
+struct StepNote
+  kind: String
+  rows: Int
+  width: Int
+  positions: List[Int]
+  room: List[Int]
+  wait_ms: Int
+  started_ms: Int
+  ended_ms: Int
+  tokens: Int
+end
+
+## The debug line of step `number` on `device`, with the counters of the generator before and after it.
+def step_line(number: Int, device: String, n: StepNote, before: Stepping.Counters, after: Stepping.Counters) -> String
+  took = n.ended_ms - n.started_ms
+  compile_ms = after.compile_ms - before.compile_ms
+  execute_ms = after.run_ms - before.run_ms
+  upload_ms = after.upload_ms - before.upload_ms
+  fetch_ms = after.fetch_ms - before.fetch_ms
+  pick_ms = after.pick_ms - before.pick_ms
+  plan = "none"
+  if after.compiles > before.compiles
+    plan = "compile"
+  elsif after.hits > before.hits
+    plan = "hit"
+  end
+
+  other = took - compile_ms - execute_ms - upload_ms - fetch_ms - pick_ms
+  head = "serving step=#{number} #{n.kind} device=#{device} rows=#{n.rows}/#{n.width} positions=#{n.positions}"
+  plans = "kv_room=#{n.room} plan=#{plan} wait_ms=#{n.wait_ms} compile_ms=#{compile_ms} upload_ms=#{upload_ms}"
+  times = "execute_ms=#{execute_ms} fetch_ms=#{fetch_ms} pick_ms=#{pick_ms} other_ms=#{other} step_ms=#{took}"
+  "#{head} #{plans} #{times} tokens=#{n.tokens}"
+end
+
+## The `p`th percentile (nearest rank) of `sorted`, in ascending order, 0 for none.
+def percentile(sorted: List[Int], p: Int) -> Int
+  return 0 if sorted.empty?
+  rank = (p * sorted.size + 99) / 100
+  sorted[[rank - 1, 0].max.unwrap!]
 end
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
@@ -182,18 +250,20 @@ def start(g: Generate.Generator, limits: Limits) -> Result[Server]
     pool = some(try Generate.open_pool(g, limits.kv_blocks, limits.kv_block_size))
   end
 
-  width = [limits.max_batch, Generate.batch_limit(g)].min.unwrap!
+  width = batch_width(g, limits)
   inbox: Channel[Command] = Channel.new(limits.max_pending + 1)
   metrics: Channel[Stats] = Channel.new(1)
   try metrics.send(Stats(), COMMAND_WAIT_MS)
   inbox_rejected: Channel[Int] = Channel.new(1)
   try inbox_rejected.send(0, COMMAND_WAIT_MS)
+  steps: Channel[List[Int]] = Channel.new(1)
+  try steps.send([], COMMAND_WAIT_MS)
   ok(
     Server(
       inbox: inbox,
       task: Task.spawn(
         &serve,
-        Args(g: g, limits: limits, batch_width: width, inbox: inbox, metrics: metrics, pool: pool),
+        Args(g: g, limits: limits, batch_width: width, inbox: inbox, metrics: metrics, steps: steps, pool: pool),
       ),
       limits: limits,
       metrics: metrics,
@@ -318,6 +388,19 @@ def stats(s: Server) -> Result[Stats]
   end
 end
 
+## The widest batch of a run of `g` under `limits`: no wider than the rows that can be active.
+def batch_width(g: Generate.Generator, limits: Limits) -> Int
+  [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
+end
+
+## The widths of the batch graphs a run of `g` under `limits` takes where it pads (`Generate.buckets?`; `bucket` of
+## each count of rows), the ones a warm-up compiles: `[1]` where it does not batch.
+def widths(g: Generate.Generator, limits: Limits) -> List[Int]
+  widest = batch_width(g, limits)
+  return [1] if widest < 1
+  (1..widest).to_a.map { |n| bucket(n, widest) }.uniq
+end
+
 private
 
 ## What the scheduler task runs on.
@@ -328,6 +411,8 @@ struct Args
   batch_width: Int
   inbox: Channel[Command]
   metrics: Channel[Stats]
+  ## The ms of the last `STEP_WINDOW` steps.
+  steps: Channel[List[Int]]
   ## The pool of `Limits.kv_blocks`, none for a cache per sequence.
   pool: Optional[Generate.Pool] = none
 end
@@ -344,6 +429,8 @@ struct Live
   last: Int
   fed: Bool
   started_ms: Int
+  ## When its last step ended (monotonic ms), 0 before its prompt ran.
+  last_ms: Int = 0
 end
 
 ## A waiting request, its submission timestamp, and the monotonic millisecond deadline after which it expires.
@@ -794,6 +881,7 @@ def round(a: Args, st: State) -> State
     end
 
     r = active[i]
+    before = counted_before(a)
     t0 = Time.monotonic_ms()
     case prefill(a, pool, r)
       ok(p) ->
@@ -806,6 +894,14 @@ def round(a: Args, st: State) -> State
           prefilled_tokens: stats.prefilled_tokens + r.want.prompt.size - p.reused,
           reused_tokens: stats.reused_tokens + p.reused,
         )
+
+        waited = 0
+        if r.want.submitted_ms >= 0
+          waited = t0 - r.want.submitted_ms
+        end
+
+        number = stats.prefill_requests + stats.decode_steps
+        noted(a, t1 - t0, -> { note(a, "prefill", [r], p, waited, t0, t1) }, before, number)
 
         settled = settle_row(r, p, 0, i, active, stats, t1)
         active = settled.active
@@ -862,6 +958,7 @@ def round(a: Args, st: State) -> State
   off = 0
   for t in ready
     r = active[t - off]
+    before = counted_before(a)
     t0 = Time.monotonic_ms()
     case Generate.step(a.g, r.cache, [r.last])
       ok(p) ->
@@ -869,6 +966,9 @@ def round(a: Args, st: State) -> State
         decode_ms = [t1 - t0, 0].max.unwrap!
         stats = stats.with(decode_steps: stats.decode_steps + 1, total_decode_ms: stats.total_decode_ms + decode_ms)
         moved = Moved(ids: [p.id], caches: [p.cache], tables: [r.table], pool: pool)
+        number = stats.prefill_requests + stats.decode_steps
+        noted(a, t1 - t0, -> { note(a, "decode", [r], moved, t0 - r.last_ms, t0, t1) }, before, number)
+
         settled = settle_row(r, moved, 0, t - off, active, stats, t1)
         active = settled.active
         stats = settled.stats
@@ -981,7 +1081,10 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
   if sent.ok?
     next_stats = record_token(stats, r, step_end_ms)
     return Settled(
-      active: active.set(i, r.with(cache: cache, table: m.tables[k], ids: ids, last: id, fed: true)),
+      active: active.set(
+        i,
+        r.with(cache: cache, table: m.tables[k], ids: ids, last: id, fed: true, last_ms: step_end_ms),
+      ),
       next: i + 1,
       removed: false,
       stats: next_stats,
@@ -1055,19 +1158,28 @@ def stepped_rows(
   indices: List[Int],
   stats: Stats,
 ) -> Batched
+  before = counted_before(a)
   t0 = Time.monotonic_ms()
   case decode(a, pool, active, indices)
     ok(m) ->
       t1 = Time.monotonic_ms()
       decode_ms = [t1 - t0, 0].max.unwrap!
+      rows = indices.map { |i| active[i] }
+      number = stats.prefill_requests + stats.decode_steps + 1
+      noted(a, t1 - t0, -> { note(a, "decode", rows, m, t0 - rows[0].last_ms, t0, t1) }, before, number)
       # A shared batch of two or more rows, one backend execution where the backend compiles it.
       pair_runs = stats.pair_runs
+      padded_runs = stats.padded_runs
       if indices.size >= 2
         pair_runs += 1
+        if pool.none? and graph_width(a, indices.size) > indices.size
+          padded_runs += 1
+        end
       end
 
       next_stats = stats.with(
         pair_runs: pair_runs,
+        padded_runs: padded_runs,
         decode_steps: stats.decode_steps + 1,
         total_decode_ms: stats.total_decode_ms + decode_ms,
       )
@@ -1115,7 +1227,12 @@ def decode(a: Args, pool: Optional[Generate.Pool], active: List[Live], indices: 
         return ok(Moved(ids: [p.id], caches: [p.cache], tables: [rows[0].table], pool: none))
       end
 
-      picks = try Generate.step_batch(a.g, rows.map { |r| Generate.BatchRow(cache: r.cache, id: r.last) })
+      picks = try Generate.step_batch(
+        a.g,
+        rows.map { |r| Generate.BatchRow(cache: r.cache, id: r.last) },
+        width: graph_width(a, rows.size),
+      )
+
       ok(
         Moved(
           ids: picks.map { |p| p.id },
@@ -1142,10 +1259,97 @@ end
 
 ## Publishes `stats` into `Args.metrics`, replacing the previous snapshot.
 def publish_stats(a: Args, stats: Stats) -> Void
-  synced = stats.with(tokens_per_second: tokens_per_second(stats))
+  c = Generate.counters(a.g)
+  sorted = read_steps(a).sort
+  synced = stats.with(
+    tokens_per_second: tokens_per_second(stats),
+    compiles: c.compiles,
+    plan_hits: c.hits,
+    compile_ms: c.compile_ms,
+    execute_ms: c.run_ms,
+    upload_ms: c.upload_ms,
+    fetch_ms: c.fetch_ms,
+    pick_ms: c.pick_ms,
+    step_ms_p50: percentile(sorted, 50),
+    step_ms_p95: percentile(sorted, 95),
+  )
+
   case a.metrics.recv(COMMAND_WAIT_MS)
     ok(_) -> _ = a.metrics.send(synced, COMMAND_WAIT_MS)
     error(_) -> nil
+  end
+end
+
+## The rows of the graph that `n` rows of a contiguous-cache batch take: `bucket` where the backend pads its batches
+## (`Generate.buckets?`), else `n`.
+def graph_width(a: Args, n: Int) -> Int
+  return n if not Generate.buckets?(a.g)
+  bucket(n, a.batch_width)
+end
+
+## The width of the batch graph that `n` decode-ready rows take: the next power of two, at most `widest` (the batch
+## width of the run), so that the plans of a run are one per bucket and room.
+def bucket(n: Int, widest: Int) -> Int
+  w = 1
+  while w < n
+    w *= 2
+  end
+
+  [w, [widest, n].max.unwrap!].min.unwrap!
+end
+
+## The `StepNote` of a step of `kind` over `rows` that moved them as `m`. Over a pool the KV room of a row is the
+## tokens its blocks hold.
+def note(a: Args, kind: String, rows: List[Live], m: Moved, waited: Int, started: Int, ended: Int) -> StepNote
+  room = m.caches.map { |c| KvDecoder.cache_rows(c) }
+  width = graph_width(a, rows.size)
+  if m.pool.some?
+    room = m.tables.map { |t| t.blocks.size * a.limits.kv_block_size }
+    width = rows.size
+  end
+
+  StepNote(
+    kind: kind,
+    rows: rows.size,
+    width: width,
+    positions: rows.map { |r| [r.cache.length, r.table.length].max.unwrap! },
+    room: room,
+    wait_ms: waited,
+    started_ms: started,
+    ended_ms: ended,
+    tokens: m.ids.size,
+  )
+end
+
+def read_steps(a: Args) -> List[Int]
+  case a.steps.recv(COMMAND_WAIT_MS)
+    ok(v) ->
+      _ = a.steps.send(v, COMMAND_WAIT_MS)
+      v
+    error(_) -> []
+  end
+end
+
+## The counters of the generator before a step, read only for the debug line of `Limits.debug`.
+def counted_before(a: Args) -> Stepping.Counters
+  return Stepping.Counters() if not a.limits.debug
+  Generate.counters(a.g)
+end
+
+## Keeps the time a step `took` (`STEP_WINDOW` of them) and, with `Limits.debug`, prints its line from the note that
+## `made` gives; `before` are the counters of the generator when it started, `number` the steps so far, this one
+## included.
+def noted(a: Args, took: Int, made: Fn[StepNote], before: Stepping.Counters, number: Int) -> Void
+  case a.steps.recv(COMMAND_WAIT_MS)
+    ok(v) ->
+      kept = v.push(took)
+      _ = a.steps.send(kept.drop([kept.size - STEP_WINDOW, 0].max.unwrap!), COMMAND_WAIT_MS)
+    error(_) -> nil
+  end
+
+  if a.limits.debug
+    puts(step_line(number, "#{a.g.model.device}", made.call(), before, Generate.counters(a.g)))
+    IO.flush()
   end
 end
 

@@ -1,6 +1,6 @@
 ## Prints the device of `Backend.Xla` in this process, and what a tensor made there answers (`xla_plugin_test.agc`).
 
-import Tensor from "../../tensor"
+import Tensor from "../../src/tensor"
 
 def main() -> Void
   device = Tensor.xla_device()

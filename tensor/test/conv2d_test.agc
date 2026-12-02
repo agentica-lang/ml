@@ -5,8 +5,8 @@
 ## `tensor/`.
 
 import Support from "support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 ## One backend under test, the dtype it computes in and the gap it may have from the peer's doubles.
 struct Run

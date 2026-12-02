@@ -1,5 +1,5 @@
 import Conv from "../src/stablehlo_conv"
-import IR from "pkg/agc-ir/src/ir"
+import IR from "pkg/agc-ir/ir"
 
 private
 

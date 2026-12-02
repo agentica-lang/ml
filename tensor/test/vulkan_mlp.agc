@@ -3,8 +3,8 @@
 ## Vulkan tests (not a test file itself). The reference is too slow at these
 ## shapes; ggml CPU is what `ggml_compile_test.agc` ties to it.
 
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 SIZES = [784, 512, 512, 10]

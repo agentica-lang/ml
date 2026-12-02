@@ -15,8 +15,8 @@
 
 import Lower from "../src/lower"
 import Types from "../src/types"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 SIZES = [784, 512, 512, 10]
 CLASSES = 10

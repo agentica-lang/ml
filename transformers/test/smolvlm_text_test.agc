@@ -4,7 +4,7 @@
 ## `Qwen3.open_idefics3`, and the logits of every position of two rows of token ids match what Hugging Face's
 ## `Idefics3ForConditionalGeneration` gave, on the reference and on ggml (CPU). Run from `transformers/`.
 
-import Qwen3 from "../qwen3"
+import Qwen3 from "../src/qwen3"
 import Write from "pkg/hub/safetensors_write"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

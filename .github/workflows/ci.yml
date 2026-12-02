@@ -29,7 +29,7 @@ concurrency:
 
 env:
   # The native-gen release that regenerates and checks the native headers.
-  NATIVE_GEN_TAG: native-gen-0.5.0
+  NATIVE_GEN_TAG: native-gen-0.6.0
 
 jobs:
   plan:
@@ -376,7 +376,7 @@ jobs:
       - name: Test
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 10000000 test/xla_test.agc test/xla_ops_test.agc test/xla_half_test.agc test/xla_bf16_test.agc test/xla_missing_test.agc test/xla_plugin_test.agc test/xla_devices_test.agc test/xla_half_bits_test.agc test/from_file_test.agc
+        run: agentica test --max-steps 10000000 test/xla_test.agc test/xla_ops_test.agc test/xla_half_test.agc test/xla_bf16_test.agc test/xla_missing_test.agc test/xla_plugin_test.agc test/xla_devices_test.agc test/xla_half_bits_test.agc test/xla_flags_test.agc test/from_file_test.agc
 
       - name: Test the Agentica read path of from_file on XLA
         env:
@@ -408,6 +408,12 @@ jobs:
           TENSOR_REQUIRE_XLA: '1'
         run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc
 
+      - name: Test the scratchpad page of Qwen3 on XLA
+        working-directory: transformers
+        env:
+          TENSOR_REQUIRE_XLA: '1'
+        run: agentica test --max-steps 200000000 test/qwen3_scratchpad_test.agc
+
       - name: Test Qwen3 F16 weights on XLA
         working-directory: transformers
         env:
@@ -431,7 +437,7 @@ jobs:
         working-directory: server
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 10000000 test/replicas_test.agc
+        run: agentica test --max-steps 10000000 test/replicas_test.agc test/warmup_test.agc
 
       - name: Test the server routes on two XLA devices
         working-directory: server
@@ -837,7 +843,7 @@ jobs:
       - name: Test
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 10000000 test/xla_test.agc test/xla_ops_test.agc test/xla_half_test.agc test/xla_bf16_test.agc test/xla_missing_test.agc test/xla_plugin_test.agc test/xla_devices_test.agc test/xla_half_bits_test.agc test/from_file_test.agc
+        run: agentica test --max-steps 10000000 test/xla_test.agc test/xla_ops_test.agc test/xla_half_test.agc test/xla_bf16_test.agc test/xla_missing_test.agc test/xla_plugin_test.agc test/xla_devices_test.agc test/xla_half_bits_test.agc test/xla_flags_test.agc test/from_file_test.agc
 
       - name: Test the Agentica read path of from_file on XLA
         env:

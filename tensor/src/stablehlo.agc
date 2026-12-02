@@ -6,7 +6,7 @@
 ## text needs no implicit broadcast: `broadcast_to` is a `broadcast_in_dim`, and a scalar of an op is a splat constant.
 ## An op the emitter does not know is an error naming it.
 
-import IR from "pkg/agc-ir/src/ir"
+import IR from "pkg/agc-ir/ir"
 import Conv from "stablehlo_conv"
 import Graph from "graph"
 import Lower from "lower"
@@ -29,23 +29,30 @@ struct Module
   ## True when the program returns one more output after the traced ones (`emit` with `checked`): an `i1` that is
   ## true when an index of a `gather` or a `scatter_add` is outside its rows.
   checked: Bool = false
+  ## The flags of Neuron's compiler for this program (those of its phase, `XlaDevice.flags_for`), which the text
+  ## depends on (`XlaDevice.half_by_bits?`).
+  flags: String = ""
 end
 
 ## The module of the traced tensors `outs` over the input nodes `inputs` (traced `Input` tensors, in argument order).
-## With `donate`, the moments an `adam_step` updates in place (`Lower.adam_moments`) are aliased to their outputs
-## (`tf.aliasing_output`), so XLA writes the new moment over the old one: a run consumes those inputs. With `checked`,
+## With `donate`, the moments an `adam_step` updates in place (`Lower.adam_moments`) and the caches a `set_rows` writes
+## in place (`Lower.row_donors`) are aliased to their outputs (`tf.aliasing_output`), so XLA writes the new moment or
+## rows over the old tensor: a run consumes those inputs. With `checked`,
 ## a program with a `gather` or a `scatter_add` also answers whether one of its indices is outside the rows
 ## (`Module.checked`), which XLA would clamp or drop: the caller makes that the error the other backends give. The
-## program runs on `device` (`XlaDevice.device()` when none), the one target a traced `to_device` may name.
+## program runs on `device` (`XlaDevice.device()` when none), the one target a traced `to_device` may name, and is
+## compiled with `flags` (`Module.flags`; when none, those of `Phase.Any` from the environment).
 def emit(
   inputs: List[Types.Tensor],
   outs: List[Types.Tensor],
   donate: Bool = false,
   checked: Bool = false,
   device: Optional[Types.Device] = none,
+  flags: Optional[String] = none,
 ) -> Result[Module]
   return error("a StableHLO program needs at least one output") if outs.empty?
-  on = device.unwrap_or(XlaDevice.device())
+  given = flags.unwrap_or(XlaDevice.compiler_flags(Types.Phase.Any))
+  on = Target(device: device.unwrap_or(XlaDevice.device()), by_bits: XlaDevice.half_by_bits?(given))
   positions: Map[Ref, Int] = {}
   names: Map[Ref, String] = {}
   for i in 0...inputs.size
@@ -57,9 +64,12 @@ def emit(
   aliased: Map[Int, Int] = {}
   if donate
     moments = try Lower.adam_moments(outs, positions)
-    for j in 0...moments.size
+    caches = try Lower.row_donors(outs, positions)
+    for j in 0...outs.size
       if moments[j] >= 0
         aliased = aliased.put(moments[j], j)
+      elsif caches[j] >= 0
+        aliased = aliased.put(caches[j], j)
       end
     end
   end
@@ -77,7 +87,7 @@ def emit(
 
   constants: List[Types.Tensor] = []
   body: List[String] = []
-  flags: List[String] = []
+  bounds: List[String] = []
   helpers: List[String] = []
   next = 0
   for t in try Lower.walk(outs, positions)
@@ -91,7 +101,7 @@ def emit(
         params = params.push("#{arg}: #{shown}")
         constants = constants.push(c)
       _ ->
-        wide = try widened(t, n, n.args.map { |a| names[Graph.id_of(a)] }, next)
+        wide = try widened(t, n, n.args.map { |a| names[Graph.id_of(a)] }, next, on.by_bits)
         for i in 0...wide.lines.size
           body = body.push(numbered(next + i, wide.lines[i]))
         end
@@ -127,7 +137,7 @@ def emit(
 
           next = next + lines.size
           if !lines.empty?
-            flags = flags.push("%#{next - 1}")
+            bounds = bounds.push("%#{next - 1}")
           end
         end
     end
@@ -135,9 +145,9 @@ def emit(
 
   results = outs.map { |o| names[Graph.id_of(o)] }
   types = try types_of(outs)
-  if !flags.empty?
-    flag = flags[0]
-    for f in flags.drop(1)
+  if !bounds.empty?
+    flag = bounds[0]
+    for f in bounds.drop(1)
       bit = IR.TensorType(shape: [], element: IR.Element.I1)
       body = body.push(numbered(next, try ir_op("stablehlo.or", [flag, f], [bit, bit], bit, [], next)))
       flag = "%#{next}"
@@ -156,10 +166,16 @@ def emit(
     ["}", ""]
   ).join("\n")
 
-  ok(Module(text: text, constants: constants, donated: aliased.keys.sort, checked: !flags.empty?))
+  ok(Module(text: text, constants: constants, donated: aliased.keys.sort, checked: !bounds.empty?, flags: given))
 end
 
 private
+
+# The device a program runs on, and whether its half weights are widened by their bits (`XlaDevice.half_by_bits?`).
+struct Target
+  device: Types.Device
+  by_bits: Bool
+end
 
 # The indices of a node that reads or writes rows (`gather`, `scatter_add`) and how many rows there are.
 struct Bound
@@ -190,10 +206,10 @@ end
 # A half weight is stored in 16 bits and read in 32: where a node's result is `F32` (a product, the rows of a table, an
 # attention), each half operand is converted in the program first, so the weight stays half in memory and an op never
 # mixes types. A half result (a transpose or a slice of a weight) keeps its operands as they are.
-def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int) -> Result[Widened]
+def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, bits: Bool) -> Result[Widened]
   out = Widened(lines: [], args: n.args, names: names)
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
-  by_bits = product?(n.op) and XlaDevice.half_by_bits?()
+  by_bits = product?(n.op) and bits
   for i in 0...n.args.size
     x = n.args[i]
     if x.dtype == Types.Dtype.F16 or x.dtype == Types.Dtype.BF16
@@ -308,7 +324,7 @@ def converts?(op: Types.Op) -> Bool
 end
 
 # One text per SSA value of the node `t`, the first named `%first`; none means the node is its first argument.
-def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Types.Device) -> Result[List[String]]
+def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Target) -> Result[List[String]]
   out = try ir_type(t.shape, t.dtype)
   ins = try ir_types(n.args)
   case n.op
@@ -316,9 +332,9 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Type
     Types.Op.Copy -> ok([])
     Types.Op.Contiguous -> ok([])
     Types.Op.ToDevice(device) ->
-      return ok([]) if device == on
+      return ok([]) if device == on.device
       error(
-        "a compiled XLA program runs on one device, here #{Types.device_name(on)}; cannot lower to_device to " +
+        "a compiled XLA program runs on one device, here #{Types.device_name(on.device)}; cannot lower to_device to " +
         "#{Types.device_name(device)}",
       )
     Types.Op.Add -> elementwise("add", a, out, first)
@@ -342,7 +358,7 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Type
         try fill(hi, t),
         try ir_op("stablehlo.clamp", ["%#{first}", a[0], "%#{first + 1}"], [out, out, out], out, [], first + 2),
       ])
-    Types.Op.ToDtype -> convert(t, n.args[0], a[0], first)
+    Types.Op.ToDtype -> convert(t, n.args[0], a[0], first, on.by_bits)
     Types.Op.Relu ->
       ok([try fill(0.0, t), try ir_op("stablehlo.maximum", [a[0], "%#{first}"], [out, out], out, [], first + 1)])
     Types.Op.Gelu -> gelu(t, a[0], first)
@@ -1309,7 +1325,7 @@ def batch_matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], fir
 end
 
 # `x` as another dtype: a conversion truncates a float to an integer, and a boolean is `x != 0`.
-def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int) -> Result[List[String]]
+def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int, by_bits: Bool) -> Result[List[String]]
   from = try ir_type(x.shape, x.dtype)
   to = try ir_type(t.shape, t.dtype)
   if t.dtype == Types.Dtype.Bool and x.dtype != Types.Dtype.Bool
@@ -1324,7 +1340,7 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int) -> Resul
     ])
   end
 
-  if t.dtype == Types.Dtype.F32 and XlaDevice.half_by_bits?()
+  if t.dtype == Types.Dtype.F32 and by_bits
     return bf16_bits(x.shape, name, first) if x.dtype == Types.Dtype.BF16
     return ok((try f16_bits(x.shape, name, first)).defs) if x.dtype == Types.Dtype.F16
   end

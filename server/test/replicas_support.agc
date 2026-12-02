@@ -11,12 +11,16 @@ WAIT_MS = 180_000
 struct Metrics
   completed_requests: Int
   active_requests: Int
+  step_ms_p95: Int
   replicas: List[Serving.Stats]
 end
 
 ## The text of one streamed chat answer of two tokens to "hi".
-def answer(port: Int) -> Result[String]
-  out = try stream(port, "/v1/chat/completions", request())
+def answer(port: Int) -> Result[String] = answer_to(port, "hi", 2)
+
+## The text of one streamed chat answer of `tokens` tokens to `content`.
+def answer_to(port: Int, content: String, tokens: Int) -> Result[String]
+  out = try stream(port, "/v1/chat/completions", request_to(content, tokens))
   return error("the answer did not end with [DONE]: #{out}") if not out.include?("data: [DONE]")
   ok(out.split("\n").select { |l| l.include?("\"content\"") }.map { |l| contents(l) }.join(""))
 end
@@ -45,13 +49,16 @@ def stream(port: Int, path: String, body: String) -> Result[String]
 end
 
 ## A streamed chat request of two tokens to "hi".
-def request() -> String
+def request() -> String = request_to("hi", 2)
+
+## A streamed chat request of `tokens` tokens to `content`.
+def request_to(content: String, tokens: Int) -> String
   JSON.encode(
     JSON.object({
       "model": JSON.from("qwen3"),
-      "messages": JSON.from([{"role": "user", "content": "hi"}]),
+      "messages": JSON.from([{"role": "user", "content": content}]),
       "stream": JSON.from(true),
-      "max_tokens": JSON.from(2),
+      "max_tokens": JSON.from(tokens),
     }),
   )
 end

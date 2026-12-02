@@ -14,10 +14,10 @@
 ##   WEIGHTS=q8_0 QUANTIZED=1 agentica tools/qwen_check.agc MODEL.gguf GOLDEN.json cpu
 ##   WEIGHTS=q4_k QUANTIZED=1 agentica tools/qwen_check.agc MODEL.gguf GOLDEN.json cpu   (a Q4_K_M file)
 
-import Qwen3 from "../qwen3"
+import Qwen3 from "../src/qwen3"
 import Load from "pkg/hub/load"
-import Lift from "../lift"
-import Source from "../tokenizer/source"
+import Lift from "../src/lift"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The gap that passes: `float32` through 28 layers, logits of about 10 to 30.

@@ -68,12 +68,12 @@
 ##   ggml runs ops only in a traced graph (`Trace`, `README.md`, "The ggml
 ##   backend").
 
-import Ggml from "src/ggml"
-import Graph from "src/graph"
-import Reference from "src/reference"
-import Torch from "src/torch"
-import Types from "src/types"
-import Xla from "src/xla"
+import Ggml from "ggml"
+import Graph from "graph"
+import Reference from "reference"
+import Torch from "torch"
+import Types from "types"
+import Xla from "xla"
 
 export Types.Backend
 export Types.Data
@@ -131,6 +131,10 @@ def xla_device() -> Types.Device = Xla.device()
 ## Every device of `Backend.Xla` in this process: `[Cpu]`, or `Neuron(0)` up to the last NeuronCore
 ## `NEURON_RT_VISIBLE_CORES` shows; none when the plugin does not load.
 def xla_devices() -> List[Types.Device] = Xla.devices()
+
+## The scratchpad page of Neuron's runtime in MB for aliased buffers of up to `bytes` (`Xla.scratchpad`): set before
+## the XLA plugin opens when the default is too small, else an error that names the value to set.
+def xla_scratchpad(bytes: Int) -> Result[Int] = Xla.scratchpad(bytes)
 
 ## True when `backend` can run on this machine: `Reference` always can, `Torch`
 ## when the native libtorch module is built (`[native.torch] optional = true` in

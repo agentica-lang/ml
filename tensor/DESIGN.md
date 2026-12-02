@@ -131,7 +131,8 @@ a run that fails (a position out of range is found after the write, and is
 clamped into the cache), and it is not checked for finite values. The cache
 must be `F32`. `Trace.eval` writes a copy and leaves the cache alone. The
 check is at lowering, naming the nodes, so a KV cache is not copied at every
-step of a generation. It has no gradient.
+step of a generation. On XLA a function compiled by `Trace.compile` writes in
+place where the same holds, and copies otherwise (§7). It has no gradient.
 `top_ids(x, k)` (the ids of the k largest of a float vector, I32 `[k]`, or of
 each row of a matrix, `[rows, k]`) is a node `ggml_top_k` runs on the device,
 so a decoder can read back k logits and their ids and not the whole
@@ -733,22 +734,43 @@ end
   and AWS's Neuron plugin, named by `AGENTICA_ML_NEURON_PLUGIN`
   (`src/xla_device.agc`), serves `Device.Neuron(i)` for each core
   `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`). A buffer lives on
-  one device, a program is compiled for a list of devices (one today, a
-  device assignment in its options) and its arguments must be there, and
+  one device, a program is compiled with no device of its own (a portable
+  program, `compile_portable_executable`) and runs on the device of its call
+  (`execute_device`), where its arguments must be; a plugin that refuses a
+  portable program compiles one per device (a device assignment in its
+  options) from then on, and
   `to_device` copies between them. A traced `to_device` lowers only to the
-  program's own device. `AGENTICA_ML_XLA_CPU_DEVICES=n`, a test knob, asks our
+  program's own device. A program has the flags of Neuron's compiler of its
+  phase (`Trace.Phase`: `Prompt`, `Decode`, `Any`; `src/xla_device.agc`):
+  Neuron's plugin reads `NEURON_CC_FLAGS` for `neuronx-cc` and keys its own
+  compile cache by them (whether at each compile is still to be checked on
+  inf2), so a compile with other flags than the opened ones sets the variable
+  under a lock and puts it back after;
+  the base of every phase is the variable as it was when the plugin opened. A
+  CPU plugin reads no such flags and the environment is left alone. The cache of
+  the process keys a program by its text and its flags, and by its device only
+  where programs are not portable. The scratchpad page
+  (`NEURON_SCRATCHPAD_PAGE_SIZE`) is read by Neuron's runtime when the plugin
+  opens; `Xla.scratchpad` sets it before then, and every program's flags carry
+  it. `AGENTICA_ML_XLA_CPU_DEVICES=n`, a test knob, asks our
   CPU plugin for `n` host devices, so a test loads it as the override and runs
   `Neuron(0)` and `Neuron(1)` on one machine. The site page `tensor/neuron` is
   the guide. A compiled program goes in a cache of the process keyed by its
-  text and device (32 programs, the least recently used one that nobody holds
+  text, flags and device (32 programs, the least recently used one that nobody holds
   leaves first), so `evaluate`, which compiles for
   each call, compiles a retraced function once, and `Trace.close` lets go of
   the program as it ends a ggml pin: a run afterwards finds it in the cache or
   compiles it again. The moments that an `adam_step` updates in place (the
-  rule of ggml's `adam_donors`) are aliased to their outputs
+  rule of ggml's `adam_donors`), and the cache of a `set_rows` that is an
+  input no other node reads, not an output, with the `set_rows` listed once
+  among the outputs (`Lower.row_donors`), are aliased to their outputs
   (`tf.aliasing_output`), so XLA writes them over the old ones: the run
   consumes those inputs and answers new tensors (`Trace.donated` is false), and
-  every other input is kept. A run holds its inputs only while it runs.
+  every other input is kept. A cache that fails the rule is copied, as
+  `Trace.eval` does, and so is an aliased input whose tensor is also passed at
+  another position of the run. As on ggml, the aliased inputs are consumed
+  even by a run that fails, such as a position outside the cache (ml#491). A
+  run holds its inputs only while it runs.
   `Train.fit` runs on XLA as on ggml, the batch gathered in the step. XLA
   stores `F32`, `F64`, `I32`, `I64`, `I16`, `I8`, `U8` and `Bool`; `F16` and
   the quantized dtypes are refused (no half or quantized weights).

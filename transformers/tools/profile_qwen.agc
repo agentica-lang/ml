@@ -11,9 +11,9 @@
 ## `bench_qwen.agc` (MODEL_DIR is then the `.gguf` file for the quantized ones). `AGENTICA_ML_KV=host` keeps the KV cache
 ## in host memory (`Placement.Kv.Host`).
 
-import Generate from "../generate"
-import Placement from "../placement"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Placement from "../src/placement"
+import Qwen3 from "../src/qwen3"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
 

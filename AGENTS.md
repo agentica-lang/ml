@@ -8,13 +8,13 @@
 
 ## Package layout
 
-- Place new package source modules in `<package>/src/` and new tests in `<package>/test/` (following `tensor/src/` and `tensor/test/`, and #302), keeping `<package>/<package>.agc` (or existing public entry points) as the package facade when needed so external `pkg/...` imports stay unchanged.
+- Place package source modules in `<package>/src/` and tests in `<package>/test/` (#302). Agentica 0.40.0 resolves `pkg/NAME/PATH` to `NAME/src/PATH.agc` when the package has `src/`, so `pkg/...` imports stay unchanged; every package keeps its modules there.
 
 ## Repository layout
 
 ```text
 ml/
-├── tensor/          # Core tensors, autograd (trace.agc), and backends
+├── tensor/          # Core tensors, autograd (src/trace.agc), and backends
 │   ├── src/         # Reference, ggml lowering, libtorch, StableHLO/XLA
 │   ├── native/      # C/C++ bindings for ggml, libtorch, and PJRT/XLA
 │   └── test/        # Backend and op parity tests

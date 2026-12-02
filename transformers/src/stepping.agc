@@ -16,10 +16,25 @@ import Trace from "pkg/tensor/trace"
 import Lift from "lift"
 import Sample from "sample"
 
-## The compiled steps by shape, and how many compiles made them.
+## The compiled steps by shape, and what they cost so far.
 struct Plans
   graphs: Map[String, Trace.Compiled]
-  compiles: Int
+  counters: Counters
+end
+
+## What the compiled steps of one generator (one device) cost since it opened: the plans compiled (`compiles`, each a
+## miss) and the lookups that found one (`hits`), with the ms of the compiles; the runs of a plan and their ms; and
+## around the runs, the ms to build the inputs on the device (`upload_ms`), to read the picks and copy the cache where
+## it is kept (`fetch_ms`) and to choose the ids (`pick_ms`).
+struct Counters
+  compiles: Int = 0
+  hits: Int = 0
+  compile_ms: Int = 0
+  runs: Int = 0
+  run_ms: Int = 0
+  upload_ms: Int = 0
+  fetch_ms: Int = 0
+  pick_ms: Int = 0
 end
 
 struct Candidate
@@ -146,6 +161,7 @@ end
 
 ## The compiled function `key` for `specs`, or the first of `ahead` that `plans` has, which do the same. With none
 ## of them it is compiled with `f` and kept at once, and the functions `behind` end: nothing has more use for them.
+## `phase` picks the flags of Neuron's compiler (`Trace.compile`).
 def planned(
   plans: Channel[Plans],
   key: String,
@@ -153,18 +169,24 @@ def planned(
   behind: List[String],
   specs: List[Trace.Spec],
   f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
+  phase: Trace.Phase = Trace.Phase.Any,
 ) -> Result[Trace.Compiled]
   case take_plans(plans)
     some(p) ->
-      _ = plans.send(p, 0)
       for same in [key] + ahead
-        return ok(p.graphs[same]) if p.graphs.has_key?(same)
+        if p.graphs.has_key?(same)
+          _ = plans.send(p.with(counters: p.counters.with(hits: p.counters.hits + 1)), 0)
+          return ok(p.graphs[same])
+        end
       end
 
+      _ = plans.send(p, 0)
     none -> nil
   end
 
-  compiled = try Trace.compile(specs, f)
+  started = Time.monotonic_ms
+  compiled = try Trace.compile(specs, f, phase)
+  took = Time.monotonic_ms - started
   case take_plans(plans)
     some(p) ->
       graphs = p.graphs
@@ -175,11 +197,40 @@ def planned(
         end
       end
 
-      _ = plans.send(Plans(graphs: graphs.put(key, compiled), compiles: p.compiles + 1), 0)
+      c = p.counters
+      counters = c.with(compiles: c.compiles + 1, compile_ms: c.compile_ms + took)
+      _ = plans.send(Plans(graphs: graphs.put(key, compiled), counters: counters), 0)
     none -> nil
   end
 
   ok(compiled)
+end
+
+## `Trace.run` of `plan` over `args`, counted in `plans`.
+def run_plan(plans: Channel[Plans], plan: Trace.Compiled, args: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
+  started = Time.monotonic_ms
+  outs = Trace.run(plan, args)
+  took = Time.monotonic_ms - started
+  count(plans, ->(c: Counters) { c.with(runs: c.runs + 1, run_ms: c.run_ms + took) })
+  outs
+end
+
+## The counters of `plans`, zero when they cannot be taken in time.
+def counters(plans: Channel[Plans]) -> Counters
+  case take_plans(plans)
+    some(p) ->
+      _ = plans.send(p, 0)
+      p.counters
+    none -> Counters()
+  end
+end
+
+## `plans` with its counters changed by `f`.
+def count(plans: Channel[Plans], f: Fn[Counters, Counters]) -> Void
+  case take_plans(plans)
+    some(p) -> _ = plans.send(p.with(counters: f.call(p.counters)), 0)
+    none -> nil
+  end
 end
 
 ## The plans, which the caller must put back. When they cannot be taken in time, a
@@ -188,7 +239,7 @@ def take_plans(plans: Channel[Plans]) -> Optional[Plans]
   taken = plans.recv(PLANS_WAIT_MS)
   return some(taken.unwrap!) if taken.ok?
 
-  _ = plans.send(Plans(graphs: {}, compiles: 0), 0)
+  _ = plans.send(Plans(graphs: {}, counters: Counters()), 0)
   none
 end
 

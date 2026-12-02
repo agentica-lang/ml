@@ -33,45 +33,38 @@ def plugin(base: String, path: String, sha256: String) -> Xla.Plugin
   Xla.Plugin(arch: "x86_64", url: base + path, size: BODY.size, sha256: sha256)
 end
 
-## Runs `body` with a client, the server's address and an empty cache folder, then removes the folder. The server and
+## Runs `body` with the server's address and an empty cache folder, then removes the folder. The server and
 ## its connection tasks have ended when this returns, whatever `body` did: a test that returns with a task running
 ## fails with `RUNTIME-TEST-PENDING-TASKS`.
-def with_server(body: Fn[HTTP.Client, String, String, Result[Void]]) -> Result[Void]
+def with_server(body: Fn[String, String, Result[Void]]) -> Result[Void]
   server = try HTTP.serve("127.0.0.1", 0, HTTP.app(&handle))
-  result = with_client(HTTP.local_port(server), body)
+  result = with_cache("http://127.0.0.1:#{HTTP.local_port(server)}", body)
   HTTP.close_server(server)
   _ = HTTP.wait(server)
   result
 end
 
-def with_client(port: Int, body: Fn[HTTP.Client, String, String, Result[Void]]) -> Result[Void]
-  client = try HTTP.client()
-  result = with_cache(client, "http://127.0.0.1:#{port}", body)
-  HTTP.close_client(client)
-  result
-end
-
-def with_cache(client: HTTP.Client, base: String, body: Fn[HTTP.Client, String, String, Result[Void]]) -> Result[Void]
+def with_cache(base: String, body: Fn[String, String, Result[Void]]) -> Result[Void]
   cache = "/tmp/agentica-xla-install-#{Random.int(0, 999999999)}"
   try Dir.mkdir_private(cache, 5000)
-  result = body.call(client, base, cache)
+  result = body.call(base, cache)
   _ = Path.remove(cache, 5000)
   result
 end
 
 def test_a_file_with_the_pinned_digest_is_installed_by_its_sha256() -> Result[Void]
-  with_server do |client: HTTP.Client, base: String, cache: String|
-    path = try XlaInstall.install(client, plugin(base, "/asset", DIGEST), cache)
+  with_server do |base: String, cache: String|
+    path = try XlaInstall.install(plugin(base, "/asset", DIGEST), cache)
     try Test.eq(path, "#{cache}/#{DIGEST}/#{Xla.FILE}")
     try Test.eq(try File.read_text(path), BODY)
     # Installed again, it is kept: nothing is asked of the server.
-    Test.eq(try XlaInstall.install(client, plugin("http://127.0.0.1:1", "/asset", DIGEST), cache), path)
+    Test.eq(try XlaInstall.install(plugin("http://127.0.0.1:1", "/asset", DIGEST), cache), path)
   end
 end
 
 def test_a_file_with_another_digest_is_an_error_and_leaves_no_folder() -> Result[Void]
-  with_server do |client: HTTP.Client, base: String, cache: String|
-    r = XlaInstall.install(client, plugin(base, "/asset", WRONG_DIGEST), cache)
+  with_server do |base: String, cache: String|
+    r = XlaInstall.install(plugin(base, "/asset", WRONG_DIGEST), cache)
     try Test.assert(!r.ok?, "a file with the wrong sha256 was installed")
     try Test.assert(r.message.include?(base + "/asset"), r.message)
     Test.eq(try Dir.list(cache), [])
@@ -79,8 +72,8 @@ def test_a_file_with_another_digest_is_an_error_and_leaves_no_folder() -> Result
 end
 
 def test_a_redirect_that_is_not_https_is_refused() -> Result[Void]
-  with_server do |client: HTTP.Client, base: String, cache: String|
-    r = XlaInstall.install(client, plugin(base, "/to-http", DIGEST), cache)
+  with_server do |base: String, cache: String|
+    r = XlaInstall.install(plugin(base, "/to-http", DIGEST), cache)
     try Test.assert(!r.ok?, "a redirect to http was followed")
     try Test.assert(r.message.include?("not https"), r.message)
     Test.eq(try Dir.list(cache), [])
@@ -88,14 +81,14 @@ def test_a_redirect_that_is_not_https_is_refused() -> Result[Void]
 end
 
 def test_an_https_redirect_is_the_address_to_download() -> Result[Void]
-  with_server do |client: HTTP.Client, base: String, _cache: String|
-    Test.eq(try XlaInstall.resolve(client, base + "/to-https"), "https://releases.invalid/asset")
+  with_server do |base: String, _cache: String|
+    Test.eq(try XlaInstall.resolve(base + "/to-https"), "https://releases.invalid/asset")
   end
 end
 
 def test_a_status_that_is_not_200_names_the_url() -> Result[Void]
-  with_server do |client: HTTP.Client, base: String, cache: String|
-    r = XlaInstall.install(client, plugin(base, "/gone", DIGEST), cache)
+  with_server do |base: String, cache: String|
+    r = XlaInstall.install(plugin(base, "/gone", DIGEST), cache)
     try Test.assert(!r.ok?, "a 404 was installed")
     try Test.assert(r.message.include?(base + "/gone"), r.message)
     try Test.assert(r.message.include?("404"), r.message)

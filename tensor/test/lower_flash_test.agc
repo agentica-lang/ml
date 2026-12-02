@@ -6,7 +6,7 @@
 
 import Graph from "../src/graph"
 import Lower from "../src/lower"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 import Types from "../src/types"
 
 private

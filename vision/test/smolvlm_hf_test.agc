@@ -13,7 +13,7 @@ import Image from "pkg/image/image"
 import Lift from "pkg/transformers/lift"
 import SmolVlmVision from "pkg/transformers/smolvlm_vision"
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 
 SIZE = 512
 

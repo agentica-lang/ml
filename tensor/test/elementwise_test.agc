@@ -1,7 +1,7 @@
 ## Elementwise ops against hand-computed values, plus the error paths.
 
 import Support from "support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

@@ -8,8 +8,8 @@
 ## (`Fake`, `BurstJob`) need the tokenizer alone: no model step, and what a refusing, breaking, out-of-vocabulary or
 ## gone scheduler leaves a client is still real Bond and real HTTP.
 
-import Api from "../api"
-import Server from "../server"
+import Api from "../src/api"
+import Server from "../src/server"
 import Bond from "pkg/bond/bond"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"
@@ -269,6 +269,8 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
       "--kv-block-size",
       "8",
       "--reuse-prefixes",
+      "--log-level",
+      "debug",
       "--api-key-env",
       "ML_KEY",
       "--no-auth",
@@ -284,6 +286,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.int(parsed, "kv-blocks"), 64)
   try Test.eq(OP.int(parsed, "kv-block-size"), 8)
   try Test.eq(OP.flag(parsed, "reuse-prefixes"), true)
+  try Test.eq(try Server.debug_from(OP.string(parsed, "log-level")), true)
   try Test.eq(OP.optional_string(parsed, "api-key-env"), some("ML_KEY"))
   try Test.eq(OP.flag(parsed, "no-auth"), true)
   try Test.eq(OP.string(parsed, "model"), "/tmp/chat")
@@ -295,6 +298,8 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.int(defaults, "kv-blocks"), 0)
   try Test.eq(OP.int(defaults, "kv-block-size"), 16)
   try Test.eq(OP.flag(defaults, "reuse-prefixes"), false)
+  try Test.eq(OP.string(defaults, "log-level"), "info")
+  try Test.error?(Server.debug_from("loud"))
   try Test.eq(OP.optional_string(defaults, "api-key-env"), none)
   try Test.eq(OP.flag(defaults, "no-auth"), false)
   try Test.error?(OP.parse(Server.parser(), ["--max-active", "ten"]))

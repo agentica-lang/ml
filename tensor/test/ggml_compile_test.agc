@@ -9,8 +9,8 @@
 ## `TENSOR_REQUIRE_VULKAN` is set.
 
 import Lower from "../src/lower"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))

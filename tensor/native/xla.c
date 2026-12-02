@@ -18,6 +18,7 @@
 #include "pjrt_c_api.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,6 +49,33 @@ static int64_t opened_cpu_devices;
 static const PJRT_Api *initialized; /* the plugin whose Plugin_Initialize ran, under `open_lock` */
 static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
 
+/* Neuron's plugin (C++, no Python) reads NEURON_CC_FLAGS for `neuronx-cc`, and its compile cache keys a module by a
+   hash of the flags; that it reads the variable at each compile, not once, is still to be checked on inf2 (ml#490).
+   So a compile whose flags differ from `opened_cc_flags` sets the variable to them and puts the opened value back
+   after it; a compile with the opened flags leaves the environment alone. While the variable is set, another thread's
+   `getenv` races the `setenv` (no lock orders them), and a process started then inherits it: the cost of the one way
+   to pass the flags that the plugin has. `opened_cc_flags` is the variable when the plugin opened; both are set by `xla_open`.
+   A CPU plugin reads no such variable: `sets_cc_flags` is false and the environment is left alone, unless
+   AGENTICA_ML_XLA_CC_FLAGS=1 asks for it (a test, `xla_flags_test.agc`). NEURON_SCRATCHPAD_PAGE_SIZE, which
+   `xla_scratchpad` sets before the plugin opens, races other threads' `getenv` the same way. */
+static char *opened_cc_flags;
+static bool opened_cc_flags_set; /* the variable was there, maybe empty: else a compile unsets it after */
+static bool sets_cc_flags;
+/* NEURON_SCRATCHPAD_PAGE_SIZE (MB) when the plugin opened, 0 unset, -1 not a positive number: Neuron's runtime reads
+   it then, and a program's `--hbm-scratchpad-page-size` must match it (`xla_scratchpad`). Set before `api` is
+   published, so read without a lock once `loaded()`. */
+static int64_t opened_page_mb;
+static int64_t page_mb(void);
+/* Whether the plugin compiles a program for no device in particular (`compile_portable_executable`), run on the
+   device of its call: 0 not known yet, 1 it does, -1 it does not and each device compiles its own (atomic). It turns
+   -1 when a portable compile is refused, when a portable run fails, or at open under AGENTICA_ML_XLA_PORTABLE=0. */
+static int portable;
+/* Held over the whole of every compile while `sets_cc_flags` (minutes on Neuron): for reading by a compile with the
+   opened flags, for writing by one that sets the variable, so no compile sees another's flags. Compiles with the
+   opened flags run together; one that sets the variable runs alone (glibc's default rwlock lets readers go first, so
+   it may wait behind `Phase.Any` compiles, which are rare on Neuron). */
+CC_LOCK_LEVEL(3) static pthread_rwlock_t cc_flags_lock = PTHREAD_RWLOCK_INITIALIZER;
+
 struct buffer {
   int refs; /* atomic */
   PJRT_Buffer *b;
@@ -60,8 +88,10 @@ struct program {
   PJRT_LoadedExecutable *exe;
   size_t outputs;
   int64_t device;
-  char *text; /* the key, with `len` bytes */
+  char *text; /* the key with `flags`, `len` bytes */
   size_t len;
+  char *flags; /* the flags of Neuron's compiler it was compiled with, `flags_len` bytes */
+  size_t flags_len;
   int64_t *donated; /* the inputs the program updates in place, `ndonated` of them */
   size_t ndonated;
   struct program *next; /* the cache's list, most recently used first, under `cache_lock` */
@@ -82,11 +112,13 @@ struct xla_Buffer_state {
 
 struct xla_Program_state {
   struct program *program;
+  int64_t device; /* where it runs: `program->device`, or any when that is ANY_DEVICE */
 };
 
 struct xla_Call_state {
   bool ran;
   struct program *program;
+  int64_t device;
   struct buffer **args;
   size_t count, cap;
 };
@@ -178,16 +210,30 @@ static void program_release(struct program *p) {
     message_of(loaded(), err, ignored, sizeof ignored);
   }
   free(p->text);
+  free(p->flags);
   free(p->donated);
   free(p);
 }
 
-/* The listed program of `text`, `outputs` and `device` under `cache_lock`, moved to the front, or NULL. */
-static struct program *cache_lookup(const char *text, size_t len, size_t outputs, int64_t device) {
+/* What a program is in the cache: its text and flags, its outputs and its device. */
+struct key {
+  ng_str text;
+  ng_str flags;
+  size_t outputs;
+  int64_t device;
+};
+
+static bool same_key(const struct program *p, const struct key *k) {
+  return p->len == k->text.len && p->flags_len == k->flags.len && p->outputs == k->outputs && p->device == k->device &&
+         memcmp(p->text, k->text.data, k->text.len) == 0 && memcmp(p->flags, k->flags.data, k->flags.len) == 0;
+}
+
+/* The listed program of `k` under `cache_lock`, moved to the front, or NULL. */
+static struct program *cache_lookup(const struct key *k) {
   struct program **at, *p;
 
   for (at = &cache_head; (p = *at) != NULL; at = &p->next) {
-    if (p->len == len && p->outputs == outputs && p->device == device && memcmp(p->text, text, len) == 0) {
+    if (same_key(p, k)) {
       *at = p->next;
       p->next = cache_head;
       cache_head = p;
@@ -197,26 +243,30 @@ static struct program *cache_lookup(const char *text, size_t len, size_t outputs
   return NULL;
 }
 
-/* The cached program of `text`, `outputs` and `device` with one more count, or NULL. */
-static struct program *cache_find(const char *text, size_t len, size_t outputs, int64_t device) {
+/* The cached program of `k` with one more count, or NULL. */
+static struct program *cache_find(const struct key *k) {
   struct program *p;
 
   pthread_mutex_lock(&cache_lock);
-  p = cache_lookup(text, len, outputs, device);
+  p = cache_lookup(k);
   if (p != NULL) __atomic_add_fetch(&p->refs, 1, __ATOMIC_RELAXED);
   pthread_mutex_unlock(&cache_lock);
   return p;
 }
 
 /* Lists `p` (which has its caller's count) in the cache, which takes one more count, and returns it; when another
-   task listed the same text first, `p` goes and the listed one comes back with one more count. While the cache is
+   task listed the same key first, `p` goes and the listed one comes back with one more count. While the cache is
    over CACHE_SIZE, the least recently used programs that only the cache holds leave it; their counts go after the
    lock. */
 static struct program *cache_add(struct program *p) {
   struct program **at, **oldest, *listed, *gone = NULL;
+  struct key k = {.text = {.data = p->text, .len = p->len},
+                  .flags = {.data = p->flags, .len = p->flags_len},
+                  .outputs = p->outputs,
+                  .device = p->device};
 
   pthread_mutex_lock(&cache_lock);
-  listed = cache_lookup(p->text, p->len, p->outputs, p->device);
+  listed = cache_lookup(&k);
   if (listed != NULL) {
     __atomic_add_fetch(&listed->refs, 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&cache_lock);
@@ -397,6 +447,18 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
     if (err == NULL) {
       err = list_devices(a, cc.client, &problem);
       if (err == NULL && problem == NULL) {
+        PJRT_Client_PlatformName_Args pn = {.struct_size = PJRT_Client_PlatformName_Args_STRUCT_SIZE,
+                                            .client = cc.client};
+        PJRT_Error *unnamed = a->PJRT_Client_PlatformName(&pn);
+        if (unnamed != NULL) {
+          char ignored[1];
+          message_of(a, unnamed, ignored, sizeof ignored);
+          pn.platform_name = NULL;
+        }
+        /* An unnamed plugin is taken as Neuron's: a plugin that does not read the variable ignores it. */
+        const char *forced = getenv("AGENTICA_ML_XLA_CC_FLAGS");
+        sets_cc_flags = pn.platform_name == NULL || pn.platform_name_size != 3 ||
+                        memcmp(pn.platform_name, "cpu", 3) != 0 || (forced != NULL && strcmp(forced, "1") == 0);
         client = cc.client;
         __atomic_store_n(&api, a, __ATOMIC_RELEASE);
         return true;
@@ -418,7 +480,8 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
 }
 
 an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
-  char why[1400], *copy;
+  char why[1400], *copy, *flags = NULL;
+  const char *given;
   bool ok;
 
   if (cpu_devices < 0) cpu_devices = 0;
@@ -435,6 +498,21 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
     }
     free(copy);
   } else {
+    /* No compile runs before a plugin opens, so the variable is the caller's own here. */
+    given = getenv("NEURON_CC_FLAGS");
+    flags = strdup(given != NULL ? given : "");
+    if (flags == NULL) {
+      pthread_mutex_unlock(&open_lock);
+      free(copy);
+      return failed(env, "out of memory");
+    }
+    free(opened_cc_flags);
+    opened_cc_flags = flags;
+    opened_cc_flags_set = given != NULL;
+    opened_page_mb = page_mb();
+    given = getenv("AGENTICA_ML_XLA_PORTABLE");
+    if (given != NULL && strcmp(given, "0") == 0) __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
+    flags = NULL;
     ok = load_plugin(copy, cpu_devices, why, sizeof why);
     if (ok) {
       opened_path = copy;
@@ -444,8 +522,50 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
     }
   }
   pthread_mutex_unlock(&open_lock);
+  free(flags);
   if (!ok) return failed(env, why);
   return xla_result_Void_ok(env, an_void(env));
+}
+
+/* NEURON_SCRATCHPAD_PAGE_SIZE in MB, 0 when it is unset or empty, -1 when it is anything else but a positive number. */
+static int64_t page_mb(void) {
+  const char *given = getenv("NEURON_SCRATCHPAD_PAGE_SIZE");
+  char *end;
+  long long v;
+
+  if (given == NULL || *given == '\0') return 0;
+  errno = 0;
+  v = strtoll(given, &end, 10);
+  return *end == '\0' && errno == 0 && v > 0 ? (int64_t)v : -1;
+}
+
+an_term xla_scratchpad(an_env *env, int64_t mb) {
+  int64_t now;
+  char text[24];
+
+  if (loaded() != NULL) return an_int(env, opened_page_mb);
+  pthread_mutex_lock(&open_lock);
+  if (opened_path != NULL) {
+    now = opened_page_mb;
+  } else {
+    /* Before the plugin opens nothing reads the variable, and a value the caller set wins. */
+    now = page_mb();
+    if (now == 0 && getenv("NEURON_SCRATCHPAD_PAGE_SIZE") == NULL && mb > 0) {
+      snprintf(text, sizeof text, "%lld", (long long)mb);
+      if (setenv("NEURON_SCRATCHPAD_PAGE_SIZE", text, 1) == 0) now = mb;
+    }
+  }
+  pthread_mutex_unlock(&open_lock);
+  return an_int(env, now);
+}
+
+an_term xla_cc_flags(an_env *env) {
+  const char *flags;
+
+  if (loaded() != NULL) return an_string(env, opened_cc_flags, strlen(opened_cc_flags));
+  flags = getenv("NEURON_CC_FLAGS");
+  if (flags == NULL) flags = "";
+  return an_string(env, flags, strlen(flags));
 }
 
 an_term xla_devices(an_env *env) { return an_int(env, loaded() != NULL ? (int64_t)ndevices : 0); }
@@ -795,16 +915,26 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b) {
   return xla_result_list_Float_ok(env, xla_list_Float_end(env, &out));
 }
 
+/* The device of a program compiled for no device in particular (`struct key`, `struct program`). */
+#define ANY_DEVICE (-1)
+
 /* The serialized xla.CompileOptionsProto of a program on the device of global id `id`, into `out` (32 bytes are
    enough); its length. The plugin aborts on an empty one:
    executable_build_options (3) { num_replicas (4): 1, num_partitions (5): 1,
      device_assignment (9) { replica_count (1): 1, computation_count (2): 1,
-       computation_devices (3) { replica_device_ids (1): [id] } } } */
+       computation_devices (3) { replica_device_ids (1): [id] } } }
+   With `id` ANY_DEVICE, a portable program, which runs on the device that `execute_device` names:
+   executable_build_options (3) { num_replicas (4): 1, num_partitions (5): 1 }, compile_portable_executable (4): true */
 static size_t compile_options(int64_t id, uint8_t *out) {
   uint8_t varint[10];
   size_t n = 0, k = 0, i;
   uint64_t v = (uint64_t)id;
 
+  if (id == ANY_DEVICE) {
+    static const uint8_t any[] = {0x1a, 0x04, 0x20, 0x01, 0x28, 0x01, 0x20, 0x01};
+    memcpy(out, any, sizeof any);
+    return sizeof any;
+  }
   do {
     varint[n++] = (uint8_t)((v & 0x7F) | (v > 0x7F ? 0x80 : 0));
     v >>= 7;
@@ -829,11 +959,13 @@ static size_t compile_options(int64_t id, uint8_t *out) {
   return k;
 }
 
-/* A new program of `text` compiled by the plugin for the device of index `device`, or NULL with the error term in
-   `failure`. */
-static struct program *compile_text(an_env *env, ng_str text, size_t outputs, int64_t device, an_term *failure) {
+/* A new program of `k` compiled by the plugin, or NULL with the error term in `failure`. */
+static struct program *compile_text(an_env *env, const struct key *k, an_term *failure) {
   uint8_t options[32];
-  size_t options_size = compile_options(device_ids[device], options);
+  ng_str text = k->text;
+  size_t outputs = k->outputs;
+  int64_t device = k->device;
+  size_t options_size = compile_options(device == ANY_DEVICE ? ANY_DEVICE : device_ids[device], options);
   const PJRT_Api *a = loaded();
   struct program *p;
   size_t got;
@@ -849,11 +981,44 @@ static struct program *compile_text(an_env *env, ng_str text, size_t outputs, in
                                  .program = &program,
                                  .compile_options = (const char *)options,
                                  .compile_options_size = options_size};
-  err = a->PJRT_Client_Compile(&cc);
+  if (sets_cc_flags && strlen(opened_cc_flags) == k->flags.len &&
+      memcmp(opened_cc_flags, k->flags.data, k->flags.len) == 0) {
+    pthread_rwlock_rdlock(&cc_flags_lock);
+    err = a->PJRT_Client_Compile(&cc);
+    pthread_rwlock_unlock(&cc_flags_lock);
+  } else if (sets_cc_flags) {
+    char *flags = (char *)malloc(k->flags.len + 1);
+    if (flags == NULL) return *failure = failed(env, "out of memory"), NULL;
+    memcpy(flags, k->flags.data, k->flags.len);
+    flags[k->flags.len] = '\0';
+    pthread_rwlock_wrlock(&cc_flags_lock);
+    if (setenv("NEURON_CC_FLAGS", flags, 1) != 0) {
+      pthread_rwlock_unlock(&cc_flags_lock);
+      free(flags);
+      return *failure = failed(env, "cannot set NEURON_CC_FLAGS for the compile"), NULL;
+    }
+    err = a->PJRT_Client_Compile(&cc);
+    if (opened_cc_flags_set) {
+      (void)setenv("NEURON_CC_FLAGS", opened_cc_flags, 1);
+    } else {
+      (void)unsetenv("NEURON_CC_FLAGS");
+    }
+    pthread_rwlock_unlock(&cc_flags_lock);
+    free(flags);
+  } else {
+    err = a->PJRT_Client_Compile(&cc);
+  }
   if (err != NULL) return *failure = pjrt_failed(env, err, "XLA did not compile the program"), NULL;
   p = (struct program *)calloc(1, sizeof *p);
-  if (p != NULL) p->text = (char *)malloc(text.len ? text.len : 1);
-  if (p == NULL || p->text == NULL) {
+  if (p != NULL) {
+    p->text = (char *)malloc(text.len ? text.len : 1);
+    p->flags = (char *)malloc(k->flags.len ? k->flags.len : 1);
+  }
+  if (p == NULL || p->text == NULL || p->flags == NULL) {
+    if (p != NULL) {
+      free(p->text);
+      free(p->flags);
+    }
     free(p);
     PJRT_LoadedExecutable_Destroy_Args d = {.struct_size = PJRT_LoadedExecutable_Destroy_Args_STRUCT_SIZE,
                                             .executable = cc.executable};
@@ -870,6 +1035,8 @@ static struct program *compile_text(an_env *env, ng_str text, size_t outputs, in
   p->device = device;
   memcpy(p->text, text.data, text.len);
   p->len = text.len;
+  memcpy(p->flags, k->flags.data, k->flags.len);
+  p->flags_len = k->flags.len;
   __atomic_add_fetch(&compiled_count, 1, __ATOMIC_RELAXED);
   PJRT_LoadedExecutable_GetExecutable_Args ge = {.struct_size = PJRT_LoadedExecutable_GetExecutable_Args_STRUCT_SIZE,
                                                  .loaded_executable = cc.executable};
@@ -898,8 +1065,11 @@ static struct program *compile_text(an_env *env, ng_str text, size_t outputs, in
   return p;
 }
 
-an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices) {
+an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int donated, xla_list_Int devices,
+                    ng_str flags) {
   struct program *p;
+  struct xla_Program_state *state;
+  struct key k;
   int64_t *inputs, x, device = 0;
   size_t n = 0;
   int code;
@@ -907,6 +1077,7 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
 
   if (loaded() == NULL) return failed(env, "the XLA plugin is not loaded");
   if (devices.len != 1) return failed(env, "a program runs on one device");
+  if (flags.len > 0 && memchr(flags.data, '\0', flags.len) != NULL) return failed(env, "the compiler flags hold a NUL");
   if (xla_list_Int_next(env, &devices, &device) < 0) return an_void(env);
   if (!device_ok(env, device, &failure)) return failure;
   inputs = (int64_t *)malloc((donated.len ? donated.len : 1) * sizeof *inputs);
@@ -916,9 +1087,25 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
     free(inputs);
     return an_void(env);
   }
-  p = cache_find(text.data, text.len, (size_t)outputs, device);
+  /* A CPU plugin compiles the same program whatever the flags: they are not part of its key. */
+  if (!sets_cc_flags) flags = (ng_str){.data = "", .len = 0};
+  k = (struct key){.text = text,
+                   .flags = flags,
+                   .outputs = (size_t)outputs,
+                   .device = __atomic_load_n(&portable, __ATOMIC_RELAXED) < 0 ? device : ANY_DEVICE};
+  p = cache_find(&k);
   if (p == NULL) {
-    p = compile_text(env, text, (size_t)outputs, device, &failure);
+    p = compile_text(env, &k, &failure);
+    /* A plugin that refuses a portable program compiles one per device from then on, if that compiles. When both
+       fail, the error is the per-device one: the program's own where the plugin refuses portable programs, and the
+       same as the portable one where it does not. */
+    if (p == NULL && k.device == ANY_DEVICE && __atomic_load_n(&portable, __ATOMIC_RELAXED) == 0) {
+      k.device = device;
+      p = compile_text(env, &k, &failure);
+      if (p != NULL) __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
+    } else if (p != NULL && k.device == ANY_DEVICE) {
+      __atomic_store_n(&portable, 1, __ATOMIC_RELAXED);
+    }
     if (p == NULL) {
       free(inputs);
       return failure;
@@ -929,7 +1116,9 @@ an_term xla_compile(an_env *env, ng_str text, int64_t outputs, xla_list_Int dona
     p = cache_add(p);
   }
   free(inputs);
-  xla_Program_new(env, &term)->program = p;
+  state = xla_Program_new(env, &term);
+  state->program = p;
+  state->device = device;
   return xla_result_Program_ok(env, term);
 }
 
@@ -943,6 +1132,7 @@ an_term xla_call(an_env *env, struct xla_Program_state *p) {
   if (p->program != NULL) {
     __atomic_add_fetch(&p->program->refs, 1, __ATOMIC_RELAXED);
     state->program = p->program;
+    state->device = p->device;
   }
   return term;
 }
@@ -973,14 +1163,14 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   xla_list_Buffer_builder list;
   int64_t *kept;
   size_t i, j, n, nkept = 0;
-  bool short_of_memory = false, donated;
+  bool short_of_memory = false, donated, c_portable;
   int64_t device;
   an_term term;
 
   if (c->ran) return failed(env, "a call runs once");
   if (c->program == NULL) return failed(env, "the program of the call is closed");
   for (i = 0; i < c->count; i++) {
-    if (c->args[i]->device != c->program->device) {
+    if (c->args[i]->device != c->device) {
       return failed(env, "an argument of the run is on another device than its program");
     }
   }
@@ -994,11 +1184,13 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
     free(kept);
     return failed(env, "out of memory");
   }
-  /* PJRT gives up only the inputs aliased to an output (`tf.aliasing_output`); every other input is listed as kept. */
+  /* PJRT gives up only the inputs aliased to an output (`tf.aliasing_output`); every other input is listed as kept,
+     and so is an aliased one whose buffer is also passed at another position, which PJRT then copies. */
   for (i = 0; i < c->count; i++) {
     args[i] = c->args[i]->b;
     donated = false;
     for (j = 0; j < c->program->ndonated; j++) donated = donated || c->program->donated[j] == (int64_t)i;
+    for (j = 0; donated && j < c->count; j++) donated = j == i || c->args[j]->b != c->args[i]->b;
     if (!donated) kept[nkept++] = (int64_t)i;
   }
   PJRT_Buffer *const *arg_lists[1] = {args};
@@ -1013,12 +1205,15 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
                                            .num_devices = 1,
                                            .num_args = c->count,
                                            .output_lists = out_lists,
-                                           .device_complete_events = done};
+                                           .device_complete_events = done,
+                                           .execute_device =
+                                               c->program->device == ANY_DEVICE ? devices[c->device] : NULL};
   err = a->PJRT_LoadedExecutable_Execute(&ex);
   free(args);
   free(kept);
   if (err == NULL) err = await_event(done[0]);
-  device = c->program->device;
+  device = c->device;
+  c_portable = c->program->device == ANY_DEVICE;
   call_clear(c);
   c->ran = true;
   xla_list_Buffer_begin(env, &list, n);
@@ -1036,7 +1231,15 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
     xla_list_Buffer_push(env, &list, term);
   }
   free(outs);
-  if (err != NULL) return pjrt_failed(env, err, "the run failed");
+  if (err != NULL) {
+    /* A plugin that compiles a portable program but cannot run it where `execute_device` says: later compiles are
+       per device (programs held already stay portable; AGENTICA_ML_XLA_PORTABLE=0 sets it from the start). */
+    if (c_portable) {
+      __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
+      return pjrt_failed(env, err, "the run of a portable program failed (set AGENTICA_ML_XLA_PORTABLE=0)");
+    }
+    return pjrt_failed(env, err, "the run failed");
+  }
   if (short_of_memory) return failed(env, "out of memory");
   return xla_result_list_Buffer_ok(env, xla_list_Buffer_end(env, &list));
 }

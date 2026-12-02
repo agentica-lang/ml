@@ -270,6 +270,13 @@ def load(
 ) -> Result[Qwen3]
   config = try with_head_dim(config)
   try check_config(config)
+  case backend
+    # A step writes each layer's keys and values in place, a buffer of up to all the positions (F32 at most).
+    Tensor.Backend.Xla(_) ->
+      _ = try Tensor.xla_scratchpad(config.num_key_value_heads * config.head_dim * config.max_position_embeddings * 4)
+    _ -> nil
+  end
+
   if layers_on_device.some? and layers_on_device.unwrap! < 0
     return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
   end

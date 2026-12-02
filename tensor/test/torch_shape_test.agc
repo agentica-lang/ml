@@ -2,7 +2,7 @@
 ## reshape from reinterpreting memory the wrapper did not expect.
 
 import Conform from "torch_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

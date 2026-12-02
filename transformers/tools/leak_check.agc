@@ -6,9 +6,9 @@
 ##
 ## `AGENTICA_ML_KV=host` opens the generator with `kv: Placement.Kv.Host`: the cache then grows in host memory.
 
-import Generate from "../generate"
-import Placement from "../placement"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Placement from "../src/placement"
+import Qwen3 from "../src/qwen3"
 import Tensor from "pkg/tensor/tensor"
 
 def main() -> Void

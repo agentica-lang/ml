@@ -4,7 +4,7 @@
 ## `tools/build-engine.sh`, which CI builds first). Real transcription lives
 ## in `live/whisper_live_test.agc`.
 
-import Whisper from "../whisper"
+import Whisper from "../src/whisper"
 
 private
 

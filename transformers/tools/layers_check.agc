@@ -7,9 +7,9 @@
 ## `WEIGHTS` (`q4_k` for a Q4_K_M file) says how the matrices are held, and `AGENTICA_ML_KV=host` keeps the KV cache in host
 ## memory (`Placement.Kv.Host`).
 
-import Generate from "../generate"
-import Placement from "../placement"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Placement from "../src/placement"
+import Qwen3 from "../src/qwen3"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
 

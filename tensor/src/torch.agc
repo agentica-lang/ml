@@ -1,5 +1,5 @@
 ## The libtorch (CPU, eager) backend of `tensor/`: the §3.1 primitives libtorch
-## can express, called from the `Backend.Torch(device)` arms of `../tensor.agc`
+## can express, called from the `Backend.Torch(device)` arms of `tensor.agc`
 ## (`tensor/DESIGN.md` §3.1, §7, §8, §9).
 ##
 ## This module lives inside `tensor/` rather than in a package of its own
@@ -15,7 +15,7 @@
 ##   handle handed to this backend, a wrong rank, a wrong dtype, shapes that
 ##   cannot pair up or reduce, a non-finite input to `exp`/`log`, a `log` of a
 ##   non-positive value, and a `to_dtype` result that does not fit its width.
-## - `../tensor.agc` has already validated shapes, dtypes and backends before
+## - `tensor.agc` has already validated shapes, dtypes and backends before
 ##   it calls here (`tensor/DESIGN.md` §9). The checks below are the re-check a
 ##   backend owes, never the only check, and `native/torch.c` re-checks the
 ##   ones libtorch would otherwise answer wrongly (broadcasting, wrapping).
@@ -32,7 +32,7 @@
 ##   `log`/`sqrt`/`pow` refuse their out-of-domain inputs there too.
 ## - Numeric compute is `F32` (§2): the other dtypes exist for creation,
 ##   readback and `to_dtype`, and the arithmetic ops take float dtypes only,
-##   exactly as `../tensor.agc`'s wrappers do.
+##   exactly as `tensor.agc`'s wrappers do.
 ##
 ## Not implemented, and answered with `unsupported` below so the dispatch arm
 ## says so in one place: `to_device`. It is expressible in libtorch, it is not
@@ -52,7 +52,7 @@ import Types from "types"
 def available() -> Bool = Native.load("torch").ok?
 
 ## The answer of an op this backend does not implement yet. One arm of
-## `../tensor.agc` calls it per missing primitive, so the gap is a `Result`
+## `tensor.agc` calls it per missing primitive, so the gap is a `Result`
 ## error naming the op instead of a halt or a wrong number.
 def unsupported(op: String) -> Result[Types.Tensor]
   error("#{op} is not implemented on the torch backend yet (see tensor/README.md)")

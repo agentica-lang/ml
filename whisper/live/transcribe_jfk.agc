@@ -13,7 +13,7 @@
 ## exits 1. CI runs exactly this after building the engine and downloading
 ## the model.
 
-import Whisper from "../whisper"
+import Whisper from "../src/whisper"
 
 ## The sample the whisper.cpp submodule carries and the model
 ## `tools/fetch-model.sh` downloads, relative to `whisper/`.

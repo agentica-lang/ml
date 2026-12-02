@@ -5,10 +5,10 @@
 ## and logits on ggml (CPU; the reference is too slow for it). Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Generate from "../generate_qwen35"
-import Qwen3_5 from "../qwen3_5"
+import Generate from "../src/generate_qwen35"
+import Qwen3_5 from "../src/qwen3_5"
 import S from "support"
-import Sample from "../sample"
+import Sample from "../src/sample"
 import Tensor from "pkg/tensor/tensor"
 
 ## The golden is in `float32`, the reference in doubles; ggml keeps its cache in `F16`.

@@ -151,11 +151,9 @@ end
 ## error while writing ends the run too. The checkpoints beyond `keep` are moved to `.tmp-step-old-N` and deleted; a
 ## deletion that fails is not an error of the run, and what it left is swept at the next start.
 def checkpoint(t: Trainer, dir: String, every: Int = 100, keep: Int = 3, event: Event = Event.StepCompleted) -> Trainer
-  (
-    t
+  t
     |> handle(Event.Started, ->(_) { prepare(dir, keep) })
     |> handle(event, ->(info) { write_checkpoint(dir, info, keep) }, every: every)
-  )
 end
 
 ## The names of the checkpoints of `dir`, oldest first: the folders `step-` and ten digits that hold a `checkpoint.json`;

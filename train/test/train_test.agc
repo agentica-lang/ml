@@ -1,10 +1,10 @@
 ## `fit`'s own contract, apart from learning (that is `fit_test`).
 
-import Data from "../data"
+import Data from "../src/data"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Optim from "../optim"
-import Train from "../train"
+import Optim from "../src/optim"
+import Train from "../src/train"
 
 ## The mean loss of each epoch of `regression`, computed in doubles from `w = 0.5` with the update `w -= 0.01 * gradient`.
 MEANS = [19.8544921875, 2.519814262390139, 0.3197998647853728]

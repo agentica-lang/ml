@@ -5,17 +5,17 @@
 ## paired step of two rows gives the ids each row decodes alone, with the single
 ## path in the middle. Run from `transformers/`.
 
-import Generate from "../generate"
-import Stepping from "../stepping"
-import Ggml from "pkg/tensor/src/ggml"
-import GgmlRaw from "pkg/tensor/src/ggml_native"
-import KvDecoder from "../kv_decoder"
-import Lift from "../lift"
-import Placement from "../placement"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Stepping from "../src/stepping"
+import Ggml from "pkg/tensor/ggml"
+import GgmlRaw from "pkg/tensor/ggml_native"
+import KvDecoder from "../src/kv_decoder"
+import Lift from "../src/lift"
+import Placement from "../src/placement"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Sample from "../sample"
-import Serving from "../serving"
+import Sample from "../src/sample"
+import Serving from "../src/serving"
 import Tensor from "pkg/tensor/tensor"
 
 ABS = 0.000000001

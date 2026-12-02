@@ -8,7 +8,7 @@
 ## `(2^63 - 1) // vocab_size`, so a token times a multiplier never overflows an `Int`. The primes are the ones after
 ## `vocab_base - 1`, `ngram_heads` of them per PLE layer, the layers one after the other.
 
-import Emb from "../embedding"
+import Emb from "embedding"
 import Tensor from "pkg/tensor/tensor"
 
 ## The largest of the fields `hashing` takes: far above any config of Qwen4-Exp, they bound the primes it searches.

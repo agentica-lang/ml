@@ -8,10 +8,10 @@
 ##   python -I test/qwen_golden.py MODEL_DIR > GOLDEN.json
 ##   agentica tools/generate_check.agc MODEL_DIR GOLDEN.json [cpu|vulkan]
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
 import Load from "pkg/hub/load"
-import Source from "../tokenizer/source"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 
 ## The end ids of `generation_config.json`: `<|im_end|>` and `<|endoftext|>`.

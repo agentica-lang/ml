@@ -1,5 +1,5 @@
 ## The XLA backend of `tensor/`: tensors in PJRT buffers of XLA's CPU plugin, called from the `Backend.Xla(device)`
-## arms of `../tensor.agc` (`tensor/DESIGN.md` §7). It lives inside `tensor/` for the reason `src/ggml.agc` does:
+## arms of `tensor.agc` (`tensor/DESIGN.md` §7). It lives inside `tensor/` for the reason `src/ggml.agc` does:
 ## `Handle.Xla` names the resource of `xla_native.agc`.
 ##
 ## XLA computes whole programs, so ops run only there: `Trace.compile` emits the traced function as StableHLO
@@ -50,6 +50,8 @@ struct Program
   ## The program answers one more output, true when an index of a `gather` or a `scatter_add` is outside its rows
   ## (`Stablehlo.Module.checked`).
   checked: Bool
+  ## The flags of Neuron's compiler it was compiled with (`Stablehlo.Module.flags`).
+  flags: String = ""
 end
 
 ## What a native creation takes: the code of the dtype and the index of the device.
@@ -273,8 +275,9 @@ def handle_of(t: Types.Tensor) -> Result[XlaRaw.Buffer]
 end
 
 ## The StableHLO `text` compiled for `devices` (one today), for outputs like the traced `outs`; `constants` must be
-## XLA tensors, and `donated` are the inputs the text aliases to an output. The program comes from the cache of the
-## process when the same text was compiled lately for the same devices.
+## XLA tensors, and `donated` are the inputs the text aliases to an output. `flags` are the flags of Neuron's compiler
+## for this program (`XlaDevice.compiler_flags`). The program comes from the cache of the process when the same text
+## was compiled lately with the same flags for the same devices.
 def compile(
   text: String,
   constants: List[Types.Tensor],
@@ -282,6 +285,7 @@ def compile(
   donated: List[Int],
   checked: Bool,
   devices: List[Types.Device],
+  flags: String = "",
 ) -> Result[Program]
   return error("compile: a program runs on one device, got #{devices.size}") if devices.size != 1
   indices: List[Int] = []
@@ -304,7 +308,7 @@ def compile(
     _ -> 0
   end
 
-  p = try Native.arena do XlaRaw.compile(text, outs.size + extra, donated, indices) end
+  p = try Native.arena do XlaRaw.compile(text, outs.size + extra, donated, indices, flags) end
   ok(
     Program(
       program: p,
@@ -314,15 +318,60 @@ def compile(
       text: text,
       donated: donated,
       checked: checked,
+      flags: flags,
     ),
   )
+end
+
+## The flags of Neuron's compiler for a program of `phase` (`XlaDevice.compiler_flags`). Their base is
+## `NEURON_CC_FLAGS` as it was when the plugin opened, which a compile sets to the flags of its program while it runs
+## (`native/xla.c`); before the plugin opens, as it is now.
+def compiler_flags(phase: Types.Phase) -> String
+  base: Optional[String] = none
+  page: Optional[Int] = none
+  if loaded?()
+    base = some(XlaRaw.cc_flags())
+    page = some(XlaRaw.scratchpad(0))
+  end
+
+  XlaDevice.compiler_flags(phase, base, page)
+end
+
+## The scratchpad page of Neuron's runtime in MB (MiB, as `neuronx-cc` counts) for programs whose largest aliased
+## buffer (a layer's KV cache, which a step writes in place) holds `bytes`: an aliased buffer larger than the page is
+## copied, not written in place. Before the plugin opens, an unset `NEURON_SCRATCHPAD_PAGE_SIZE` is set to the page
+## `bytes` need when that is over the default; a value the user set wins. An error when the page in effect is smaller
+## than `bytes` need (the plugin opened already, or the user's value), which names the value to set, or when the
+## variable is not a positive number. 0 off Neuron (no `AGENTICA_ML_NEURON_PLUGIN`) and without the XLA module.
+def scratchpad(bytes: Int) -> Result[Int]
+  return ok(0) if !loaded?() or XlaDevice.device() == Types.Device.Cpu
+  need = XlaDevice.page_for(bytes)
+  ask = 0
+  if need > XlaDevice.DEFAULT_PAGE_MB
+    ask = need
+  end
+
+  page = XlaRaw.scratchpad(ask)
+  return error("NEURON_SCRATCHPAD_PAGE_SIZE is not a positive number of MB") if page < 0
+  if page == 0
+    page = XlaDevice.DEFAULT_PAGE_MB
+  end
+
+  if page < need
+    return error(
+      "the scratchpad page of Neuron's runtime is #{page} MB, less than the #{need} MB a buffer of #{bytes} bytes " +
+      "needs: set NEURON_SCRATCHPAD_PAGE_SIZE=#{need} before the XLA plugin opens",
+    )
+  end
+
+  ok(page)
 end
 
 ## One run of `p` over `args` (the inputs, checked by the caller): a new tensor per output.
 ## A run after `Trace.close` takes the program from the cache, or compiles it again.
 def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
   if Native.closed?(p.program)
-    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices)
+    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices, p.flags)
     values = execute(again, args)
     Native.close(again.program)
     return values

@@ -2,8 +2,8 @@
 ## mask, and `written` for the rows axis of a `[1, rows, d]` cache and of a
 ## `[1, heads, rows, width]` one, the latter against `Tensor.set_rows`.
 
-import Padded from "../kv"
-import Nn from "../nn"
+import Padded from "../src/kv"
+import Nn from "../src/nn"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

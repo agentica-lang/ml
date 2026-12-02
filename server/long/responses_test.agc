@@ -6,7 +6,7 @@
 ## gives it: the paged steps of the reference backend and the two servers of the first case spend about 300 M VM steps.
 ## Run from `server/`: `agentica test --max-steps 400000000 long/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import Serving from "pkg/transformers/serving"
 import HTTP from "std/http"
 

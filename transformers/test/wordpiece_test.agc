@@ -3,7 +3,7 @@
 ## tokenizer `fixtures/wordpiece.json` (`tokenizer_golden.py`). Run from
 ## `transformers/`.
 
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 import Golden from "golden"
 import S from "support"
 

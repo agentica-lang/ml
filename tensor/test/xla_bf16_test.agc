@@ -11,8 +11,8 @@
 
 import Files from "ggml_file_support"
 import Support from "xla_support"
-import Tensor from "../tensor"
-import Trace from "../trace"
+import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 import Xla from "../src/xla"
 
 ## The largest finite BF16.

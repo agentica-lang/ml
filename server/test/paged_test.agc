@@ -3,7 +3,7 @@
 ## `transformers/test/serving_paged_test.agc` pins the ids of the pool to those of a cache per sequence. A file of its
 ## own: the step budget of `server_test.agc` is spent by its cases. Run from `server/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import Serving from "pkg/transformers/serving"
 import HTTP from "std/http"
 

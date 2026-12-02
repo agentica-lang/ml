@@ -6,11 +6,11 @@
 ## is too slow for it). Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Lift from "../lift"
-import Generate from "../generate_qwen35"
-import KvDecoder from "../kv_decoder"
-import Mrope from "../mrope"
-import Qwen3_5 from "../qwen3_5"
+import Lift from "../src/lift"
+import Generate from "../src/generate_qwen35"
+import KvDecoder from "../src/kv_decoder"
+import Mrope from "../src/mrope"
+import Qwen3_5 from "../src/qwen3_5"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

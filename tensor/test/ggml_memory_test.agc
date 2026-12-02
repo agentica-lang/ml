@@ -1,7 +1,7 @@
 ## `Tensor.device_memory`: the free and total bytes of the device a ggml backend runs on, and the errors of a backend that
 ## has none. Like `ggml_test.agc`, the checks that need the native module or a Vulkan device pass without them.
 
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))

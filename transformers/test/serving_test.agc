@@ -5,10 +5,11 @@
 ## queue refuses, and the stop ends the task (even a submit racing it is answered). Every wait is a channel wait with a
 ## generous bound, never a sleep. Run from `transformers/`.
 
-import Generate from "../generate"
-import Qwen3 from "../qwen3"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
 import S from "support"
-import Serving from "../serving"
+import Serving from "../src/serving"
+import Stepping from "../src/stepping"
 import Tensor from "pkg/tensor/tensor"
 
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.
@@ -141,6 +142,70 @@ def test_two_rows_batch_by_default_on_xla_and_libtorch() -> Result[Void]
 
     ok()
   end
+end
+
+## The telemetry of a compiling backend (ml#477): the first request compiles the plans of its shapes, the same request
+## again finds them (hits, no compile), and the stats of the server carry the generator's counters and the step times.
+def test_the_stats_count_the_plans_and_the_step_times() -> Result[Void]
+  with_peer do |dir|
+    backends = try S.ggml_backends() + try S.xla_backends()
+    if backends.empty?
+      IO.warn("SKIP no ggml or XLA backend is installed: no plan was counted")
+    end
+
+    for backend in backends
+      try counted_plans(dir, backend)
+    end
+
+    ok()
+  end
+end
+
+## Padded batches (ml#477): three rows on a run of width 4 step in a graph of 4, and with prompts of 3, 6 and 14 ids each
+## crosses a room while the others hold another, so rows grow to the room of the batch. Each row's ids are those of its
+## standalone greedy run: the padding rows and the grown rooms never change an answer.
+def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
+  with_peer do |dir|
+    backends = try S.ggml_backends() + try S.xla_backends()
+    if backends.empty?
+      IO.warn("SKIP no ggml or XLA backend is installed: no batch was padded")
+    end
+
+    for backend in backends
+      try padded_rows(dir, backend)
+    end
+
+    ok()
+  end
+end
+
+## The debug line of a step names the plan it took: a compile, a hit, or none on a backend that does not compile.
+def test_the_step_line_names_the_plan_and_splits_the_time() -> Result[Void]
+  n = Serving.StepNote(
+    kind: "decode",
+    rows: 2,
+    width: 2,
+    positions: [5, 9],
+    room: [8, 16],
+    wait_ms: 3,
+    started_ms: 100,
+    ended_ms: 140,
+    tokens: 2,
+  )
+
+  zero = Stepping.Counters()
+  ran = zero.with(hits: 1, runs: 1, run_ms: 25, upload_ms: 5, fetch_ms: 4, pick_ms: 1)
+  line = Serving.step_line(7, "Xla(Neuron(0))", n, zero, ran)
+  for part in ["step=7 decode", "device=Xla(Neuron(0))", "rows=2/2", "positions=[5, 9]", "kv_room=[8, 16]", "plan=hit"]
+    try Test.assert(line.include?(part), line)
+  end
+
+  try Test.assert(line.include?("execute_ms=25 fetch_ms=4 pick_ms=1 other_ms=5 step_ms=40 tokens=2"), line)
+  try Test.assert(Serving.step_line(1, "Cpu", n, zero, zero.with(compiles: 1)).include?("plan=compile"), "compile")
+  try Test.assert(Serving.step_line(1, "Cpu", n, zero, zero).include?("plan=none"), "none")
+  try Test.eq(Serving.percentile([], 50), 0)
+  try Test.eq(Serving.percentile([10, 20, 30, 40], 50), 20)
+  Test.eq(Serving.percentile([10, 20, 30, 40], 95), 40)
 end
 
 ## `max_batch: 1` is the explicit singleton on XLA and libtorch, now that their default width is two: the scheduler
@@ -396,6 +461,69 @@ def default_two_rows(dir: String, backend: Tensor.Backend, want_a: List[Int], wa
   try Test.eq(got_a, want_a)
   try Test.eq(got_b, want_b)
   Test.eq(runs, 2)
+end
+
+## The three rows of `test_padded_batches_answer_as_the_rows_alone` on `backend`.
+def padded_rows(dir: String, backend: Tensor.Backend) -> Result[Void]
+  prompts = [[1, 5, 2], [4, 4, 9, 2, 7, 1], [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7]]
+  want: List[List[Int]] = []
+  for p in prompts
+    want = want.push(try standalone(dir, p, 6, some(backend)))
+  end
+
+  m = try Qwen3.open("#{dir}/tiny", backend)
+  g = try Generate.open(m)
+  server = try Serving.start(g, Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4))
+  replies: List[Channel[Serving.Event]] = []
+  for p in prompts
+    reply: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, p, 6, [], reply)
+    replies = replies.push(reply)
+  end
+
+  got: List[List[Int]] = []
+  for reply in replies
+    got = got.push(try collect(reply))
+  end
+
+  try Serving.stop(server)
+  stats = try Serving.stats(server)
+  padded = Generate.buckets?(g)
+  Generate.close(g)
+  Qwen3.close_model(m)
+  try Test.eq(got, want)
+  try Test.assert(stats.pair_runs > 0, "no batch ran on #{backend}")
+  # Where batches pad, the three rows ran in a graph of 4 at least once; elsewhere never.
+  return Test.assert(stats.padded_runs > 0, "no padded batch ran on #{backend}") if padded
+  Test.eq(stats.padded_runs, 0)
+end
+
+## One prompt twice on `backend`, one after the other: the counters of the generator between them and the stats after.
+def counted_plans(dir: String, backend: Tensor.Backend) -> Result[Void]
+  m = try Qwen3.open("#{dir}/tiny", backend)
+  g = try Generate.open(m)
+  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 2))
+  first: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, [1, 5, 2], 3, [], first)
+  _ = try collect(first)
+  once = Generate.counters(g)
+  again: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, [1, 5, 2], 3, [], again)
+  _ = try collect(again)
+  twice = Generate.counters(g)
+  try Serving.stop(server)
+  stats = try Serving.stats(server)
+  Generate.close(g)
+  Qwen3.close_model(m)
+  try Test.assert(once.compiles >= 1, "no plan compiled on #{backend}: #{once}")
+  try Test.eq(twice.compiles, once.compiles)
+  try Test.assert(twice.hits >= once.hits + 3, "the second request found no plans on #{backend}: #{twice}")
+  try Test.eq(twice.runs, once.runs * 2)
+  try Test.eq(stats.compiles, twice.compiles)
+  try Test.eq(stats.plan_hits, twice.hits)
+  try Test.eq(stats.execute_ms, twice.run_ms)
+  try Test.eq([stats.upload_ms, stats.fetch_ms, stats.pick_ms], [twice.upload_ms, twice.fetch_ms, twice.pick_ms])
+  Test.assert(stats.step_ms_p50 <= stats.step_ms_p95, "p50 over p95: #{stats}")
 end
 
 ## Two rows on `backend` with `max_batch: 1`: every round steps them alone, both answers are the standalone ids of

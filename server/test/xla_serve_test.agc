@@ -4,7 +4,7 @@
 ## node, under `AGENTICA_ML_NEURON_PLUGIN` with `NEURON_RT_VISIBLE_CORES=0-1` and `NEURON_CC_FLAGS` empty (exact
 ## products), it serves on both NeuronCores. Run from `server/`.
 
-import Server from "../server"
+import Server from "../src/server"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"

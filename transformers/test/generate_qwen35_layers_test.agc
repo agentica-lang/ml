@@ -5,8 +5,8 @@
 ## Vulkan device the test checks that `n` changes nothing on the CPU.
 
 import Write from "pkg/hub/safetensors_write"
-import Generate from "../generate_qwen35"
-import Qwen3_5 from "../qwen3_5"
+import Generate from "../src/generate_qwen35"
+import Qwen3_5 from "../src/qwen3_5"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 

@@ -8,10 +8,10 @@
 ## below every real score (a sum of `relu`, never below 0), so they are picked only when a query sees fewer blocks
 ## than it keeps, and the mask drops only blocks a query sees.
 
-import Attn from "../attention"
-import Linear from "../linear"
-import Norm from "../norm"
-import RopeLayer from "../rope"
+import Attn from "attention"
+import Linear from "linear"
+import Norm from "norm"
+import RopeLayer from "rope"
 import Tensor from "pkg/tensor/tensor"
 
 UNSEEN = -1.0e30

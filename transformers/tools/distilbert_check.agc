@@ -8,11 +8,11 @@
 ##   python -I test/distilbert_golden.py MODEL_DIR > GOLDEN.json
 ##   agentica tools/distilbert_check.agc MODEL_DIR GOLDEN.json [cpu|vulkan]
 
-import DistilBert from "../distilbert"
+import DistilBert from "../src/distilbert"
 import Load from "pkg/hub/load"
-import Source from "../tokenizer/source"
+import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
-import WordPiece from "../tokenizer/wordpiece"
+import WordPiece from "../src/tokenizer/wordpiece"
 
 ## The gap that passes: `float32` through 6 layers. The largest gap measured was 7e-6.
 ABS = 0.0001

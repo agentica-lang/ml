@@ -24,9 +24,9 @@ import Ple from "pkg/nn/ple"
 import Qsa from "pkg/nn/qsa"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Lift from "../lift"
-import Qwen3 from "../qwen3"
-import Source from "../tokenizer/source"
+import Lift from "lift"
+import Qwen3 from "qwen3"
+import Source from "tokenizer/source"
 
 ## The prefix of the text weights.
 PREFIX = "model.language_model."

@@ -1,7 +1,7 @@
 ## The log-mel frontend against `mel_peer.py`, which computes the same
 ## spectrogram in doubles with a direct DFT. Run from `asr/`.
 
-import Mel from "../mel"
+import Mel from "../src/mel"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 

@@ -17,7 +17,7 @@ import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Table from "table"
 
-## The Park-Miller generator of `nn/init.agc`: reproducible, not statistical.
+## The Park-Miller generator of `nn/src/init.agc`: reproducible, not statistical.
 ## It draws row ids below `MODULUS - 1`, so a dataset holds fewer rows.
 MODULUS = 2147483647
 MULTIPLIER = 48271

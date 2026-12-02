@@ -13,7 +13,7 @@
 import Hf from "hf"
 import Image from "pkg/image/image"
 import Tensor from "pkg/tensor/tensor"
-import Vision from "../vision"
+import Vision from "../src/vision"
 import ViT from "pkg/transformers/vit"
 
 MEAN = [0.5, 0.5, 0.5]

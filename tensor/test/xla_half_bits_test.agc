@@ -3,7 +3,7 @@
 ## process of its own, with `AGENTICA_ML_HALF_BITS=1` and without, against the reference. Run from `tensor/`.
 
 import Support from "xla_support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 import XlaDevice from "../src/xla_device"
 
 def test_every_half_pattern_widens_by_its_bits_as_the_reference() -> Result[Void]

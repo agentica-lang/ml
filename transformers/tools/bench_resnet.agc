@@ -6,9 +6,9 @@
 ##
 ##   agentica tools/bench_resnet.agc MODEL_DIR [cpu|vulkan] [BATCH] [REPS] [forward|backward]
 
-import Lift from "../lift"
+import Lift from "../src/lift"
 import Nn from "pkg/nn/nn"
-import ResNet from "../resnet"
+import ResNet from "../src/resnet"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 

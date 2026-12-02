@@ -1,5 +1,5 @@
 """Writes `test/fixtures/qsa_golden.json`: the QSA token selection of Qwen4-Exp (Qwen3.8-Flash-Next, ml#436), for
-`test/qsa_test.agc` to compare with `nn/qsa.agc`. An independent model in plain Python: a line-for-line copy of
+`test/qsa_test.agc` to compare with `nn/src/qsa.agc`. An independent model in plain Python: a line-for-line copy of
 `Qwen4ExpTextQSAIndexer` (its `forward` without a cache and `_select_tokens`, one row, the causal mask) of Hugging
 Face's `models/qwen4_exp/modular_qwen4_exp.py` (transformers 5.22.2), with the `Qwen3_5RMSNorm` (`1 + weight`) and the
 rotary embedding of a text prompt (every M-RoPE axis at the same position, so the plain one over the first `rotary`

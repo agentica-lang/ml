@@ -2,13 +2,13 @@
 ## token ids padded to the longest of each batch, every batch has its own shape and the mask comes from the ids inside
 ## the loss, as a sentence model's does. On ggml a shape compiles once. Run from `train/`.
 
-import Data from "../data"
-import Loss from "../loss"
-import Lower from "pkg/tensor/src/lower"
-import Optim from "../optim"
+import Data from "../src/data"
+import Loss from "../src/loss"
+import Lower from "pkg/tensor/lower"
+import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import Train from "../train"
+import Train from "../src/train"
 
 INPUTS = [1.0, 2.0, -1.0, 0.5, 0.25, -2.0, 1.5, 1.0]
 TARGETS = [0.5, -1.0, 2.0, 1.0]

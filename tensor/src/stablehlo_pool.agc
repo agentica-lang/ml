@@ -1,4 +1,4 @@
-import IR from "pkg/agc-ir/src/ir"
+import IR from "pkg/agc-ir/ir"
 
 ## An average pool over the last axis of a [C, L] or [N, C, L] input. The
 ## divisor includes padded zeros, as `count_include_pad` requires.

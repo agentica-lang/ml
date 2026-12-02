@@ -302,6 +302,47 @@ def adam_moments(outs: List[Types.Tensor], positions: Map[Ref, Int]) -> Result[L
   ok(per_output)
 end
 
+## Per output of `outs`, the position of the input a `set_rows` writes in place when it is that output, else `-1`: the
+## cache is an input that no other node reads (not the rows or positions of that `set_rows` either) and that is not
+## an output, and the `set_rows` is listed once among the outputs. A cache that fails any of that is copied, as ever.
+## `positions` holds the inputs' positions.
+def row_donors(outs: List[Types.Tensor], positions: Map[Ref, Int]) -> Result[List[Int]]
+  listed: Map[Ref, Int] = {}
+  for o in outs
+    id = Graph.id_of(o)
+    listed = listed.put(id, listed.get(id, 0) + 1)
+  end
+
+  reads: Map[Ref, Int] = {}
+  for t in try walk(outs, positions)
+    n = try Graph.node_of(t)
+    for a in n.args
+      id = Graph.id_of(a)
+      reads = reads.put(id, reads.get(id, 0) + 1)
+    end
+  end
+
+  per_output: List[Int] = []
+  for o in outs
+    at = -1
+    n = try Graph.node_of(o)
+    case n.op
+      Types.Op.SetRows ->
+        cache = Graph.id_of(n.args[0])
+        sound = try an_input(n.args[0]) and positions.has_key?(cache) and reads.get(cache, 0) == 1
+        if sound and listed.get(cache, 0) == 0 and listed.get(n.id, 0) == 1
+          at = positions[cache]
+        end
+
+      _ -> nil
+    end
+
+    per_output = per_output.push(at)
+  end
+
+  ok(per_output)
+end
+
 private
 
 ## Binds the leaves `slots` of `p` for the next run of `lease`: an input to its tensor of `inputs`, a constant to

@@ -6,12 +6,12 @@
 ## gradient and `Train.fit` when it is built. Run from `transformers/`.
 
 import Data from "pkg/train/data"
-import DistilBert from "../distilbert"
+import DistilBert from "../src/distilbert"
 import Hub from "pkg/hub/hub"
 import Optim from "pkg/train/optim"
 import Params from "pkg/train/params"
 import S from "support"
-import Sentence from "../sentence"
+import Sentence from "../src/sentence"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Train from "pkg/train/train"

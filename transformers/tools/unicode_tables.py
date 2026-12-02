@@ -1,10 +1,10 @@
-"""Writes `tokenizer/unicode_data.agc`: the Unicode tables the tokenizers need
+"""Writes `src/tokenizer/unicode_data.agc`: the Unicode tables the tokenizers need
 (Agentica has no Unicode properties or normalization of its own), from Python's
 `unicodedata`. Standard library only. Frozen data: run it by hand when the
 tables must change, then `agentica fmt` the output, and commit both.
 
-    python3 -I tools/unicode_tables.py > tokenizer/unicode_data.agc
-    agentica fmt tokenizer/unicode_data.agc
+    python3 -I tools/unicode_tables.py > src/tokenizer/unicode_data.agc
+    agentica fmt src/tokenizer/unicode_data.agc
 
 Ranges are flat lists `[lo, hi, lo, hi, ...]`, both ends included, sorted.
 """

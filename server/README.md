@@ -7,10 +7,10 @@ reference CPU backend or on XLA with a replica per device (`--backend xla`). Lat
 sampling) are not here; `--kv-blocks` keeps every sequence in one paged KV pool, and `--reuse-prefixes` lets a
 continued response reuse the KV of the turns before it.
 
-- `server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
+- `src/server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
   order, warms up representative decode batch sizes and lends the generator to its scheduler, then starts the HTTP
   server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
-- `api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
+- `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
 - `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc` and `test/replicas_test.agc` — the tests,
   against the fixture `test/chat_peer.py` writes.
@@ -23,7 +23,7 @@ continued response reuse the KV of the turns before it.
 cd server
 agentica install                     # the lock is committed; this fetches the pinned packages
 python3 -I test/chat_peer.py         # prints a temporary folder that holds chat/
-agentica server.agc --model /tmp/agentica-chat-XXXXXXXX/chat --port 8080 --max-active 10 --max-batch 10
+agentica src/server.agc --model /tmp/agentica-chat-XXXXXXXX/chat --port 8080 --max-active 10 --max-batch 10
 ```
 
 `--model` is a folder with `config.json`, `model.safetensors` and `tokenizer.json`; `--name` is the model name in
@@ -38,7 +38,7 @@ on), and the bounds below hold for each replica.
 
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 
-- Reached directly, with a key: `ML_API_KEY=... agentica server.agc --model DIR --host 0.0.0.0 --api-key-env
+- Reached directly, with a key: `ML_API_KEY=... agentica src/server.agc --model DIR --host 0.0.0.0 --api-key-env
   ML_API_KEY`. The key comes from the environment variable that `--api-key-env` names, never from the command line;
   a variable that is not set, or an empty key, stops the start. Every route, `/health` and `/metrics` included, then
   needs `Authorization: Bearer <key>` (the scheme in any case); anything else is a 401 with `WWW-Authenticate: Bearer`
@@ -66,6 +66,11 @@ block is needed, and a prompt that starts with their tokens takes them instead o
 (`Serving.Limits.reuse_prefixes`). It pays off with `previous_response_id`, whose prompt starts with the tokens of the
 response it continues. `/metrics` counts `reused_tokens` and `prefilled_tokens`.
 
+`--log-level debug` (or `AGENTICA_ML_SERVING_DEBUG=1`) prints one line per scheduler step on standard output: the
+step, prefill or decode, the device, the rows, the positions and KV room of each, whether the plan of its shape was
+compiled (`plan=compile`), found (`plan=hit`) or not used (`plan=none`), how long the row waited, and the ms of
+compile, upload, execute, fetch, pick and the rest, with the tokens it gave. The default `info` prints none.
+
 Before `Server.start` binds the HTTP listener or reports ready, it warms up representative decode batch sizes
 (`1, 2, 4, ...` up to `max_width`, plus `max_width` itself, where `max_width = min(max_active, max_batch, batch_limit)`)
 using a 1-token prefill and 1-token decode steps at the initial padded KV cache capacity (`min(8, max_position_embeddings)`).
@@ -74,6 +79,19 @@ buckets, or intermediate batch widths still compile on demand when encountered).
 any temporary caches, the generator and the model without starting the scheduler or listener. With `--kv-blocks` the
 warm-up runs the same steps over a pool of that size, opened for it and closed after it, for the widths whose
 sequences fit.
+
+On XLA a step's plan is one per batch width and KV room: a cache grows to
+the room it needs (powers of two from 8) before the step, every row of a batch grows to the batch's room, and a batch
+is padded to the next power of two up to `--max-batch` (and `--max-active`) with copies of a row whose answers are
+dropped; `/metrics` counts those steps in `padded_runs`.
+`--warm-context N` compiles every plan of prompts and answers up to `N` tokens before the listener starts: the prefill
+of each room, the growth of each smaller room to it, and the decode step of each width at each room, each compile
+logged as `warming DEVICE: ... compile_ms=...`. On Neuron, where a plan compiles for a minute or more the first time
+(the Neuron compile cache keeps it for the next start), serving without it compiles while requests wait. The flag
+works on XLA only (elsewhere it does nothing) and is refused with `--kv-blocks`, whose paged steps it does not cover.
+Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` decodes per batch width, so
+`--warm-context 128 --max-active 4 --max-batch 4` is 26 plans, about 40 minutes cold on an `inf2.xlarge` NeuronCore and 2 minutes
+from the compile cache.
 
 ```sh
 curl -s http://127.0.0.1:8080/health
@@ -138,9 +156,14 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `replicas` (so `tokens_per_second` is the sum of their rates, and `rejected_requests` counts each replica's
   refusals, one request refused by two counting twice): `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
-  `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `first_token_requests`, `generated_tokens`,
+  `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `padded_runs`, `first_token_requests`, `generated_tokens`,
   `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and
   `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
+  The compiled steps of each replica's device add `compiles` (each a shape without a plan), `plan_hits`,
+  `compile_ms`, `execute_ms`, `upload_ms`, `fetch_ms` and `pick_ms` (0 on the reference backend; over `--kv-blocks`
+  only the compiles and the runs are counted), and
+  `step_ms_p50` and `step_ms_p95` are the median and 95th percentile of its last 256 steps (the slowest replica's at
+  the top).
   Queue wait runs from `Serving.submit` to admission; prefill and decode time cover successful `Generate.step` /
   `step_batch` calls; TTFT runs from `Serving.submit` to first non-stop token delivery. Requests that fail, cancel,
   expire, or disconnect clean up `pending_requests` / `active_requests` immediately (both reach `0` on `Server.stop`),

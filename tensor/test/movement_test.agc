@@ -1,7 +1,7 @@
 ## Movement between dtypes/devices, copies, and the two stubs.
 
 import Support from "support"
-import Tensor from "../tensor"
+import Tensor from "../src/tensor"
 
 private
 

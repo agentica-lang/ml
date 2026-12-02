@@ -2,11 +2,11 @@
 ## byte), the reader of `safetensors.agc` reads back what it wrote on each backend, and writing what was read gives the
 ## same file.
 
-import Hub from "../hub"
+import Hub from "../src/hub"
 import S from "support"
-import Shards from "../shard"
+import Shards from "../src/shard"
 import Tensor from "pkg/tensor/tensor"
-import Write from "../safetensors_write"
+import Write from "../src/safetensors_write"
 
 ## 1.5 and -2.25, then 0.1, 3.0 and -0.0, as little-endian F32.
 DATA = [0, 0, 192, 63, 0, 0, 16, 192, 205, 204, 204, 61, 0, 0, 64, 64, 0, 0, 0, 128]

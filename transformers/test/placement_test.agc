@@ -1,6 +1,6 @@
 ## Where `layers_on_device` puts the blocks, the table and the head: pure, so it runs on any machine.
 
-import Placement from "../placement"
+import Placement from "../src/placement"
 import Hub from "pkg/hub/hub"
 import Tensor from "pkg/tensor/tensor"
 import Write from "pkg/hub/safetensors_write"

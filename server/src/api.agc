@@ -138,13 +138,11 @@ def app(api: Api) -> Bond.App
     routes = Bond.before(routes, ->(conn) { authorized(api, conn) })
   end
 
-  (
-    routes
+  routes
     |> Bond.get("/health", &health)
     |> Bond.get("/metrics", ->(conn) { metrics(api, conn) })
     |> Bond.post("/v1/chat/completions", ->(conn) { chat(api, conn) })
     |> Bond.post("/v1/responses", ->(conn) { responses(api, conn) })
-  )
 end
 
 ## The text the decoded `generated` adds after `sent`: `final` flushes everything, otherwise the trailing run of
@@ -331,13 +329,18 @@ def submit(api: Api, prompt: List[Int], max_tokens: Int, reply: Channel[Serving.
 end
 
 ## The members of the objects `each` added up, key by key: an `Int` and a `Float` sum, anything else keeps the first.
+## A percentile of the step time (`step_ms_p50`, `step_ms_p95`) is the slowest replica's, since it does not add up.
 def summed(each: List[JSON.Value]) -> Map[String, JSON.Value]
   out: Map[String, JSON.Value] = {}
   for v in each
     case v.node
       JSON.Node.Object(members) ->
         for key in members.keys
-          out = out.put(key, added(out.get(key), members[key]))
+          if key.start_with?("step_ms_p")
+            out = out.put(key, slowest(out.get(key), members[key]))
+          else
+            out = out.put(key, added(out.get(key), members[key]))
+          end
         end
 
       _ -> nil
@@ -345,6 +348,11 @@ def summed(each: List[JSON.Value]) -> Map[String, JSON.Value]
   end
 
   out
+end
+
+def slowest(most: Optional[JSON.Value], x: JSON.Value) -> JSON.Value
+  return x if most.none?
+  JSON.from([most.unwrap!.int.unwrap_or(0), x.int.unwrap_or(0)].max.unwrap!)
 end
 
 def added(sum: Optional[JSON.Value], x: JSON.Value) -> JSON.Value

@@ -1,7 +1,7 @@
 ## The decoder that Qwen3 (`generate.agc`), Granite MoE (`generate_granite_moe.agc`), LFM3 (`generate_lfm3.agc`),
 ## Qwen3.5 (`generate_qwen35.agc`) and Qwen4-Exp (`src/generate_qwen4_exp.agc`) share, over a key-value cache
-## (`transformers/DESIGN.md`), the design of `asr/`'s decoder (`asr/asr.agc`); the cache helpers are shared in
-## `nn/kv.agc`. A model gives a `Stepper`: its sizes, its backend, `traced` and its `stepped` function, the graph of
+## (`transformers/DESIGN.md`), the design of `asr/`'s decoder (`asr/src/asr.agc`); the cache helpers are shared in
+## `nn/src/kv.agc`. A model gives a `Stepper`: its sizes, its backend, `traced` and its `stepped` function, the graph of
 ## one step; everything else is here:
 ##
 ## - The cache of a layer is `[1, kv_heads, rows, head_dim]`, the keys already normalized and rotated, padded with zero
@@ -255,25 +255,90 @@ end
 def open[M](model: M, stepper: Stepper[M], usable: Int = 0) -> Result[Core[M]]
   ids = try Stepping.usable_ids(usable, stepper.vocab)
   cell: Channel[Stepping.Plans] = Channel.new(1)
-  try cell.send(Stepping.Plans(graphs: {}, compiles: 0), 1000)
+  try cell.send(Stepping.Plans(graphs: {}, counters: Stepping.Counters()), 1000)
   ok(Core(model: model, stepper: stepper, plans: cell, usable: ids, whole: false))
 end
 
-## The rows the tensors of `cache` hold: its capacity, 0 for an empty cache.
-def rows_of(cache: Cache) -> Int
+## How many steps `g` has compiled: a shape it has seen compiles no more.
+def compiles[M](g: Core[M]) -> Int = counters(g).compiles
+
+## The phase of a step over `cache` (`Trace.Phase`): a prompt reads into an empty cache (none of its rows in use,
+## after a rollback to 0 too), every other step decodes over one.
+def phase_of(cache: Cache) -> Trace.Phase
+  return Trace.Phase.Prompt if cache.length == 0
+  Trace.Phase.Decode
+end
+
+## The rows the tensors of `cache` hold: its KV room, 0 for an empty cache.
+def cache_rows(cache: Cache) -> Int
   return 0 if cache.keys.empty?
   Tensor.shape(cache.keys[0])[2]
 end
 
-## How many steps `g` has compiled: a shape it has seen compiles no more.
-def compiles[M](g: Core[M]) -> Int
-  case Stepping.take_plans(g.plans)
-    some(p) ->
-      _ = g.plans.send(p, 0)
-      p.compiles
-    none -> 0
+## `cache` with its keys and values padded with zero rows to `room`, by a compiled plan of `g` (one per number of rows
+## and room), so that the step that grows a cache takes the plan of its room, as the steps after it do. The cache passed
+## in is consumed, even when this fails.
+def grown[M](g: Core[M], cache: Cache, room: Int) -> Result[Cache]
+  return ok(cache) if not growable?(cache) or cache_rows(cache) >= room
+  tensors = cache.keys + cache.values
+  key = "grow #{cache_rows(cache)} #{room} #{tensors.size}"
+  plan = Stepping.planned(
+    g.plans,
+    key,
+    [],
+    [],
+    tensors.map { |t| Trace.spec_of(t) },
+    ->(xs: List[Tensor.Tensor]) { padded_all(xs, room) },
+  )
+
+  if not plan.ok?
+    finish(cache)
+    return error(plan.message)
+  end
+
+  outs = Stepping.run_plan(g.plans, plan.unwrap!, tensors)
+  Lift.close(tensors)
+  kept = try outs
+  layers = cache.keys.size
+  ok(cache.with(keys: kept.take(layers), values: kept.drop(layers)))
+end
+
+## True where the shapes of a step are kept to one plan per width and room: `Xla`, where a plan compiles for seconds to
+## minutes (Neuron). ggml compiles a step at once and keeps its F16 cache as it is, padded inside the step.
+def buckets?(backend: Tensor.Backend) -> Bool
+  case backend
+    Tensor.Backend.Xla(_) -> true
+    _ -> false
   end
 end
+
+## True when `cache` holds rows where steps are bucketed (`buckets?`): a cache kept on the host
+## (`Placement.Kv.Host`) is not grown.
+def growable?(cache: Cache) -> Bool
+  cache.length > 0 and not cache.keys.empty? and buckets?(Tensor.backend(cache.keys[0]))
+end
+
+## Each cache tensor of `xs` (`[1, heads, rows, width]`) with zero rows after its own up to `room`.
+def padded_all(xs: List[Tensor.Tensor], room: Int) -> Result[List[Tensor.Tensor]]
+  out: List[Tensor.Tensor] = []
+  for t in xs
+    shape = Tensor.shape(t)
+    gap = try Tensor.zeros([shape[0], shape[1], room - shape[2], shape[3]], Tensor.dtype(t), Tensor.backend(t))
+    out = out.push(try Tensor.concat([t, gap], 2))
+  end
+
+  ok(out)
+end
+
+## Finishes every cache of `caches`.
+def finish_all(caches: List[Cache]) -> Void
+  for c in caches
+    finish(c)
+  end
+end
+
+## What the compiled steps of `g` cost so far (`Stepping.Counters`).
+def counters[M](g: Core[M]) -> Stepping.Counters = Stepping.counters(g.plans)
 
 ## Ends the pins of the compiled steps of `g`, which a later call compiles again. Call it before the weights of the
 ## model are closed.
@@ -284,7 +349,7 @@ def close[M](g: Core[M]) -> Void
         Trace.close(p.graphs[key])
       end
 
-      _ = g.plans.send(Stepping.Plans(graphs: {}, compiles: p.compiles), 0)
+      _ = g.plans.send(Stepping.Plans(graphs: {}, counters: p.counters), 0)
     none -> nil
   end
 end
@@ -307,7 +372,10 @@ def start(sight: Optional[Sight] = none) -> Cache = Cache(keys: [], values: [], 
 ## never step a cache twice or read one after it was stepped.
 def step[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Stepping.Picked[Cache]]
   s = try advance(g, cache, ids, Stepping.Head.Pick)
+  picking = Time.monotonic_ms
   found = Stepping.chosen(s.head, g.usable)
+  picked = Time.monotonic_ms - picking
+  Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(pick_ms: c.pick_ms + picked) })
   if not found.ok?
     finish(s.cache)
   end
@@ -790,8 +858,13 @@ def advance[M](
   end
 
   n = ids.size
-  # A rollback keeps the rows of the cache, which can be more than its length needs.
-  room = [Padded.capacity(cache.length + n, s.limit), rows_of(cache)].max.unwrap!
+  # A cache keeps the rows it holds (after a rollback, or the room of a batch it was in), and grows before the step to
+  # the room it needs where the step compiles: the plan of a step is then one per width and room.
+  room = [Padded.capacity(cache.length + n, s.limit), cache_rows(cache)].max.unwrap!
+  if cache_rows(cache) < room and growable?(cache)
+    cache = try grown(g, cache, room)
+  end
+
   # A prompt is padded to the capacity; a later step is `n` tokens (1 for single-token decode).
   width = 1
   if cache.length == 0
@@ -801,6 +874,7 @@ def advance[M](
   end
 
   backend = s.backend
+  uploading = Time.monotonic_ms
   made = fed_inputs(s, ids, cache.fed, cache.length, width, room, backend)
   if not made.ok?
     finish(cache)
@@ -816,6 +890,8 @@ def advance[M](
   end
 
   feed = seen.unwrap!
+  uploaded = Time.monotonic_ms - uploading
+  Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(upload_ms: c.upload_ms + uploaded) })
   held = cache.keys + cache.values
   in_place = Stepping.in_place?(backend, cache.keys, width, room)
   reach = room
@@ -870,10 +946,16 @@ def compiled_step[M](
 ) -> Result[Advanced]
   s = g.stepper
   args = fed + cache.keys + cache.values + cache.states + feed_args(feed)
-  rows = rows_of(cache)
+  rows = cache_rows(cache)
   width = Tensor.shape(fed[0])[0]
   keys = Stepping.reaches(width, rows, room, reach, mode)
-  tag = feed.tag
+  phase = phase_of(cache)
+  # on XLA the phase is part of the key: a prompt and a step of one shape are two programs where the flags differ
+  tag = case s.backend
+    Tensor.Backend.Xla(_) -> feed.tag + " #{phase}"
+    _ -> feed.tag
+  end
+
   plan = try Stepping.planned(
     g.plans,
     keys.key + tag,
@@ -898,15 +980,17 @@ def compiled_step[M](
         ),
       )
     },
+    phase,
   )
 
-  outs = try Trace.run(plan, args)
+  outs = try Stepping.run_plan(g.plans, plan, args)
   sized = counted(s, outs)
   if not sized.ok?
     Lift.close(outs)
     return error(sized.message)
   end
 
+  fetching = Time.monotonic_ms
   head = Tensor.to_list(outs[0])
   Lift.close([outs[0]])
   if not head.ok?
@@ -915,6 +999,8 @@ def compiled_step[M](
   end
 
   kept = try hosted(s, outs.drop(1))
+  fetched = Time.monotonic_ms - fetching
+  Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(fetch_ms: c.fetch_ms + fetched) })
   ok(Advanced(head: head.unwrap!, cache: cache_of(s, kept)))
 end
 
@@ -1364,7 +1450,7 @@ def copied_on_device[M](
     },
   )
 
-  picked = try Trace.run(read, reading)
+  picked = try Stepping.run_plan(g.plans, read, reading)
   writing = tensors + picked + [into]
   write = Stepping.planned(
     g.plans,
@@ -1387,7 +1473,7 @@ def copied_on_device[M](
     return error(write.message)
   end
 
-  done = Trace.run(write.unwrap!, writing)
+  done = Stepping.run_plan(g.plans, write.unwrap!, writing)
   Lift.close(picked)
   done
 end
@@ -1458,7 +1544,7 @@ def compiled_paged[M](
     },
   )
 
-  Trace.run(plan, args)
+  Stepping.run_plan(g.plans, plan, args)
 end
 
 ## The same step, run now in an arena that keeps the new pool and the head alone, in the order of `compiled_paged`.

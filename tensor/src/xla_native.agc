@@ -41,9 +41,16 @@ extern module "xla"
   compute def readback(b: Buffer) -> Result[List[Float]]
   ## The StableHLO module `text` compiled for `devices`, which today is one device; it must return `outputs` tensors.
   ## `donated` are the inputs the text aliases to an output (`tf.aliasing_output`): a run gives up those buffers, and
-  ## keeps the others. A program of the same text and devices compiled lately comes from the cache of the process (32
-  ## programs), compiled once.
-  compute def compile(text: String, outputs: Int, donated: List[Int], devices: List[Int]) -> Result[Program]
+  ## keeps the others. `flags` are the flags of Neuron's compiler for this program, which a CPU plugin does not read.
+  ## A program of the same text and flags compiled lately comes from the cache of the process (32 programs), compiled
+  ## once for every device where the plugin compiles portable programs (our CPU plugin), else once per device.
+  compute def compile(text: String, outputs: Int, donated: List[Int], devices: List[Int], flags: String) -> Result[Program]
+  ## `NEURON_CC_FLAGS` as it was when the plugin opened, or its current value before the plugin opens: the flags a
+  ## compile puts back after it sets those of its program.
+  def cc_flags() -> String
+  ## The scratchpad page of Neuron's runtime in MB (`NEURON_SCRATCHPAD_PAGE_SIZE`), 0 when unset. Before the plugin
+  ## opens, an unset variable becomes `mb` when that is positive; after, the page the plugin opened with.
+  def scratchpad(mb: Int) -> Int
   ## The arguments of one run of a program, collected by `arg`: it holds each buffer until it is freed, so a buffer
   ## closed meanwhile is still there for the run.
   resource Call
