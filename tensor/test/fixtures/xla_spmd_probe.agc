@@ -28,6 +28,16 @@ ROW = (
   "    return %0 : tensor<2x6xf32>\n  }\n}\n"
 )
 
+ADD = (
+  "module @add attributes {mhlo.num_partitions = 2 : i32, mhlo.num_replicas = 1 : i32} {\n" +
+  "  sdy.mesh @mesh = <[\"m\"=2]>\n" +
+  "  func.func public @main(%x: tensor<2x4xf32> {tf.aliasing_output = 0 : i32, " +
+  "sdy.sharding = #sdy.sharding<@mesh, [{}, {\"m\"}]>}) -> " +
+  "(tensor<2x4xf32> {sdy.sharding = #sdy.sharding<@mesh, [{}, {\"m\"}]>}) {\n" +
+  "    %0 = stablehlo.add %x, %x : tensor<2x4xf32>\n" +
+  "    return %0 : tensor<2x4xf32>\n  }\n}\n"
+)
+
 ONE = (
   "module @one {\n" +
   "  func.func public @main(%x: tensor<2x4xf32>, %w: tensor<4x6xf32>) -> tensor<2x6xf32> {\n" +
@@ -73,6 +83,11 @@ def checks() -> Result[List[String]]
   )
 
   out = out.push("row #{row[0] == whole} #{row[1] == whole}")
+  out = out.push("donated #{try donated()}")
+  compiles = XlaRaw.compiles()
+  Native.close(try XlaRaw.compile(COL, 1, [], [0, 1], ""))
+  Native.close(try XlaRaw.compile(COL, 1, [], [1, 0], ""))
+  out = out.push("compiles in the other order #{XlaRaw.compiles() - compiles}")
   out = out.push("twice #{XlaRaw.compile(COL, 1, [], [0, 0], "").message}")
   out = out.push(
     "short #{run(COL, [0, 1], [Arg(shape: [2, 4], values: x), left, Arg(shape: [2, 4], values: x)]).message}",
@@ -117,6 +132,31 @@ def run(text: String, devices: List[Int], args: List[Arg], on: List[Int] = []) -
   Native.close(p)
   return error(ran.message) if not ran.ok?
   ok(values)
+end
+
+## A run of `ADD`, which updates its input in place: the input's shard on each device is used up (its readback
+## fails), and each device answers its doubled shard.
+def donated() -> Result[String]
+  p = try XlaRaw.compile(ADD, 1, [0], [0, 1], "")
+  c = XlaRaw.call(p)
+  shards = [
+    try XlaRaw.upload([2, 2], [1.0, 2.0, 3.0, 4.0], 0, 0),
+    try XlaRaw.upload([2, 2], [5.0, 6.0, 7.0, 8.0], 0, 1),
+  ]
+
+  for b in shards
+    try XlaRaw.arg(c, b)
+  end
+
+  outs = try XlaRaw.execute(c)
+  text = "#{shards.map { |b| XlaRaw.readback(b).ok? }} #{try XlaRaw.readback(outs[0])} #{try XlaRaw.readback(outs[1])}"
+  for b in shards + outs
+    Native.close(b)
+  end
+
+  Native.close(c)
+  Native.close(p)
+  ok(text)
 end
 
 ## The columns `from...to` of the `rows`x`cols` row-major `values`.

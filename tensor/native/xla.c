@@ -5,8 +5,9 @@
    release xla-c9276de87e15), which `load_plugin` accepts.
 
    One client serves the process, with every device it can address; a `device` argument is an index into them. A
-   buffer lives on one device, and a program is compiled for one and runs there, or for several (`parts`, ml#250):
-   XLA's SPMD partitioner splits it as its `mhlo.sharding` annotations say, and a run takes each device's shards. A buffer and a program are
+   buffer lives on one device, and a program is compiled for one and runs there, or for several (`parts`,
+   ml#250): XLA's SPMD partitioner splits it as its Shardy annotations (`sdy.sharding`) say, and a run takes each
+   device's shards. A buffer and a program are
    refcounted, so a run (`Call`) holds what it reads even when its handle is closed meanwhile. */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -1409,7 +1410,8 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
     donated = false;
     for (j = 0; j < c->program->ndonated; j++) donated = donated || c->program->donated[j] == (int64_t)i;
     for (d = 0; donated && d < parts; d++) {
-      for (j = 0; donated && j < per && d * per + i < c->count && d * per + j < c->count; j++) {
+      /* count is parts * per, checked above; the bound is spelled out for clang's analyzer */
+      for (j = 0; donated && j < per && d * per + per <= c->count; j++) {
         donated = j == i || args[d * per + j] != args[d * per + i];
       }
     }

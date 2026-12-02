@@ -1,6 +1,7 @@
 ## One program split over several devices by XLA's SPMD partitioner (ml#250): our CPU plugin with two host devices
 ## (`AGENTICA_ML_XLA_CPU_DEVICES=2`) runs a matmul split by the columns of its weight and one split by its contracted
-## dimension, Shardy-annotated, and each device's shard equals that part of the one-device answer.
+## dimension, Shardy-annotated, and each device's shard equals that part of the one-device answer; an input updated in
+## place is used up on every device, and the same text on the devices in another order is another program.
 ## `fixtures/xla_spmd_probe.agc` runs in a process of its own, with that environment. Run from `tensor/`.
 
 import Support from "xla_support"
@@ -26,6 +27,8 @@ def test_a_program_split_over_two_devices_answers_as_on_one() -> Result[Void]
     [
       "col true true",
       "row true true",
+      "donated [false, false] [2.0, 4.0, 6.0, 8.0] [10.0, 12.0, 14.0, 16.0]",
+      "compiles in the other order 1",
       "twice a device is twice in the devices of a program",
       "short a split run takes the same number of arguments on each device",
       "swapped an argument of the run is on another device than its program",
