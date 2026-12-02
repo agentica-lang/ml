@@ -16,10 +16,15 @@ import Trace from "pkg/tensor/trace"
 import Lift from "lift"
 import Sample from "sample"
 
-## The compiled steps by shape, and what they cost so far.
+## The start of the error of a step whose plan was not compiled before the plans were sealed.
+NOT_WARMED = "plan_not_warmed"
+
+## The compiled steps by shape, and what they cost so far. `sealed` plans compile nothing more (`seal`): a step
+## whose plan is missing is refused.
 struct Plans
   graphs: Map[String, Trace.Compiled]
   counters: Counters
+  sealed: Bool = false
 end
 
 ## What the compiled steps of one generator (one device) cost since it opened: the plans compiled (`compiles`, each a
@@ -35,6 +40,8 @@ struct Counters
   upload_ms: Int = 0
   fetch_ms: Int = 0
   pick_ms: Int = 0
+  ## The steps refused because their plan was missing from sealed plans.
+  refused: Int = 0
 end
 
 struct Candidate
@@ -180,6 +187,11 @@ def planned(
         end
       end
 
+      if p.sealed
+        _ = plans.send(p.with(counters: p.counters.with(refused: p.counters.refused + 1)), 0)
+        return error("#{NOT_WARMED}: the plan #{key} was not compiled before serving")
+      end
+
       _ = plans.send(p, 0)
     none -> nil
   end
@@ -199,7 +211,7 @@ def planned(
 
       c = p.counters
       counters = c.with(compiles: c.compiles + 1, compile_ms: c.compile_ms + took)
-      _ = plans.send(Plans(graphs: graphs.put(key, compiled), counters: counters), 0)
+      _ = plans.send(Plans(graphs: graphs.put(key, compiled), counters: counters, sealed: p.sealed), 0)
     none -> nil
   end
 
@@ -222,6 +234,15 @@ def counters(plans: Channel[Plans]) -> Counters
       _ = plans.send(p, 0)
       p.counters
     none -> Counters()
+  end
+end
+
+## Seals `plans`: from now on a step whose plan is missing is refused (`NOT_WARMED`), not compiled. An error when the
+## plans could not be taken in time.
+def seal(plans: Channel[Plans]) -> Result[Void]
+  case take_plans(plans)
+    some(p) -> plans.send(p.with(sealed: true), 0)
+    none -> error("the plans could not be taken to seal them")
   end
 end
 

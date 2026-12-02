@@ -95,6 +95,35 @@ def xla_present() -> Result[Bool]
   error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
 end
 
+## `--warm-context N` warms the KV rooms 8, 16, ... up to the capacity of `N` tokens, never past the model's positions.
+def test_warm_rooms_double_up_to_the_context() -> Result[Void]
+  try Test.eq(Server.warm_rooms(100, 4096), [8, 16, 32, 64, 128])
+  try Test.eq(Server.warm_rooms(64, 40), [8, 16, 32, 40])
+  try Test.eq(Server.warm_rooms(1, 4096), [8])
+  ok()
+end
+
+## Sealed plans refuse only a missing compiled plan: the reference backend steps eagerly, so a sealed server answers.
+def test_a_sealed_server_on_the_reference_backend_answers() -> Result[Void]
+  with_chat do |dir|
+    running = try Server.start(
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      Serving.Limits(max_active: 2, max_batch: 2),
+      Server.Auth(),
+      [Tensor.Backend.Reference],
+      compile_on_demand: some(false),
+    )
+
+    answered = Replicas.answer(Server.local_port(running))
+    stop = Server.stop(running)
+    try Test.assert((try answered).size > 0, "the sealed server answered nothing")
+    stop
+  end
+end
+
 ## Over a paged pool the warm-up steps the widths whose sequences fit in it: 3 usable blocks of 4 hold one 1-token
 ## prompt while it runs (the blocks of 8 tokens), so only width 1 is warmed; a larger pool warms every width.
 def test_paged_warmup_steps_the_widths_that_fit() -> Result[Void]

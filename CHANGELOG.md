@@ -6,9 +6,16 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
-- On Neuron's plugin each NeuronCore compiles its own programs from the start: the plugin compiles a portable program but cannot run it on core 1. `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway (ml#508).
+- On Neuron's plugin each NeuronCore compiles its own programs again, from the start: the plugin compiles a portable program but cannot run it on core 1. `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway; our CPU plugin keeps one portable program for every device (ml#508).
+
+### server
+
+- The replicas warm up at once, each logs a `warmed DEVICE: ...` summary line, and with `--warm-context` every other replica takes the plans in the opposite order (ml#509).
+- On a NeuronCore with `--warm-context` the server compiles nothing while it serves: a request past the warmed tokens is a 503 `plan_not_warmed`, counted in `/metrics` as `not_warmed_requests`; `--compile-on-demand` compiles it instead (ml#509).
+
 ### transformers
 
+- `Generate.seal(g)`: a later step whose plan is missing fails with `Stepping.NOT_WARMED` instead of compiling, counted as `Stepping.Counters.refused` and in `Serving.Stats.refused_plans` (ml#509).
 - On XLA, a decode step of one row and a batch step write their new keys and values into the cache in place (`set_rows`, aliased): the run reuses the cache's buffers instead of writing a whole new cache. Qwen3-0.6B on an inf2.xlarge NeuronCore decodes 8% faster with one row and 26% faster with four (ml#491).
 
 ## [0.8.0] - 2026-12-01

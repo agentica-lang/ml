@@ -40,8 +40,8 @@ hardware only for what the list below names.
   assignment is a separate compile. Dynamic sizes go through buckets (batch
   width, KV room) plus padding.
 - **The cache key** is the HLO hash plus a flags hash. A device assignment
-  adds to it, so ml compiles portable programs (no device, #508) where the
-  plugin takes them. Keep the compile cache on the node between runs.
+  adds to it; ml compiles portable programs (no device, #508) only where the
+  plugin runs them, not on Neuron. Keep the compile cache on the node between runs.
 - **Cost** (inf2.xlarge, Qwen3-0.6B): a cold batch-decode plan takes about
   220-250 s. The 26 server plans take about 40 min per core cold, or 115 s
   from the cache.
@@ -56,8 +56,10 @@ hardware only for what the list below names.
   cannot run it on core 1 ("cannot reserve thunk execution on a null
   device", inf2, neuronx-cc 2.28), so on Neuron each core compiles its own
   program (#508); `AGENTICA_ML_XLA_PORTABLE=1` tries portable anyway. Our
-  CPU plugin compiles one portable program for every device. Warm-up
-  and serving rules are planned in #509.
+  CPU plugin compiles one portable program for every device. The server's
+  replicas warm at once, and with `--warm-context` on Neuron its plans are
+  sealed: no compile while serving, a 503 `plan_not_warmed` instead, unless
+  `--compile-on-demand` (#509).
 - **KV cache:** room growth and padding run on XLA only (open issue #501).
   ggml cannot hold an F16 `full`. On XLA, `set_rows` is aliased in place
   (#506), and the one-row and batch decode steps write the cache with it
