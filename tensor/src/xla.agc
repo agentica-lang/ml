@@ -403,6 +403,13 @@ def compiles() -> Int
   XlaRaw.compiles()
 end
 
+## The most compiles that ran at once since the last call, of those that set `NEURON_CC_FLAGS` (Neuron's plugin, or
+## ours under `AGENTICA_ML_XLA_CC_FLAGS=1`), for a test; 0 without the module.
+def compile_peak() -> Int
+  return 0 if !loaded?()
+  XlaRaw.compile_peak()
+end
+
 ## How many XLA buffers are alive in the process, for a test; 0 without the module.
 def buffers() -> Int
   return 0 if !loaded?()

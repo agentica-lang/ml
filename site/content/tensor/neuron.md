@@ -115,7 +115,7 @@ export NEURON_RT_VISIBLE_CORES=0-1
 agentica src/server.agc --model ~/models/qwen3-0.6b --backend xla --port 8080 --max-active 4 --max-batch 4 --warm-context 128
 ```
 
-Before it says `serving ... with 2 replicas`, the server compiles the decode steps of its batch widths and, with `--warm-context 128`, every plan of prompts and answers up to 128 tokens (the server README has the plans). Each core compiles its own plans ([ml#508](https://github.com/agentica-lang/ml/issues/508)), and core 1 finds core 0's compiles in Neuron's compile cache. A cold decode plan of Qwen3-0.6B takes about 4 minutes, and the compiles run one at a time, so a fresh cache takes long; later starts find the programs in the cache. Without `--warm-context`, a plan compiles while its request waits. Then stream an answer:
+Before it says `serving ... with 2 replicas`, the server compiles the decode steps of its batch widths and, with `--warm-context 128`, every plan of prompts and answers up to 128 tokens (the server README has the plans). Each core compiles its own plans ([ml#508](https://github.com/agentica-lang/ml/issues/508)), and core 1 finds core 0's compiles in Neuron's compile cache. A cold decode plan of Qwen3-0.6B takes about 4 minutes, so a fresh cache takes long, even though the compiles of a phase run at once on both cores, up to half the CPUs (`AGENTICA_ML_XLA_COMPILES` sets how many, [ml#521](https://github.com/agentica-lang/ml/issues/521)); later starts find the programs in the cache. Without `--warm-context`, a plan compiles while its request waits. Then stream an answer:
 
 ```sh
 curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \

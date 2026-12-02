@@ -24,6 +24,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 /* The dtype codes of `src/xla.agc` (`code_of`), in order. */
 enum { DT_F32, DT_F64, DT_I32, DT_I64, DT_I16, DT_I8, DT_U8, DT_BOOL, DT_F16, DT_BF16, DT_COUNT };
@@ -66,16 +68,28 @@ static bool sets_cc_flags;
    published, so read without a lock once `loaded()`. */
 static int64_t opened_page_mb;
 static int64_t page_mb(void);
+static int64_t positive_env(const char *name, int64_t otherwise);
+static int64_t cpus_half(void);
 /* Whether the plugin compiles a program for no device in particular (`compile_portable_executable`), run on the
    device of its call: 0 not known yet, 1 it does, -1 it does not and each device compiles its own (atomic). It turns
    -1 when a portable compile is refused, when a portable run fails, or at open under AGENTICA_ML_XLA_PORTABLE=0 or
    on Neuron's plugin. */
 static int portable;
-/* Held over the whole of every compile while `sets_cc_flags` (minutes on Neuron): for reading by a compile with the
-   opened flags, for writing by one that sets the variable, so no compile sees another's flags. Compiles with the
-   opened flags run together; one that sets the variable runs alone (glibc's default rwlock lets readers go first, so
-   it may wait behind `Phase.Any` compiles, which are rare on Neuron). */
-CC_LOCK_LEVEL(3) static pthread_rwlock_t cc_flags_lock = PTHREAD_RWLOCK_INITIALIZER;
+/* The gate of the compiles while `sets_cc_flags` (minutes each on Neuron, ml#521): the compiles inside it all have
+   the flags `gate_flags`, which NEURON_CC_FLAGS holds, so no compile sees another's flags. A compile with those flags
+   joins the ones running, up to `gate_bound` at once; one with other flags waits until none runs, then sets the
+   variable. While one waits for other flags, a compile that came after it does not join, and when the gate empties
+   only such a waiter goes in, so it is not starved; those that waited before the last switch of the flags still join
+   (`gate_era`). The last to leave puts the opened value back, and `gate_flags` keeps the last flags. */
+CC_LOCK_LEVEL(3) static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gate_changed = PTHREAD_COND_INITIALIZER;
+static char *gate_flags;      /* the flags of the compiles inside, or of the last ones; NULL before the first */
+static size_t gate_inside;
+static size_t gate_switchers; /* waiting compiles whose flags are not `gate_flags` */
+static uint64_t gate_era;     /* one more at each switch of the flags */
+static size_t gate_bound;     /* set at open: AGENTICA_ML_XLA_COMPILES, else half the CPUs, at least 1 */
+static size_t gate_peak;      /* the most compiles inside at once, for a test (`xla_compile_peak`) */
+static int64_t compile_delay_ms; /* set at open: AGENTICA_ML_XLA_COMPILE_DELAY_MS, a slow compile for a test */
 
 struct buffer {
   int refs; /* atomic */
@@ -520,6 +534,8 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
     opened_page_mb = page_mb();
     given = getenv("AGENTICA_ML_XLA_PORTABLE");
     if (given != NULL && strcmp(given, "0") == 0) __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
+    gate_bound = (size_t)positive_env("AGENTICA_ML_XLA_COMPILES", cpus_half());
+    compile_delay_ms = positive_env("AGENTICA_ML_XLA_COMPILE_DELAY_MS", 0);
     flags = NULL;
     ok = load_plugin(copy, cpu_devices, why, sizeof why);
     if (ok) {
@@ -533,6 +549,25 @@ an_term xla_open(an_env *env, ng_str path, int64_t cpu_devices) {
   free(flags);
   if (!ok) return failed(env, why);
   return xla_result_Void_ok(env, an_void(env));
+}
+
+/* The variable `name` when it is a positive number, else `otherwise`. */
+static int64_t positive_env(const char *name, int64_t otherwise) {
+  const char *given = getenv(name);
+  char *end;
+  long long v;
+
+  if (given == NULL || *given == '\0') return otherwise;
+  errno = 0;
+  v = strtoll(given, &end, 10);
+  if (errno != 0 || *end != '\0' || v <= 0) return otherwise;
+  return (int64_t)v;
+}
+
+/* Half the CPUs online, at least 1: each of Neuron's compiles takes CPU and memory. */
+static int64_t cpus_half(void) {
+  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  return n >= 2 ? (int64_t)(n / 2) : 1;
 }
 
 /* NEURON_SCRATCHPAD_PAGE_SIZE in MB, 0 when it is unset or empty, -1 when it is anything else but a positive number. */
@@ -967,6 +1002,61 @@ static size_t compile_options(int64_t id, uint8_t *out) {
   return k;
 }
 
+/* Sets NEURON_CC_FLAGS to `flags`, or to what it was at open when they are the opened ones. */
+static bool set_cc_flags(const char *flags) {
+  if (strcmp(flags, opened_cc_flags) != 0) return setenv("NEURON_CC_FLAGS", flags, 1) == 0;
+  if (opened_cc_flags_set) return setenv("NEURON_CC_FLAGS", opened_cc_flags, 1) == 0;
+  return unsetenv("NEURON_CC_FLAGS") == 0;
+}
+
+/* Waits to compile with `flags`, which the gate then owns, and enters the gate: false when the variable cannot be
+   set, and the compile does not run. */
+static bool gate_enter(char *flags) {
+  uint64_t came;
+  bool counted = false;
+  bool ok = true;
+
+  pthread_mutex_lock(&gate_lock);
+  came = gate_era;
+  for (;;) {
+    bool same = gate_flags != NULL && strcmp(gate_flags, flags) == 0;
+    if (gate_inside == 0 && (counted || gate_switchers == 0)) break;
+    if (gate_inside > 0 && same && gate_inside < gate_bound && (gate_switchers == 0 || came < gate_era)) break;
+    if (!same && !counted) gate_switchers++;
+    if (same && counted) gate_switchers--;
+    counted = !same;
+    pthread_cond_wait(&gate_changed, &gate_lock);
+  }
+  if (counted) gate_switchers--;
+  if (gate_inside == 0) {
+    ok = set_cc_flags(flags);
+    if (ok && (gate_flags == NULL || strcmp(gate_flags, flags) != 0)) {
+      free(gate_flags);
+      gate_flags = flags;
+      flags = NULL;
+      gate_era++;
+    }
+  }
+  if (ok) {
+    gate_inside++;
+    if (gate_inside > gate_peak) gate_peak = gate_inside;
+  } else {
+    (void)set_cc_flags(opened_cc_flags);
+  }
+  pthread_cond_broadcast(&gate_changed);
+  pthread_mutex_unlock(&gate_lock);
+  free(flags);
+  return ok;
+}
+
+/* Leaves the gate; the last compile out puts the opened flags back. */
+static void gate_leave(void) {
+  pthread_mutex_lock(&gate_lock);
+  if (--gate_inside == 0) (void)set_cc_flags(opened_cc_flags);
+  pthread_cond_broadcast(&gate_changed);
+  pthread_mutex_unlock(&gate_lock);
+}
+
 /* A new program of `k` compiled by the plugin, or NULL with the error term in `failure`. */
 static struct program *compile_text(an_env *env, const struct key *k, an_term *failure) {
   uint8_t options[32];
@@ -989,30 +1079,18 @@ static struct program *compile_text(an_env *env, const struct key *k, an_term *f
                                  .program = &program,
                                  .compile_options = (const char *)options,
                                  .compile_options_size = options_size};
-  if (sets_cc_flags && strlen(opened_cc_flags) == k->flags.len &&
-      memcmp(opened_cc_flags, k->flags.data, k->flags.len) == 0) {
-    pthread_rwlock_rdlock(&cc_flags_lock);
-    err = a->PJRT_Client_Compile(&cc);
-    pthread_rwlock_unlock(&cc_flags_lock);
-  } else if (sets_cc_flags) {
+  if (sets_cc_flags) {
     char *flags = (char *)malloc(k->flags.len + 1);
     if (flags == NULL) return *failure = failed(env, "out of memory"), NULL;
     memcpy(flags, k->flags.data, k->flags.len);
     flags[k->flags.len] = '\0';
-    pthread_rwlock_wrlock(&cc_flags_lock);
-    if (setenv("NEURON_CC_FLAGS", flags, 1) != 0) {
-      pthread_rwlock_unlock(&cc_flags_lock);
-      free(flags);
-      return *failure = failed(env, "cannot set NEURON_CC_FLAGS for the compile"), NULL;
+    if (!gate_enter(flags)) return *failure = failed(env, "cannot set NEURON_CC_FLAGS for the compile"), NULL;
+    if (compile_delay_ms > 0) {
+      struct timespec d = {.tv_sec = compile_delay_ms / 1000, .tv_nsec = (compile_delay_ms % 1000) * 1000000};
+      (void)nanosleep(&d, NULL);
     }
     err = a->PJRT_Client_Compile(&cc);
-    if (opened_cc_flags_set) {
-      (void)setenv("NEURON_CC_FLAGS", opened_cc_flags, 1);
-    } else {
-      (void)unsetenv("NEURON_CC_FLAGS");
-    }
-    pthread_rwlock_unlock(&cc_flags_lock);
-    free(flags);
+    gate_leave();
   } else {
     err = a->PJRT_Client_Compile(&cc);
   }
@@ -1255,5 +1333,15 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
 }
 
 an_term xla_buffers(an_env *env) { return an_int(env, __atomic_load_n(&live_buffers, __ATOMIC_RELAXED)); }
+
+an_term xla_compile_peak(an_env *env) {
+  size_t peak;
+
+  pthread_mutex_lock(&gate_lock);
+  peak = gate_peak;
+  gate_peak = gate_inside;
+  pthread_mutex_unlock(&gate_lock);
+  return an_int(env, (int64_t)peak);
+}
 
 XLA_NATIVE_MODULE(NULL)

@@ -746,8 +746,11 @@ end
   phase (`Trace.Phase`: `Prompt`, `Decode`, `Any`; `src/xla_device.agc`):
   Neuron's plugin reads `NEURON_CC_FLAGS` for `neuronx-cc` and keys its own
   compile cache by them (whether at each compile is still to be checked on
-  inf2), so a compile with other flags than the opened ones sets the variable
-  under a lock and puts it back after;
+  inf2), so the compiles pass a gate (`gate_enter`): those with the flags
+  the variable holds run at once, up to `AGENTICA_ML_XLA_COMPILES` (half the
+  CPUs by default), and one with other flags waits until none runs, sets the
+  variable, and the last out puts it back (ml#521;
+  `AGENTICA_ML_XLA_COMPILE_DELAY_MS`, a test knob, slows each compile);
   the base of every phase is the variable as it was when the plugin opened. A
   CPU plugin reads no such flags and the environment is left alone. The cache of
   the process keys a program by its text and its flags, and by its device only

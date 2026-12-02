@@ -66,4 +66,6 @@ extern module "xla"
   def buffers() -> Int
   ## How many programs the process has compiled (the misses of the cache), for a test.
   def compiles() -> Int
+  ## The most compiles that ran at once since the last call (those that set `NEURON_CC_FLAGS`), for a test.
+  def compile_peak() -> Int
 end
