@@ -392,6 +392,13 @@ def past_warmed?(api: Api, prompt: Int, max_tokens: Int) -> Bool
   true
 end
 
+## The default budget of a request that names none, cut to the tokens warmed after a prompt of `prompt` tokens, so a
+## client that does not set it is not refused for the default alone.
+def warmed_default(api: Api, prompt: Int, budget: Int) -> Int
+  return budget if api.warmed_tokens == 0 or prompt >= api.warmed_tokens
+  [budget, api.warmed_tokens - prompt].min.unwrap!
+end
+
 def not_warmed(api: Api, prompt: Int, max_tokens: Int) -> String
   (
     "#{Stepping.NOT_WARMED}: the prompt of #{prompt} tokens and #{max_tokens} new ones go past the #{api.warmed_tokens} tokens warmed (--warm-context)"
@@ -436,6 +443,10 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   text = try bad_request("the messages do not fit the chat template", Chat.apply(api.model_type, turns))
   prompt = try bad_request("the prompt is not encodable", Bpe.encode(api.tok, text))
   return Bond.bad_request("the prompt encodes to no token") if prompt.empty?
+
+  if body.max_tokens.none?
+    max_tokens = warmed_default(api, prompt.size, max_tokens)
+  end
 
   if prompt.size + max_tokens > api.max_positions
     return Bond.bad_request(
@@ -514,6 +525,10 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 
   text = try bad_request("the input does not fit the chat template", Chat.apply(api.model_type, turns))
   prompt = history + try bad_request("the prompt is not encodable", Bpe.encode(api.tok, closing + text))
+  if body.max_output_tokens.none?
+    max_tokens = warmed_default(api, prompt.size, max_tokens)
+  end
+
   if prompt.size + max_tokens > api.max_positions
     return Bond.bad_request(
       "the prompt of #{prompt.size} tokens and #{max_tokens} new ones do not fit #{api.max_positions} positions",

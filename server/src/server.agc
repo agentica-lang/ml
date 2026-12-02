@@ -104,13 +104,45 @@ def start(
     end
   end
 
-  tasks = (0...opened.size).map { |i| Task.spawn do warmed(opened[i], limits, warm, i % 2 == 1) end }
-  results: List[Result[Warmup]] = tasks.map { |t| Task.await(t) }
-  for r in results
-    if not r.ok?
-      close_opened(opened)
-      return error(r.message)
+  # Each warm-up runs in the task of its replica's scheduler, which keeps the plans it compiles; all run at once.
+  started: List[Serving.Server] = []
+  outs: List[Channel[Warmup]] = []
+  for i in 0...opened.size
+    o = opened[i]
+    out: Channel[Warmup] = Channel.new(1)
+    reverse = i % 2 == 1
+    prepare = ->(g: Generate.Generator) { warmed_into(o.with(generator: g), limits, warm, reverse, out) }
+    case Serving.start(o.generator, limits, prepare: some(prepare))
+      ok(serving) ->
+        started = started.push(serving)
+        outs = outs.push(out)
+      error(e) ->
+        _ = undo_started(opened, started, started.map { |_| true })
+        close_opened(opened.drop(i))
+        return error(e.message)
     end
+  end
+
+  failure = ""
+  ready: List[Bool] = []
+  for i in 0...started.size
+    r = Serving.ready(started[i])
+    ready = ready.push(r.ok?)
+    if not r.ok? and failure == ""
+      failure = "#{opened[i].backend}: #{r.message}"
+    end
+  end
+
+  if failure != ""
+    _ = undo_started(opened, started, ready)
+    return error(failure)
+  end
+
+  replicas: List[Replica] = []
+  for i in 0...opened.size
+    o = opened[i]
+    w = outs[i].recv(0)
+    replicas = replicas.push(Replica(serving: started[i], generator: o.generator, model: o.model, warmup: w.unwrap!))
   end
 
   sealed = not compile_on_demand.unwrap_or(not (warm > 0 and on.any? { |b| neuron?(b) }))
@@ -120,23 +152,8 @@ def start(
       Generate.seal(o.generator)
     end
 
-    if warm > 0
+    if warm > 0 and Generate.buckets?(opened[0].generator)
       warmed_tokens = warm_rooms(warm, opened[0].model.config.max_position_embeddings).last
-    end
-  end
-
-  replicas: List[Replica] = []
-  for i in 0...opened.size
-    o = opened[i]
-    case Serving.start(o.generator, limits)
-      ok(serving) ->
-        replicas = replicas.push(
-          Replica(serving: serving, generator: o.generator, model: o.model, warmup: results[i].unwrap!),
-        )
-      error(e) ->
-        _ = close_replicas(replicas)
-        close_opened(opened.drop(i))
-        return error(e.message)
     end
   end
 
@@ -173,11 +190,11 @@ def open_replica(dir: String, backend: Tensor.Backend) -> Result[Opened]
 end
 
 ## The warm-up of one replica (`warmup`, then `warm_context` with `warm`, in the `reverse` order for the odd ones),
-## and one summary line: the plans it compiled, their ms and the time it took.
-def warmed(o: Opened, limits: Serving.Limits, warm: Int, reverse: Bool) -> Result[Warmup]
+## sent to `out`, and one summary line: the plans it compiled, their ms and the time it took.
+def warmed_into(o: Opened, limits: Serving.Limits, warm: Int, reverse: Bool, out: Channel[Warmup]) -> Result[Void]
   began = Time.monotonic_ms
   before = Generate.counters(o.generator)
-  w = try warmup(o.generator, limits)
+  w = try warmup(o.generator, limits, reverse)
   if warm > 0 and Generate.buckets?(o.generator)
     context = try warm_context(o.generator, limits, warm, "#{o.backend}", reverse)
     w = w.with(context_compiles: context)
@@ -190,7 +207,27 @@ def warmed(o: Opened, limits: Serving.Limits, warm: Int, reverse: Bool) -> Resul
   )
 
   IO.flush()
-  ok(w.with(began_ms: began, ended_ms: ended))
+  out.send(w.with(began_ms: began, ended_ms: ended), 0)
+end
+
+## Undoes the schedulers `started` of `opened` after a failed start: the ones `ready` are stopped, the others ended
+## already; then each generator and model is closed.
+def undo_started(opened: List[Opened], started: List[Serving.Server], ready: List[Bool]) -> Result[Void]
+  failed: Result[Void] = ok()
+  for i in 0...started.size
+    if ready[i]
+      stopped = Serving.stop(started[i])
+      if not stopped.ok?
+        failed = stopped
+        next
+      end
+    end
+
+    Generate.close(opened[i].generator)
+    Qwen3.close_model(opened[i].model)
+  end
+
+  failed
 end
 
 ## True on a NeuronCore, where a plan compiles for minutes.
@@ -252,7 +289,7 @@ end
 ## batch width. Any caches created during warm-up are finished on both success and failure. With `limits.kv_blocks`
 ## the same steps run over a pool of that size (`step_paged`, `step_batch_paged`), opened for the warm-up and closed
 ## after it, up to the widths whose sequences fit in it.
-def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warmup]
+def warmup(generator: Generate.Generator, limits: Serving.Limits, reverse: Bool = false) -> Result[Warmup]
   try Serving.check_limits(limits)
   targets = Serving.widths(generator, limits)
   max_width = targets.last
@@ -272,8 +309,13 @@ def warmup(generator: Generate.Generator, limits: Serving.Limits) -> Result[Warm
     end
   end
 
+  order = targets
+  if reverse
+    order = targets.reverse
+  end
+
   widths: List[Int] = []
-  for w in targets
+  for w in order
     if w == 1
       case Generate.step(generator, caches[0], [0])
         ok(picked) ->
@@ -524,17 +566,6 @@ def undone[T](model: Qwen3.Qwen3, result: Result[T]) -> Result[T]
   case result
     ok(v) -> ok(v)
     error(e) ->
-      Qwen3.close_model(model)
-      error(e.message)
-  end
-end
-
-# `Serving.start` failed after the model and the generator were opened: closes both and reports the reason.
-def undone2[T](model: Qwen3.Qwen3, generator: Generate.Generator, result: Result[T]) -> Result[T]
-  case result
-    ok(v) -> ok(v)
-    error(e) ->
-      Generate.close(generator)
       Qwen3.close_model(model)
       error(e.message)
   end

@@ -34,7 +34,26 @@ def test_replicas_warm_at_once_and_serve_without_compiling() -> Result[Void]
       seen = try Replicas.settled(port, 4)
       try Test.assert(seen.replicas.all? { |s| s.completed_requests > 0 }, "a replica answered nothing: #{seen}")
       try Test.eq(try compiles(port), before)
-      Test.eq(seen.replicas.map { |s| s.refused_plans }, [0, 0])
+      try Test.eq(seen.replicas.map { |s| s.refused_plans }, [0, 0])
+      # a plan closed with the task that compiled it would compile again, unseen, at each run
+      for r in running.replicas
+        plans = try r.generator.plans.recv(1000)
+        try r.generator.plans.send(plans, 0)
+        for key in plans.graphs.keys
+          try Test.assert(!Native.closed?(plans.graphs[key].xla.unwrap!.program), "the plan #{key} is closed")
+        end
+      end
+
+      # a request that names no budget gets one that fits the warmed tokens
+      res = try HTTP.post_response(
+        "http://127.0.0.1:#{port}/v1/chat/completions",
+        JSON.encode(
+          JSON.object({"messages": JSON.from([{"role": "user", "content": "hi"}]), "stream": JSON.from(true)}),
+        ).bytes,
+        [HTTP.Header(name: "Content-Type", value: "application/json")],
+      )
+
+      Test.eq(res.status, 200)
     end
   end
 end
@@ -73,7 +92,12 @@ def two_devices() -> Result[Bool]
     return error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
   end
 
-  ok(Tensor.xla_devices().size >= 2)
+  return ok(true) if Tensor.xla_devices().size >= 2
+  if System.env("AGENTICA_ML_XLA_CPU_DEVICES").ok?
+    return error("AGENTICA_ML_XLA_CPU_DEVICES is set, yet fewer than 2 XLA devices")
+  end
+
+  ok(false)
 end
 
 ## `body` over a server with a replica per XLA device, warmed up to `WARM` tokens, stopped after it.
