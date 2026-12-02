@@ -4,7 +4,7 @@ description: Run Backend.Xla on a NeuronCore of an AWS Inferentia2 or Trainium m
 weight: 3
 ---
 
-`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_NEURON_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation runs too (see Generation below), and the chat server is written for it, its run on the cores pending (see Serve on Neuron below). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
+`Backend.Xla` loads a PJRT plugin: our CPU plugin by default, or the Neuron plugin that `AGENTICA_ML_NEURON_PLUGIN` names. AWS ships it for its NeuronCores, the chips of Inferentia2 (`inf2`) and Trainium (`trn1`), so the same traced functions, `Train.fit` included, run on a NeuronCore with no change to the code. Generation runs too (see Generation below), and so does the chat server, on both cores (see Serve on Neuron below). This page sets it up on an `inf2.xlarge` (one chip, 2 NeuronCores of 16 GiB each).
 
 ## Set up
 
@@ -110,23 +110,26 @@ The chat server of the `server` package (its README has the routes and the optio
 
 ```sh
 export NEURON_RT_VISIBLE_CORES=0-1
+export AGENTICA_ML_XLA_PORTABLE=0
 agentica src/server.agc --model ~/models/qwen3-0.6b --backend xla --port 8080 --max-active 4 --max-batch 4 --warm-context 128
 ```
 
-Before it says `serving ... with 2 replicas`, the server compiles the decode steps of its batch widths and, with `--warm-context 128`, every plan of prompts and answers up to 128 tokens (the server README has the plans). A portable plan compiles once for both cores (see The device above; not yet run on the cores). On a fresh compile cache that takes about 40 minutes per compile set; later starts find the programs in the cache. Without `--warm-context`, a plan compiles while its request waits. Then stream an answer:
+Before it says `serving ... with 2 replicas`, the server compiles the decode steps of its batch widths and, with `--warm-context 128`, every plan of prompts and answers up to 128 tokens (the server README has the plans). `AGENTICA_ML_XLA_PORTABLE=0` makes each core compile its own plans: Neuron's plugin compiles a portable program but cannot run it on core 1 ([ml#508](https://github.com/agentica-lang/ml/issues/508)). Core 1 then finds core 0's compiles in Neuron's compile cache. A cold decode plan of Qwen3-0.6B takes about 4 minutes, and the compiles run one at a time, so a fresh cache takes long; later starts find the programs in the cache. Without `--warm-context`, a plan compiles while its request waits. Then stream an answer:
 
 ```sh
 curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model": "qwen3", "messages": [{"role": "user", "content": "Name three rivers."}], "stream": true, "max_tokens": 64}'
 ```
 
-On an `inf2.xlarge`: the start time, the stream and the answers of both cores are pending, to be measured on the node ([ml#477](https://github.com/agentica-lang/ml/issues/477)); so far two replicas have run with our CPU plugin standing in for the two cores.
+On an `inf2.xlarge`, Qwen3-0.6B with `--warm-context 32 --max-active 2 --max-batch 2` (12 plans per core) was ready after 1451 s on a fresh cache and after 110 s from the cache. Eight streams at once were all answered, both cores took requests, nothing compiled after the warm-up, and the two cores summed about 140 tokens per second (a step at the 50th percentile took 25 ms) ([ml#477](https://github.com/agentica-lang/ml/issues/477)).
 
 `GET /metrics` sums the replicas and lists each one under `replicas`, so `completed_requests` there shows that both cores answered. `test/xla_serve_test.agc` checks the routes on the cores against the reference backend:
 
 ```sh
-NEURON_CC_FLAGS="" TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 10000000 test/xla_serve_test.agc
+AGENTICA_ML_XLA_PORTABLE=0 NEURON_CC_FLAGS="" TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 10000000 test/xla_serve_test.agc
 ```
+
+It passes on both cores of an `inf2.xlarge`.
 
 ## Speed
 
