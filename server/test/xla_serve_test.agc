@@ -1,8 +1,8 @@
 ## The routes on `Backend.Xla` (ml#477): a server with a replica per XLA device answers a chat completion, its usage
 ## chunk and a response of the Responses API with the text the reference backend gives, and every replica answers. CI
 ## runs it with our CPU plugin as the override and two host devices (`AGENTICA_ML_XLA_CPU_DEVICES=2`); on an inf2
-## node, under `AGENTICA_ML_NEURON_PLUGIN` with `NEURON_RT_VISIBLE_CORES=0-1`, `AGENTICA_ML_XLA_PORTABLE=0` and
-## `NEURON_CC_FLAGS` empty (exact products), it serves on both NeuronCores. Run from `server/`.
+## node, under `AGENTICA_ML_NEURON_PLUGIN` with `NEURON_RT_VISIBLE_CORES=0-1` and `NEURON_CC_FLAGS` empty (exact
+## products), it serves on both NeuronCores. Run from `server/`.
 
 import Server from "../src/server"
 import Replicas from "replicas_support"
