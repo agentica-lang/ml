@@ -116,9 +116,9 @@ requests are signed (AWS Signature Version 4) with `AWS_ACCESS_KEY_ID`, `AWS_SEC
 credentials, `AWS_SESSION_TOKEN`; the region is `AWS_REGION` or `AWS_DEFAULT_REGION` (`us-east-1` without), and
 `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL` names an S3-compatible service instead of AWS (path style). The
 credentials never reach a log or an error; an instance role is not read yet, so export its credentials. A bucket
-name with dots is reached path style, which the certificate of AWS covers. The NeuronCores run what the store holds, so only the servers should be
-able to write to it. A server stopped while
-it copies leaves a `.MODULE_....part-HOST-PID-N` folder, which is safe to delete.
+name with dots is reached path style, which the certificate of AWS covers. The NeuronCores run what the store holds,
+so only the servers should be able to write to it. A server stopped while it copies leaves a
+`.MODULE_....part-HOST-PID-N` folder, which is safe to delete.
 
 ```sh
 curl -s http://127.0.0.1:8080/health
