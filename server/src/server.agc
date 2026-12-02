@@ -68,6 +68,8 @@ end
 struct Running
   server: HTTP.Server
   replicas: List[Replica]
+  ## The programs this start put into its compile-cache store.
+  stored: List[String] = []
 end
 
 ## Starts the server over the model in `dir` (a `config.json`, a `model.safetensors` and a `tokenizer.json`, as
@@ -87,7 +89,10 @@ end
 ## plan is still missing fails with that code, never compiling while the server serves. Sealed with `warm` 0 (only by
 ## `compile_on_demand: some(false)`), there is no bound at the head: a request past the basic warm-up fails then.
 ## With a `compile_cache` store, the programs it has are fetched into Neuron's local cache (`cache_root`, by default
-## `CompileCache.local_root()`) before the warm-up, and those the warm-up added are stored after it (ml#524).
+## `CompileCache.local_root()`) before the warm-up, and those the warm-up added are stored after it (ml#524); a store
+## that cannot take them is a warning. With `require_precompiled` a warm-up that added a program to the local cache
+## (it compiled one that neither cache had) fails the start, naming those programs. With `put_all` (`prepare`) every
+## program of the local cache that the store lacks is put, and a store that cannot take them fails the start.
 def start(
   dir: String,
   model_name: String,
@@ -100,6 +105,8 @@ def start(
   compile_on_demand: Optional[Bool] = none,
   compile_cache: CompileCache.Store = CompileCache.Store.Local,
   cache_root: String = "",
+  require_precompiled: Bool = false,
+  put_all: Bool = false,
 ) -> Result[Running]
   try check_auth(host, auth)
 
@@ -112,12 +119,12 @@ def start(
 
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
   root = cache_root
-  if root == "" and compile_cache != CompileCache.Store.Local
+  if root == "" and (!CompileCache.local?(compile_cache) or require_precompiled)
     root = try CompileCache.local_root()
   end
 
   fetched = try CompileCache.fetch(compile_cache, root)
-  if compile_cache != CompileCache.Store.Local
+  if !CompileCache.local?(compile_cache)
     puts("compile cache: #{fetched.size} programs fetched into #{root}")
     IO.flush()
   end
@@ -172,12 +179,32 @@ def start(
     return error(failure)
   end
 
+  if require_precompiled
+    checked = CompileCache.none_added(root, cached)
+    if not checked.ok?
+      _ = undo_started(opened, started)
+      return error("--require-precompiled: #{checked.message}")
+    end
+  end
+
+  before: List[String] = cached
+  if put_all
+    before = []
+  end
+
   # a store that cannot take the new programs costs the next start their compiles, not this one its serving
-  put = CompileCache.put(compile_cache, root, cached)
+  put = CompileCache.put(compile_cache, root, before)
+  if not put.ok? and put_all
+    _ = undo_started(opened, started)
+    return error("compile cache: the programs were not stored: #{put.message}")
+  end
+
+  stored: List[String] = []
   if not put.ok?
     IO.warn("compile cache: the new programs were not stored: #{put.message}")
-  elsif compile_cache != CompileCache.Store.Local
-    puts("compile cache: #{put.unwrap!.size} programs stored")
+  elsif !CompileCache.local?(compile_cache)
+    stored = put.unwrap!
+    puts("compile cache: #{stored.size} programs stored")
     IO.flush()
   end
 
@@ -224,7 +251,7 @@ def start(
   )
 
   case Bond.start(Api.app(api), host, port)
-    ok(server) -> ok(Running(server: server, replicas: replicas))
+    ok(server) -> ok(Running(server: server, replicas: replicas, stored: stored))
     error(e) ->
       _ = close_replicas(replicas)
       error(e.message)
@@ -333,6 +360,44 @@ def local_port(running: Running) -> Int = Bond.local_port(running.server)
 def stop(running: Running) -> Result[Void]
   Bond.stop(running.server)
   close_replicas(running.replicas)
+end
+
+## `--prepare`: the start of a server of this configuration on a free loopback port, which fetches, warms up and puts
+## every program of the local cache that `compile_cache` lacks (`put_all`), then its stop; the answer is the programs
+## it put. A build step runs it to fill the store before the servers start. It needs a store; a stop that fails once
+## the store is filled is a warning.
+def prepare(
+  dir: String,
+  limits: Serving.Limits,
+  backends: List[Tensor.Backend],
+  warm: Int,
+  compile_cache: CompileCache.Store,
+  cache_root: String = "",
+) -> Result[List[String]]
+  if CompileCache.local?(compile_cache)
+    return error("--prepare needs --compile-cache file:///path or s3://BUCKET/PREFIX")
+  end
+
+  running = try start(
+    dir,
+    "prepare",
+    "127.0.0.1",
+    0,
+    limits,
+    Auth(),
+    backends,
+    warm: warm,
+    compile_cache: compile_cache,
+    cache_root: cache_root,
+    put_all: true,
+  )
+
+  stopped = stop(running)
+  if not stopped.ok?
+    IO.warn("prepare: the server did not stop cleanly: #{stopped.message}")
+  end
+
+  ok(running.stored)
 end
 
 ## Warms up the decode batch widths a run takes (`Serving.widths`: powers of two up to the run's batch width
@@ -628,6 +693,18 @@ def parser() -> OP.Parser
         ),
       ),
       Opt(
+        name: "require-precompiled",
+        kind: Kind.Flag,
+        help: "fail at start, naming them, when the warm-up compiled programs that neither cache had",
+      ),
+      Opt(
+        name: "prepare",
+        kind: Kind.Flag,
+        help: (
+          "warm up, put every program of the local cache that the --compile-cache store lacks, and exit without serving"
+        ),
+      ),
+      Opt(
         name: "log-level",
         default: "info",
         help: "info, or debug: a line per scheduler step (also AGENTICA_ML_SERVING_DEBUG=1)",
@@ -765,8 +842,8 @@ end
 
 ## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
-## [--reuse-prefixes] [--warm-context N] [--compile-on-demand] [--log-level info|debug] [--api-key-env NAME]
-## [--no-auth]`.
+## [--reuse-prefixes] [--warm-context N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
+## [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
@@ -781,6 +858,25 @@ def main() -> Void
     debug: debug_from(OP.string(options, "log-level")).unwrap!,
   )
 
+  store = CompileCache.store_of(OP.string(options, "compile-cache")).unwrap!
+  if OP.flag(options, "prepare")
+    if OP.flag(options, "require-precompiled")
+      IO.warn("--prepare compiles what the store lacks: drop --require-precompiled")
+      System.exit(2)
+    end
+
+    stored = prepare(
+      OP.string(options, "model"),
+      limits,
+      backends_from(OP.string(options, "backend")).unwrap!,
+      context_from(OP.int(options, "warm-context")).unwrap!,
+      store,
+    ).unwrap!
+
+    puts("prepared: #{stored.size} programs stored")
+    return
+  end
+
   running = start(
     OP.string(options, "model"),
     OP.string(options, "name"),
@@ -791,7 +887,8 @@ def main() -> Void
     backends_from(OP.string(options, "backend")).unwrap!,
     warm: context_from(OP.int(options, "warm-context")).unwrap!,
     compile_on_demand: on_demand_from(OP.flag(options, "compile-on-demand")),
-    compile_cache: CompileCache.store_of(OP.string(options, "compile-cache")).unwrap!,
+    compile_cache: store,
+    require_precompiled: OP.flag(options, "require-precompiled"),
   ).unwrap!
 
   model_dir = OP.string(options, "model")

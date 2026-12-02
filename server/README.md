@@ -120,6 +120,14 @@ name with dots is reached path style, which the certificate of AWS covers. The N
 so only the servers should be able to write to it. A server stopped while it copies leaves a
 `.MODULE_....part-HOST-PID-N` folder, which is safe to delete.
 
+`--prepare` (`Server.prepare`) starts the server of these options on a free loopback port, puts every program of the
+local cache that the store lacks (not only those its warm-up compiled), stops it and exits: a build step fills the
+store before the servers start. Give it a local cache of its own so that only this configuration's programs go up. A
+store that cannot take them fails it. Whether it runs with no NeuronCore (`neuronx-cc` compiles on the CPU) is not
+checked yet. `--require-precompiled` fails the start, naming them, when the warm-up added programs to the local cache:
+it compiled a program that neither cache held. Another process that compiles into the same local cache meanwhile
+trips it too.
+
 ```sh
 curl -s http://127.0.0.1:8080/health
 # {"status":"ok"}

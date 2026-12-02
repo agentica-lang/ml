@@ -14,7 +14,7 @@ PIECE = 1_048_576
 ## and each read or piece of a body at most.
 REQUEST_MS = 600_000
 
-## A bucket and the prefix of the keys in it, with the credentials that sign its requests.
+## A bucket, the prefix of the keys in it and the key id that signs its requests: nothing secret, so it prints.
 struct Bucket
   name: String
   ## The keys' prefix, with no `/` at either end; empty for the whole bucket.
@@ -23,15 +23,22 @@ struct Bucket
   ## `http(s)://host[:port]` of an S3-compatible service, path style; empty for AWS itself.
   endpoint: String
   key_id: String
-  secret: String
+end
+
+## A bucket with the secrets that sign its requests. They are functions, so no print, inspect or interpolation of an
+## `Access` can show them (a value with a function has none).
+struct Access
+  bucket: Bucket
+  ## `AWS_SECRET_ACCESS_KEY`.
+  secret: Fn[String]
   ## `AWS_SESSION_TOKEN` of temporary credentials, empty without.
-  token: String = ""
+  token: Fn[String]
 end
 
 ## The bucket that `url` (`s3://BUCKET/PREFIX`) names, with the region, endpoint and credentials of `env`
 ## (`AWS_REGION` or `AWS_DEFAULT_REGION`, `us-east-1` without; `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL`;
 ## `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`).
-def bucket_of(url: String, env: Map[String, String]) -> Result[Bucket]
+def access_of(url: String, env: Map[String, String]) -> Result[Access]
   return error("#{url}: not an s3://BUCKET/PREFIX URL") if !url.start_with?("s3://")
   path = url.slice(5, url.length - 5).split("/").select { |p| !p.empty? }
   return error("#{url}: no bucket") if path.empty?
@@ -49,20 +56,12 @@ def bucket_of(url: String, env: Map[String, String]) -> Result[Bucket]
     return error("#{url}: the endpoint #{endpoint} is not http(s)://HOST[:PORT]")
   end
 
-  ok(
-    Bucket(
-      name: path[0],
-      prefix: path.drop(1).join("/"),
-      region: region,
-      endpoint: endpoint,
-      key_id: key_id,
-      secret: secret,
-      token: set(env, "AWS_SESSION_TOKEN", ""),
-    ),
-  )
+  token = set(env, "AWS_SESSION_TOKEN", "")
+  bucket = Bucket(name: path[0], prefix: path.drop(1).join("/"), region: region, endpoint: endpoint, key_id: key_id)
+  ok(Access(bucket: bucket, secret: -> { secret }, token: -> { token }))
 end
 
-## The environment variables `bucket_of` reads, from this process.
+## The environment variables `access_of` reads, from this process.
 def env() -> Map[String, String]
   names = [
     "AWS_ACCESS_KEY_ID",
@@ -86,7 +85,8 @@ def env() -> Map[String, String]
 end
 
 ## The keys under `prefix` (after the bucket's own), relative to the bucket's prefix, sorted.
-def list(b: Bucket, prefix: String) -> Result[List[String]]
+def list(a: Access, prefix: String) -> Result[List[String]]
+  b = a.bucket
   base = key_of(b, "")
   keys: List[String] = []
   token = ""
@@ -96,7 +96,7 @@ def list(b: Bucket, prefix: String) -> Result[List[String]]
       query = query.push(["continuation-token", token])
     end
 
-    stream = try HTTP.open("GET", url_of(b, "", query), "".bytes, signed(b, "GET", "", query, EMPTY_HASH), options())
+    stream = try HTTP.open("GET", url_of(b, "", query), "".bytes, signed(a, "GET", "", query, EMPTY_HASH), options())
 
     body = try HTTP.text(try whole(stream), stream.headers)
     if stream.status != 200
@@ -113,8 +113,9 @@ def list(b: Bucket, prefix: String) -> Result[List[String]]
 end
 
 ## Writes the object `key` (after the bucket's prefix) to the file `path`.
-def get(b: Bucket, key: String, path: String) -> Result[Void]
-  stream = try HTTP.open("GET", url_of(b, key, []), "".bytes, signed(b, "GET", key, [], EMPTY_HASH), options())
+def get(a: Access, key: String, path: String) -> Result[Void]
+  b = a.bucket
+  stream = try HTTP.open("GET", url_of(b, key, []), "".bytes, signed(a, "GET", key, [], EMPTY_HASH), options())
 
   if stream.status != 200
     body = HTTP.text(whole(stream).unwrap_or("".bytes)).unwrap_or("")
@@ -131,7 +132,8 @@ def get(b: Bucket, key: String, path: String) -> Result[Void]
 end
 
 ## Puts the file `path` as the object `key` (after the bucket's prefix).
-def put(b: Bucket, key: String, path: String) -> Result[Void]
+def put(a: Access, key: String, path: String) -> Result[Void]
+  b = a.bucket
   size = (try File.stat(path)).size_bytes
   pieces: Channel[Bytes] = Channel.new(4)
   feeder = Task.spawn do fed(path, pieces) end
@@ -140,7 +142,7 @@ def put(b: Bucket, key: String, path: String) -> Result[Void]
     url_of(b, key, []),
     pieces,
     size,
-    signed(b, "PUT", key, [], "UNSIGNED-PAYLOAD"),
+    signed(a, "PUT", key, [], "UNSIGNED-PAYLOAD"),
     options(),
   )
 
@@ -155,13 +157,15 @@ end
 
 ## The headers of AWS Signature Version 4 for a request to the object `key` (empty for the bucket) with `query` and
 ## a payload of hash `payload` (hex), now.
-def signed(b: Bucket, method: String, key: String, query: List[List[String]], payload: String) -> List[HTTP.Header]
+def signed(a: Access, method: String, key: String, query: List[List[String]], payload: String) -> List[HTTP.Header]
+  b = a.bucket
   now = Time.now()
   stamp = now.strftime("%Y%m%dT%H%M%SZ")
   day = now.strftime("%Y%m%d")
   heads = [["host", host_of(b)], ["x-amz-content-sha256", payload], ["x-amz-date", stamp]]
-  if !b.token.empty?
-    heads = heads.push(["x-amz-security-token", b.token])
+  token = a.token()
+  if !token.empty?
+    heads = heads.push(["x-amz-security-token", token])
   end
 
   names = heads.map { |h| h[0] }.join(";")
@@ -176,7 +180,7 @@ def signed(b: Bucket, method: String, key: String, query: List[List[String]], pa
 
   scope = "#{day}/#{b.region}/s3/aws4_request"
   to_sign = ["AWS4-HMAC-SHA256", stamp, scope, OpenSSL.Digest.sha256_hexdigest(canonical.bytes)].join("\n")
-  k = OpenSSL.HMAC.sha256("AWS4#{b.secret}".bytes, day.bytes)
+  k = OpenSSL.HMAC.sha256("AWS4#{a.secret()}".bytes, day.bytes)
   k = OpenSSL.HMAC.sha256(k, b.region.bytes)
   k = OpenSSL.HMAC.sha256(k, "s3".bytes)
   k = OpenSSL.HMAC.sha256(k, "aws4_request".bytes)
