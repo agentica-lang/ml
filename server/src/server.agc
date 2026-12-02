@@ -18,6 +18,9 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 
+## How long a replica's warm-up waits for the others at a meeting (`meet`): their cold compiles take minutes each.
+MEET_MS = 86_400_000
+
 ## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many
 ## graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
 struct Warmup
@@ -28,6 +31,13 @@ struct Warmup
   ## When the warm-up of the replica began and ended (`Time.monotonic_ms`): the replicas warm at once.
   began_ms: Int = 0
   ended_ms: Int = 0
+end
+
+## Where the warm-ups of the replicas wait for each other (ml#521): `count` holds how many meets came so far, and the
+## last of each round wakes every replica on its own `go`.
+struct Meeting
+  count: Channel[Int]
+  go: List[Channel[Bool]]
 end
 
 ## How the server checks its clients (ml#457). With `api_key` every route needs `Authorization: Bearer <key>`; without
@@ -109,16 +119,17 @@ def start(
   # Each warm-up runs in the task of its replica's scheduler, which keeps the plans it compiles; all run at once.
   started: List[Serving.Server] = []
   outs: List[Channel[Warmup]] = []
+  meeting = meeting_of(opened.size)
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
-    reverse = i % 2 == 1
-    prepare = ->(g: Generate.Generator) { warmed_into(o.with(generator: g), limits, warm, reverse, out) }
+    prepare = ->(g: Generate.Generator) { warmed_into(o.with(generator: g), limits, warm, i, meeting, out) }
     case Serving.start(o.generator, limits, prepare: some(prepare))
       ok(serving) ->
         started = started.push(serving)
         outs = outs.push(out)
       error(e) ->
+        abandon(meeting)
         _ = undo_started(opened, started)
         close_opened(opened.drop(i))
         return error(e.message)
@@ -194,15 +205,22 @@ def open_replica(dir: String, backend: Tensor.Backend) -> Result[Opened]
   ok(Opened(model: model, generator: generator, backend: backend))
 end
 
-## The warm-up of one replica (`warmup`, then `warm_context` with `warm`, in the `reverse` order for the odd ones),
+## The warm-up of replica `i` (`warmup`, or `warm_grouped` with `warm`, in the reverse order for the odd ones),
 ## sent to `out`, and one summary line: the plans it compiled, their ms and the time it took.
-def warmed_into(o: Opened, limits: Serving.Limits, warm: Int, reverse: Bool, out: Channel[Warmup]) -> Result[Void]
+def warmed_into(
+  o: Opened,
+  limits: Serving.Limits,
+  warm: Int,
+  i: Int,
+  meeting: Meeting,
+  out: Channel[Warmup],
+) -> Result[Void]
   began = Time.monotonic_ms
   before = Generate.counters(o.generator)
-  w = try warmup(o.generator, limits, reverse)
-  if warm > 0 and Generate.buckets?(o.generator)
-    context = try warm_context(o.generator, limits, warm, "#{o.backend}", reverse)
-    w = w.with(context_compiles: context)
+  reverse = i % 2 == 1
+  w = case warm > 0 and Generate.buckets?(o.generator)
+    true -> try warm_grouped(o, limits, warm, i, meeting)
+    _ -> try warmup(o.generator, limits, reverse)
   end
 
   ended = Time.monotonic_ms
@@ -351,24 +369,48 @@ def warmup(generator: Generate.Generator, limits: Serving.Limits, reverse: Bool 
   ok(Warmup(widths: widths, compiles: Generate.compiles(generator) - before))
 end
 
-## The plans a run up to `context` tokens takes, compiled before the server is ready (`--warm-context`): for every room
-## (`8, 16, ...` up to the capacity of `context`, within the model's positions) the prefill of a prompt that fills it;
-## the growth of a cache of each smaller room to it; and for every batch width of the run (`Serving.widths`) the decode
-## step that grows a cache of half the room to it, which takes the plan of that width and room. A plan that compiles is
-## logged with its ms, as `warming DEVICE: ...`. The answer is how many plans compiled; the caches are finished.
-def warm_context(
-  g: Generate.Generator,
-  limits: Serving.Limits,
-  context: Int,
-  device: String,
-  reverse: Bool = false,
-) -> Result[Int]
+## The plans a run up to `warm` tokens takes, compiled before replica `i` is ready (`--warm-context`), grouped by
+## the flags of Neuron's compiler so they switch once per group (ml#521), in the reverse order for the odd replicas:
+## the prompts (a 1-token prompt, and for every room `8, 16, ...` up to the capacity of `warm`, within the model's
+## positions, a prompt that fills it); then the growth of a cache of each smaller room to each room; then the decode
+## steps, those of `warmup` and for every batch width of the run (`Serving.widths`) the step that grows a cache of
+## half a room to it. The replicas meet after the prompts and after the growths (`meet`), so the compiles of a group
+## run at once. A plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished.
+def warm_grouped(o: Opened, limits: Serving.Limits, warm: Int, i: Int, meeting: Meeting) -> Result[Warmup]
+  g = o.generator
+  device = "#{o.backend}"
   start = Generate.compiles(g)
-  rooms = warm_rooms(context, g.model.config.max_position_embeddings)
+  rooms = warm_rooms(warm, g.model.config.max_position_embeddings)
   widths = Serving.widths(g, limits)
-  if reverse
+  if i % 2 == 1
     rooms = rooms.reverse
     widths = widths.reverse
+  end
+
+  prompts = warm_prompts(g, device, rooms)
+  meet(meeting, i)
+  grows: Result[Void] = ok()
+  if prompts.ok?
+    grows = warm_grows(g, device, rooms)
+  end
+
+  meet(meeting, i)
+  try prompts
+  try grows
+  w = try warmup(g, limits, i % 2 == 1)
+  for w2 in widths
+    for room in rooms
+      try warmed_by(g, device, "decode width=#{w2} room=#{room}") do decoded(g, w2, [room / 2, 1].max.unwrap!) end
+    end
+  end
+
+  ok(w.with(context_compiles: Generate.compiles(g) - start - w.compiles))
+end
+
+def warm_prompts(g: Generate.Generator, device: String, rooms: List[Int]) -> Result[Void]
+  try warmed_by(g, device, "prefill tokens=1") do
+    Generate.finish((try Generate.step(g, Generate.start(), [0])).cache)
+    ok()
   end
 
   for room in rooms
@@ -378,6 +420,10 @@ def warm_context(
     end
   end
 
+  ok()
+end
+
+def warm_grows(g: Generate.Generator, device: String, rooms: List[Int]) -> Result[Void]
   for room in rooms
     for from in rooms.select { |f| f < room }
       try warmed_by(g, device, "grow #{from}->#{room}") do
@@ -388,13 +434,44 @@ def warm_context(
     end
   end
 
-  for w in widths
-    for room in rooms
-      try warmed_by(g, device, "decode width=#{w} room=#{room}") do decoded(g, w, [room / 2, 1].max.unwrap!) end
-    end
+  ok()
+end
+
+def meeting_of(parties: Int) -> Meeting
+  count: Channel[Int] = Channel.new(1)
+  _ = count.send(0, 0)
+  go: List[Channel[Bool]] = []
+  for _ in 0...parties
+    c: Channel[Bool] = Channel.new(2)
+    go = go.push(c)
   end
 
-  ok(Generate.compiles(g) - start)
+  Meeting(count: count, go: go)
+end
+
+## Waits until every replica met as many times as replica `i`; at once after `abandon`.
+def meet(m: Meeting, i: Int) -> Void
+  case m.count.recv(MEET_MS)
+    ok(n) ->
+      if (n + 1) % m.go.size == 0
+        for c in m.go
+          _ = c.send(true, 0)
+        end
+      end
+
+      _ = m.count.send(n + 1, 0)
+    error(_) -> return
+  end
+
+  _ = m.go[i].recv(MEET_MS)
+end
+
+## Ends the meeting for a replica that will not come: every `meet` returns at once.
+def abandon(m: Meeting) -> Void
+  m.count.close
+  for c in m.go
+    c.close
+  end
 end
 
 ## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.

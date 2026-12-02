@@ -199,6 +199,9 @@ an_term xla_buffers(an_env *env);
 /* How many programs the process has compiled (the misses of the cache), for a test. */
 an_term xla_compiles(an_env *env);
 
+/* The most compiles that ran at once since the last call (those that set `NEURON_CC_FLAGS`), for a test. */
+an_term xla_compile_peak(an_env *env);
+
 #ifdef __cplusplus
 }
 #endif
@@ -583,6 +586,12 @@ static an_term xla_native_compiles(an_env *env, int argc, const an_term *argv) {
   return xla_compiles(env);
 }
 
+static an_term xla_native_compile_peak(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  (void)argv;
+  return xla_compile_peak(env);
+}
+
 static const an_function xla_native_functions[] = {
   {"arch", "() -> String", xla_native_arch, AN_SHORT},
   {"open", "(String, Int) -> Result[Void]", xla_native_open, AN_DIRTY},
@@ -601,6 +610,7 @@ static const an_function xla_native_functions[] = {
   {"execute", "(Call) -> Result[List[Buffer]]", xla_native_execute, AN_DIRTY},
   {"buffers", "() -> Int", xla_native_buffers, AN_SHORT},
   {"compiles", "() -> Int", xla_native_compiles, AN_SHORT},
+  {"compile_peak", "() -> Int", xla_native_compile_peak, AN_SHORT},
 };
 
 /* Ends the module's one .c file: the tables and agentica_native_init. LOAD is NULL or a const char *(*)(void)
@@ -611,5 +621,5 @@ static const an_function xla_native_functions[] = {
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 17, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 18, NULL, 0, xla_native_resources, 3, LOAD)
 #endif

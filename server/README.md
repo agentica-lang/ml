@@ -95,7 +95,9 @@ Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` dec
 from the compile cache.
 
 The replicas warm up at once, each in the task of its scheduler (which keeps the plans it compiles), and with `--warm-context` every other replica takes the plans
-in the opposite order, so that a shared compile cache fills from both ends. Each replica ends its warm-up with one
+in the opposite order, so that a shared compile cache fills from both ends. With `--warm-context` the plans go in groups
+by the flags of Neuron's compiler, the prompts, then the growths, then the decode steps, and the replicas start each group
+together, so their compiles run at once (ml#521). Each replica ends its warm-up with one
 line, `warmed DEVICE: plans=N compile_ms=MS wall_ms=MS`. Then, on a NeuronCore with `--warm-context`, the plans are
 sealed: the server compiles nothing while it serves. A request whose prompt and `max_tokens` go past the room of the
 warmed tokens (the capacity of `N`: 128 for 100) is a 503 `plan_not_warmed` before the head, counted in `/metrics`

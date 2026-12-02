@@ -45,8 +45,9 @@ hardware only for what the list below names.
   start. Keep the compile cache on the node between runs.
 - **Cost** (inf2.xlarge, Qwen3-0.6B): a cold batch-decode plan takes about
   220-250 s. The 12 plans of `--warm-context 32 --max-batch 2` took 1451 s
-  cold for both cores (one compile at a time, ml#521), or 110 s from the
-  cache.
+  cold for both cores before ml#521 (one compile at a time), or 110 s from
+  the cache. Since ml#521 the compiles of one flags run at once, up to
+  `AGENTICA_ML_XLA_COMPILES`; the new cold time is to be measured.
 - **Flags:** the PJRT plugin (C++) reads `NEURON_CC_FLAGS` at each compile.
   ml sets flags per program (#502, #508): Prompt `-O1`, Decode `-O2`,
   `--model-type=transformer` and the modular-flow threshold, with per-phase

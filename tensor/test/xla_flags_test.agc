@@ -146,6 +146,28 @@ def test_each_phase_compiles_its_own_program_with_its_own_flags() -> Result[Void
   ok()
 end
 
+## Compiles that set `NEURON_CC_FLAGS` to the same flags run at once, up to `AGENTICA_ML_XLA_COMPILES`, and those with
+## other flags wait (ml#521): each fake compile takes 300 ms (`AGENTICA_ML_XLA_COMPILE_DELAY_MS`) in tasks of their own.
+## The variable is put back after.
+def test_compiles_with_the_same_flags_run_at_once() -> Result[Void]
+  return ok() if !try Support.present()
+  return ok() if Tensor.xla_device() != Tensor.Device.Cpu
+  return ok() if System.env("NEURON_CC_FLAGS").ok?
+  env = {
+    "AGENTICA_ML_NEURON_PLUGIN": try Xla.plugin_path(),
+    "AGENTICA_ML_XLA_CC_FLAGS": "1",
+    "AGENTICA_ML_XLA_COMPILE_DELAY_MS": "300",
+    "AGENTICA_ML_XLA_COMPILES": "2",
+    "AGENTICA_ML_NEURON_PROMPT_FLAGS": "-O1",
+    "AGENTICA_ML_NEURON_DECODE_FLAGS": "-O2",
+  }
+
+  Test.eq(
+    try run_probe("xla_compile_gate_probe", env),
+    ["same 2", "different 1", "three 2", "NEURON_CC_FLAGS after unset"],
+  )
+end
+
 private
 
 def probe(env: Map[String, String]) -> Result[List[String]] = run_probe("xla_flags_probe", env)

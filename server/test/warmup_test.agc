@@ -124,6 +124,33 @@ def test_a_sealed_server_on_the_reference_backend_answers() -> Result[Void]
   end
 end
 
+## The replicas' warm-ups meet after each group of plans (ml#521): a `meet` waits until every replica met as many times,
+## twice in a row, and after `abandon` a `meet` returns at once.
+def test_the_warm_ups_meet_after_each_group() -> Result[Void]
+  m = Server.meeting_of(2)
+  passed: Channel[Int] = Channel.new(2)
+  other = Task.spawn do
+    for round in [1, 2]
+      Server.meet(m, 0)
+      _ = passed.send(round, 0)
+    end
+  end
+
+  try Test.assert(!passed.recv(200).ok?, "a replica passed the meeting alone")
+  Server.meet(m, 1)
+  try Test.eq(try passed.recv(5000), 1)
+  try Test.assert(!passed.recv(200).ok?, "a replica passed the second meeting alone")
+  Server.meet(m, 1)
+  try Test.eq(try passed.recv(5000), 2)
+  Task.await(other)
+
+  gone = Server.meeting_of(2)
+  Server.abandon(gone)
+  began = Time.monotonic_ms
+  Server.meet(gone, 0)
+  Test.assert(Time.monotonic_ms - began < 1000, "a meet waited after abandon")
+end
+
 ## Over a paged pool the warm-up steps the widths whose sequences fit in it: 3 usable blocks of 4 hold one 1-token
 ## prompt while it runs (the blocks of 8 tokens), so only width 1 is warmed; a larger pool warms every width.
 def test_paged_warmup_steps_the_widths_that_fit() -> Result[Void]
