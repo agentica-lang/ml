@@ -426,8 +426,9 @@ jobs:
           TENSOR_REQUIRE_XLA: '1'
         run: agentica test --max-steps 200000000 --only "bf16 weights" test/qwen3_test.agc
 
-      # The server with a replica per XLA device: our CPU plugin as the override with two host devices. The test file
-      # gets the default budget of the packages job; its probe process has its own (200M steps).
+      # The server with a replica per XLA device: replicas_test runs its probe in a process of its own with our CPU
+      # plugin as the override and two host devices (200M steps there); xla_serve_test runs in-process, so its step
+      # sets that environment itself. Each file gets the default budget of the packages job.
       - name: Install the locked dependencies of server
         working-directory: server
         run: agentica install
@@ -438,7 +439,7 @@ jobs:
           TENSOR_REQUIRE_XLA: '1'
         run: agentica test --max-steps 10000000 test/replicas_test.agc test/warmup_test.agc
 
-      - name: Test the parallel warm-up on two XLA devices
+      - name: Test the server routes and the parallel warm-up on two XLA devices
         working-directory: server
         env:
           TENSOR_REQUIRE_XLA: '1'
@@ -447,7 +448,7 @@ jobs:
           set -- "$AGENTICA_ML_CACHE"/xla/*/pjrt_c_api_cpu_plugin.so
           test "$#" -eq 1 && test -f "$1"
           export AGENTICA_ML_NEURON_PLUGIN="$1"
-          agentica test --max-steps 10000000 test/warm_parallel_test.agc
+          agentica test --max-steps 10000000 test/xla_serve_test.agc test/warm_parallel_test.agc
 
   # The libtorch backend of tensor/ (Backend.Torch) on Ubuntu's own libtorch-dev, the system package: the repository never
   # downloads or vendors libtorch. tools/build-torch.sh finds it, `agentica install` builds the optional native module,

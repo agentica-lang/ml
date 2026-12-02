@@ -887,6 +887,62 @@ def test_sealed_plans_on_xla_refuse_a_step_they_do_not_hold() -> Result[Void]
   end
 end
 
+## On XLA a decode step of one row and a batch step, padded or not, write the new rows into the cache in place (ml#491):
+## every cache input of their programs is aliased to an output, a prompt's none, and the ids are the ones each row
+## decodes alone.
+def test_xla_decode_steps_write_the_cache_in_place() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want_a = try standalone(dir, [1, 5, 2], 4)
+      want_b = try standalone(dir, [4, 4, 9], 3)
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      layers = m.config.num_hidden_layers
+      a = try Generate.step(g, Generate.start(), [1, 5, 2])
+      b = try Generate.step(g, Generate.start(), [4, 4, 9])
+      s = try Generate.step(g, a.cache, [a.id])
+      made = try Generate.step_batch(
+        g,
+        [Generate.BatchRow(cache: s.cache, id: s.id), Generate.BatchRow(cache: b.cache, id: b.id)],
+      )
+
+      # padded to 3: the first row is passed twice, so that run copies its cache instead of donating it
+      padded = try Generate.step_batch(
+        g,
+        [
+          Generate.BatchRow(cache: made[0].cache, id: made[0].id),
+          Generate.BatchRow(cache: made[1].cache, id: made[1].id),
+        ],
+        width: 3,
+      )
+
+      try Test.eq([a.id, s.id, made[0].id, padded[0].id], want_a)
+      try Test.eq([b.id, made[1].id, padded[1].id], want_b)
+      Generate.finish(padded[0].cache)
+      Generate.finish(padded[1].cache)
+      plans = try g.plans.recv(1000)
+      try g.plans.send(plans, 0)
+      for key in plans.graphs.keys
+        donated = plans.graphs[key].xla.unwrap!.donated.size
+        words = key.split(" ")
+        want = 0
+        if words[0] == "batch"
+          want = 2 * layers * words.select { |w| w == "pick" }.size
+        elsif key.include?("Decode")
+          want = 2 * layers
+        end
+
+        try Test.assert(donated == want, "#{key} donates #{donated} inputs, not #{want}")
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
 ## A wide XLA batch: four rows share one compiled forward, match their singleton ids, and the scheduler batches all four
 ## with `max_batch: 4` instead of stepping them alone.
 def test_a_wide_xla_batch_matches_singleton_and_the_scheduler() -> Result[Void]

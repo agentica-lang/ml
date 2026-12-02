@@ -1,7 +1,8 @@
-## Helpers of `replicas_test.agc` and `xla_replicas_probe.agc` (not a test file itself): the chat fixture, one
-## streamed answer, and the settled `/metrics` with each replica's counts.
+## Helpers of `replicas_test.agc`, `xla_serve_test.agc` and `xla_replicas_probe.agc` (not a test file itself): the chat
+## fixture, the streamed answers, the settled `/metrics` with each replica's counts, and whether XLA is there.
 
 import Serving from "pkg/transformers/serving"
+import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
 
 WAIT_MS = 180_000
@@ -19,27 +20,32 @@ def answer(port: Int) -> Result[String] = answer_to(port, "hi", 2)
 
 ## The text of one streamed chat answer of `tokens` tokens to `content`.
 def answer_to(port: Int, content: String, tokens: Int) -> Result[String]
-  stream = try HTTP.open(
+  out = try stream(port, "/v1/chat/completions", request_to(content, tokens))
+  return error("the answer did not end with [DONE]: #{out}") if not out.include?("data: [DONE]")
+  ok(out.split("\n").select { |l| l.include?("\"content\"") }.map { |l| contents(l) }.join(""))
+end
+
+## The raw text of the stream that `body` posted to `path` answers.
+def stream(port: Int, path: String, body: String) -> Result[String]
+  s = try HTTP.open(
     "POST",
-    "http://127.0.0.1:#{port}/v1/chat/completions",
-    request_to(content, tokens).bytes,
+    "http://127.0.0.1:#{port}#{path}",
+    body.bytes,
     [HTTP.Header(name: "Content-Type", value: "application/json")],
     HTTP.ClientOptions(timeout_ms: WAIT_MS, read_timeout_ms: WAIT_MS),
   )
 
-  return error("the answer has status #{stream.status}") if stream.status != 200
+  return error("#{path} answered status #{s.status}") if s.status != 200
   text = "".bytes
   while true
-    case stream.body.recv(WAIT_MS)
+    case s.body.recv(WAIT_MS)
       ok(chunk) -> text = text + chunk
       error(_) -> break
     end
   end
 
-  try Task.await(stream.done)
-  out = try String.from_bytes(text)
-  return error("the answer did not end with [DONE]: #{out}") if not out.include?("data: [DONE]")
-  ok(out.split("\n").select { |l| l.include?("\"content\"") }.map { |l| contents(l) }.join(""))
+  try Task.await(s.done)
+  String.from_bytes(text)
 end
 
 ## A streamed chat request of two tokens to "hi".
@@ -98,7 +104,36 @@ def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]
   result
 end
 
+## The text of a streamed response of the Responses API: its `response.output_text.delta` events, in order.
+def response_text(raw: String) -> String
+  out = ""
+  for line in raw.split("\n")
+    if line.start_with?("data: ")
+      case delta_of(line)
+        ok(d) -> out = out + d
+        error(_) -> nil
+      end
+    end
+  end
+
+  out
+end
+
+## True when the XLA plugin serves `device`; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
+def xla_present(device: Tensor.Device) -> Result[Bool]
+  return ok(true) if Tensor.available(Tensor.Backend.Xla(device))
+  flag = System.env("TENSOR_REQUIRE_XLA")
+  return ok(false) if !flag.ok? or flag.unwrap! == ""
+  error("the XLA backend is required but not available (TENSOR_REQUIRE_XLA is set)")
+end
+
 private
+
+def delta_of(line: String) -> Result[String]
+  event = try JSON.parse(line.slice(6, line.length - 6))
+  return error("another event") if try (try event.get("type")).string != "response.output_text.delta"
+  (try event.get("delta")).string
+end
 
 ## The `content` of the delta of one `data:` line, "" when it has none.
 def contents(line: String) -> String

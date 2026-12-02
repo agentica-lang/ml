@@ -405,11 +405,22 @@ def check_multi_ids(limit: Int, vocab: Int, length: Int, ids: List[Int]) -> Resu
   ok()
 end
 
-## Whether a step writes its row into the tensors of a cache (`keys`, its first tensor of `[1, heads, rows, width]`): on
-## `Ggml`, one token after a cache that already has the `room` rows of the step. A step on `Xla` makes new tensors.
+## Whether a step writes its row into the cache with `Tensor.set_rows` (`keys`, its first tensor of
+## `[1, heads, rows, width]`): on `Ggml` and `Xla`, one token after a cache that already has the `room` rows of the
+## step. On `Ggml` the step writes the cache's own tensors (`keeps_tensors?`); on `Xla` the run consumes them and answers new
+## tensors over the same buffers (ml#491).
 def in_place?(backend: Tensor.Backend, keys: List[Tensor.Tensor], width: Int, room: Int) -> Bool
   case backend
     Tensor.Backend.Ggml(_) -> width == 1 and not keys.empty? and Tensor.shape(keys[0])[2] == room
+    Tensor.Backend.Xla(_) -> width == 1 and not keys.empty? and Tensor.shape(keys[0])[2] == room
+    _ -> false
+  end
+end
+
+## True when a step in place gives back the very tensors of the cache it was given: on `Ggml`, not on `Xla`.
+def keeps_tensors?(backend: Tensor.Backend) -> Bool
+  case backend
+    Tensor.Backend.Ggml(_) -> true
     _ -> false
   end
 end
