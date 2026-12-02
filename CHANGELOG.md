@@ -11,6 +11,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- `--compile-cache file:///path` (`Server.start(..., compile_cache:)`): the server fetches the compiled programs that a folder holds into Neuron's local cache before its warm-up, and stores the new ones after; `local`, the default, changes nothing (ml#524).
 - The replicas warm up at once, each logs a `warmed DEVICE: ...` summary line, and with `--warm-context` every other replica takes the plans in the opposite order (ml#509).
 - With `--warm-context` each replica compiles its plans grouped by the flags of Neuron's compiler, the prompts, then the growths, then the decode steps, and the replicas start each group together, so their compiles run at once (ml#521).
 - On a NeuronCore with `--warm-context` the server compiles nothing while it serves: a request past the warmed tokens is a 503 `plan_not_warmed`, counted in `/metrics` as `not_warmed_requests`; `--compile-on-demand` compiles it instead (ml#509).

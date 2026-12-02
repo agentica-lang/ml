@@ -104,6 +104,13 @@ warmed tokens (the capacity of `N`: 128 for 100) is a 503 `plan_not_warmed` befo
 as `not_warmed_requests`, and a step whose plan is missing anyway fails with the same code, counted per replica as
 `refused_plans`. `--compile-on-demand` keeps compiling such a plan while requests wait, as every other backend does.
 
+`--compile-cache file:///path` keeps the compiled programs in a folder besides Neuron's local cache (ml#524), such as a
+shared mount: before the warm-up the server copies in the programs the folder has and the local cache lacks, and after
+it, it copies out the ones the warm-up added, under the instance family (`path/inf2/...`). The unit is an entry of
+Neuron's cache (`neuronxcc-VERSION/MODULE_.../`, complete once it holds `model.done`), keyed by the program and its
+flags under the compiler's version. Without the option (`local`) nothing changes. A store that cannot take the new
+programs is a warning; one that cannot give its programs fails the start.
+
 ```sh
 curl -s http://127.0.0.1:8080/health
 # {"status":"ok"}
