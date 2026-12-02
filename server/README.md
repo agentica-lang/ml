@@ -8,11 +8,12 @@ sampling) are not here; `--kv-blocks` keeps every sequence in one paged KV pool,
 continued response reuse the KV of the turns before it.
 
 - `src/server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
-  order, warms up representative decode batch sizes and lends the generator to its scheduler, then starts the HTTP
-  server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
+  order, then lends each generator to its scheduler, whose task warms it up first (all replicas at once), then starts
+  the HTTP server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
 - `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
-- `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc` and `test/replicas_test.agc` — the tests,
+- `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc`, `test/replicas_test.agc` and
+  `test/warm_parallel_test.agc` — the tests,
   against the fixture `test/chat_peer.py` writes.
 - `test/chat_peer.py` — a tiny random Qwen3 (the builder and config of `transformers/test/qwen_peer.py`) with a
   vocabulary of every byte, so the chat template encodes; standard library only.

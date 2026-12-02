@@ -66,8 +66,9 @@ end
 ## `no_auth`; an empty key, or a key with `no_auth`, is refused. `limits` bounds the
 ## scheduler (two active, four pending, two per batch and 30 s queue wait when the caller names none), and is checked
 ## before the model loads. Decode batch sizes `1..min(max_active, max_batch, batch_limit)` are warmed up at a
-## representative initial cache shape before reporting ready; a warm-up failure closes the generator and model without
-## starting the scheduler or HTTP listener, and closes the replicas already started. `limits` holds for each replica.
+## representative initial cache shape before reporting ready; a warm-up failure ends its scheduler, stops the others,
+## closes every generator and model, and names the device in its error; no HTTP listener starts. `limits` holds for
+## each replica.
 ## The models open one after the other, then the replicas warm up at once, each in its scheduler's task (which keeps
 ## the plans it compiles), and the odd ones take the plans in the opposite order, so that a shared compile cache fills
 ## from both ends (ml#509). Then, unless `compile_on_demand` (by default: on a NeuronCore with `warm`), the plans are
@@ -118,24 +119,22 @@ def start(
         started = started.push(serving)
         outs = outs.push(out)
       error(e) ->
-        _ = undo_started(opened, started, started.map { |_| true })
+        _ = undo_started(opened, started)
         close_opened(opened.drop(i))
         return error(e.message)
     end
   end
 
   failure = ""
-  ready: List[Bool] = []
   for i in 0...started.size
     r = Serving.ready(started[i])
-    ready = ready.push(r.ok?)
     if not r.ok? and failure == ""
       failure = "#{opened[i].backend}: #{r.message}"
     end
   end
 
   if failure != ""
-    _ = undo_started(opened, started, ready)
+    _ = undo_started(opened, started)
     return error(failure)
   end
 
@@ -153,7 +152,7 @@ def start(
       case Generate.seal(o.generator)
         ok(_) -> nil
         error(e) ->
-          _ = undo_started(opened, started, started.map { |_| true })
+          _ = undo_started(opened, started)
           return error("#{o.backend}: #{e.message}")
       end
     end
@@ -216,12 +215,12 @@ def warmed_into(o: Opened, limits: Serving.Limits, warm: Int, reverse: Bool, out
   out.send(w.with(began_ms: began, ended_ms: ended), 0)
 end
 
-## Undoes the schedulers `started` of `opened` after a failed start: the ones `ready` are stopped, the others ended
-## already; then each generator and model is closed.
-def undo_started(opened: List[Opened], started: List[Serving.Server], ready: List[Bool]) -> Result[Void]
+## Undoes the schedulers `started` of `opened` after a failed start: each one whose warm-up went well is stopped (after
+## it ended), the others ended already; then each generator and model is closed.
+def undo_started(opened: List[Opened], started: List[Serving.Server]) -> Result[Void]
   failed: Result[Void] = ok()
   for i in 0...started.size
-    if ready[i]
+    if Serving.ready(started[i]).ok?
       stopped = Serving.stop(started[i])
       if not stopped.ok?
         failed = stopped

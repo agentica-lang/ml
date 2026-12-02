@@ -98,6 +98,25 @@ def test_a_step_that_sealed_plans_refuse_is_a_503() -> Result[Void]
   end
 end
 
+## A warm-up that fails on every replica (a model of 1 position) fails the start with an error that names a device,
+## after every scheduler ended, and a start after it on the same devices works.
+def test_a_failed_warm_up_names_its_device_and_ends_every_replica() -> Result[Void]
+  return ok() if !try two_devices()
+  Replicas.with_chat do |dir|
+    cfg_path = "#{dir}/chat/config.json"
+    cfg = try File.read_text(cfg_path)
+    try File.write_text(cfg_path, cfg.replace("\"max_position_embeddings\": 64", "\"max_position_embeddings\": 1"))
+    failed = with_server("#{dir}/chat", some(false)) do |_| ok() end
+    case failed
+      ok(_) -> return error("the start reported ready despite the failed warm-ups")
+      error(e) -> try Test.assert(e.message.start_with?("Backend.Xla("), "the error names no device: #{e.message}")
+    end
+
+    try File.write_text(cfg_path, cfg)
+    with_server("#{dir}/chat", some(false)) do |_| ok() end
+  end
+end
+
 private
 
 ## True with two XLA devices or more; with `TENSOR_REQUIRE_XLA` set, a missing plugin is an error, never a pass.
