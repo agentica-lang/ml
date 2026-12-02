@@ -4,6 +4,10 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### tensor
+
+- On Neuron's plugin each NeuronCore compiles its own programs from the start: the plugin compiles a portable program but cannot run it on core 1. `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway (ml#508).
+
 ## [0.8.0] - 2026-12-01
 
 ### asr

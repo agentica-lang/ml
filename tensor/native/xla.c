@@ -68,7 +68,8 @@ static int64_t opened_page_mb;
 static int64_t page_mb(void);
 /* Whether the plugin compiles a program for no device in particular (`compile_portable_executable`), run on the
    device of its call: 0 not known yet, 1 it does, -1 it does not and each device compiles its own (atomic). It turns
-   -1 when a portable compile is refused, when a portable run fails, or at open under AGENTICA_ML_XLA_PORTABLE=0. */
+   -1 when a portable compile is refused, when a portable run fails, or at open under AGENTICA_ML_XLA_PORTABLE=0 or
+   on Neuron's plugin. */
 static int portable;
 /* Held over the whole of every compile while `sets_cc_flags` (minutes on Neuron): for reading by a compile with the
    opened flags, for writing by one that sets the variable, so no compile sees another's flags. Compiles with the
@@ -459,6 +460,13 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
         const char *forced = getenv("AGENTICA_ML_XLA_CC_FLAGS");
         sets_cc_flags = pn.platform_name == NULL || pn.platform_name_size != 3 ||
                         memcmp(pn.platform_name, "cpu", 3) != 0 || (forced != NULL && strcmp(forced, "1") == 0);
+        /* Neuron's plugin compiles a portable program but cannot run it on a core past the first ("cannot reserve
+           thunk execution on a null device", inf2.xlarge, neuronx-cc 2.28, ml#508): each core compiles its own.
+           AGENTICA_ML_XLA_PORTABLE=1 tries portable programs anyway. */
+        const char *wanted = getenv("AGENTICA_ML_XLA_PORTABLE");
+        if (pn.platform_name != NULL && pn.platform_name_size == 6 && memcmp(pn.platform_name, "neuron", 6) == 0 &&
+            (wanted == NULL || strcmp(wanted, "1") != 0))
+          __atomic_store_n(&portable, -1, __ATOMIC_RELAXED);
         client = cc.client;
         __atomic_store_n(&api, a, __ATOMIC_RELEASE);
         return true;

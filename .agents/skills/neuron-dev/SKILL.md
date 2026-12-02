@@ -52,10 +52,11 @@ hardware only for what the list below names.
   node run compiles cold. Every program also gets
   `--hbm-scratchpad-page-size`, which must match `NEURON_SCRATCHPAD_PAGE_SIZE`
   when the runtime opens (`Tensor.xla_scratchpad`).
-- **Per-core compiles:** a program is compiled once, portable, and run on
-  the core of its call (#508). Whether Neuron's plugin takes a portable
-  program is checked on the node only; if it refuses, ml falls back to one
-  compile per core, and `AGENTICA_ML_XLA_PORTABLE=0` forces that. Warm-up
+- **Per-core compiles:** Neuron's plugin compiles a portable program but
+  cannot run it on core 1 ("cannot reserve thunk execution on a null
+  device", inf2, neuronx-cc 2.28), so on Neuron each core compiles its own
+  program (#508); `AGENTICA_ML_XLA_PORTABLE=1` tries portable anyway. Our
+  CPU plugin compiles one portable program for every device. Warm-up
   and serving rules are planned in #509.
 - **KV cache:** room growth and padding run on XLA only (open issue #501).
   ggml cannot hold an F16 `full`. On XLA, `set_rows` is aliased in place
