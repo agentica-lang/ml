@@ -55,10 +55,10 @@ def test_the_new_programs_go_to_the_store_once() -> Result[Void]
     try File.write_text("#{foreign}/model.done", "")
     try Test.eq(try CompileCache.put(folder, local, before), ["#{VERSION}/MODULE_2+aa", "#{VERSION}/MODULE_2+bb"])
     try Test.eq(try Dir.list(foreign), ["model.done"])
-    try Test.eq(
-      try Dir.list("#{store}/#{CompileCache.family()}/#{VERSION}/MODULE_2+aa"),
-      ["compile_flags.json", "model.done", "model.neff"],
-    )
+    stored = "#{store}/#{CompileCache.family()}/#{VERSION}/MODULE_2+aa"
+    try Test.eq(try Dir.list(stored), ["compile_flags.json", "model.done", "model.neff"])
+    # as open to other users as any folder made here: another host's server reads it
+    try Test.eq((try File.stat(stored)).mode, (try File.stat(foreign)).mode)
 
     try Test.eq(try CompileCache.put(folder, local, before), [])
     fresh = "#{local}/fresh"

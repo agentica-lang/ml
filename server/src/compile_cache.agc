@@ -111,7 +111,7 @@ def copied_entry(from: String, to: String, entry: String) -> Result[Bool]
   try Dir.mkdir(parent)
   host = System.hostname().unwrap_or("host")
   part = try Path.join([parent, ".#{words[1]}.part-#{host}-#{System.pid}-#{Random.int(0, 999_999_999)}"])
-  try Dir.mkdir_private(part)
+  try Dir.mkdir(part)
   filled = filled_part(try Path.join([from, words[0], words[1]]), part)
   if not filled.ok?
     _ = Path.remove(part)
