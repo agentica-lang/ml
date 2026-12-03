@@ -42,7 +42,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
-- On XLA a Qwen3 of `BF16` weights keeps its KV cache in `BF16`, half the memory and the reads of an `F32` cache: each new key and value is rounded once when written, and the attention reads the cache as it is (`AGENTICA_ML_KV_F32=1` keeps `F32`, ml#491).
+- On XLA a Qwen3 of `BF16` weights keeps its KV cache in `BF16`, half the memory and the reads of an `F32` cache: each new key and value is rounded once when written, and the attention reads the cache as it is (`AGENTICA_ML_KV_F32=1` keeps `F32`; not yet checked against Hugging Face's ids on a NeuronCore, ml#491).
 - `Generate.audits(g)`: what each compiled XLA step does with the weights (`StablehloAudit`); `tools/bench_qwen.agc` prints the step counters of the timed pass (ml#555).
 - A step whose plans are held past the wait (10 s) is refused with `plan_not_warmed` and logged, and compiles nothing, sealed or not; before, new empty plans took their place, which dropped the compiled steps and the seal, so a sealed server compiled again while serving (ml#520).
 - A `Qwen3.open` that fails partway (a weight missing or of another shape) closes the tensors it loaded before; they stayed allocated (ml#533).

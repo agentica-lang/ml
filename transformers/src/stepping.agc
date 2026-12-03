@@ -456,7 +456,7 @@ def keeps_tensors?(backend: Tensor.Backend) -> Bool
   end
 end
 
-## True when the cache of a compiled step is kept in `F16`: on `Ggml`, not on `Xla`, which compiles for `F32`.
+## True when the cache of a compiled step is kept in `F16`: on `Ggml`. XLA's half cache is `KvDecoder.cache_dtype`.
 def half_cache?(backend: Tensor.Backend) -> Bool
   case backend
     Tensor.Backend.Ggml(_) -> true

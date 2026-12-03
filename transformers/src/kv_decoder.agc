@@ -365,6 +365,14 @@ def kept(t: Tensor.Tensor, split: Bool) -> Result[Tensor.Tensor]
   Tensor.keep_split(t, HEADS)
 end
 
+## The cache `t` a step without `in_place` wrote, as the step answers it: on a group of XLA devices already in the dtype
+## it is kept in (`Request.half`) and kept split by heads, so the split mark is on the tensor the step answers (ml#491);
+## elsewhere `t`, which the model converts (`Stepping.cached`).
+def answered(t: Tensor.Tensor, req: Request) -> Result[Tensor.Tensor]
+  return ok(t) if !req.split or req.in_place
+  kept(try Stepping.cached(t, req.half), true)
+end
+
 ## Finishes every cache of `caches`.
 def finish_all(caches: List[Cache]) -> Void
   for c in caches
@@ -596,7 +604,7 @@ def attend_cached(
     gate: heads.gate,
   )
 
-  ok(Attended(answer: seen, key: key, value: value))
+  ok(Attended(answer: seen, key: try answered(key, req), value: try answered(value, req)))
 end
 
 ## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id (`stop`, such as `<|im_end|>`).

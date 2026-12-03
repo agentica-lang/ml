@@ -1001,6 +1001,51 @@ def test_an_xla_cache_follows_the_weights() -> Result[Void]
   end
 end
 
+## A batch of `BF16` weights on XLA keeps every row's cache in `BF16` through the batch steps, past the first capacity
+## (16 rows, where a cache grows), and its rows give the greedy ids each row gives alone (ml#491).
+def test_an_xla_batch_keeps_a_bf16_cache_past_its_capacity() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      prompts = [[1, 5, 2], [4, 4, 9]]
+      m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      g = try Generate.open(m)
+      want: List[List[Int]] = []
+      for p in prompts
+        want = want.push(try Generate.generate(g, p, 18))
+      end
+
+      rows: List[Generate.BatchRow] = []
+      ids: List[List[Int]] = []
+      for p in prompts
+        first = try Generate.step(g, Generate.start(), p)
+        rows = rows.push(Generate.BatchRow(cache: first.cache, id: first.id))
+        ids = ids.push([first.id])
+      end
+
+      for _ in 0...17
+        made = try Generate.step_batch(g, rows)
+        rows = []
+        for r in 0...made.size
+          ids = ids.set(r, ids[r].push(made[r].id))
+          rows = rows.push(Generate.BatchRow(cache: made[r].cache, id: made[r].id))
+          kept = made[r].cache.keys + made[r].cache.values
+          try Test.assert(kept.all? { |t| Tensor.dtype(t) == Tensor.Dtype.BF16 }, "a batch step widened row #{r}")
+        end
+      end
+
+      for r in 0...ids.size
+        try Test.eq(ids[r], want[r])
+        Generate.finish(rows[r].cache)
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
 ## With `weights: BF16` on XLA, the prompt and decode steps read every half weight as it is stored: both inputs of its
 ## product are bf16, and no weight is widened to `F32` or transposed on a run (ml#555). Only the matrices the loader
 ## keeps `F32` (fewer than `Load.HALF_MIN_ELEMENTS`) are read in `F32`.
