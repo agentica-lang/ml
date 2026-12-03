@@ -1114,8 +1114,9 @@ The price:
   the first `k` ids, the lowest index of equal values first, as the reference
   does; a float `-0.0` is made `0.0` first, so it ties with `0.0`, and a NaN
   ranks above every number). The text depends on the device
-  (`XlaDevice.half_by_bits?`): on a NeuronCore a half weight that an
-  `expert_matmul` or an `attention` reads is widened by its bits (§7). Any other op is an
+  (`XlaDevice.half_by_bits?`): on a NeuronCore a half weight that a product
+  other than a `BF16` `matmul` reads, or a `to_dtype` to `F32`, is widened by
+  its bits (§7). Any other op is an
   error naming it. A program checks no values: a `to_dtype` out of the range
   of its integer type wraps, a `pow` with a base at or below 0 gives what XLA
   gives (a NaN): the reference refuses these with an error, and only the index

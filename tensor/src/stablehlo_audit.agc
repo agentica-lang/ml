@@ -77,6 +77,9 @@ def audit(text: String, weights_from: Int) -> Result[Audit]
       kinds = ins.map { |t| element(t) }
       if !reads.any? { |r| r }
         out = out.with(other_dots: out.other_dots.push(dot))
+      elsif kinds.size != 2
+        # a line whose signature could not be read fails the guard rather than passing it
+        out = out.with(bad_dots: out.bad_dots.push(dot))
       elsif kinds.size == 2 and HALVES.include?(kinds[0]) and kinds[0] == kinds[1]
         out = out.with(half_dots: out.half_dots + 1)
       elsif kinds.all? { |k| k == "f32" }

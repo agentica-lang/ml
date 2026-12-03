@@ -317,7 +317,7 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on:
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
   by_bits = product?(n.op) and on.by_bits
   # bf16 only: it keeps the range of F32, where an F16 input above 65504 would overflow
-  if narrows?(n.op) and on.half_products and half_operand(n) == some(Types.Dtype.BF16)
+  if narrows?(n.op) and on.half_products and weight_bf16?(n)
     return narrowed(n, names, first, Types.Dtype.BF16)
   end
 
@@ -343,11 +343,9 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on:
   ok(out)
 end
 
-# The half dtype of the operands of `n`, when they hold one kind of half only.
-def half_operand(n: Types.Node) -> Optional[Types.Dtype]
-  halves = n.args.map { |x| x.dtype }.select { |d| d == Types.Dtype.F16 or d == Types.Dtype.BF16 }
-  return none if halves.empty? or halves.any? { |d| d != halves[0] }
-  some(halves[0])
+# A product of an `F32` input by a `BF16` weight, its right operand.
+def weight_bf16?(n: Types.Node) -> Bool
+  n.args.size == 2 and n.args[0].dtype == Types.Dtype.F32 and n.args[1].dtype == Types.Dtype.BF16
 end
 
 # A product of a half weight multiplies in the weight's type, as ggml does: its `F32` operands are converted to `half`
