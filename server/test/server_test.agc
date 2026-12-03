@@ -325,8 +325,9 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
 end
 
 ## The command line takes the backend and compile-cache flags of `main`: each maps, through the helper `main` hands it
-## to, to the value `start` and `prepare` take, and the defaults serve on the reference backend from the local cache
-## alone. `--prepare` without a `--compile-cache` store is refused before it loads anything.
+## to, to the value `start` and `prepare` take (`--backend xla` only by name: it needs the plugin), and the defaults
+## serve on the reference backend from the local cache alone. `--prepare` without a `--compile-cache` store is refused
+## before it loads anything.
 def test_the_command_line_takes_the_backend_and_compile_cache_flags() -> Result[Void]
   parsed = try OP.parse(
     Server.parser(),
@@ -347,6 +348,7 @@ def test_the_command_line_takes_the_backend_and_compile_cache_flags() -> Result[
 
   try Test.eq(OP.string(parsed, "backend"), "xla")
   try Test.eq(OP.int(parsed, "split"), 2)
+  try Test.error?(Server.backends_from("reference", OP.int(parsed, "split")))
   try Test.eq(try Server.context_from(OP.int(parsed, "warm-context")), 64)
   try Test.eq(Server.on_demand_from(OP.flag(parsed, "compile-on-demand")), some(true))
   case try CompileCache.store_of(OP.string(parsed, "compile-cache"))
@@ -364,6 +366,7 @@ def test_the_command_line_takes_the_backend_and_compile_cache_flags() -> Result[
   store = try CompileCache.store_of(OP.string(defaults, "compile-cache"))
   try Test.eq(CompileCache.local?(store), true)
   try Test.eq(OP.flag(defaults, "require-precompiled"), false)
+  try Test.eq(OP.flag(defaults, "prepare"), true)
   case Server.prepare(OP.string(defaults, "model"), Serving.Limits(), backends, 0, store)
     ok(_) -> error("--prepare ran without a --compile-cache store")
     error(e) -> Test.assert(e.message.start_with?("--prepare needs --compile-cache"), e.message)
