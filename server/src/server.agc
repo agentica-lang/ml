@@ -649,9 +649,9 @@ def jobs_for(n: Int, backends: List[Tensor.Backend], machine: Fn[Int]) -> Result
   ok([machine.call() / [backends.size, 1].max.unwrap!, 1].max.unwrap!)
 end
 
-## A compile of Neuron's takes about 4 CPUs and up to 20 GiB (Qwen3-8B, ml#250): as many as `cpus` and `memory_gb` hold,
-## 1 at least.
-def auto_jobs(cpus: Int, memory_gb: Int) -> Int = [[cpus / 4, memory_gb / 20].min.unwrap!, 1].max.unwrap!
+## A compile of Neuron's takes about 4 CPUs and 4 GiB (Qwen3-8B: 2.5 to 2.7 GB resident each, ml#552): as many as
+## `cpus` and `memory_gb` hold, 1 at least.
+def auto_jobs(cpus: Int, memory_gb: Int) -> Int = [[cpus / 4, memory_gb / 4].min.unwrap!, 1].max.unwrap!
 
 ## `auto_jobs` of this machine: its CPUs and its free memory now, within the limits of its cgroup (v2, a container's)
 ## when it has them. cgroup v1 limits are not read.

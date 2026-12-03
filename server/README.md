@@ -126,8 +126,8 @@ one replica holds every core. Each task holds its own KV caches on the replica's
 device memory grows up to `N` times its largest job's (`--warm-context` and `--max-batch` set that). A task whose job
 fails is logged (`precompiling ...`) and leaves it to the replica's pass, which gives the error. `0`, the default, is
 on NeuronCores as many tasks as the machine (or its cgroup v2, whose page cache counts as used) holds once the models
-are loaded, about 4 CPUs and 20 GiB of free memory a compile (Qwen3-8B's), shared by the replicas, at least 1: about
-5 for one replica of Qwen3-8B on an `inf2.8xlarge`, 1 on an `inf2.xlarge`; elsewhere it is 1, and `--warm-jobs 1`
+are loaded, about 4 CPUs and 4 GiB of free memory a compile (a `neuronx-cc` of Qwen3-8B holds 2.5 to 2.7 GB), shared
+by the replicas, at least 1: 8 for one replica of Qwen3-8B on an `inf2.8xlarge`, 1 on an `inf2.xlarge`; elsewhere it is 1, and `--warm-jobs 1`
 turns it off. Programs compiled for one core are not another's (ml#526), so each replica compiles its own. Neuron's
 compiler still runs at most `AGENTICA_ML_XLA_COMPILES` compiles at once (half the CPUs by default). With
 `--kv-blocks` nothing runs ahead: its paged steps are other plans. The warm-up logs each plan as `prefill tokens=N`
