@@ -29,6 +29,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- A step whose plans are held past the wait (10 s) is refused with `plan_not_warmed`, logged and counted, and compiles nothing; before, new empty plans took their place, which dropped the compiled steps and the seal, so a sealed server compiled again while serving (ml#520).
 - A `Qwen3.open` that fails partway (a weight missing or of another shape) closes the tensors it loaded before; they stayed allocated (ml#533).
 - `Qwen3.open(dir, Backend.Xla(Device.Group(devices)))` splits the model by heads over the devices (q/k/v and gate/up by rows, o and down by columns), each device reading only its part of each split weight from the file, and generation runs as programs XLA splits over them; the KV cache is split by heads too, so a step gathers nothing, and `step_batch` batches rows on a group with their caches split as well; tested on two host devices (ml#250).
 - `Generate.seal(g)`: a later step whose plan is missing fails with `Stepping.NOT_WARMED` instead of compiling, counted as `Stepping.Counters.refused` and in `Serving.Stats.refused_plans` (ml#509).

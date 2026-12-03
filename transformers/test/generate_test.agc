@@ -17,6 +17,7 @@ import S from "support"
 import Sample from "../src/sample"
 import Serving from "../src/serving"
 import Tensor from "pkg/tensor/tensor"
+import Trace from "pkg/tensor/trace"
 
 ABS = 0.000000001
 REL = 0.000000001
@@ -885,6 +886,33 @@ def test_sealed_plans_on_xla_refuse_a_step_they_do_not_hold() -> Result[Void]
 
     ok()
   end
+end
+
+## Plans held elsewhere past the wait (ml#520): the step is refused with `Stepping.NOT_WARMED` and compiles nothing,
+## and no new plans take their place, so the sealed ones put back are still the only ones, still sealed.
+def test_plans_held_past_the_wait_refuse_and_stay_sealed() -> Result[Void]
+  plans: Channel[Stepping.Plans] = Channel.new(1)
+  held = Stepping.Plans(graphs: {}, counters: Stepping.Counters(), sealed: true)
+  compiled: Channel[Bool] = Channel.new(1)
+  refused = Stepping.planned(
+    plans,
+    "1 0 16 16 pick",
+    [],
+    [],
+    [Trace.Spec(shape: [1], dtype: Tensor.Dtype.F32, backend: Tensor.Backend.Reference)],
+    ->(xs: List[Tensor.Tensor]) {
+      _ = compiled.send(true, 0)
+      ok(xs)
+    },
+    wait_ms: 10,
+  )
+
+  try Test.assert(refused.message.start_with?(Stepping.NOT_WARMED), refused.message)
+  try Test.assert(!compiled.recv(0).ok?, "the step compiled without the plans")
+  try Test.assert(!plans.recv(0).ok?, "new plans took the place of the held ones")
+  try plans.send(held, 0)
+  try Test.assert(Stepping.take_plans(plans).unwrap!.sealed, "the plans put back are not sealed")
+  ok()
 end
 
 ## On XLA a decode step of one row and a batch step, padded or not, write the new rows into the cache in place (ml#491):
