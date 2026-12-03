@@ -89,6 +89,9 @@ def test_the_slots_are_allocated_lowest_first_and_sized_in_powers_of_two() -> Re
   try Test.eq(ShapeRules.free_slot([1, 0, 3, 2], 4), -1)
   try Test.eq((0...9).to_a.map { |h| ShapeRules.slot_width(h, 8) }, [1, 2, 4, 4, 8, 8, 8, 8, 8])
   try Test.eq(ShapeRules.slot_width(4, 6), 6)
+  # no live slot, and a cache of no slots
+  try Test.eq([ShapeRules.slot_width(-1, 8), ShapeRules.slot_width(0, 0), ShapeRules.free_slot([], 0)], [1, 0, -1])
+  try Test.eq(ShapeRules.slot_width(63, 64), 64)
   try Test.eq(ShapeRules.slot_write_index(3, 7), [3, 7])
   try Test.eq(ShapeRules.slot_write_axes(), [0, 2])
   try Test.eq(ShapeRules.slot_prefill_start(2), [2, 0, 0, 0])
@@ -100,11 +103,11 @@ def test_the_slots_are_allocated_lowest_first_and_sized_in_powers_of_two() -> Re
   )
 end
 
-def written(c: Slots, slot: Int, position: Int, who: Int) -> Slots
+def written(c: Slots, slot: Int, position: Int, who: Int) -> Result[Slots]
   at = ShapeRules.offset(c.shape, [slot, 0, position, 0])
   range = ShapeRules.slot_range(c.shape, slot)
-  return c if at < range[0] or at >= range[1]
-  c.with(owner: c.owner.set(at, who))
+  try Test.assert(at >= range[0] and at < range[1], "a write at #{position} left slot #{slot}")
+  ok(c.with(owner: c.owner.set(at, who)))
 end
 
 ## One step of width `width` over `rows` (`[sequence, position]` per slot, sequence -1 for a free slot, a padding row
@@ -114,7 +117,7 @@ def stepped(c: Slots, rows: List[List[Int]], width: Int) -> Result[Slots]
   for r in 0...width
     who = rows[r][0]
     at = ShapeRules.slot_write_index(r, [rows[r][1], 0].max.unwrap!)
-    out = written(out, at[0], at[1], who)
+    out = try written(out, at[0], at[1], who)
   end
 
   for r in 0...width
@@ -145,7 +148,7 @@ def test_a_reused_slot_never_shows_stale_rows() -> Result[Void]
   # sequence 12 takes slot 0 with a prompt of 3, which overwrites positions 0...3 from the slot's start
   start = ShapeRules.slot_prefill_start(slot)
   for i in 0...3
-    c = written(c, start[0], start[2] + i, 12)
+    c = try written(c, start[0], start[2] + i, 12)
   end
 
   for p in 3...6

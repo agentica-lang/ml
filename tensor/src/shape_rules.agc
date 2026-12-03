@@ -118,12 +118,15 @@ end
 def slot_width(highest: Int, capacity: Int) -> Int
   width = 1
   for _ in 0...capacity
-    break if width >= highest + 1
+    if width >= highest + 1 or width >= capacity
+      return capacity if width > capacity
+      return width
+    end
+
     width = width * 2
   end
 
-  return capacity if width > capacity
-  width
+  capacity
 end
 
 ## The slot that row `row` of a batch step reads and writes: the row itself, so a step reads the cache without a gather.
