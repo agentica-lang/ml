@@ -13,15 +13,10 @@ def test_a_phase_adds_what_nxd_inference_passes_unless_given() -> Result[Void]
   m = XlaDevice.MODULAR_FLOW
   try Test.eq(m, "--internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10")
   try Test.eq(XlaDevice.flags_for(Trace.Phase.Any, " --auto-cast  matmult ", "", ""), "--auto-cast matmult")
-  try Test.eq(XlaDevice.flags_for(Trace.Phase.Prompt, "", "", ""), "--model-type=transformer #{m} --auto-cast matmult -O1")
+  try Test.eq(XlaDevice.flags_for(Trace.Phase.Prompt, "", "", ""), "--model-type=transformer #{m} -O1")
   try Test.eq(
     XlaDevice.flags_for(Trace.Phase.Decode, "--optlevel 1", "", ""),
-    "--optlevel 1 --model-type=transformer #{m} --auto-cast matmult",
-  )
-
-  try Test.eq(
-    XlaDevice.flags_for(Trace.Phase.Decode, "--auto-cast=none --auto-cast-type bf16", "", ""),
-    "--auto-cast=none --auto-cast-type bf16 --model-type=transformer #{m} -O2",
+    "--optlevel 1 --model-type=transformer #{m}",
   )
 
   try Test.eq(
@@ -36,7 +31,7 @@ def test_a_phase_adds_what_nxd_inference_passes_unless_given() -> Result[Void]
       "",
       "",
     ),
-    "-O3 --model-type=unet-inference --internal-hlo2tensorizer-options=-x --auto-cast matmult",
+    "-O3 --model-type=unet-inference --internal-hlo2tensorizer-options=-x",
   )
 
   try Test.eq(
@@ -58,7 +53,7 @@ def test_every_phase_is_compiled_for_the_page_of_the_runtime() -> Result[Void]
   try Test.eq(XlaDevice.flags_for(Trace.Phase.Decode, "", "", "-O1", 1024), "-O1 #{page}")
   try Test.eq(
     XlaDevice.flags_for(Trace.Phase.Prompt, "--hbm-scratchpad-page-size=2048", "", "", 1024),
-    "--hbm-scratchpad-page-size=2048 --model-type=transformer #{XlaDevice.MODULAR_FLOW} --auto-cast matmult -O1",
+    "--hbm-scratchpad-page-size=2048 --model-type=transformer #{XlaDevice.MODULAR_FLOW} -O1",
   )
 
   try Test.eq(XlaDevice.flags_for(Trace.Phase.Any, "-O1", "", "", 0), "-O1")
@@ -135,18 +130,13 @@ def test_each_phase_compiles_its_own_program_with_its_own_flags() -> Result[Void
       _ -> " "
     end
 
-    # a prompt multiplies in bf16 either way: by the flags given, or by the default `AUTO_CAST`
-    cast = case given.empty?
-      true -> " #{XlaDevice.AUTO_CAST}"
-      _ -> ""
-    end
-
     try Test.eq(
       try probe(env),
       [
-        "Phase.Any [#{given}] by bits #{given.empty?}",
-        "Phase.Prompt [#{given}#{space}--model-type=transformer #{XlaDevice.MODULAR_FLOW}#{cast} -O1] by bits false",
-        "Phase.Decode [--auto-cast none -O2] by bits true",
+        "Phase.Any [#{given}] by bits #{given.empty?} half dot true",
+        "Phase.Prompt [#{given}#{space}--model-type=transformer #{XlaDevice.MODULAR_FLOW} -O1] by bits #{given.empty?}" +
+          " half dot true",
+        "Phase.Decode [--auto-cast none -O2] by bits true half dot true",
         "compiles 3 then 0",
         "same values true [Values.Float(2.0), Values.Float(6.0), Values.Float(12.0)]",
         "NEURON_CC_FLAGS after #{after}, base [#{given}]",

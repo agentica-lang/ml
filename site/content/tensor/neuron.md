@@ -51,11 +51,11 @@ With `NEURON_CC_FLAGS` empty, the answers of the tests matched the CPU within 1e
 export NEURON_CC_FLAGS="--auto-cast matmult"
 ```
 
-The compiler then runs every matrix product of every program it compiles in bf16. The answers move by about 1e-3, so compare with a tolerance to match. A prompt or a decode step gets `--auto-cast matmult` by default (see Flags per program), and a product of a half weight is in its type on every device (see How the program differs on Neuron).
+The compiler then runs every matrix product of every program it compiles in bf16. The answers move by about 1e-3, so compare with a tolerance to match. Without it, a `matmul` of a half weight is still in the weight's type (see How the program differs on Neuron).
 
 ## Flags per program
 
-`NEURON_CC_FLAGS` is the base. A program traced for a phase gets more, as AWS's NxD Inference passes them: `Trace.compile(specs, f, Trace.Phase.Prompt)` adds `--model-type=transformer --internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10 --auto-cast matmult -O1`, `Trace.Phase.Decode` adds the same with `-O2`, and `Trace.Phase.Any`, the default, adds nothing. A flag that `NEURON_CC_FLAGS` already sets (a `-O` level, a `--model-type`, an `--internal-hlo2tensorizer-options`, an `--auto-cast`) is not added again: `--auto-cast none` keeps the products of a generation in F32. `transformers` compiles a prompt as `Prompt` and every step over a cache as `Decode`. To set a phase's flags yourself, which replaces them whole:
+`NEURON_CC_FLAGS` is the base. A program traced for a phase gets more, as AWS's NxD Inference passes them: `Trace.compile(specs, f, Trace.Phase.Prompt)` adds `--model-type=transformer --internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10 -O1`, `Trace.Phase.Decode` adds `--model-type=transformer --internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10 -O2`, and `Trace.Phase.Any`, the default, adds nothing. A flag that `NEURON_CC_FLAGS` already sets (a `-O` level, a `--model-type`, an `--internal-hlo2tensorizer-options`) is not added again. `transformers` compiles a prompt as `Prompt` and every step over a cache as `Decode`. To set a phase's flags yourself, which replaces them whole:
 
 ```sh
 export AGENTICA_ML_NEURON_PROMPT_FLAGS="--auto-cast matmult --model-type=transformer -O1"
@@ -87,7 +87,7 @@ TENSOR_REQUIRE_XLA=1 timeout 1800 agentica test --max-steps 10000000 \
 
 The lowering keeps the answers of the CPU on a NeuronCore, where its compiler would change them:
 
-- A `matmul`, `linear` or `batch_matmul` of a half weight (`F16` or `BF16`) runs in the weight's type on every device: its `F32` operand is converted to that type and the product answers `F32`, as ggml does, so the weight is read as it is stored ([ml#555](https://github.com/agentica-lang/ml/issues/555)). A `linear` contracts its weight on the input axis, with no transpose of it.
+- A `matmul`, `linear` or `batch_matmul` of a half weight (`F16` or `BF16`) runs in the weight's type on every device and with any flags: its `F32` operand is converted to that type and the product answers `F32`, as ggml does, so the weight is read as it is stored ([ml#555](https://github.com/agentica-lang/ml/issues/555)). The input is rounded to the weight's type (about 1e-2 on the logits with bf16), and with `F16` an activation above 65504 becomes infinite, as on ggml; for `F32` products load the weights as `F32`. A `linear` contracts its weight on the input axis, with no transpose of it. `AGENTICA_ML_HALF_BITS=1` widens these by the bits instead, for tests.
 - A half weight that is an operand of another product (`expert_matmul`, `attention`), or the input of `to_dtype` to `F32`, is widened to `F32` by its bits when the flags have no `--auto-cast` (or `--auto-cast none`). A `convert` there would be folded by the compiler into a product in half precision (about 1e-3 off). The rows of a lookup keep the `convert`. Under `--auto-cast` other than `none` the program keeps the plain `convert`.
 - `Generate.audits(g)` reads each compiled step of a generator and counts the products that read a weight in half, in F32 or in mixed types, and the ops that widen or transpose a weight on each run (`StablehloAudit`). The server prints it per plan at `--log-level debug`.
 - `top_ids` is XLA's `TopK` (`chlo.top_k`), not a sort, which this compiler does not build.

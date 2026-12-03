@@ -395,7 +395,17 @@ def test_a_linear_weight_is_transposed_only_when_something_else_reads_it() -> Re
   )
 
   try Test.eq(shared.text.split("stablehlo.transpose").size, 2)
-  Test.assert(shared.text.include?("rhs_contracting_dimensions = [0]"), shared.text)
+  try Test.assert(shared.text.include?("rhs_contracting_dimensions = [0]"), shared.text)
+  added = try Trace.stablehlo(
+    specs,
+    ->(xs: List[Tensor.Tensor]) {
+      w = try Tensor.transpose(xs[1])
+      ok([try Tensor.matmul(xs[0], w), try Tensor.add(w, w)])
+    },
+  )
+
+  try Test.eq(added.text.split("stablehlo.transpose").size, 2)
+  Test.assert(added.text.include?("rhs_contracting_dimensions = [0]"), added.text)
 end
 
 def spec(shape: List[Int], dtype: Tensor.Dtype) -> Trace.Spec

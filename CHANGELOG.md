@@ -14,8 +14,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
-- **Breaking:** on XLA a `matmul`, `linear` or `batch_matmul` of a half weight multiplies in the weight's type (its `F32` operand rounded to it), and a `linear` no longer transposes its weight on each run (ml#555).
-- Prompt and decode programs on Neuron get `--auto-cast matmult` unless `NEURON_CC_FLAGS` sets an `--auto-cast` (ml#555).
+- **Breaking:** on XLA a `matmul`, `linear` or `batch_matmul` of a half weight multiplies in the weight's type (its `F32` operand rounded to it), on a NeuronCore too, where it was widened to `F32` by its bits; a `linear` no longer transposes its weight on each run, so cached Neuron programs compile again (ml#555).
 - `Trace.audit(compiled)` and `StablehloAudit`: the products of an XLA program that read weights in half or in F32, and the ops that widen or transpose a weight (ml#555).
 - `Tensor.keep_split(t, axis)`: in a program split over several XLA devices, keeps `t` split along `axis` (Shardy's sharding constraint) and makes an output lie so; elsewhere it is `t` (ml#250).
 - `Tensor.from_file(..., split: some(axis))` on `Backend.Xla(Group(devices))` reads a tensor split along `axis`, each device only its part: a range of the file along the first axis, else the tensor's range read once and cut on the host as bytes (ml#250).

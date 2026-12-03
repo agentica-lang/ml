@@ -61,7 +61,11 @@ def emit(
 ) -> Result[Module]
   return error("a StableHLO program needs at least one output") if outs.empty?
   given = flags.unwrap_or(XlaDevice.compiler_flags(Types.Phase.Any))
-  on = Target(device: device.unwrap_or(XlaDevice.device()), by_bits: XlaDevice.half_by_bits?(given))
+  on = Target(
+    device: device.unwrap_or(XlaDevice.device()),
+    by_bits: XlaDevice.half_by_bits?(given),
+    half_products: XlaDevice.half_products?(),
+  )
   positions: Map[Ref, Int] = {}
   names: Map[Ref, String] = {}
   for i in 0...inputs.size
@@ -148,7 +152,7 @@ def emit(
           n = n.with(args: [n.args[0], (try Graph.node_of(n.args[1])).args[0]])
         end
 
-        wide = try widened(t, n, n.args.map { |a| names[Graph.id_of(a)] }, next, on.by_bits)
+        wide = try widened(t, n, n.args.map { |a| names[Graph.id_of(a)] }, next, on)
         for i in 0...wide.lines.size
           body = body.push(numbered(next + i, wide.lines[i]))
         end
@@ -163,7 +167,7 @@ def emit(
         end
 
         defs = case rhs
-          some(_) -> try matmul_by_rows(t, wn.args, wide.names, next)
+          some(_) -> try matmul(t, wn.args, wide.names, next, 1)
           none -> try define(t, wn, wide.names, next, on)
         end
 
@@ -272,6 +276,8 @@ private
 struct Target
   device: Types.Device
   by_bits: Bool
+  ## A `matmul` or `batch_matmul` of a half weight reads it half (`XlaDevice.half_products?`).
+  half_products: Bool = true
   ## How many devices a split program is split over, 0 on one device.
   parts: Int = 0
 end
@@ -306,12 +312,12 @@ end
 # node's result is `F32` (the rows of a table, an attention) each half operand is converted in the program first, so
 # the weight stays half in memory and an op never mixes types. A half result (a transpose or a slice of a weight) keeps
 # its operands as they are.
-def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, bits: Bool) -> Result[Widened]
+def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on: Target) -> Result[Widened]
   out = Widened(lines: [], args: n.args, names: names)
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
-  by_bits = product?(n.op) and bits
+  by_bits = product?(n.op) and on.by_bits
   half = half_operand(n)
-  if narrows?(n.op) and !bits and half.some?
+  if narrows?(n.op) and on.half_products and half.some?
     return narrowed(n, names, first, half.unwrap!)
   end
 
@@ -1061,28 +1067,18 @@ def put(l: Lines, text: String) -> Lines = l.with(defs: l.defs.push(text))
 # The name of the last line of `l`.
 def last(l: Lines) -> String = "%#{l.first + l.defs.size - 1}"
 
-def matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
+# `rhs` is the axis of `args[1]` the product contracts: 1 for the `[out, in]` weight of a `linear` (`folded_transposes`).
+def matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int, rhs: Int = 0) -> Result[List[String]]
   if args[0].dtype != args[1].dtype
     kinds = "#{Types.dtype_name(args[0].dtype)} by #{Types.dtype_name(args[1].dtype)}"
     return error("StableHLO has no emitter for matmul of #{kinds} yet")
   end
 
-  dot(t, args, a, [], [1], [0], first)
-end
-
-# `x . transpose(w)` of a `linear` as one `dot_general` that contracts `w` `[out, in]` on its rows' axis, so no
-# transpose of the weight is emitted (ml#555).
-def matmul_by_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
-  if args[0].dtype != args[1].dtype
-    kinds = "#{Types.dtype_name(args[0].dtype)} by #{Types.dtype_name(args[1].dtype)}"
-    return error("StableHLO has no emitter for matmul of #{kinds} yet")
-  end
-
-  dot(t, args, a, [], [1], [1], first)
+  dot(t, args, a, [], [1], [rhs], first)
 end
 
 # The transposes of `nodes` that only a `matmul` reads, as its right operand, and that are no output: each such
-# `matmul` contracts the transpose's operand itself (`matmul_by_rows`).
+# `matmul` contracts the transpose's operand itself on its axis 1, so no transpose of a weight is emitted (ml#555).
 def folded_transposes(nodes: List[Types.Tensor], outs: List[Types.Tensor]) -> Result[Set[Ref]]
   reads: Map[Ref, Int] = {}
   by_matmul: Map[Ref, Int] = {}
