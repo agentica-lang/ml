@@ -28,8 +28,9 @@ end
 ## first, which `widens` then lists) and those that read none
 ## (`other_dots`, over activations and the KV cache); the converts and bitcasts that widen a weight to `F32`
 ## (`widens`), and the transposes of a weight (`transposes`). A product's bytes are those of the weights it reads; a
-## widen's or a transpose's, those of its result. `repeats` are the broadcasts that add an axis inside a tensor of rank
-## 4, as a key or value cache repeated per query head (ml#556), with the bytes of their result.
+## widen's or a transpose's, those of its result. `repeats` are the broadcasts from rank 4 to rank 5, as a key or value
+## cache repeated per query head would be (ml#556), with the bytes of their result: a repeat written another way is not
+## counted.
 struct Audit
   half_dots: Int = 0
   bad_dots: List[Finding] = []
@@ -117,7 +118,7 @@ end
 ## The bytes of all `findings`.
 def bytes(findings: List[Finding]) -> Int = findings.map { |f| f.bytes }.sum
 
-## One line for a log: the counts of `a`, and the bytes of what widens or transposes a weight.
+## One line for a log: the counts of `a`, and the bytes of what widens, transposes or repeats.
 def summary(a: Audit) -> String
   f32 = "f32_dots=#{a.f32_dots.size}/#{bytes(a.f32_dots)}B"
   dots = "half_dots=#{a.half_dots} bad_dots=#{a.bad_dots.size} #{f32} other_dots=#{a.other_dots.size}"

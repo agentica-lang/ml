@@ -430,6 +430,16 @@ def test_the_audit_finds_a_weight_widened_and_transposed() -> Result[Void]
   try Test.eq(found.widens.map { |f| f.bytes }, [24])
   try Test.eq(found.f32_dots.map { |f| f.bytes }, [24])
   try Test.eq(found.bad_dots.size + found.other_dots.size, 0)
+  repeated = <<~MLIR
+    module {
+      func.func public @main(%arg0: tensor<2x2x5x8xf32>) -> (tensor<2x4x5x8xf32>) {
+        %0 = "stablehlo.broadcast_in_dim"(%arg0) {broadcast_dimensions = array<i64: 0, 1, 3, 4>} : (tensor<2x2x5x8xf32>) -> (tensor<2x2x2x5x8xf32>)
+        %1 = "stablehlo.reshape"(%0) : (tensor<2x2x2x5x8xf32>) -> (tensor<2x4x5x8xf32>)
+        func.return %1 : tensor<2x4x5x8xf32>
+      }
+    }
+  MLIR
+  try Test.eq((try StablehloAudit.audit(repeated, 1)).repeats.map { |f| f.bytes }, [1280])
   m = try Trace.stablehlo(
     [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },
