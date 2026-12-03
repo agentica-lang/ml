@@ -110,7 +110,8 @@ jobs:
       # vision/ links libvips: the image package builds its C module against it on the first use.
       - name: Install libvips
         if: matrix.package == 'vision'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-dev
+        timeout-minutes: 10
+        run: sh "$GITHUB_WORKSPACE/tools/apt-install.sh" libvips-dev
 
       # The default build of the optional torch module (a C compiler, no libtorch) must say why it stops, and show no
       # error of its own (ml#379: pread and O_CLOEXEC of float_file.h).
@@ -341,7 +342,8 @@ jobs:
           sha256: ${{ steps.pin.outputs.sha256 }}
 
       - name: gcc 14, clang 19 and clang-tidy 19
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-14 clang-19 clang-tidy-19
+        timeout-minutes: 10
+        run: sh "$GITHUB_WORKSPACE/tools/apt-install.sh" gcc-14 clang-19 clang-tidy-19
 
       - name: make cchecker
         run: make cchecker CCHECKER_FLAGS="--gcc gcc-14 --clang clang-19 --clang-tidy clang-tidy-19 --strict-baseline"
@@ -516,9 +518,9 @@ jobs:
           sha256: ${{ steps.pin.outputs.sha256 }}
 
       - name: Install libtorch
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libtorch-dev
+          sh "$GITHUB_WORKSPACE/tools/apt-install.sh" libtorch-dev
           dpkg-query -W -f='libtorch-dev ${Version}\n' libtorch-dev
 
       # The build needs g++ and libtorch's headers: build-torch.sh prints the exports for them.
@@ -658,9 +660,8 @@ jobs:
           sha256: ${{ steps.pin.outputs.sha256 }}
 
       - name: Install Mesa's software Vulkan
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libvulkan-dev glslc spirv-headers vulkan-tools
+        timeout-minutes: 10
+        run: sh "$GITHUB_WORKSPACE/tools/apt-install.sh" mesa-vulkan-drivers libvulkan1 libvulkan-dev glslc spirv-headers vulkan-tools
 
       # The manifest's file name changes across Mesa versions (lvp_icd.json, lvp_icd.x86_64.json): find it and fail when
       # the package brought none, rather than assume the name.
@@ -994,9 +995,9 @@ jobs:
           sha256: ${{ steps.pin.outputs.sha256 }}
 
       - name: Install libtorch
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libtorch-dev
+          sh "$GITHUB_WORKSPACE/tools/apt-install.sh" libtorch-dev
           dpkg-query -W -f='libtorch-dev ${Version}\n' libtorch-dev
 
       - name: Find libtorch
