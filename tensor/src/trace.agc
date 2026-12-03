@@ -587,9 +587,21 @@ def xla_evaluate(
   end
 
   inputs = (try Lower.walk(outs, positions)).select { |t| env.has_key?(Graph.id_of(t)) }
-  m = try Stablehlo.emit(inputs, outs, false, true, some(device), some(Xla.compiler_flags(Types.Phase.Any)))
-  p = try Xla.compile(m.text, m.constants, outs, [], m.checked, [device], m.flags)
-  values = Xla.execute(p, inputs.map { |t| env[Graph.id_of(t)] })
+  args = inputs.map { |t| env[Graph.id_of(t)] }
+  splits: List[Optional[Types.Split]] = []
+  if args.any? { |t| !Xla.split_of(t).none? }
+    splits = args.map { |t| Xla.split_of(t) }
+  end
+
+  flags = some(Xla.compiler_flags(Types.Phase.Any))
+  m = try Stablehlo.emit(inputs, outs, false, true, some(device), flags, splits)
+  on = m.devices
+  if on.empty?
+    on = [device]
+  end
+
+  p = try Xla.compile(m.text, m.constants, outs, [], m.checked, on, m.flags, m.splits)
+  values = Xla.execute(p, args)
   Native.close(p.program)
   values
 end

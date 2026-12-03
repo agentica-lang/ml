@@ -30,6 +30,7 @@ def available(device: Types.Device) -> Bool
     Types.Device.Cpu -> true
     Types.Device.Vulkan(i) -> i >= 0 and i < GgmlRaw.vulkan_devices()
     Types.Device.Neuron(_) -> false
+    Types.Device.Group(_) -> false
   end
 end
 
@@ -209,6 +210,7 @@ def code_of(device: Types.Device, op: String) -> Result[Int]
       return error("#{op}: a Vulkan device index is >= 0, got #{i}") if i < 0
       ok(i)
     Types.Device.Neuron(i) -> error("#{op}: ggml runs on Cpu or Vulkan, got Neuron(#{i})")
+    Types.Device.Group(_) -> error("#{op}: ggml runs on Cpu or Vulkan, got #{Types.device_name(device)}")
   end
 end
 
