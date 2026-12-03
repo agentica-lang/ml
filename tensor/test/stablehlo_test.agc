@@ -4,6 +4,7 @@
 import Support from "support"
 import Graph from "../src/graph"
 import Stablehlo from "../src/stablehlo"
+import StablehloAudit from "../src/stablehlo_audit"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 import Types from "../src/types"
@@ -206,7 +207,7 @@ end
 ## An `F16` weight stays half as an argument: a product reads it as it is and converts its `F32` operand to `F16`, with an
 ## `F32` result (ml#555); the rows of a table are widened. A product of two other mixed dtypes is an error naming it.
 def test_an_f16_weight_is_read_half_by_a_product_with_an_f32_result() -> Result[Void]
-  # the text of a NeuronCore widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
+  # on a NeuronCore the `to_dtype` of the rows widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
   return ok() if XlaDevice.half_by_bits?(XlaDevice.compiler_flags(Trace.Phase.Any))
   m = try Trace.stablehlo(
     [spec([2, 3], Tensor.Dtype.F32), spec([3, 2], Tensor.Dtype.F16)],
@@ -245,7 +246,7 @@ end
 ## widening (ml#555), and `embedding` gathers
 ## the rows of the table first and converts only those.
 def test_a_bf16_weight_is_read_half_by_a_product() -> Result[Void]
-  # the text of a NeuronCore widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
+  # on a NeuronCore the `to_dtype` of the rows widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
   return ok() if XlaDevice.half_by_bits?(XlaDevice.compiler_flags(Trace.Phase.Any))
   m = try Trace.stablehlo(
     [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],
@@ -406,6 +407,35 @@ def test_a_linear_weight_is_transposed_only_when_something_else_reads_it() -> Re
 
   try Test.eq(added.text.split("stablehlo.transpose").size, 2)
   Test.assert(added.text.include?("rhs_contracting_dimensions = [0]"), added.text)
+end
+
+## The audit finds a weight transposed, widened and multiplied in F32 (the text `linear` had before ml#555), each with
+## its bytes, and only a half product in today's text.
+def test_the_audit_finds_a_weight_widened_and_transposed() -> Result[Void]
+  old = <<~MLIR
+    module {
+      func.func public @main(%arg0: tensor<2x3xf32>, %arg1: tensor<2x3xbf16>) -> (tensor<2x2xf32>) {
+        %0 = "stablehlo.transpose"(%arg1) {permutation = array<i64: 1, 0>} : (tensor<2x3xbf16>) -> (tensor<3x2xbf16>)
+        %1 = "stablehlo.convert"(%0) : (tensor<3x2xbf16>) -> (tensor<3x2xf32>)
+        %2 = "stablehlo.dot_general"(%arg0, %1) {dot_dimension_numbers = #stablehlo.dot<lhs_contracting_dimensions = [1], rhs_contracting_dimensions = [0]>} : (tensor<2x3xf32>, tensor<3x2xf32>) -> (tensor<2x2xf32>)
+        func.return %2 : tensor<2x2xf32>
+      }
+    }
+  MLIR
+  found = try StablehloAudit.audit(old, 1)
+  try Test.eq(found.half_dots, 0)
+  try Test.eq(found.transposes.map { |f| f.bytes }, [12])
+  try Test.eq(found.widens.map { |f| f.bytes }, [24])
+  try Test.eq(found.f32_dots.map { |f| f.bytes }, [24])
+  try Test.eq(found.bad_dots.size + found.other_dots.size, 0)
+  m = try Trace.stablehlo(
+    [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },
+  )
+
+  now = try StablehloAudit.audit(m.text, 1)
+  try Test.eq(now.half_dots, 1)
+  Test.eq(now.transposes.size + now.widens.size + now.f32_dots.size + now.bad_dots.size, 0)
 end
 
 def spec(shape: List[Int], dtype: Tensor.Dtype) -> Trace.Spec

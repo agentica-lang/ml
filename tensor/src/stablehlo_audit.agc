@@ -69,7 +69,7 @@ def audit(text: String, weights_from: Int) -> Result[Audit]
       read = 0
       for k in 0...[ins.size, reads.size].min.unwrap!
         if reads[k]
-          read += try bytes_of(ins[k])
+          read += bytes_of(ins[k])
         end
       end
 
@@ -91,7 +91,7 @@ def audit(text: String, weights_from: Int) -> Result[Audit]
     next if !reads.any? { |r| r } or STOPS.include?(op)
     next if args.any? { |a| !made.include?(a.split("#")[0]) and !fixed.include?(a.split("#")[0]) }
     made = made.add(name)
-    wide = try bytes_of(output_of(found.types))
+    wide = bytes_of(output_of(found.types))
     if WIDENS.include?(op) and element(output_of(found.types)) == "f32"
       out = out.with(widens: out.widens.push(found.with(bytes: wide)))
     elsif op == "stablehlo.transpose"
@@ -163,10 +163,10 @@ def shape_text(t: String) -> String
   t.slice(7, t.length - 7).split(">")[0]
 end
 
-# The bytes of a tensor type, 0 when it is not one.
-def bytes_of(t: String) -> Result[Int]
+# The bytes of a tensor type, 0 when it is not one or a dimension is not a number.
+def bytes_of(t: String) -> Int
   dims = shape_text(t).split("x")
-  return ok(0) if dims.empty? or dims[0].empty?
+  return 0 if dims.empty? or dims[0].empty?
   size = case dims[dims.size - 1]
     "f64" -> 8
     "i64" -> 8
@@ -180,8 +180,11 @@ def bytes_of(t: String) -> Result[Int]
 
   count = 1
   for d in dims.take(dims.size - 1)
-    count *= try d.to_i
+    case d.to_i
+      ok(n) -> count *= n
+      error(_) -> return 0
+    end
   end
 
-  ok(count * size)
+  count * size
 end
