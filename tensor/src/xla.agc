@@ -310,8 +310,11 @@ def split(
   devices: List[Types.Device],
   axis: Optional[Int],
 ) -> Result[Types.Tensor]
-  try distinct("split", devices)
-  return replicated(devices, shape, dtype, ->(d: Types.Device) { from_list(d, values, shape, dtype) }) if axis.none?
+  if axis.none?
+    try distinct("split", devices)
+    return replicated(devices, shape, dtype, ->(d: Types.Device) { from_list(d, values, shape, dtype) })
+  end
+
   c = try cut_of("split", shape, devices, axis.unwrap!)
   parts(
     devices,
@@ -335,25 +338,28 @@ def from_file_split(
   axis: Int,
 ) -> Result[Types.Tensor]
   c = try cut_of("from_file", shape, devices, axis)
-  run = try Types.file_bytes(format, c.run)
+  bytes = Types.file_bytes(format, c.run)
+  return error("from_file: a part along axis #{axis} takes runs of #{c.run} values: #{bytes.message}") if not bytes.ok?
+
+  run_bytes = bytes.unwrap!
   if c.outer == 1
     return parts(
       devices,
       shape,
       dtype,
       some(axis),
-      ->(k: Int) { from_file(devices[k], path, offset + k * run, c.part, format, dtype) },
+      ->(k: Int) { from_file(devices[k], path, offset + k * run_bytes, c.part, format, dtype) },
     )
   end
 
-  whole = try FileRange.read_range(path, offset, run * c.outer * devices.size)
+  whole = try FileRange.read_range(path, offset, run_bytes * c.outer * devices.size)
   parts(
     devices,
     shape,
     dtype,
     some(axis),
     ->(k: Int) {
-      mine = (0...c.outer).map { |o| whole.slice((o * devices.size + k) * run, run) }
+      mine = (0...c.outer).map { |o| whole.slice((o * devices.size + k) * run_bytes, run_bytes) }
       from_bytes(devices[k], Bytes.concat(mine), c.part, format, dtype)
     },
   )

@@ -39,6 +39,7 @@ def test_functions_over_split_tensors_answer_as_on_one_device() -> Result[Void]
       "no axis 2 split: axis 2 of a tensor of rank 2",
       "cache some(0) true false",
       "from file [true, true, true] [some(0), some(1), some(2)]",
+      "from bf16 and q8_0 files [true, true, true, true]",
       "buffers 0",
     ],
   )
@@ -59,6 +60,18 @@ def test_a_split_that_cannot_be_made_is_an_error() -> Result[Void]
       "from_file: 3 along axis 1 does not split evenly over 2 devices",
     ],
     [from_file_split(Tensor.Backend.Reference), "from_file splits over Backend.Xla(Group(...)), got Reference"],
+    [
+      Tensor.from_file(
+        "no-such-file",
+        0,
+        [16, 32],
+        Tensor.FloatFormat.Q8_0,
+        Tensor.Backend.Xla(Tensor.Device.Group(two)),
+        Tensor.Dtype.F32,
+        some(1),
+      ).message,
+      "from_file: a part along axis 1 takes runs of 16 values: Q8_0 holds whole blocks of 32 values, got 16",
+    ],
   ]
 
   Test.eq(cases.map { |c| c[0] }, cases.map { |c| c[1] })

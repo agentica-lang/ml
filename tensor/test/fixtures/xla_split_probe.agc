@@ -66,6 +66,7 @@ def checks() -> Result[List[String]]
 
   out = out.push("cache #{try cache_check(devices)}")
   out = out.push("from file #{try file_check(devices)}")
+  out = out.push("from bf16 and q8_0 files #{try formats_check(devices)}")
   for t in [whole, cols, rows, halves, second, moved, x1, ys[0]]
     Xla.close(t)
   end
@@ -99,6 +100,60 @@ def read_back(path: String, devices: List[Tensor.Device]) -> Result[String]
   end
 
   ok("#{same} #{lies}")
+end
+
+## A BF16 file of 4x64 (kept as BF16) and a Q8_0 one of 4x128 (rows of 4 blocks, read as F32), each after a header,
+## read split by rows and by columns: whether each answers as the tensor read whole on one device.
+def formats_check(devices: List[Tensor.Device]) -> Result[List[Bool]]
+  dir = "/tmp/agentica-split-formats-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir, 5000)
+  result = formats_in(dir, devices)
+  _ = Path.remove(dir, 5000)
+  result
+end
+
+def formats_in(dir: String, devices: List[Tensor.Device]) -> Result[List[Bool]]
+  # the BF16 words of -2, -1, 0, 1 and 2, little endian
+  words = [[0, 192], [128, 191], [0, 0], [128, 63], [0, 64]]
+  bf16 = try Path.join([dir, "w.bf16"])
+  try write(bf16, [7, 7] + (0...256).flat_map { |i| words[i % 5] })
+  # blocks of an F16 scale of 1.0 and 32 signed bytes
+  q8 = try Path.join([dir, "w.q8"])
+  try write(q8, [7, 7, 7] + (0...16).flat_map { |b| [0, 60] + (0...32).map { |i| ((b + i) % 5 + 254) % 256 } })
+  out: List[Bool] = []
+  for axis in 0...2
+    out = out.push(try same_split(bf16, 2, [4, 64], Tensor.FloatFormat.BF16, Tensor.Dtype.BF16, devices, axis))
+    out = out.push(try same_split(q8, 3, [4, 128], Tensor.FloatFormat.Q8_0, Tensor.Dtype.F32, devices, axis))
+  end
+
+  ok(out)
+end
+
+def write(path: String, bytes: List[Int]) -> Result[Void]
+  try File.open(path, "write", 5000) do |f|
+    try File.write_bytes(f, try Bytes.from_list(bytes), 5000)
+    ok()
+  end
+
+  ok()
+end
+
+def same_split(
+  path: String,
+  offset: Int,
+  shape: List[Int],
+  format: Tensor.FloatFormat,
+  dtype: Tensor.Dtype,
+  devices: List[Tensor.Device],
+  axis: Int,
+) -> Result[Bool]
+  group = Tensor.Backend.Xla(Tensor.Device.Group(devices))
+  whole = try Tensor.from_file(path, offset, shape, format, Tensor.Backend.Xla(devices[0]), dtype)
+  t = try Tensor.from_file(path, offset, shape, format, group, dtype, some(axis))
+  same = try Tensor.to_list(t) == try Tensor.to_list(whole)
+  Xla.close(t)
+  Xla.close(whole)
+  ok(same)
 end
 
 ## A `set_rows` into a cache split by heads (axis 0) writes it in place: the answer lies as the cache, equals the
