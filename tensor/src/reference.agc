@@ -25,6 +25,7 @@
 
 import Binary from "std/binary"
 import FileRange from "file_range"
+import ShapeRules from "shape_rules"
 import Types from "types"
 
 ## Natural log of two, double precision.
@@ -883,7 +884,7 @@ def attention(
   kv_heads = k.shape[1]
   sk = k.shape[2]
   dv = v.shape[3]
-  group = heads / kv_heads
+  group = ShapeRules.gqa_group(heads, kv_heads)
   qs = try require_finite(try data_of(q), "attention")
   ks = try require_finite(try data_of(k), "attention")
   vs = try require_finite(try data_of(v), "attention")
@@ -910,7 +911,7 @@ def attention(
   out: List[Float] = []
   for bi in 0...batch
     for hi in 0...heads
-      kv = hi / group
+      kv = ShapeRules.gqa_kv_head(hi, group)
       q_base = (bi * heads + hi) * sq * d
       k_base = (bi * kv_heads + kv) * sk * d
       v_base = (bi * kv_heads + kv) * sk * dv
