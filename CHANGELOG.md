@@ -24,6 +24,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### server
 
 - `--split N` with `--backend xla` serves a replica per `N` XLA devices, its model split by heads over them (ml#250).
+- `--weights bf16` (or `f16`; `Server.start(..., weights:)`) loads the model's big matrices as half weights, so that Qwen3-8B split over two NeuronCores fits their memory; `f32` stays the default (ml#250).
 - `--compile-cache file:///path` (`Server.start(..., compile_cache:)`): the server fetches the compiled programs that a folder holds into Neuron's local cache before its warm-up, and stores the new ones after; `local`, the default, changes nothing (ml#524).
 - `--compile-cache s3://BUCKET/PREFIX`: the same store in an S3 bucket, its requests signed (AWS Signature Version 4) with the credentials of the environment; `AWS_ENDPOINT_URL_S3` names an S3-compatible service (ml#524).
 - `--prepare` (`Server.prepare`) warms up, puts every program of the local cache that the store lacks and exits; `--require-precompiled` fails the start, naming the programs, when the warm-up compiled one that no cache held (ml#524).
