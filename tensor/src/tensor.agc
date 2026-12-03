@@ -2310,8 +2310,8 @@ def not_quantized(dtype: Types.Dtype, op: String) -> Result[Bool]
   ok(true)
 end
 
-## An `F16` or `BF16` cache `set_rows` writes `F32` rows into, which only a graph does: `F16` on `Ggml`, `BF16` in a
-## trace compiled for XLA (ggml's lowering refuses a `BF16` cache).
+## An `F16` or `BF16` cache `set_rows` writes `F32` rows into, which only a graph does (a trace or `Ggml`): ggml takes
+## `F16` and refuses `BF16`; XLA takes either.
 def half_cache?(cache: Types.Tensor, fresh: Types.Tensor) -> Bool
   return false if fresh.dtype != Types.Dtype.F32
   return false if cache.dtype != Types.Dtype.F16 and cache.dtype != Types.Dtype.BF16

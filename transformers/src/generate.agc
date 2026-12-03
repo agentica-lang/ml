@@ -767,7 +767,7 @@ def batch_over(
 ) -> Result[List[Tensor.Tensor]]
   room = rows.map { |r| r.room }.max.unwrap!
   fed = try batch_of_rows(xs, layers, room)
-  outs = try batched(s.traced.call(model), fed, usable, half.some?)
+  outs = try batched(s.traced.call(model), fed, usable)
   batch_outputs(outs, layers, half, rows.map { |r| r.room })
 end
 
@@ -975,7 +975,7 @@ end
 ## the keys and the values of the batch's cache `[n, kv_heads, room, head_dim]` (each row its own tokens: the rows past
 ## its length are zero, and a row never reads the keys of another). The outputs are the picks `[1]` in row order, then
 ## per layer the keys and the values of the batch's cache.
-def batched(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], usable: Int, compiled: Bool) -> Result[List[Tensor.Tensor]]
+def batched(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], usable: Int) -> Result[List[Tensor.Tensor]]
   layers = m.config.num_hidden_layers
   positions = xs[1]
   room = Tensor.shape(xs[3])[2]
@@ -1219,7 +1219,7 @@ def eager_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[
 
     room = rows.map { |r| r.room }.max.unwrap!
     fed = try batch_of_rows(args, c.stepper.layers, room)
-    outs = try batched(c.model, fed, c.usable, false)
+    outs = try batched(c.model, fed, c.usable)
     batch_outputs(outs, c.stepper.layers, none, rows.map { |r| r.room })
   end
 

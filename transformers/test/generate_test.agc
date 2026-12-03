@@ -15,6 +15,7 @@ import Lift from "../src/lift"
 import Placement from "../src/placement"
 import Qwen3 from "../src/qwen3"
 import S from "support"
+import Speculative from "../src/speculative"
 import Sample from "../src/sample"
 import Serving from "../src/serving"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
@@ -975,7 +976,7 @@ def test_xla_decode_steps_write_the_cache_in_place() -> Result[Void]
 end
 
 ## On XLA the cache of a model of `BF16` weights is kept in `BF16` after the prompt and after a decode step (ml#491),
-## and that of `F32` weights in `F32`.
+## and that of `F32` weights in `F32`; speculative decoding over it gives the greedy ids.
 def test_an_xla_cache_follows_the_weights() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
@@ -992,6 +993,11 @@ def test_an_xla_cache_follows_the_weights() -> Result[Void]
         kept = next_step.cache.keys + next_step.cache.values
         try Test.assert(kept.all? { |t| Tensor.dtype(t) == dtype }, "after a decode step")
         Generate.finish(next_step.cache)
+        # a step of several ids over the cache (speculative verification) widens it and keeps it as it was
+        rep = [1, 2, 3, 1, 2, 3]
+        spec = try Generate.generate_speculative(g, rep, 12, options: Speculative.Options(draft_tokens: 4))
+        try Test.eq(spec.ids, try Generate.generate(g, rep, 12))
+        try Test.assert(spec.stats.drafted > 0, "no draft was verified")
         Generate.close(g)
         Qwen3.close_model(m)
       end
