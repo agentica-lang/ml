@@ -14,6 +14,7 @@ import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
+import XlaDevice from "pkg/tensor/xla_device"
 
 ## The reference computes in doubles, as the peer does.
 ABS = 0.000000001
@@ -242,7 +243,7 @@ def test_bf16_weights_keep_the_file_values() -> Result[Void]
       want = try S.floats_of(try Qwen3.run(whole, rows))
       if held == Tensor.Dtype.F16
         try S.expect_close(got, want, HALF_ABS, HALF_REL, "BF16 held as F16 against the same weights in F32")
-      elsif backend == S.xla()
+      elsif backend == S.xla() and XlaDevice.half_products?()
         try S.expect_close(got, want, XLA_BF16_ABS, XLA_BF16_REL, "BF16 on XLA against the same weights in F32")
       else
         try S.expect_close(got, want, F32_ABS, F32_REL, "BF16 against the same weights in F32")

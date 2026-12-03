@@ -66,6 +66,7 @@ def emit(
     by_bits: XlaDevice.half_by_bits?(given),
     half_products: XlaDevice.half_products?(),
   )
+
   positions: Map[Ref, Int] = {}
   names: Map[Ref, String] = {}
   for i in 0...inputs.size
@@ -317,9 +318,7 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on:
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
   by_bits = product?(n.op) and on.by_bits
   # bf16 only: it keeps the range of F32, where an F16 input above 65504 would overflow
-  if narrows?(n.op) and on.half_products and weight_bf16?(n)
-    return narrowed(n, names, first, Types.Dtype.BF16)
-  end
+  return narrowed(n, names, first, Types.Dtype.BF16) if narrows?(n.op) and on.half_products and weight_bf16?(n)
 
   for i in 0...n.args.size
     x = n.args[i]
@@ -1059,8 +1058,15 @@ def put(l: Lines, text: String) -> Lines = l.with(defs: l.defs.push(text))
 # The name of the last line of `l`.
 def last(l: Lines) -> String = "%#{l.first + l.defs.size - 1}"
 
-# `rhs` is the axis of `args[1]` the product contracts: 1 for the `[out, in]` weight of a `linear` (`folded_transposes`).
-def matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int, rhs: Int = 0) -> Result[List[String]]
+# `rhs` is the axis of `args[1]` the product contracts: 1 for the `[out, in]` weight of a
+# `linear` (`folded_transposes`).
+def matmul(
+  t: Types.Tensor,
+  args: List[Types.Tensor],
+  a: List[String],
+  first: Int,
+  rhs: Int = 0,
+) -> Result[List[String]]
   if args[0].dtype != args[1].dtype
     kinds = "#{Types.dtype_name(args[0].dtype)} by #{Types.dtype_name(args[1].dtype)}"
     return error("StableHLO has no emitter for matmul of #{kinds} yet")

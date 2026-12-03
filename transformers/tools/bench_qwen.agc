@@ -77,6 +77,7 @@ def run(dir: String, backend: Tensor.Backend, cpu: Bool) -> Result[String]
   puts(
     "STEPS runs=#{c1.runs - c0.runs} run_ms=#{c1.run_ms - c0.run_ms} upload_ms=#{c1.upload_ms - c0.upload_ms} fetch_ms=#{c1.fetch_ms - c0.fetch_ms} pick_ms=#{c1.pick_ms - c0.pick_ms} compiles=#{c1.compiles - c0.compiles} wall_decode_ms=#{timed[1]}",
   )
+
   Generate.close(g)
   Qwen3.close_model(m)
   prompt_rate = (rows * PROMPT * 1000).to_f / timed[0].to_f

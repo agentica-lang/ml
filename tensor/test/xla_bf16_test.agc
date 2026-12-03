@@ -14,6 +14,7 @@ import Support from "xla_support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 import Xla from "../src/xla"
+import XlaDevice from "../src/xla_device"
 
 ## The relative step of bf16 (8 bits of mantissa): the gap of a product whose input is rounded to bf16.
 BF16_STEP = 0.00390625
@@ -239,7 +240,7 @@ def test_a_bf16_weight_computes_as_the_f32_weight_it_holds() -> Result[Void]
       got = try Trace.run(compiled, [shared[0], shared[1], half])
       on_reference = try inputs(Support.REF)
       tol = Support.TOL
-      if backend == Support.xla()
+      if backend == Support.xla() and XlaDevice.half_products?()
         # XLA multiplies a bf16 weight in bf16: the input is rounded to bf16 first (ml#555)
         tol = BF16_STEP
       end

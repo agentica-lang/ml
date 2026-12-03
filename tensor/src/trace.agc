@@ -425,7 +425,7 @@ def run(
 end
 
 ## What the program of a function compiled on XLA does with its weights, the constants it read
-## (`StablehloAudit.audit`, ml#555).
+## (`StablehloAudit.audit`, ml#555); a weight passed as an input is not counted as one.
 def audit(compiled: Compiled) -> Result[StablehloAudit.Audit]
   case compiled.xla
     some(p) -> StablehloAudit.audit(p.text, compiled.specs.size)

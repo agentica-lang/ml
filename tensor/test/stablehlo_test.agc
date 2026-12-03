@@ -247,7 +247,8 @@ end
 ## input axis, with no transpose and no widening (ml#555), and `embedding` gathers
 ## the rows of the table first and converts only those.
 def test_a_bf16_weight_is_read_half_by_a_product() -> Result[Void]
-  # on a NeuronCore the `to_dtype` of the rows widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
+  # on a NeuronCore the `to_dtype` of the rows widens by the bits (`half_by_bits?`), which
+  # `xla_half_bits_test.agc` checks
   return ok() if XlaDevice.half_by_bits?(XlaDevice.compiler_flags(Trace.Phase.Any))
   m = try Trace.stablehlo(
     [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],

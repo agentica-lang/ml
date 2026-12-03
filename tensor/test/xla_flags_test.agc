@@ -135,7 +135,7 @@ def test_each_phase_compiles_its_own_program_with_its_own_flags() -> Result[Void
       [
         "Phase.Any [#{given}] by bits #{given.empty?} half dot true",
         "Phase.Prompt [#{given}#{space}--model-type=transformer #{XlaDevice.MODULAR_FLOW} -O1] by bits #{given.empty?}" +
-          " half dot true",
+        " half dot true",
         "Phase.Decode [--auto-cast none -O2] by bits true half dot true",
         "compiles 3 then 0",
         "same values true [Values.Float(2.0), Values.Float(6.0), Values.Float(12.0)]",

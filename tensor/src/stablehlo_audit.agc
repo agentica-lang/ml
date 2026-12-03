@@ -4,7 +4,9 @@
 ## weights and constants only: a reshape, a transpose, a convert or the bits of a widening, not a norm of an activation.
 ## Only `@main` is read, its nested regions included, and only its lines in generic form (`%n = "op"(...)`), which is
 ## how `stablehlo.agc` writes every op, `sdy.sharding_constraint` included: a weight that passed through a line in
-## another form would no longer be followed, and its products would count as `other_dots`.
+## another form would no longer be followed, and its products would count as `other_dots`. An op with a region (a
+## `reduce`, a `while`) has its signature on its closing line, so what it widens is not counted; none reads a weight
+## in the programs of today.
 
 PRODUCTS = ["stablehlo.dot_general", "stablehlo.convolution"]
 ## The ops whose result is no weight: they read rows or reduce, or write a cache.
