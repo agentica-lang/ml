@@ -89,23 +89,11 @@ def test_the_compiled_steps_are_shared_between_tasks() -> Result[Void]
   end
 end
 
-## A task cancelled while it holds the map loses it: the next caller puts a new one in, so that the model compiles
-## again once and then is warm again.
-def test_a_lost_map_is_put_back() -> Result[Void]
-  with_fixtures do |dir|
-    for backend in try ggml_backends()
-      m = try Asr.open("#{dir}/speech/model.safetensors", backend)
-      audio = try Asr.encode(m, try f32((0...18).map { |i| (i % 5).to_f / 5.0 - 0.4 }, [1, 3, 6], backend))
-      cold = try steps_of(m, audio)
-      try Test.assert(try steps_of(m, audio) * 2 < cold, "no warm decoding before the loss")
-      _ = Channel.recv(m.plans, 0)
-      try Test.assert(try steps_of(m, audio) * 2 > cold, "the lost map was not rebuilt from empty")
-      try Test.assert(try steps_of(m, audio) * 2 < cold, "not warm after the map was put back")
-    end
+## A task cancelled while it holds the map loses it: the next caller puts a new one in after its 10 s wait, so that the
+## model compiles again once and then is warm again. One test per backend, each with its own 30 s of the runner.
+def test_a_lost_map_is_put_back_on_ggml_cpu() -> Result[Void] = lost_map_is_put_back(0)
 
-    ok()
-  end
-end
+def test_a_lost_map_is_put_back_on_vulkan() -> Result[Void] = lost_map_is_put_back(1)
 
 ## A task that holds the map for a while, longer than a few VM steps, keeps it: the caller waiting meanwhile gets it
 ## back and stays warm, and no empty map takes its place (ml#539).
@@ -821,6 +809,21 @@ def close_to(got: Float, want: Float, what: String) -> Result[Void]
 end
 
 ## The `at`-th ggml backend of this machine, if it has one: the audio length makes steps of their own on it.
+def lost_map_is_put_back(at: Int) -> Result[Void]
+  backends = try ggml_backends()
+  return ok() if backends.size <= at
+  backend = backends[at]
+  with_fixtures do |dir|
+    m = try Asr.open("#{dir}/speech/model.safetensors", backend)
+    audio = try Asr.encode(m, try f32((0...18).map { |i| (i % 5).to_f / 5.0 - 0.4 }, [1, 3, 6], backend))
+    cold = try steps_of(m, audio)
+    try Test.assert(try steps_of(m, audio) * 2 < cold, "no warm decoding before the loss")
+    _ = Channel.recv(m.plans, 0)
+    try Test.assert(try steps_of(m, audio) * 2 > cold, "the lost map was not rebuilt from empty")
+    Test.assert(try steps_of(m, audio) * 2 < cold, "not warm after the map was put back")
+  end
+end
+
 def steps_follow_the_audio_length(at: Int) -> Result[Void]
   backends = try ggml_backends()
   return ok() if backends.size <= at

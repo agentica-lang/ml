@@ -1362,13 +1362,15 @@ def planned(
 end
 
 ## The model's map, whose token the caller must put back. When it cannot be taken in time, an empty map is put in the
-## channel in its place (see `planned`) and the answer is `none`.
+## channel in its place (see `planned`) and the answer is `none`; when the holder put it back just then, it is taken.
 def take_plans(m: Model) -> Optional[Map[String, Trace.Compiled]]
   taken = m.plans.recv(PLANS_WAIT_MS)
   return some(taken.unwrap!) if taken.ok?
 
   empty: Map[String, Trace.Compiled] = {}
-  _ = m.plans.send(empty, 0)
+  return none if m.plans.send(empty, 0).ok?
+  late = m.plans.recv(0)
+  return some(late.unwrap!) if late.ok?
   none
 end
 
