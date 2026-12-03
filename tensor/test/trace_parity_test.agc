@@ -162,6 +162,7 @@ def all_cases() -> Result[List[Case]]
     Case(name: "to_device", args: [w], f: ->(x: List[Tensor.Tensor]) { Tensor.to_device(x[0], Tensor.Device.Cpu) }),
     Case(name: "copy", args: [w], f: ->(x: List[Tensor.Tensor]) { Tensor.copy(x[0]) }),
     Case(name: "contiguous", args: [w], f: ->(x: List[Tensor.Tensor]) { Tensor.contiguous(x[0]) }),
+    Case(name: "keep_split", args: [w], f: ->(x: List[Tensor.Tensor]) { Tensor.keep_split(x[0], 0) }),
     Case(name: "conv1d", args: [sig, kernel], f: ->(x: List[Tensor.Tensor]) { Tensor.conv1d(x[0], x[1], 2, 1) }),
     Case(name: "avg_pool1d", args: [sig], f: ->(x: List[Tensor.Tensor]) { Tensor.avg_pool1d(x[0], 2, 1, 1) }),
     Case(

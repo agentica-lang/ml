@@ -548,6 +548,7 @@ def attend_cached(
     key = try Padded.written(try Stepping.widened(old.map { |kv| kv.key }), heads.key, reading.spread.unwrap!, 2)
     value = try Padded.written(try Stepping.widened(old.map { |kv| kv.value }), heads.value, reading.spread.unwrap!, 2)
     # a cache made here lies split by heads over a group of devices; one written in place lies as the cache it was
+    # written into
     key = try Tensor.keep_split(key, HEADS)
     value = try Tensor.keep_split(value, HEADS)
   end
