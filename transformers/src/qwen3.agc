@@ -85,6 +85,9 @@ end
 ## the product with the vocabulary and the card is idle less; with `n` of 0 they are on the CPU too. `none` keeps every
 ## block, the table and the head on the device, and on any other backend, or with an `n` of the number of blocks or
 ## more, `n` changes nothing.
+##
+## On `Xla(Group(devices))` the model is split over the devices by heads (ml#250, `split_heads`), and a step is one
+## program that XLA's SPMD partitioner splits over them.
 def open(
   dir: String,
   backend: Tensor.Backend,
@@ -271,6 +274,11 @@ def load(
   config = try with_head_dim(config)
   try check_config(config)
   case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(ds)) -> try splits_by_heads(config, ds.size)
+    _ -> nil
+  end
+
+  case backend
     # A step writes each layer's keys and values in place, a buffer of up to all the positions (F32 at most).
     Tensor.Backend.Xla(_) ->
       _ = try Tensor.xla_scratchpad(config.num_key_value_heads * config.head_dim * config.max_position_embeddings * 4)
@@ -294,18 +302,45 @@ def load(
   end
 
   head = try head_of(c, config, tokens, side.head, weights, table)
-  ok(
-    Qwen3(
-      config: config,
-      tokens: tokens,
-      stack: Nn.EncoderStack(
-        blocks: blocks,
-        final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head)),
-      ),
-      head: head,
-      device: backend,
+  m = Qwen3(
+    config: config,
+    tokens: tokens,
+    stack: Nn.EncoderStack(
+      blocks: blocks,
+      final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head)),
     ),
+    head: head,
+    device: backend,
   )
+
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(ds)) -> split_heads(m, ds)
+    _ -> ok(m)
+  end
+end
+
+## `m`, whole on each of `devices`, split over them Megatron-style (ml#250): the query, key and value projections and
+## the gate and up of the MLP by their output rows (the heads, and the MLP's columns), the output projection and the
+## down of the MLP by their input columns; the norms, the embedding table and the head stay whole on each device. The
+## query and key heads and the MLP's width must split evenly. The whole weights it replaces are closed.
+def split_heads(m: Qwen3, devices: List[Tensor.Device]) -> Result[Qwen3]
+  try splits_by_heads(m.config, devices.size)
+  given = weights(m)
+  out: Map[String, Tensor.Tensor] = {}
+  old: List[Tensor.Tensor] = []
+  for name in given.keys
+    t = given[name]
+    case split_axis(name)
+      some(a) ->
+        out = out.put(name, try Tensor.split_over(t, devices, some(a)))
+        old = old.push(t)
+      none -> out = out.put(name, t)
+    end
+  end
+
+  split = try with_weights(m, out)
+  Lift.close(old)
+  ok(split)
 end
 
 ## The batch `rows` of token ids (all of one length), through the model.
@@ -465,6 +500,24 @@ def with_weights(m: Qwen3, weights: Map[String, Tensor.Tensor]) -> Result[Qwen3]
 end
 
 private
+
+## An error unless the heads, the key and value heads and the MLP's width of `c` split evenly over `n` devices.
+def splits_by_heads(c: Config, n: Int) -> Result[Void]
+  return ok() if c.num_attention_heads % n == 0 and c.num_key_value_heads % n == 0 and c.intermediate_size % n == 0
+  error(
+    "the model splits by heads over #{n} devices: #{c.num_attention_heads} heads, #{c.num_key_value_heads} key " +
+    "and value heads and an MLP of #{c.intermediate_size} must each split evenly",
+  )
+end
+
+## The axis `split_heads` splits the weight `name` along: the output rows of the query, key, value, gate and up
+## projections (and their biases), the input columns of the output and down projections; none for every other.
+def split_axis(name: String) -> Optional[Int]
+  rows = ["q_proj", "k_proj", "v_proj", "gate_proj", "up_proj"]
+  return some(0) if rows.any? { |r| name.end_with?("#{r}.weight") or name.end_with?("#{r}.bias") }
+  return some(1) if name.end_with?("o_proj.weight") or name.end_with?("down_proj.weight")
+  none
+end
 
 ## The checkpoint and the config of `dir`: a GGUF file, or a folder with `config.json` and the safetensors.
 def opened(dir: String) -> Result[Opened]

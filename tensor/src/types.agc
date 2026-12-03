@@ -62,11 +62,15 @@ end
 ## Where a backend computes: the host CPU, the Vulkan device of that index
 ## (ggml's numbering), or the NeuronCore of that index among the ones
 ## `NEURON_RT_VISIBLE_CORES` shows (XLA through Neuron's plugin only).
-## `Reference` and `Torch` serve `Cpu` only.
+## `Reference` and `Torch` serve `Cpu` only. `Group` is several XLA devices
+## that one program runs over, split by XLA's SPMD partitioner (ml#250): a
+## tensor made there is whole on each, and a split one (`Tensor.split_over`)
+## has a part on each.
 enum Device
   Cpu
   Vulkan(Int)
   Neuron(Int)
+  Group(List[Device])
 end
 
 ## What a compiled program is for, which picks the flags of Neuron's compiler (`src/xla_device.agc`): `Prompt` reads
@@ -386,6 +390,7 @@ def device_name(device: Device) -> String
     Device.Cpu -> "Cpu"
     Device.Vulkan(i) -> "Vulkan(#{i})"
     Device.Neuron(i) -> "Neuron(#{i})"
+    Device.Group(ds) -> "Group(#{ds.map { |d| device_name(d) }.join(", ")})"
   end
 end
 

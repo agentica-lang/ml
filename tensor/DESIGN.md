@@ -751,7 +751,9 @@ end
   evenly along one axis or whole on each; `Trace.compile` over split inputs
   emits that split program, its constants split over the same devices, its
   outputs whole on each device but for one written in place, which lies as its
-  input (`test/xla_split_test.agc`). A program has the
+  input (`test/xla_split_test.agc`). Its backend is `Xla(Device.Group(devices))`,
+  and every tensor made on that backend is whole on each device, so a model
+  opened there runs its steps as split programs with no other change. A program has the
   flags of Neuron's compiler of its phase (`Trace.Phase`: `Prompt`, `Decode`,
   `Any`; `src/xla_device.agc`):
   Neuron's plugin reads `NEURON_CC_FLAGS` for `neuronx-cc` and keys its own

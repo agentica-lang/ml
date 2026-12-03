@@ -36,6 +36,11 @@ def close(ts: List[Tensor.Tensor]) -> Void
       Tensor.Handle.Native(h) -> Native.close(h)
       Tensor.Handle.Ggml(h) -> Native.close(h)
       Tensor.Handle.Xla(h) -> Native.close(h)
+      Tensor.Handle.XlaSplit(p) ->
+        for h in p.buffers
+          Native.close(h)
+        end
+
       _ -> nil
     end
   end

@@ -156,6 +156,8 @@ end
 
 ## Creation: every element `x`, a storage float already checked for `dtype`.
 def filled(device: Types.Device, shape: List[Int], dtype: Types.Dtype, x: Float, op: String) -> Result[Types.Tensor]
+  on = group_of(device)
+  return replicated(on, shape, dtype, ->(d: Types.Device) { filled(d, shape, dtype, x, op) }) if !on.empty?
   at = try ready(device, dtype, op)
   made(op, shape, dtype, device) do XlaRaw.filled(shape, x, at.code, at.index) end
 end
@@ -167,12 +169,13 @@ end
 
 ## Creation: `start, start + step, ...` below `stop` (above for `step < 0`), made on the reference and uploaded.
 def arange(device: Types.Device, start: Int, stop: Int, step: Int, dtype: Types.Dtype) -> Result[Types.Tensor]
-  _ = try ready(device, dtype, "arange")
   uploaded(device, try Reference.arange(start, stop, step, dtype))
 end
 
 ## Creation: row-major `F32` `values` of `shape`; the wrapper checked the count.
 def floats(device: Types.Device, values: List[Float], shape: List[Int]) -> Result[Types.Tensor]
+  on = group_of(device)
+  return replicated(on, shape, Types.Dtype.F32, ->(d: Types.Device) { floats(d, values, shape) }) if !on.empty?
   at = try ready(device, Types.Dtype.F32, "from_list")
   made("from_list", shape, Types.Dtype.F32, device) do XlaRaw.upload(shape, values, at.code, at.index) end
 end
@@ -185,6 +188,8 @@ def from_list(
   shape: List[Int],
   dtype: Types.Dtype,
 ) -> Result[Types.Tensor]
+  on = group_of(device)
+  return replicated(on, shape, dtype, ->(d: Types.Device) { from_list(d, data, shape, dtype) }) if !on.empty?
   at = try ready(device, dtype, "from_list")
   values: List[Float] = []
   for v in data
@@ -215,6 +220,11 @@ def from_file(
   format: Types.FloatFormat,
   dtype: Types.Dtype = Types.Dtype.F32,
 ) -> Result[Types.Tensor]
+  on = group_of(device)
+  if !on.empty?
+    return replicated(on, shape, dtype, ->(d: Types.Device) { from_file(d, path, offset, shape, format, dtype) })
+  end
+
   at = try file_dtype(device, dtype, "from_file")
   if FileRange.agentica_read?()
     n = try Types.volume(shape)
@@ -236,6 +246,8 @@ def from_bytes(
   format: Types.FloatFormat,
   dtype: Types.Dtype = Types.Dtype.F32,
 ) -> Result[Types.Tensor]
+  on = group_of(device)
+  return replicated(on, shape, dtype, ->(d: Types.Device) { from_bytes(d, bytes, shape, format, dtype) }) if !on.empty?
   at = try file_dtype(device, dtype, "from_bytes")
   made("from_bytes", shape, dtype, device) do
     XlaRaw.from_bytes(bytes, shape, Types.file_code(format), at.code, at.index)
@@ -257,15 +269,13 @@ def append_file(t: Types.Tensor, path: String) -> Result[Void]
   Reference.append_file(try Reference.from_list(try to_list(t), t.shape, t.dtype), path)
 end
 
-## `t` on `device`: `t` itself on its own device, else a copy there. A split tensor is put together there.
+## `t` on `device`: `t` itself on its own device, else a copy there. A split tensor is put together there, and on a
+## `Group` the tensor is whole on each device (a split one stays as it is when the group is its own).
 def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
-  at = try index_of(device, "to_device")
-  case t.handle
-    Types.Handle.XlaSplit(_) -> return from_list(device, try to_list(t), t.shape, t.dtype)
-    _ -> nil
-  end
-
   return ok(t) if t.backend == Types.Backend.Xla(device)
+  split = !split_of(t).none?
+  return from_list(device, try to_list(t), t.shape, t.dtype) if split or !group_of(device).empty?
+  at = try index_of(device, "to_device")
   h = try handle_of(t)
   made("to_device", t.shape, t.dtype, device) do XlaRaw.copy(h, at) end
 end
@@ -344,8 +354,49 @@ def split(
     Types.Tensor(
       shape: shape,
       dtype: dtype,
-      backend: Types.Backend.Xla(devices[0]),
+      backend: Types.Backend.Xla(Types.Device.Group(devices)),
       handle: Types.Handle.XlaSplit(Types.Parts(buffers: buffers, split: Types.Split(devices: devices, axis: axis))),
+    ),
+  )
+end
+
+## The devices of a `Group`, or none for one device.
+def group_of(device: Types.Device) -> List[Types.Device]
+  case device
+    Types.Device.Group(ds) -> ds
+    _ -> []
+  end
+end
+
+## A tensor whole on each of `devices` (a `Split` with no axis), each copy `make` on its device; a copy made before a
+## failure is closed.
+def replicated(
+  devices: List[Types.Device],
+  shape: List[Int],
+  dtype: Types.Dtype,
+  make: Fn[Types.Device, Result[Types.Tensor]],
+) -> Result[Types.Tensor]
+  buffers: List[XlaRaw.Buffer] = []
+  for d in devices
+    made = make.call(d)
+    if not made.ok? or !group_of(d).empty?
+      for b in buffers
+        Native.close(b)
+      end
+
+      return error("a group is made of single devices, got #{Types.device_name(d)}") if made.ok?
+      return error(made.message)
+    end
+
+    buffers = buffers.push(try handle_of(made.unwrap!))
+  end
+
+  ok(
+    Types.Tensor(
+      shape: shape,
+      dtype: dtype,
+      backend: Types.Backend.Xla(Types.Device.Group(devices)),
+      handle: Types.Handle.XlaSplit(Types.Parts(buffers: buffers, split: Types.Split(devices: devices))),
     ),
   )
 end
@@ -544,7 +595,7 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
       Types.Tensor(
         shape: p.outs[i].shape,
         dtype: p.outs[i].dtype,
-        backend: Types.Backend.Xla(p.devices[0]),
+        backend: Types.Backend.Xla(Types.Device.Group(p.devices)),
         handle: Types.Handle.XlaSplit(Types.Parts(buffers: mine, split: p.splits[i])),
       ),
     )
@@ -728,6 +779,9 @@ def index_of(device: Types.Device, op: String) -> Result[Int]
       if !neuron
         return error("#{op}: Neuron(#{i}) needs #{XlaDevice.PLUGIN_ENV}, the path of Neuron's libneuronpjrt.so")
       end
+
+    Types.Device.Group(_) ->
+      return error("#{op}: #{Types.device_name(device)} is a group of devices: this takes one, or a split program")
   end
 
   _ = try usable(op)
