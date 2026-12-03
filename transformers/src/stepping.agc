@@ -19,6 +19,10 @@ import Sample from "sample"
 ## The start of the error of a step whose plan was not compiled before the plans were sealed.
 NOT_WARMED = "plan_not_warmed"
 
+## How long a step waits for the plans to look up its plan: longer, since the task that holds them may wait for a
+## scheduler while every scheduler compiles (minutes on Neuron).
+PLANS_LOOKUP_MS = 10_000
+
 ## The compiled steps by shape, and what they cost so far. `sealed` plans compile nothing more (`seal`): a step
 ## whose plan is missing is refused.
 struct Plans
@@ -169,8 +173,9 @@ end
 ## The compiled function `key` for `specs`, or the first of `ahead` that `plans` has, which do the same. With none
 ## of them it is compiled with `f` and kept at once, and the functions `behind` end: nothing has more use for them.
 ## `phase` picks the flags of Neuron's compiler (`Trace.compile`). When the plans cannot be taken in `wait_ms`, the
-## step is refused (`NOT_WARMED`), logged and counted as `refused` when the counters can be taken: whether the plans
-## are sealed cannot be told without them, so nothing is compiled (ml#520).
+## step is refused (`NOT_WARMED`) and logged, and counted as `refused` when the counters can be taken (a server counts
+## the request as failed either way): whether the plans are sealed cannot be told without them, so nothing is
+## compiled (ml#520).
 def planned(
   plans: Channel[Plans],
   key: String,
@@ -198,7 +203,7 @@ def planned(
       _ = plans.send(p, 0)
     none ->
       # sealed or not cannot be told without the plans, so nothing is compiled (ml#520)
-      why = "#{NOT_WARMED}: the plans were not free in #{wait_ms} ms to look up the plan #{key}, which is not compiled"
+      why = "#{NOT_WARMED}: the plans were not free in #{wait_ms} ms to look up the plan #{key}; nothing was compiled"
       IO.warn("stepping: #{why}")
       count(plans, ->(c: Counters) { c.with(refused: c.refused + 1) })
       return error(why)
@@ -263,7 +268,8 @@ def count(plans: Channel[Plans], f: Fn[Counters, Counters]) -> Void
 end
 
 ## The plans, which the caller must put back, or none when they cannot be taken in `wait_ms`. They are then held
-## elsewhere and left so: new plans in their place would drop every compiled step and the seal (ml#520).
+## elsewhere and left so: new plans in their place would drop every compiled step and the seal (ml#520). So a holder
+## stopped between taking and putting back loses them for good, and every later step of the generator is refused.
 def take_plans(plans: Channel[Plans], wait_ms: Int = PLANS_WAIT_MS) -> Optional[Plans]
   taken = plans.recv(wait_ms)
   return some(taken.unwrap!) if taken.ok?
@@ -551,10 +557,6 @@ private
 
 ## How long a call waits for the plans, which are held for a few VM steps; the counters wait this long.
 PLANS_WAIT_MS = 50
-
-## How long a step waits for the plans to look up its plan: longer, since the task that holds them may wait for a
-## scheduler while every scheduler compiles (minutes on Neuron).
-PLANS_LOOKUP_MS = 10_000
 
 ## `chosen_next`'s choice: the id, the cache after it and the state of the draws.
 struct Drawn[C]

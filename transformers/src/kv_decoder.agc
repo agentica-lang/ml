@@ -364,13 +364,13 @@ def counters[M](g: Core[M]) -> Stepping.Counters = Stepping.counters(g.plans)
 ## Ends the pins of the compiled steps of `g`, which a later call compiles again. Call it before the weights of the
 ## model are closed.
 def close[M](g: Core[M]) -> Void
-  case Stepping.take_plans(g.plans)
+  case Stepping.take_plans(g.plans, Stepping.PLANS_LOOKUP_MS)
     some(p) ->
       for key in p.graphs.keys
         Trace.close(p.graphs[key])
       end
 
-      _ = g.plans.send(Stepping.Plans(graphs: {}, counters: p.counters), 0)
+      _ = g.plans.send(p.with(graphs: {}), 0)
     none -> nil
   end
 end
