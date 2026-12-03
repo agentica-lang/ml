@@ -79,12 +79,14 @@ end
 ## backend, `Tensor.from_file`), a Q8_0, Q4_K or Q6_K one dequantized to `F32` (as the dtype of its own type, a quantized
 ## weight of the ggml backend that keeps the blocks; no other file dtype has that form), any other dtype as the file has it, whatever
 ## `dtype` says (only a float file has a half form), except an F64 tensor on ggml, which holds no F64: it comes as `F32`,
-## silently (a value beyond F32 is an infinity).
+## silently (a value beyond F32 is an infinity). `split` splits a float or quantized one over a group of XLA devices
+## (`Tensor.from_file`); a tensor of any other dtype does not split.
 def tensor(
   shard: Shard,
   name: String,
   backend: Tensor.Backend,
   dtype: Tensor.Dtype = Tensor.Dtype.F32,
+  split: Optional[Int] = none,
 ) -> Result[Tensor.Tensor]
   e = try shard.entries.get(name).to_result("#{shard.path}: no tensor #{name}")
   at = shard.base + e.start
@@ -105,18 +107,19 @@ def tensor(
 
     return within(
       "#{shard.path}: tensor #{name}",
-      Tensor.from_file(shard.path, at, e.shape, BLOCKS[e.dtype], backend, kept),
+      Tensor.from_file(shard.path, at, e.shape, BLOCKS[e.dtype], backend, kept, split),
     )
   end
 
   if FORMATS.key?(e.dtype)
     return within(
       "#{shard.path}: tensor #{name}",
-      Tensor.from_file(shard.path, at, e.shape, FORMATS[e.dtype], backend, dtype),
+      Tensor.from_file(shard.path, at, e.shape, FORMATS[e.dtype], backend, dtype, split),
     )
   end
 
   return error("#{shard.path}: tensor #{name}: dtype #{e.dtype} has no tensor/ dtype") if not DTYPES.key?(e.dtype)
+  return error("#{shard.path}: tensor #{name}: a #{e.dtype} tensor does not split") if split.some?
   b = try within("#{shard.path}: tensor #{name}", read_range(shard.path, at, e.stop - e.start))
   values = try within("#{shard.path}: tensor #{name}", decode(b, e))
   Tensor.from_list(values, e.shape, held(e.dtype, backend), backend)

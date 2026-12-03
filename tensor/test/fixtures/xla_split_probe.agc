@@ -1,7 +1,7 @@
 ## Runs functions over tensors split over the two devices of the XLA plugin (ml#250) and prints what each step answers
 ## (`xla_split_test.agc`): a matmul split by the weight's columns, one split by its contracted dimension, a two-layer
 ## MLP split Megatron-style with its weights as constants, each against the same function on one device; the round
-## trip of a split tensor; the errors of a run with tensors that lie otherwise; and the buffers left alive.
+## trip of a split tensor; a tensor read split from a file along each axis; the errors of a run with tensors that lie otherwise; and the buffers left alive.
 
 import Tensor from "../../src/tensor"
 import Trace from "../../src/trace"
@@ -65,12 +65,40 @@ def checks() -> Result[List[String]]
   out = out.push("no axis 2 #{Tensor.split_over(x, devices, some(2)).message}")
 
   out = out.push("cache #{try cache_check(devices)}")
+  out = out.push("from file #{try file_check(devices)}")
   for t in [whole, cols, rows, halves, second, moved, x1, ys[0]]
     Xla.close(t)
   end
 
   Trace.close(f)
   ok(out.push("buffers #{Xla.buffers() - before}"))
+end
+
+## A tensor of 2x4x6 at an offset of a file, read split along each of its axes: whether each part holds the values
+## of the whole, and how each lies.
+def file_check(devices: List[Tensor.Device]) -> Result[String]
+  dir = "/tmp/agentica-split-file-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir, 5000)
+  result = read_back(try Path.join([dir, "cube.f32"]), devices)
+  _ = Path.remove(dir, 5000)
+  result
+end
+
+def read_back(path: String, devices: List[Tensor.Device]) -> Result[String]
+  cube = try floats(48, [2, 4, 6], 0.5)
+  try Tensor.append_file(try floats(3, [3], 1.0), path)
+  try Tensor.append_file(cube, path)
+  group = Tensor.Backend.Xla(Tensor.Device.Group(devices))
+  same: List[Bool] = []
+  lies: List[Optional[Int]] = []
+  for axis in 0...3
+    t = try Tensor.from_file(path, 12, [2, 4, 6], Tensor.FloatFormat.F32, group, Tensor.Dtype.F32, some(axis))
+    same = same.push(try Tensor.to_list(t) == try Tensor.to_list(cube))
+    lies = lies.push(Xla.split_of(t).map { |s| s.axis.unwrap_or(-1) })
+    Xla.close(t)
+  end
+
+  ok("#{same} #{lies}")
 end
 
 ## A `set_rows` into a cache split by heads (axis 0) writes it in place: the answer lies as the cache, equals the

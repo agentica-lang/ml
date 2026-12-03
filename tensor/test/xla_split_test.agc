@@ -38,6 +38,7 @@ def test_functions_over_split_tensors_answer_as_on_one_device() -> Result[Void]
       "uneven split: 3 along axis 1 does not split evenly over 2 devices",
       "no axis 2 split: axis 2 of a tensor of rank 2",
       "cache some(0) true false",
+      "from file [true, true, true] [some(0), some(1), some(2)]",
       "buffers 0",
     ],
   )
@@ -53,9 +54,18 @@ def test_a_split_that_cannot_be_made_is_an_error() -> Result[Void]
     [Tensor.split_over(t, [two[0], two[0]]).message, "split: Neuron(0) is named twice"],
     [Tensor.split_over(t, two, some(-1)).message, "split: axis -1 of a tensor of rank 2"],
     [Tensor.split_over(t, two, some(1)).message, "split: 3 along axis 1 does not split evenly over 2 devices"],
+    [
+      from_file_split(Tensor.Backend.Xla(Tensor.Device.Group(two))),
+      "from_file: 3 along axis 1 does not split evenly over 2 devices",
+    ],
+    [from_file_split(Tensor.Backend.Reference), "from_file splits over Backend.Xla(Group(...)), got Reference"],
   ]
 
   Test.eq(cases.map { |c| c[0] }, cases.map { |c| c[1] })
+end
+
+def from_file_split(backend: Tensor.Backend) -> String
+  Tensor.from_file("no-such-file", 0, [2, 3], Tensor.FloatFormat.F32, backend, Tensor.Dtype.F32, some(1)).message
 end
 
 ## A group of no devices makes nothing (a group of one or more makes a tensor whole on each), ggml serves no group,
