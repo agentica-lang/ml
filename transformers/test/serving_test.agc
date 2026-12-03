@@ -254,12 +254,11 @@ def test_expired_pending_request_fails_without_affecting_active_or_leaking_capac
     server = try Serving.start(g, limits)
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
-    c_ch: Channel[Serving.Event] = Channel.new(32)
     d_ch: Channel[Serving.Event] = Channel.new(32)
     try Serving.submit(server, [1, 5, 2], 15, [], a_ch)
     first_a = try expect_token(a_ch)
+    # No saturated check here: B may expire before a third request arrives (the 10_000 ms case below checks it).
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 4, [], b_ch)
-    try expect_rejected(server, [1, 2, 3], 4, c_ch)
     try expect_failed(b_ch, "queue wait expired")
     # Pending slot is free again while A is still stepping: a new request is not refused as saturated.
     e_ch: Channel[Serving.Event] = Channel.new(32)
