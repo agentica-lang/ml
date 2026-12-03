@@ -87,6 +87,8 @@ end
 
 def read_back(path: String, devices: List[Tensor.Device]) -> Result[String]
   cube = try floats(48, [2, 4, 6], 0.5)
+  # append_file appends to a file that exists
+  try write(path, [])
   try Tensor.append_file(try floats(3, [3], 1.0), path)
   try Tensor.append_file(cube, path)
   group = Tensor.Backend.Xla(Tensor.Device.Group(devices))
