@@ -107,6 +107,7 @@ def start(
   cache_root: String = "",
   require_precompiled: Bool = false,
   put_all: Bool = false,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
 ) -> Result[Running]
   try check_auth(host, auth)
 
@@ -132,7 +133,7 @@ def start(
   cached = try CompileCache.entries(root)
   opened: List[Opened] = []
   for backend in on
-    case open_replica(dir, backend)
+    case open_replica(dir, backend, weights)
       ok(o) -> opened = opened.push(o)
       error(e) ->
         close_opened(opened)
@@ -258,8 +259,8 @@ def start(
   end
 end
 
-def open_replica(dir: String, backend: Tensor.Backend) -> Result[Opened]
-  model = try Qwen3.open(dir, backend)
+def open_replica(dir: String, backend: Tensor.Backend, weights: Tensor.Dtype = Tensor.Dtype.F32) -> Result[Opened]
+  model = try Qwen3.open(dir, backend, weights)
   generator = try undone(model, Generate.open(model))
   ok(Opened(model: model, generator: generator, backend: backend))
 end
@@ -374,6 +375,7 @@ def prepare(
   warm: Int,
   compile_cache: CompileCache.Store,
   cache_root: String = "",
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
 ) -> Result[List[String]]
   if CompileCache.local?(compile_cache)
     return error("--prepare needs --compile-cache file:///path or s3://BUCKET/PREFIX")
@@ -391,6 +393,7 @@ def prepare(
     compile_cache: compile_cache,
     cache_root: cache_root,
     put_all: true,
+    weights: weights,
   )
 
   stopped = stop(running)
@@ -649,7 +652,7 @@ def decoded(g: Generate.Generator, w: Int, length: Int) -> Result[Void]
   ok()
 end
 
-## The command line: `--model`, `--name`, `--backend`, `--split`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
+## The command line: `--model`, `--name`, `--backend`, `--split`, `--weights`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
 ## `--max-pending`, `--max-queue-wait-ms`, `--kv-blocks` and `--kv-block-size`, each with the default a run uses when it
 ## is absent.
 def parser() -> OP.Parser
@@ -678,6 +681,11 @@ def parser() -> OP.Parser
         help: (
           "with --backend xla, split each model by heads over this many devices: a replica per group of them (ml#250)"
         ),
+      ),
+      Opt(
+        name: "weights",
+        default: "f32",
+        help: "the type the weights load as: f32, bf16 or f16 (half the memory; a big model on a NeuronCore needs it)",
       ),
       Opt(
         name: "warm-context",
@@ -804,6 +812,16 @@ def undone[T](model: Qwen3.Qwen3, result: Result[T]) -> Result[T]
   end
 end
 
+## The type of `--weights`.
+def weights_from(name: String) -> Result[Tensor.Dtype]
+  case name
+    "f32" -> ok(Tensor.Dtype.F32)
+    "bf16" -> ok(Tensor.Dtype.BF16)
+    "f16" -> ok(Tensor.Dtype.F16)
+    _ -> error("--weights is #{name}: f32, bf16 or f16")
+  end
+end
+
 ## The tokens `--warm-context` warms: 0 or more.
 def context_from(n: Int) -> Result[Int]
   return error("--warm-context is #{n}: 0 or more tokens") if n < 0
@@ -868,7 +886,7 @@ def auth_from(name: String, no_auth: Bool) -> Result[Auth]
   end
 end
 
-## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--split N] [--host HOST] [--port PORT] [--max-active N]
+## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--split N] [--weights f32|bf16|f16] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
 ## [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
@@ -899,6 +917,7 @@ def main() -> Void
       backends_from(OP.string(options, "backend"), OP.int(options, "split")).unwrap!,
       context_from(OP.int(options, "warm-context")).unwrap!,
       store,
+      weights: weights_from(OP.string(options, "weights")).unwrap!,
     ).unwrap!
 
     puts("prepared: #{stored.size} programs stored")
@@ -917,6 +936,7 @@ def main() -> Void
     compile_on_demand: on_demand_from(OP.flag(options, "compile-on-demand")),
     compile_cache: store,
     require_precompiled: OP.flag(options, "require-precompiled"),
+    weights: weights_from(OP.string(options, "weights")).unwrap!,
   ).unwrap!
 
   model_dir = OP.string(options, "model")

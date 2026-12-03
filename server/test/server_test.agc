@@ -208,6 +208,16 @@ def test_start_defaults_to_the_documented_limits() -> Result[Void]
   end
 end
 
+## `weights:` (`--weights`) reaches the model's load: the reference backend holds no `BF16` weights, so the start fails
+## naming the type, where the default `F32` starts (the other tests).
+def test_start_loads_the_weights_as_the_type_asked() -> Result[Void]
+  with_chat do |dir|
+    refused = Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, weights: Tensor.Dtype.BF16)
+    try Test.assert(!refused.ok?, "the reference backend held BF16 weights")
+    Test.assert(refused.message.include?("BF16"), refused.message)
+  end
+end
+
 ## A limit the scheduler cannot run is a `Result` error before the model loads: the folder does not exist, so an error
 ## that names the limit (not the folder) is the proof that loading never started. `max_pending` is capped by the inbox
 ## channel (`max_pending + 1` must fit), and an active count above the batch width is a valid run.
@@ -276,6 +286,8 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
       "--no-auth",
       "--model",
       "/tmp/chat",
+      "--weights",
+      "bf16",
     ],
   )
 
@@ -290,6 +302,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.optional_string(parsed, "api-key-env"), some("ML_KEY"))
   try Test.eq(OP.flag(parsed, "no-auth"), true)
   try Test.eq(OP.string(parsed, "model"), "/tmp/chat")
+  try Test.eq(try Server.weights_from(OP.string(parsed, "weights")), Tensor.Dtype.BF16)
   defaults = try OP.parse(Server.parser(), [])
   try Test.eq(OP.int(defaults, "max-active"), 2)
   try Test.eq(OP.int(defaults, "max-batch"), 2)
@@ -300,6 +313,8 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.flag(defaults, "reuse-prefixes"), false)
   try Test.eq(OP.string(defaults, "log-level"), "info")
   try Test.error?(Server.debug_from("loud"))
+  try Test.eq(try Server.weights_from(OP.string(defaults, "weights")), Tensor.Dtype.F32)
+  try Test.error?(Server.weights_from("f8"))
   try Test.eq(OP.optional_string(defaults, "api-key-env"), none)
   try Test.eq(OP.flag(defaults, "no-auth"), false)
   try Test.error?(OP.parse(Server.parser(), ["--max-active", "ten"]))

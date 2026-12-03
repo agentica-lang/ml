@@ -42,6 +42,10 @@ them (ml#250), each device holding about `1/N` of the split weights and of the K
 of devices. Only our CPU plugin with two host devices has run it so far (`test/xla_serve_test.agc`: warmed up,
 batched, the reference backend's text).
 
+`--weights bf16` (or `f16`) loads the big matrices of the model as half weights on XLA (and ggml or Torch), `f32` by
+default; the reference backend refuses it. A model whose `F32` weights do not fit the devices needs it: Qwen3-8B split
+over the two NeuronCores of an inf2 does.
+
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 
 - Reached directly, with a key: `ML_API_KEY=... agentica src/server.agc --model DIR --host 0.0.0.0 --api-key-env
