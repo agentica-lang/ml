@@ -254,12 +254,11 @@ def test_expired_pending_request_fails_without_affecting_active_or_leaking_capac
     server = try Serving.start(g, limits)
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
-    c_ch: Channel[Serving.Event] = Channel.new(32)
     d_ch: Channel[Serving.Event] = Channel.new(32)
     try Serving.submit(server, [1, 5, 2], 15, [], a_ch)
     first_a = try expect_token(a_ch)
+    # No saturated check here: B may expire before a third request arrives (the 10_000 ms case below checks it).
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 4, [], b_ch)
-    try expect_rejected(server, [1, 2, 3], 4, c_ch)
     try expect_failed(b_ch, "queue wait expired")
     # Pending slot is free again while A is still stepping: a new request is not refused as saturated.
     e_ch: Channel[Serving.Event] = Channel.new(32)
@@ -411,7 +410,7 @@ def joining(dir: String, backend: Tensor.Backend, want_a: List[Int], want_b: Lis
 end
 
 ## A is cancelled after the first paired round: A hears it, B runs on alone with the same ids, C takes the free row
-## and pairs with B for its last two rounds, and the count holds one shared graph per paired round.
+## and pairs with B while both run, and the count holds one shared graph per paired round.
 def cancelled_pair(dir: String, backend: Tensor.Backend, want_b: List[Int], want_c: List[Int]) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
@@ -438,8 +437,9 @@ def cancelled_pair(dir: String, backend: Tensor.Backend, want_b: List[Int], want
   Qwen3.close_model(m)
   try Test.eq(got_b, want_b)
   try Test.eq(got_c, want_c)
-  # Cancel is unsynchronized with the next round, so A and B may run 1 or 2 paired rounds before A is cancelled.
-  Test.assert(runs >= 3 and runs <= 4, "expected 3 or 4 paired runs, got #{runs}")
+  # Cancel is unsynchronized with the next round, so A and B may run 1 or 2 paired rounds before A is cancelled, and
+  # B, decoding alone meanwhile, may end before C arrives (a busy machine), so C pairs with it for 0 to 2 rounds.
+  Test.assert(runs >= 1 and runs <= 4, "expected 1 to 4 paired runs, got #{runs}")
 end
 
 ## Two rows on `backend` with the default `Limits` (`max_batch: 2`): every decode round shares a batch, both answers

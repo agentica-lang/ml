@@ -388,11 +388,12 @@ end
 ## The port the server listens on (for port 0, the one the system picked).
 def local_port(running: Running) -> Int = Bond.local_port(running.server)
 
-## Ends the server: the HTTP listener first (no new requests), then each scheduler (draining what is live), then its
-## generator and model. The generators belong to the caller again only when this returns `ok()`; after an error the
-## replicas that stopped are closed, and a call again stops the rest.
+## Ends the server: the HTTP listener first (no new requests, and its handlers and their stream tasks ended), then each
+## scheduler (draining what is live), then its generator and model. The generators belong to the caller again only
+## when this returns `ok()`; after an error the replicas that stopped are closed, and a call again stops the rest.
 def stop(running: Running) -> Result[Void]
   Bond.stop(running.server)
+  _ = Bond.wait(running.server)
   close_replicas(running.replicas)
 end
 
