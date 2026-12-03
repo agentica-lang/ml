@@ -523,7 +523,7 @@ jobs:
       - name: Test
         env:
           TENSOR_REQUIRE_TORCH: '1'
-        run: agentica test --coverage --jobs 4 --max-steps 10000000
+        run: agentica test --coverage --max-steps 10000000
 
       - name: Test the Agentica read path of BF16 on libtorch
         env:
@@ -977,7 +977,7 @@ jobs:
       - name: Test
         env:
           TENSOR_REQUIRE_TORCH: '1'
-        run: agentica test --jobs 4 --max-steps 10000000
+        run: agentica test --max-steps 10000000
 
   # `test` is the required check, so it carries the result of the other jobs.
   test:
