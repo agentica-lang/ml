@@ -68,42 +68,44 @@ def load(
   text_width: Int,
   backend: Tensor.Backend,
 ) -> Result[Vision]
-  try check_config(config, scale_factor)
-  specs = specs_of(config, scale_factor, text_width)
-  try Weights.check(c, specs)
-  t = try Weights.load(c, specs, backend)
-  blocks: List[Nn.EncoderBlock] = []
-  for i in 0...config.num_hidden_layers
-    blocks = blocks.push(
-      Weights.block_of(
-        t,
-        block_names("#{PREFIX}encoder.layers.#{i}."),
-        config.num_attention_heads,
-        Nn.Activation.GeluTanh,
-        config.layer_norm_eps,
+  Native.arena do
+    try check_config(config, scale_factor)
+    specs = specs_of(config, scale_factor, text_width)
+    try Weights.check(c, specs)
+    t = try Weights.load(c, specs, backend)
+    blocks: List[Nn.EncoderBlock] = []
+    for i in 0...config.num_hidden_layers
+      blocks = blocks.push(
+        Weights.block_of(
+          t,
+          block_names("#{PREFIX}encoder.layers.#{i}."),
+          config.num_attention_heads,
+          Nn.Activation.GeluTanh,
+          config.layer_norm_eps,
+        ),
+      )
+    end
+
+    patch = "#{PREFIX}embeddings.patch_embedding"
+    ok(
+      Vision(
+        config: config,
+        scale_factor: scale_factor,
+        text_width: text_width,
+        patch: Nn.Conv2d(
+          weight: Weights.at(t, "#{patch}.weight"),
+          bias: some(Weights.at(t, "#{patch}.bias")),
+          stride: config.patch_size,
+        ),
+        positions: Weights.at(t, "#{PREFIX}embeddings.position_embedding.weight"),
+        stack: Nn.EncoderStack(
+          blocks: blocks,
+          final_norm: some(Weights.norm_of(t, "#{PREFIX}post_layernorm", config.layer_norm_eps)),
+        ),
+        projection: Weights.dense_of(t, PROJECTION),
       ),
     )
   end
-
-  patch = "#{PREFIX}embeddings.patch_embedding"
-  ok(
-    Vision(
-      config: config,
-      scale_factor: scale_factor,
-      text_width: text_width,
-      patch: Nn.Conv2d(
-        weight: Weights.at(t, "#{patch}.weight"),
-        bias: some(Weights.at(t, "#{patch}.bias")),
-        stride: config.patch_size,
-      ),
-      positions: Weights.at(t, "#{PREFIX}embeddings.position_embedding.weight"),
-      stack: Nn.EncoderStack(
-        blocks: blocks,
-        final_norm: some(Weights.norm_of(t, "#{PREFIX}post_layernorm", config.layer_norm_eps)),
-      ),
-      projection: Weights.dense_of(t, PROJECTION),
-    ),
-  )
 end
 
 ## The features of `tiles` (`[n, channels, size, size]`, normalized, or `[channels, size, size]` for one tile, which

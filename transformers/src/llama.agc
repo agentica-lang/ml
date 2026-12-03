@@ -150,36 +150,38 @@ def load(
   root: String = "model",
 ) -> Result[Llama]
   config = try with_defaults(config)
-  try check_config(config)
-  if layers_on_device.some? and layers_on_device.unwrap! < 0
-    return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
-  end
+  Native.arena do
+    try check_config(config)
+    if layers_on_device.some? and layers_on_device.unwrap! < 0
+      return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
+    end
 
-  rope = try rope_of(config)
-  width = config.hidden_size
-  side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
-  table = "#{root}.embed_tokens.weight"
-  tokens = try Load.embedding(c, table, side.table, weights)
-  try expect_shape(table, tokens.table, [config.vocab_size, width])
-  blocks: List[Nn.EncoderBlock] = []
-  for i in 0...config.num_hidden_layers
-    on = Placement.layer_backend(backend, i, layers_on_device)
-    blocks = blocks.push(try block(c, "#{root}.layers.#{i}.", config, rope, on, weights))
-  end
+    rope = try rope_of(config)
+    width = config.hidden_size
+    side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
+    table = "#{root}.embed_tokens.weight"
+    tokens = try Load.embedding(c, table, side.table, weights)
+    try expect_shape(table, tokens.table, [config.vocab_size, width])
+    blocks: List[Nn.EncoderBlock] = []
+    for i in 0...config.num_hidden_layers
+      on = Placement.layer_backend(backend, i, layers_on_device)
+      blocks = blocks.push(try block(c, "#{root}.layers.#{i}.", config, rope, on, weights))
+    end
 
-  head = try head_of(c, config, tokens, side.head, weights, table)
-  ok(
-    Llama(
-      config: config,
-      tokens: tokens,
-      stack: Nn.EncoderStack(
-        blocks: blocks,
-        final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head)),
+    head = try head_of(c, config, tokens, side.head, weights, table)
+    ok(
+      Llama(
+        config: config,
+        tokens: tokens,
+        stack: Nn.EncoderStack(
+          blocks: blocks,
+          final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head)),
+        ),
+        head: head,
+        device: backend,
       ),
-      head: head,
-      device: backend,
-    ),
-  )
+    )
+  end
 end
 
 ## The batch `rows` of token ids (all of one length), through the model.

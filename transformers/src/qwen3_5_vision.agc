@@ -79,42 +79,39 @@ end
 ## The vision tower of an open checkpoint. The names and shapes of its tensors are checked against `config` before any
 ## is loaded.
 def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[Vision]
-  try check_config(config)
-  specs = specs_of(config)
-  try Weights.check(c, specs)
-  patch = try patch_matrix(c, config, backend)
-  loaded = Weights.load(c, specs.drop(1), backend)
-  if not loaded.ok?
-    Lift.close([patch])
-  end
+  Native.arena do
+    try check_config(config)
+    specs = specs_of(config)
+    try Weights.check(c, specs)
+    patch = try patch_matrix(c, config, backend)
+    t = try Weights.load(c, specs.drop(1), backend)
+    blocks: List[Block] = []
+    for i in 0...config.depth
+      p = "#{PREFIX}blocks.#{i}."
+      blocks = blocks.push(
+        Block(
+          norm1: Weights.norm_of(t, "#{p}norm1", EPS),
+          qkv: Weights.dense_of(t, "#{p}attn.qkv"),
+          proj: Weights.dense_of(t, "#{p}attn.proj"),
+          norm2: Weights.norm_of(t, "#{p}norm2", EPS),
+          up: Weights.dense_of(t, "#{p}mlp.linear_fc1"),
+          down: Weights.dense_of(t, "#{p}mlp.linear_fc2"),
+        ),
+      )
+    end
 
-  t = try loaded
-  blocks: List[Block] = []
-  for i in 0...config.depth
-    p = "#{PREFIX}blocks.#{i}."
-    blocks = blocks.push(
-      Block(
-        norm1: Weights.norm_of(t, "#{p}norm1", EPS),
-        qkv: Weights.dense_of(t, "#{p}attn.qkv"),
-        proj: Weights.dense_of(t, "#{p}attn.proj"),
-        norm2: Weights.norm_of(t, "#{p}norm2", EPS),
-        up: Weights.dense_of(t, "#{p}mlp.linear_fc1"),
-        down: Weights.dense_of(t, "#{p}mlp.linear_fc2"),
+    ok(
+      Vision(
+        config: config,
+        patch: Nn.Dense(w: patch, b: some(Weights.at(t, "#{PREFIX}patch_embed.proj.bias")), out_in: true),
+        positions: Nn.Embedding(table: Weights.at(t, "#{PREFIX}pos_embed.weight")),
+        blocks: blocks,
+        merger_norm: Weights.norm_of(t, "#{PREFIX}merger.norm", EPS),
+        merger_up: Weights.dense_of(t, "#{PREFIX}merger.linear_fc1"),
+        merger_down: Weights.dense_of(t, "#{PREFIX}merger.linear_fc2"),
       ),
     )
   end
-
-  ok(
-    Vision(
-      config: config,
-      patch: Nn.Dense(w: patch, b: some(Weights.at(t, "#{PREFIX}patch_embed.proj.bias")), out_in: true),
-      positions: Nn.Embedding(table: Weights.at(t, "#{PREFIX}pos_embed.weight")),
-      blocks: blocks,
-      merger_norm: Weights.norm_of(t, "#{PREFIX}merger.norm", EPS),
-      merger_up: Weights.dense_of(t, "#{PREFIX}merger.linear_fc1"),
-      merger_down: Weights.dense_of(t, "#{PREFIX}merger.linear_fc2"),
-    ),
-  )
 end
 
 ## The side of the square of patches that `encode` joins into one feature (`spatial_merge_size` of the checkpoint): the

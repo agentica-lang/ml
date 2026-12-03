@@ -52,49 +52,51 @@ end
 
 ## The model of an open checkpoint, its shapes checked against `config`.
 def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[DistilBert]
-  return error("model_type is #{config.model_type}, not distilbert") if config.model_type != "distilbert"
-  return error("sinusoidal position embeddings are not supported") if config.sinusoidal_pos_embds
-  return error("activation #{config.activation} is not supported, only gelu") if config.activation != "gelu"
-  width = config.dim
-  if config.n_heads < 1 or width % config.n_heads != 0
-    return error("dim #{width} is not a multiple of #{config.n_heads} heads")
-  end
+  Native.arena do
+    return error("model_type is #{config.model_type}, not distilbert") if config.model_type != "distilbert"
+    return error("sinusoidal position embeddings are not supported") if config.sinusoidal_pos_embds
+    return error("activation #{config.activation} is not supported, only gelu") if config.activation != "gelu"
+    width = config.dim
+    if config.n_heads < 1 or width % config.n_heads != 0
+      return error("dim #{width} is not a multiple of #{config.n_heads} heads")
+    end
 
-  prefix = ""
-  if Hub.has?(c, "distilbert.embeddings.word_embeddings.weight")
-    prefix = "distilbert."
-  end
+    prefix = ""
+    if Hub.has?(c, "distilbert.embeddings.word_embeddings.weight")
+      prefix = "distilbert."
+    end
 
-  e = "#{prefix}embeddings."
-  words = try Load.embedding(c, "#{e}word_embeddings.weight", backend)
-  try expect_shape("#{e}word_embeddings.weight", words.table, [config.vocab_size, width])
-  positions = try Load.embedding(c, "#{e}position_embeddings.weight", backend)
-  try expect_shape("#{e}position_embeddings.weight", positions.table, [config.max_position_embeddings, width])
-  blocks: List[Nn.EncoderBlock] = []
-  for i in 0...config.n_layers
-    block = try Load.encoder_block(
-      c,
-      block_names("#{prefix}transformer.layer.#{i}."),
-      config.n_heads,
-      Nn.Activation.GeluErf,
-      LAYER_NORM_EPS,
-      backend,
+    e = "#{prefix}embeddings."
+    words = try Load.embedding(c, "#{e}word_embeddings.weight", backend)
+    try expect_shape("#{e}word_embeddings.weight", words.table, [config.vocab_size, width])
+    positions = try Load.embedding(c, "#{e}position_embeddings.weight", backend)
+    try expect_shape("#{e}position_embeddings.weight", positions.table, [config.max_position_embeddings, width])
+    blocks: List[Nn.EncoderBlock] = []
+    for i in 0...config.n_layers
+      block = try Load.encoder_block(
+        c,
+        block_names("#{prefix}transformer.layer.#{i}."),
+        config.n_heads,
+        Nn.Activation.GeluErf,
+        LAYER_NORM_EPS,
+        backend,
+      )
+
+      try expect_shape("layer #{i} lin1", block.mlp.up.w, [config.hidden_dim, width])
+      blocks = blocks.push(block.with(norm_first: false))
+    end
+
+    ok(
+      DistilBert(
+        config: config,
+        words: words,
+        positions: positions,
+        norm: try Load.layer_norm(c, "#{e}LayerNorm", LAYER_NORM_EPS, backend),
+        stack: Nn.EncoderStack(blocks: blocks),
+        prefix: prefix,
+      ),
     )
-
-    try expect_shape("layer #{i} lin1", block.mlp.up.w, [config.hidden_dim, width])
-    blocks = blocks.push(block.with(norm_first: false))
   end
-
-  ok(
-    DistilBert(
-      config: config,
-      words: words,
-      positions: positions,
-      norm: try Load.layer_norm(c, "#{e}LayerNorm", LAYER_NORM_EPS, backend),
-      stack: Nn.EncoderStack(blocks: blocks),
-      prefix: prefix,
-    ),
-  )
 end
 
 ## The last hidden state `[batch, seq, dim]` of the batch of `encodings` (`WordPiece.encode`), padded with

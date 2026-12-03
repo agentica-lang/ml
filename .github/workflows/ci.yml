@@ -406,7 +406,7 @@ jobs:
         working-directory: transformers
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc
+        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc test/xla_load_test.agc
 
       - name: Test Qwen3 split by heads over two XLA devices
         working-directory: transformers

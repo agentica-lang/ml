@@ -70,41 +70,43 @@ end
 ## The model of an open checkpoint, its shapes checked against `config`. A weight that fails to load, or a shape that is
 ## wrong, closes the ones loaded before it.
 def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[ResNet]
-  return error("model_type is #{config.model_type}, not resnet") if config.model_type != "resnet"
-  return error("hidden_act #{config.hidden_act} is not supported, only relu") if config.hidden_act != "relu"
-  if config.layer_type != "bottleneck" and config.layer_type != "basic"
-    return error("layer_type #{config.layer_type} is not supported, only bottleneck and basic")
-  end
-
-  if config.hidden_sizes.size != config.depths.size or config.depths.empty?
-    return error("hidden_sizes #{config.hidden_sizes} and depths #{config.depths} need one entry for each stage")
-  end
-
-  places = places_of(config)
-  specs = [Spec(prefix: "resnet.embedder.embedder", kernel: 7, stride: 2)]
-  for stage in places
-    for place in stage
-      specs = specs + layer_specs(config, place)
+  Native.arena do
+    return error("model_type is #{config.model_type}, not resnet") if config.model_type != "resnet"
+    return error("hidden_act #{config.hidden_act} is not supported, only relu") if config.hidden_act != "relu"
+    if config.layer_type != "bottleneck" and config.layer_type != "basic"
+      return error("layer_type #{config.layer_type} is not supported, only bottleneck and basic")
     end
-  end
 
-  convs = try conv_bns(c, specs, backend)
-  dense = Load.dense(c, "classifier.1", backend)
-  case dense
-    ok(_) -> nil
-    error(e) ->
-      close_convs(convs)
-      return error(e)
-  end
+    if config.hidden_sizes.size != config.depths.size or config.depths.empty?
+      return error("hidden_sizes #{config.hidden_sizes} and depths #{config.depths} need one entry for each stage")
+    end
 
-  head = try dense
+    places = places_of(config)
+    specs = [Spec(prefix: "resnet.embedder.embedder", kernel: 7, stride: 2)]
+    for stage in places
+      for place in stage
+        specs = specs + layer_specs(config, place)
+      end
+    end
 
-  case assembled(config, places, convs, head)
-    ok(m) -> ok(m)
-    error(e) ->
-      close_convs(convs)
-      Lift.close(Lift.dense_parts(head))
-      error(e)
+    convs = try conv_bns(c, specs, backend)
+    dense = Load.dense(c, "classifier.1", backend)
+    case dense
+      ok(_) -> nil
+      error(e) ->
+        close_convs(convs)
+        return error(e)
+    end
+
+    head = try dense
+
+    case assembled(config, places, convs, head)
+      ok(m) -> ok(m)
+      error(e) ->
+        close_convs(convs)
+        Lift.close(Lift.dense_parts(head))
+        error(e)
+    end
   end
 end
 

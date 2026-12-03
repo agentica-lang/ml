@@ -62,62 +62,64 @@ end
 
 ## The model of an open checkpoint, its shapes checked against `config`.
 def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[Bert]
-  return error("model_type is #{config.model_type}, not bert") if config.model_type != "bert"
-  if config.position_embedding_type != "absolute"
-    return error("position_embedding_type #{config.position_embedding_type} is not supported")
-  end
+  Native.arena do
+    return error("model_type is #{config.model_type}, not bert") if config.model_type != "bert"
+    if config.position_embedding_type != "absolute"
+      return error("position_embedding_type #{config.position_embedding_type} is not supported")
+    end
 
-  width = config.hidden_size
-  if width % config.num_attention_heads != 0
-    return error("hidden_size #{width} is not a multiple of #{config.num_attention_heads} heads")
-  end
+    width = config.hidden_size
+    if width % config.num_attention_heads != 0
+      return error("hidden_size #{width} is not a multiple of #{config.num_attention_heads} heads")
+    end
 
-  activation = try activation_of(config.hidden_act)
-  prefix = ""
-  if Hub.has?(c, "bert.embeddings.word_embeddings.weight")
-    prefix = "bert."
-  end
+    activation = try activation_of(config.hidden_act)
+    prefix = ""
+    if Hub.has?(c, "bert.embeddings.word_embeddings.weight")
+      prefix = "bert."
+    end
 
-  e = "#{prefix}embeddings."
-  eps = config.layer_norm_eps
-  words = try Load.embedding(c, "#{e}word_embeddings.weight", backend)
-  try expect_shape("#{e}word_embeddings.weight", words.table, [config.vocab_size, width])
-  positions = try Load.embedding(c, "#{e}position_embeddings.weight", backend)
-  try expect_shape("#{e}position_embeddings.weight", positions.table, [config.max_position_embeddings, width])
-  types = try Load.embedding(c, "#{e}token_type_embeddings.weight", backend)
-  try expect_shape("#{e}token_type_embeddings.weight", types.table, [config.type_vocab_size, width])
-  blocks: List[Nn.EncoderBlock] = []
-  for i in 0...config.num_hidden_layers
-    block = try Load.encoder_block(
-      c,
-      block_names("#{prefix}encoder.layer.#{i}."),
-      config.num_attention_heads,
-      activation,
-      eps,
-      backend,
+    e = "#{prefix}embeddings."
+    eps = config.layer_norm_eps
+    words = try Load.embedding(c, "#{e}word_embeddings.weight", backend)
+    try expect_shape("#{e}word_embeddings.weight", words.table, [config.vocab_size, width])
+    positions = try Load.embedding(c, "#{e}position_embeddings.weight", backend)
+    try expect_shape("#{e}position_embeddings.weight", positions.table, [config.max_position_embeddings, width])
+    types = try Load.embedding(c, "#{e}token_type_embeddings.weight", backend)
+    try expect_shape("#{e}token_type_embeddings.weight", types.table, [config.type_vocab_size, width])
+    blocks: List[Nn.EncoderBlock] = []
+    for i in 0...config.num_hidden_layers
+      block = try Load.encoder_block(
+        c,
+        block_names("#{prefix}encoder.layer.#{i}."),
+        config.num_attention_heads,
+        activation,
+        eps,
+        backend,
+      )
+
+      try expect_shape("layer #{i} up", block.mlp.up.w, [config.intermediate_size, width])
+      blocks = blocks.push(block.with(norm_first: false))
+    end
+
+    pooler: Optional[Nn.Dense] = none
+    if Hub.has?(c, "#{prefix}pooler.dense.weight")
+      pooler = some(try Load.dense(c, "#{prefix}pooler.dense", backend))
+    end
+
+    ok(
+      Bert(
+        config: config,
+        words: words,
+        positions: positions,
+        types: types,
+        norm: try Load.layer_norm(c, "#{e}LayerNorm", eps, backend),
+        stack: Nn.EncoderStack(blocks: blocks),
+        pooler: pooler,
+        prefix: prefix,
+      ),
     )
-
-    try expect_shape("layer #{i} up", block.mlp.up.w, [config.intermediate_size, width])
-    blocks = blocks.push(block.with(norm_first: false))
   end
-
-  pooler: Optional[Nn.Dense] = none
-  if Hub.has?(c, "#{prefix}pooler.dense.weight")
-    pooler = some(try Load.dense(c, "#{prefix}pooler.dense", backend))
-  end
-
-  ok(
-    Bert(
-      config: config,
-      words: words,
-      positions: positions,
-      types: types,
-      norm: try Load.layer_norm(c, "#{e}LayerNorm", eps, backend),
-      stack: Nn.EncoderStack(blocks: blocks),
-      pooler: pooler,
-      prefix: prefix,
-    ),
-  )
 end
 
 ## The batch of `encodings` (`WordPiece.encode`), padded with `pad_token_id`

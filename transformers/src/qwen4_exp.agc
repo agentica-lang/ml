@@ -239,35 +239,37 @@ end
 
 ## The model of an open checkpoint, its shapes checked against `config`, its weights `F32` on `backend`.
 def load(c: Hub.Checkpoint, config: Text, backend: Tensor.Backend) -> Result[Qwen4Exp]
-  try check_config(config)
-  tied = config.tie_word_embeddings.unwrap_or(not Hub.has?(c, "lm_head.weight"))
-  table = "#{PREFIX}embed_tokens.weight"
-  tokens = try Load.embedding(c, table, backend)
-  try expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
-  ples = ple_ids(config)
-  layers: List[Layer] = []
-  for i in 0...config.num_hidden_layers
-    at = ples.find_index { |id| id == i + 1 }
-    layers = layers.push(try layer(c, "#{PREFIX}layers.#{i}.", i, at, config, backend))
-  end
+  Native.arena do
+    try check_config(config)
+    tied = config.tie_word_embeddings.unwrap_or(not Hub.has?(c, "lm_head.weight"))
+    table = "#{PREFIX}embed_tokens.weight"
+    tokens = try Load.embedding(c, table, backend)
+    try expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
+    ples = ple_ids(config)
+    layers: List[Layer] = []
+    for i in 0...config.num_hidden_layers
+      at = ples.find_index { |id| id == i + 1 }
+      layers = layers.push(try layer(c, "#{PREFIX}layers.#{i}.", i, at, config, backend))
+    end
 
-  head = Nn.Dense(w: tokens.table, b: none, out_in: true)
-  if not tied
-    head = try Load.dense(c, "lm_head", backend)
-    try expect_shape("lm_head.weight", head.w, [config.vocab_size, config.hidden_size])
-  end
+    head = Nn.Dense(w: tokens.table, b: none, out_in: true)
+    if not tied
+      head = try Load.dense(c, "lm_head", backend)
+      try expect_shape("lm_head.weight", head.w, [config.vocab_size, config.hidden_size])
+    end
 
-  ok(
-    Qwen4Exp(
-      config: config,
-      tokens: tokens,
-      layers: layers,
-      mixer: try hyper(c, "#{PREFIX}hyper_connection_mixer.", config, false, backend),
-      tied: tied,
-      head: head,
-      device: backend,
-    ),
-  )
+    ok(
+      Qwen4Exp(
+        config: config,
+        tokens: tokens,
+        layers: layers,
+        mixer: try hyper(c, "#{PREFIX}hyper_connection_mixer.", config, false, backend),
+        tied: tied,
+        head: head,
+        device: backend,
+      ),
+    )
+  end
 end
 
 ## The batch `rows` of token ids (all of one length), through the model: the logits `[batch, seq, vocab_size]`, each
