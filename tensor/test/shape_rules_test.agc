@@ -24,7 +24,8 @@ def counted(b: Int, heads: Int, s: Int, d: Int) -> List[Int]
 end
 
 def test_the_gqa_fold_moves_no_data() -> Result[Void]
-  for dims in [[2, 4, 3, 5, 2], [1, 8, 1, 4, 2], [3, 6, 2, 2, 6], [1, 3, 4, 2, 3]]
+  # [b, heads, s, d, group]: groups 1, 2, 3, 4 and 6
+  for dims in [[2, 3, 2, 2, 1], [2, 4, 3, 5, 2], [1, 3, 4, 2, 3], [1, 8, 2, 2, 4], [3, 6, 2, 2, 6]]
     b = dims[0]
     heads = dims[1]
     s = dims[2]
@@ -32,6 +33,7 @@ def test_the_gqa_fold_moves_no_data() -> Result[Void]
     kv = heads / dims[4]
     q = [b, heads, s, d]
     group = ShapeRules.gqa_group(heads, kv)
+    try Test.eq(group, dims[4])
     folded = ShapeRules.gqa_folded_query(q, kv)
     try Test.eq(folded, [b, kv, group * s, d])
     flat = counted(b, heads, s, d)
