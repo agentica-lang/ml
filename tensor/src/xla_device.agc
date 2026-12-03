@@ -102,7 +102,7 @@ def page_for(bytes: Int) -> Int
   mb
 end
 
-## Whether a `matmul` or `batch_matmul` of a half weight reads it half (`stablehlo.agc`, ml#555): on every device and
+## Whether a `matmul` of a half weight reads it half (`stablehlo.agc`, ml#555): on every device and
 ## with any flags, unless `AGENTICA_ML_HALF_BITS=1` asks for the exact widening, which the CPU tests check.
 def half_products?() -> Bool = env("AGENTICA_ML_HALF_BITS") != "1"
 

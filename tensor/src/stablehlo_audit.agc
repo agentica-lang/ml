@@ -2,7 +2,9 @@
 ## made from a weight on every run. A weight is an argument from `weights_from` on (the constants of `Trace.compile`, which
 ## follow its inputs), and a tensor is made from one when an op other than a product, a `gather` or a reduction reads
 ## weights and constants only: a reshape, a transpose, a convert or the bits of a widening, not a norm of an activation.
-## Only `@main` is read, its nested regions included.
+## Only `@main` is read, its nested regions included, and only its lines in generic form (`%n = "op"(...)`), which is
+## how `stablehlo.agc` writes every op it tracks: a weight that passes through another line (a split program's
+## `sdy.sharding_constraint`) is no longer followed, and its products count as `other_dots`.
 
 PRODUCTS = ["stablehlo.dot_general", "stablehlo.convolution"]
 ## The ops whose result is no weight: they read rows or reduce, or write a cache.
@@ -19,8 +21,9 @@ struct Finding
 end
 
 ## The products (`dot_general`, `convolution`) of a program: those that read a weight in one half type on both inputs
-## (`half_dots`), those that read a half weight otherwise (`bad_dots`), those that read only `F32` weights
-## (`f32_dots`: a small matrix the loader keeps `F32`, or a program of `F32` weights) and those that read none
+## (`half_dots`), those that mix a half input with another type (`bad_dots`), those whose inputs are `F32` and read a
+## weight (`f32_dots`: a small matrix the loader keeps `F32`, a program of `F32` weights, or a half weight widened
+## first, which `widens` then lists) and those that read none
 ## (`other_dots`, over activations and the KV cache); the converts and bitcasts that widen a weight to `F32`
 ## (`widens`), and the transposes of a weight (`transposes`). A product's bytes are those of the weights it reads; a
 ## widen's or a transpose's, those of its result.

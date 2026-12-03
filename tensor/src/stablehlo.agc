@@ -276,7 +276,7 @@ private
 struct Target
   device: Types.Device
   by_bits: Bool
-  ## A `matmul` or `batch_matmul` of a half weight reads it half (`XlaDevice.half_products?`).
+  ## A `matmul` of a half weight reads it half (`XlaDevice.half_products?`).
   half_products: Bool = true
   ## How many devices a split program is split over, 0 on one device.
   parts: Int = 0
@@ -308,7 +308,7 @@ struct Widened
   names: List[String]
 end
 
-# A half weight is stored in 16 bits: a `matmul` or `batch_matmul` reads it as it is (`narrowed`), and where another
+# A half weight is stored in 16 bits: a `matmul` reads it as it is (`narrowed`), and where another
 # node's result is `F32` (the rows of a table, an attention) each half operand is converted in the program first, so
 # the weight stays half in memory and an op never mixes types. A half result (a transpose or a slice of a weight) keeps
 # its operands as they are.
@@ -375,14 +375,8 @@ def narrowed(n: Types.Node, names: List[String], first: Int, half: Types.Dtype) 
   ok(out)
 end
 
-# A product whose emitter takes half operands with an `F32` result (`narrowed`).
-def narrows?(op: Types.Op) -> Bool
-  case op
-    Types.Op.Matmul -> true
-    Types.Op.BatchMatmul -> true
-    _ -> false
-  end
-end
+# A product whose emitter takes half operands with an `F32` result (`narrowed`): a `batch_matmul` takes one dtype.
+def narrows?(op: Types.Op) -> Bool = matmul?(op)
 
 # A `BF16` tensor widened to `F32` by its bits, its 16 bits moved to the top of an `I32`: exact, and a NeuronCore,
 # whose compiler turns a `convert` that feeds a product into a product in `BF16` (about 1e-3 off), keeps it `F32`.

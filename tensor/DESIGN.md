@@ -566,12 +566,12 @@ end
   `F16` operands computes in half and answers `F16`, and `to_dtype` widens it. StableHLO has no mixed-type
   `dot_general`, so the emitter (`src/stablehlo.agc`) converts each `F16` operand of a node whose result is `F32` (a
   `matmul`, a `gather`, an `attention`) with a `stablehlo.convert` inside the program, and the weight stays 16 bits as
-  an argument. A `matmul` or `batch_matmul` of a half weight is the exception: its `F32` operand is converted to the
+  an argument. A `matmul` of a half weight is the exception: its `F32` operand is converted to the
   weight's type and the `dot_general` answers `F32`, so the weight is read as stored (ml#555; on every device, unless
   `AGENTICA_ML_HALF_BITS=1`, `XlaDevice.half_products?`), and a `linear` contracts its `[out, in]` weight on axis 1
   with no transpose. On a NeuronCore the compiler would fold the convert of
   a product's operand into a product in half precision (about 1e-3 off), so there the operand of another product
-  (`expert_matmul`, `attention`) and a `to_dtype` to `F32` widen by the bits instead (`XlaDevice.half_by_bits?`; not
+  (`batch_matmul`, `expert_matmul`, `attention`) and a `to_dtype` to `F32` widen by the bits instead (`XlaDevice.half_by_bits?`; not
   under `--auto-cast` other than `none`, which makes the products half anyway); a `gather` keeps the convert.
   `src/stablehlo_audit.agc` reads a program's text and lists what it does with its weights. An `F16` result (a `transpose` or a `slice` of a weight) is left as it is. `Trace.value_and_grad` refuses
   an `F16` weight on XLA as on ggml. Whether
