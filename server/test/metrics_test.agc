@@ -72,7 +72,7 @@ def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result
     )
 
     try Test.eq(response_b.status, 503)
-    rest_a = try drain(stream_a, "".bytes, first_a)
+    rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
     try Task.await(stream_a.done)
     try Test.eq(rest_a.last, "[DONE]")
 
@@ -123,6 +123,12 @@ private
 
 struct Taken
   lines: List[String]
+  rest: Bytes
+end
+
+# The `data:` payloads read so far, and the bytes of the line that has not arrived whole: the next read starts there.
+struct Partial
+  payloads: List[String]
   rest: Bytes
 end
 
@@ -190,7 +196,7 @@ def complete(port: Int, content: String, max_tokens: Int) -> Result[Streamed]
   ok(Streamed(payloads: payloads))
 end
 
-def read_until_content(stream: HTTP.Stream, want_content: Int) -> Result[List[String]]
+def read_until_content(stream: HTTP.Stream, want_content: Int) -> Result[Partial]
   buf = "".bytes
   payloads: List[String] = []
   seen = 0
@@ -213,7 +219,7 @@ def read_until_content(stream: HTTP.Stream, want_content: Int) -> Result[List[St
     end
   end
 
-  ok(payloads)
+  ok(Partial(payloads: payloads, rest: buf))
 end
 
 def read_until_content_conn(conn: HTTP.Connection, want_content: Int) -> Result[List[String]]

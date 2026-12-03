@@ -345,8 +345,8 @@ def test_disconnect_neither_stalls_nor_leaks() -> Result[Void]
     HTTP.finish(leaving)
     peer = try open_stream(live, "hi", 6)
     peer_first = try read_until_content(peer, 1)
-    try Test.eq(peer_first.size >= 2, true)
-    peer_rest = try drain(peer, "".bytes, peer_first)
+    try Test.eq(peer_first.payloads.size >= 2, true)
+    peer_rest = try drain(peer, peer_first.rest, peer_first.payloads)
     done = Task.await(peer.done)
     try done
     peer_text = try join_text(try decode_chunks(Streamed(payloads: peer_rest)))
@@ -646,7 +646,7 @@ def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
     try Test.eq(response_b.status, 503)
     text_b = try HTTP.text(response_b.body, response_b.headers)
     try Test.assert(text_b.include?("queue wait expired"), "503 body #{text_b} did not mention queue wait expired")
-    rest_a = try drain(stream_a, "".bytes, first_a)
+    rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
     try Task.await(stream_a.done)
     try Test.eq(rest_a.last, "[DONE]")
     chunks_a = try decode_chunks(Streamed(payloads: rest_a))
@@ -666,7 +666,7 @@ def test_pending_request_admitted_before_deadline_completes() -> Result[Void]
     first_a = try read_until_content(stream_a, 1)
     done_b: Channel[Result[Streamed]] = Channel.new(1)
     Task.spawn(&run_complete, CompleteJob(live: live, content: "hi", max_tokens: 1, out: done_b))
-    rest_a = try drain(stream_a, "".bytes, first_a)
+    rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
     try Task.await(stream_a.done)
     try Test.eq(rest_a.last, "[DONE]")
     chunks_a = try decode_chunks(Streamed(payloads: rest_a))
@@ -711,6 +711,12 @@ end
 
 struct Taken
   lines: List[String]
+  rest: Bytes
+end
+
+# The `data:` payloads read so far, and the bytes of the line that has not arrived whole: the next read starts there.
+struct Partial
+  payloads: List[String]
   rest: Bytes
 end
 
@@ -1215,7 +1221,7 @@ def read_until_content_conn(conn: HTTP.Connection, want: Int) -> Result[List[Str
 end
 
 # Reads until `want` non-empty content deltas arrived (the role chunk is not one), leaving the stream open.
-def read_until_content(stream: HTTP.Stream, want: Int) -> Result[List[String]]
+def read_until_content(stream: HTTP.Stream, want: Int) -> Result[Partial]
   buf = "".bytes
   payloads: List[String] = []
   while true
@@ -1227,14 +1233,14 @@ def read_until_content(stream: HTTP.Stream, want: Int) -> Result[List[String]]
       end
     end
 
-    return ok(payloads) if content_count(payloads) >= want
+    return ok(Partial(payloads: payloads, rest: buf)) if content_count(payloads) >= want
     case stream.body.recv(WAIT_MS)
       ok(piece) -> buf = buf + piece
       error(_) -> return error("the stream closed before #{want} content deltas")
     end
   end
 
-  ok(payloads)
+  ok(Partial(payloads: payloads, rest: buf))
 end
 
 def content_count(payloads: List[String]) -> Int
