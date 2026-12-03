@@ -158,17 +158,17 @@ end
 ## CPU engine, a card, and the software Vulkan device Mesa's llvmpipe a CI runner without one has), libtorch CPU and XLA
 ## on the device its plugin serves (the CPU, or a NeuronCore). The device is the one the model was opened on, and a
 ## batch runs on that one: software or card is a property of the device, named in its log, never a path this code takes.
-## `Trace` does not execute a model, so it is not here and its rows would step alone, nor is a group of XLA devices
-## (ml#250) yet: its caches lie split by heads, which a batch's caches do not. `step_batch` asks this of its
-## backend first, before it reads any cache: a backend left out is refused with every cache still the caller's, so a
-## direct caller keeps its rows and a scheduler asks this once per round, as `serving.agc` does.
+## `Trace` does not execute a model, so it is not here and its rows would step alone. On a group of XLA devices (ml#250)
+## a batch writes each row's cache in place (`batch_in_place`: every row grows to the batch's room first), so the
+## caches keep their split by heads. `step_batch` asks this of its backend first, before it reads any cache: a backend
+## left out is refused with every cache still the caller's, so a direct caller keeps its rows and a scheduler asks this
+## once per round, as `serving.agc` does.
 def pairable(backend: Tensor.Backend) -> Bool
   case backend
     Tensor.Backend.Reference -> true
     Tensor.Backend.Ggml(_) -> true
     Tensor.Backend.Torch(Tensor.Device.Cpu) -> true
     Tensor.Backend.Xla(Tensor.Device.Vulkan(_)) -> false
-    Tensor.Backend.Xla(Tensor.Device.Group(_)) -> false
     Tensor.Backend.Xla(_) -> true
     _ -> false
   end

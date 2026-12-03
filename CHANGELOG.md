@@ -19,6 +19,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- `--split N` with `--backend xla` serves a replica per `N` XLA devices, its model split by heads over them (ml#250).
 - `--compile-cache file:///path` (`Server.start(..., compile_cache:)`): the server fetches the compiled programs that a folder holds into Neuron's local cache before its warm-up, and stores the new ones after; `local`, the default, changes nothing (ml#524).
 - `--compile-cache s3://BUCKET/PREFIX`: the same store in an S3 bucket, its requests signed (AWS Signature Version 4) with the credentials of the environment; `AWS_ENDPOINT_URL_S3` names an S3-compatible service (ml#524).
 - `--prepare` (`Server.prepare`) warms up, puts every program of the local cache that the store lacks and exits; `--require-precompiled` fails the start, naming the programs, when the warm-up compiled one that no cache held (ml#524).
@@ -28,7 +29,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
-- `Qwen3.open(dir, Backend.Xla(Device.Group(devices)))` splits the model by heads over the devices (q/k/v and gate/up by rows, o and down by columns), each device reading only its part of each split weight from the file, and generation runs as programs XLA splits over them; the KV cache is split by heads too, so a step gathers nothing; a group steps its rows alone for now (`step_batch` refuses it); tested on two host devices (ml#250).
+- `Qwen3.open(dir, Backend.Xla(Device.Group(devices)))` splits the model by heads over the devices (q/k/v and gate/up by rows, o and down by columns), each device reading only its part of each split weight from the file, and generation runs as programs XLA splits over them; the KV cache is split by heads too, so a step gathers nothing, and `step_batch` batches rows on a group with their caches split as well; tested on two host devices (ml#250).
 - `Generate.seal(g)`: a later step whose plan is missing fails with `Stepping.NOT_WARMED` instead of compiling, counted as `Stepping.Counters.refused` and in `Serving.Stats.refused_plans` (ml#509).
 - On XLA, a decode step of one row and a batch step write their new keys and values into the cache in place (`set_rows`, aliased): the run reuses the cache's buffers instead of writing a whole new cache. Qwen3-0.6B on an inf2.xlarge NeuronCore decodes 8% faster with one row and 26% faster with four (ml#491).
 

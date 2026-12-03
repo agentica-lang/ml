@@ -1,12 +1,18 @@
 ## Runs the tiny Qwen3 of `test/qwen_peer.py` (the folder of the first argument) on the first device of the XLA plugin
 ## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
-## the greedy ids with the cache and after a rollback, that a group does not batch, the weights that do not lie on the
+## the greedy ids with the cache, after a rollback and in a batch of two rows, the weights that do not lie on the
 ## axis of the Megatron split, the same for a Qwen2 with biases and two key heads, and a model whose heads cannot split.
 
 import Generate from "../../src/generate"
 import Qwen3 from "../../src/qwen3"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
+
+## The ids of two batched rows and how the cache of the first lies after the batch steps.
+struct Paired
+  ids: List[List[Int]]
+  lie: Optional[Int]
+end
 
 def main() -> Void
   case checks(System.args()[0])
@@ -29,7 +35,8 @@ def checks(dir: String) -> Result[List[String]]
   ids = try Generate.generate(g1, prompt, 7)
   out = out.push("greedy #{try Generate.generate(g2, prompt, 7) == ids} #{ids.size}")
   out = out.push("rollback #{try rolled(g2, prompt) == try rolled(g1, prompt)}")
-  out = out.push("batches #{Generate.pairs(g2)}")
+  pair = try paired(g2)
+  out = out.push("batch #{pair.ids == (try paired(g1)).ids} #{pair.lie}")
   Generate.close(g1)
   Generate.close(g2)
   Qwen3.close_model(one)
@@ -37,6 +44,33 @@ def checks(dir: String) -> Result[List[String]]
   out = out.concat(try qwen2_heads(dir, devices))
   out = out.push("qwen2 #{Qwen3.open("#{dir}/qwen2", Tensor.Backend.Xla(Tensor.Device.Group(devices))).message}")
   ok(out)
+end
+
+## Two prompts stepped alone, then three batch steps of both rows (`Generate.step_batch`, the last padded to three
+## rows): the ids of each row, and the axis the first row's keys lie split along over a group (none on one device).
+def paired(g: Generate.Generator) -> Result[Paired]
+  a = try Generate.step(g, Generate.start(), [1, 5, 2])
+  b = try Generate.step(g, Generate.start(), [4, 4, 9, 2, 7, 1])
+  ids = [[a.id], [b.id]]
+  rows = [Generate.BatchRow(cache: a.cache, id: a.id), Generate.BatchRow(cache: b.cache, id: b.id)]
+  for i in 0...3
+    # the last step pads the two rows to a width of three, a row's caches given twice
+    width = 0
+    if i == 2
+      width = 3
+    end
+
+    picked = try Generate.step_batch(g, rows, width: width)
+    ids = [ids[0].push(picked[0].id), ids[1].push(picked[1].id)]
+    rows = picked.map { |p| Generate.BatchRow(cache: p.cache, id: p.id) }
+  end
+
+  lie = Xla.split_of(rows[0].cache.keys[0]).map { |s| s.axis.unwrap_or(-1) }
+  for r in rows
+    Generate.finish(r.cache)
+  end
+
+  ok(Paired(ids: ids, lie: lie))
 end
 
 ## The greedy ids of three steps after `prompt`, a rollback of the last two, and two steps again.

@@ -40,7 +40,7 @@ def test_qwen3_split_by_heads_answers_as_on_one_device() -> Result[Void]
           "logits true",
           "greedy true 7",
           "rollback true",
-          "batches false",
+          "batch true some(1)",
           "qwen2 misplaced []",
           "qwen2 logits true",
           "qwen2 the model splits by heads over 2 devices: 2 heads, 1 key and value heads and an MLP of 12 must each split evenly",

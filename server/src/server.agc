@@ -649,7 +649,7 @@ def decoded(g: Generate.Generator, w: Int, length: Int) -> Result[Void]
   ok()
 end
 
-## The command line: `--model`, `--name`, `--backend`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
+## The command line: `--model`, `--name`, `--backend`, `--split`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
 ## `--max-pending`, `--max-queue-wait-ms`, `--kv-blocks` and `--kv-block-size`, each with the default a run uses when it
 ## is absent.
 def parser() -> OP.Parser
@@ -670,6 +670,14 @@ def parser() -> OP.Parser
         name: "backend",
         default: "reference",
         help: "reference, or xla: a replica per XLA device (each NeuronCore under AGENTICA_ML_NEURON_PLUGIN)",
+      ),
+      Opt(
+        name: "split",
+        kind: Kind.Int,
+        default: "1",
+        help: (
+          "with --backend xla, split each model by heads over this many devices: a replica per group of them (ml#250)"
+        ),
       ),
       Opt(
         name: "warm-context",
@@ -818,16 +826,35 @@ def debug_from(level: String) -> Result[Bool]
   end
 end
 
-## The backends of `--backend`: the reference backend, or one `Backend.Xla` per device of the XLA plugin.
-def backends_from(name: String) -> Result[List[Tensor.Backend]]
+## The backends of `--backend` and `--split`: the reference backend, or one `Backend.Xla` per device of the XLA plugin,
+## or with `split` above 1 one per group of `split` devices, a model split by heads over each (ml#250, `grouped`).
+def backends_from(name: String, split: Int = 1) -> Result[List[Tensor.Backend]]
+  return error("--split is #{split}: 1 or more devices") if split < 1
   case name
-    "reference" -> ok([Tensor.Backend.Reference])
+    "reference" ->
+      return error("--split #{split} splits a model over XLA devices: it needs --backend xla") if split > 1
+      ok([Tensor.Backend.Reference])
     "xla" ->
-      on = xla_backends()
+      on = Tensor.xla_devices()
       return error("--backend xla: the XLA plugin does not load (tensor/README.md, \"The XLA backend\")") if on.empty?
-      ok(on)
+      grouped(on, split)
     _ -> error("--backend is #{name}: reference or xla")
   end
+end
+
+## A backend per device of `devices`, or with `split` above 1 a `Backend.Xla(Group(...))` per `split` devices in order:
+## a replica per group. The groups take every device, so `split` must divide their count.
+def grouped(devices: List[Tensor.Device], split: Int) -> Result[List[Tensor.Backend]]
+  return ok(devices.map { |d| Tensor.Backend.Xla(d) }) if split == 1
+  if devices.size % split != 0
+    return error("--split #{split} needs a count of XLA devices it divides, got #{devices.size}")
+  end
+
+  ok(
+    (0...(devices.size / split)).map { |g|
+      Tensor.Backend.Xla(Tensor.Device.Group(devices.drop(g * split).take(split)))
+    },
+  )
 end
 
 ## The `Auth` of the command line: the key in the environment variable `name` (none when `name` is empty), and
@@ -841,7 +868,7 @@ def auth_from(name: String, no_auth: Bool) -> Result[Auth]
   end
 end
 
-## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--host HOST] [--port PORT] [--max-active N]
+## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--split N] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
 ## [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
@@ -869,7 +896,7 @@ def main() -> Void
     stored = prepare(
       OP.string(options, "model"),
       limits,
-      backends_from(OP.string(options, "backend")).unwrap!,
+      backends_from(OP.string(options, "backend"), OP.int(options, "split")).unwrap!,
       context_from(OP.int(options, "warm-context")).unwrap!,
       store,
     ).unwrap!
@@ -885,7 +912,7 @@ def main() -> Void
     OP.int(options, "port"),
     limits,
     auth_from(OP.optional_string(options, "api-key-env").unwrap_or(""), OP.flag(options, "no-auth")).unwrap!,
-    backends_from(OP.string(options, "backend")).unwrap!,
+    backends_from(OP.string(options, "backend"), OP.int(options, "split")).unwrap!,
     warm: context_from(OP.int(options, "warm-context")).unwrap!,
     compile_on_demand: on_demand_from(OP.flag(options, "compile-on-demand")),
     compile_cache: store,
