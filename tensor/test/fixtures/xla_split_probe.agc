@@ -29,6 +29,10 @@ def checks() -> Result[List[String]]
     "round trip #{try Tensor.to_list(cols) == try Tensor.to_list(w)} #{try Tensor.to_list(whole) == try Tensor.to_list(x)}",
   )
 
+  cube = try floats(24, [2, 4, 3], 1.0)
+  middle = try Tensor.split_over(cube, devices, some(1))
+  out = out.push("round trip of a middle axis #{try Tensor.to_list(middle) == try Tensor.to_list(cube)}")
+  Xla.close(middle)
   out = out.push("by columns #{try split_run([whole, cols], &product) == want}")
   rows = try Tensor.split_over(w, devices, some(0))
   halves = try Tensor.split_over(x, devices, some(1))

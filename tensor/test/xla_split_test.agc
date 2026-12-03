@@ -26,6 +26,7 @@ def test_functions_over_split_tensors_answer_as_on_one_device() -> Result[Void]
     [
       "devices 2",
       "round trip true true",
+      "round trip of a middle axis true",
       "by columns true",
       "by rows true",
       "mlp true",
@@ -39,4 +40,19 @@ def test_functions_over_split_tensors_answer_as_on_one_device() -> Result[Void]
       "buffers 0",
     ],
   )
+end
+
+## The split itself is refused before any device is used: no devices, a device named twice, an axis the tensor does
+## not have, and a length that does not split evenly.
+def test_a_split_that_cannot_be_made_is_an_error() -> Result[Void]
+  t = try Tensor.zeros([2, 3], Tensor.Dtype.F32, Tensor.Backend.Reference)
+  two = [Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]
+  cases = [
+    [Tensor.split_over(t, []).message, "split: no devices"],
+    [Tensor.split_over(t, [two[0], two[0]]).message, "split: Neuron(0) is named twice"],
+    [Tensor.split_over(t, two, some(-1)).message, "split: axis -1 of a tensor of rank 2"],
+    [Tensor.split_over(t, two, some(1)).message, "split: 3 along axis 1 does not split evenly over 2 devices"],
+  ]
+
+  Test.eq(cases.map { |c| c[0] }, cases.map { |c| c[1] })
 end

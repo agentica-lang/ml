@@ -319,8 +319,12 @@ def split(
     mine = values
     if !axis.none?
       mine = []
+      block = rows * inner
       for o in 0...outer
-        mine = mine + values.drop((o * devices.size + k) * rows * inner).take(rows * inner)
+        start = (o * devices.size + k) * block
+        for j in start...(start + block)
+          mine = mine.push(values[j])
+        end
       end
     end
 
@@ -494,6 +498,21 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
   end
 
   buffers = try Native.arena do run_call(p.program, args + p.constants, !p.splits.empty?, parts) end
+  extra = 0
+  if p.checked
+    extra = 1
+  end
+
+  if buffers.size != parts * (p.outs.size + extra)
+    for b in buffers
+      Native.close(b)
+    end
+
+    return error(
+      "the run gave #{buffers.size} buffers, the program has #{p.outs.size + extra} outputs on #{parts} devices",
+    )
+  end
+
   each = buffers.size / parts
   if p.checked and !buffers.empty?
     flags = (0...parts).map { |d| buffers[d * each + each - 1] }
@@ -513,8 +532,6 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
       return error("run: #{read.message}")
     end
   end
-
-  return error("the run gave #{each} outputs per device, the program has #{p.outs.size}") if each != p.outs.size
 
   if p.splits.empty?
     return ok((0...buffers.size).map { |i| tensor_of(p.devices[0], p.outs[i].shape, p.outs[i].dtype, buffers[i]) })
@@ -635,11 +652,17 @@ def read(t: Types.Tensor) -> Result[List[Float]]
         some(a) ->
           outer = try Types.volume(t.shape.take(a))
           return ok([]) if outer == 0
+          if parts.any? { |p| p.size != parts[0].size } or parts[0].size % outer != 0
+            return error("to_list: the parts of the split tensor do not have its shape")
+          end
+
           chunk = parts[0].size / outer
           out: List[Float] = []
           for o in 0...outer
             for part in parts
-              out = out + part.drop(o * chunk).take(chunk)
+              for j in (o * chunk)...((o + 1) * chunk)
+                out = out.push(part[j])
+              end
             end
           end
 
