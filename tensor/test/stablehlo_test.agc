@@ -430,6 +430,18 @@ def test_the_audit_finds_a_weight_widened_and_transposed() -> Result[Void]
   try Test.eq(found.widens.map { |f| f.bytes }, [24])
   try Test.eq(found.f32_dots.map { |f| f.bytes }, [24])
   try Test.eq(found.bad_dots.size + found.other_dots.size, 0)
+  m = try Trace.stablehlo(
+    [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },
+  )
+
+  now = try StablehloAudit.audit(m.text, 1)
+  try Test.eq(now.half_dots, 1)
+  Test.eq(now.transposes.size + now.widens.size + now.f32_dots.size + now.bad_dots.size, 0)
+end
+
+## The audit counts a cache repeated per query head, a broadcast from rank 4 to rank 5, with its bytes (ml#556).
+def test_the_audit_counts_a_repeat_per_head() -> Result[Void]
   repeated = <<~MLIR
     module {
       func.func public @main(%arg0: tensor<2x2x5x8xf32>) -> (tensor<2x4x5x8xf32>) {
@@ -439,15 +451,7 @@ def test_the_audit_finds_a_weight_widened_and_transposed() -> Result[Void]
       }
     }
   MLIR
-  try Test.eq((try StablehloAudit.audit(repeated, 1)).repeats.map { |f| f.bytes }, [1280])
-  m = try Trace.stablehlo(
-    [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],
-    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },
-  )
-
-  now = try StablehloAudit.audit(m.text, 1)
-  try Test.eq(now.half_dots, 1)
-  Test.eq(now.transposes.size + now.widens.size + now.f32_dots.size + now.bad_dots.size, 0)
+  Test.eq((try StablehloAudit.audit(repeated, 1)).repeats.map { |f| f.bytes }, [1280])
 end
 
 def spec(shape: List[Int], dtype: Tensor.Dtype) -> Trace.Spec
@@ -506,6 +510,7 @@ def test_the_ops_of_a_transformer_step_are_written() -> Result[Void]
     "stablehlo.floor",
     "#1) {start_indices",
     "\"stablehlo.scatter\"",
+    "(tensor<2x4x3x8xf32>) -> (tensor<2x2x6x8xf32>)",
     "inserted_window_dims = [0], scatter_dims_to_operand_dims = [0]",
   ]
 
