@@ -12,6 +12,7 @@
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
+import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Trace from "pkg/tensor/trace"
 import Lift from "lift"
 import Sample from "sample"
@@ -238,6 +239,24 @@ def run_plan(plans: Channel[Plans], plan: Trace.Compiled, args: List[Tensor.Tens
   took = Time.monotonic_ms - started
   count(plans, ->(c: Counters) { c.with(runs: c.runs + 1, run_ms: c.run_ms + took) })
   outs
+end
+
+## The audit of each compiled plan of `plans` on XLA by its key (`Trace.audit`): an error when the plans cannot be
+## taken in time.
+def audits(plans: Channel[Plans]) -> Result[Map[String, StablehloAudit.Audit]]
+  case take_plans(plans)
+    some(p) ->
+      _ = plans.send(p, 0)
+      out: Map[String, StablehloAudit.Audit] = {}
+      for key in p.graphs.keys
+        if p.graphs[key].xla.some?
+          out = out.put(key, try Trace.audit(p.graphs[key]))
+        end
+      end
+
+      ok(out)
+    none -> error("the plans could not be taken to audit them")
+  end
 end
 
 ## The counters of `plans`, zero when they cannot be taken in time.

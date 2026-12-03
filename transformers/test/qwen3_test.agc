@@ -14,6 +14,7 @@ import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
+import XlaDevice from "pkg/tensor/xla_device"
 
 ## The reference computes in doubles, as the peer does.
 ABS = 0.000000001
@@ -32,6 +33,11 @@ Q8_REL = 0.0
 ## The logits (about 5 at most) of the half model are within a few 1e-3 of the F32 model's: every weight rounds once, by 2^-11.
 HALF_ABS = 0.01
 HALF_REL = 0.002
+
+## On XLA a product of a `BF16` weight rounds its input to `BF16` too (ml#555), so the logits move more: a measured
+## margin, up to 0.06 (8 bits of mantissa). The greedy ids are checked apart.
+XLA_BF16_ABS = 0.08
+XLA_BF16_REL = 0.01
 
 def test_every_position_matches_the_peer_on_the_reference() -> Result[Void]
   with_peer do |dir|
@@ -237,6 +243,8 @@ def test_bf16_weights_keep_the_file_values() -> Result[Void]
       want = try S.floats_of(try Qwen3.run(whole, rows))
       if held == Tensor.Dtype.F16
         try S.expect_close(got, want, HALF_ABS, HALF_REL, "BF16 held as F16 against the same weights in F32")
+      elsif backend == S.xla() and XlaDevice.half_products?()
+        try S.expect_close(got, want, XLA_BF16_ABS, XLA_BF16_REL, "BF16 on XLA against the same weights in F32")
       else
         try S.expect_close(got, want, F32_ABS, F32_REL, "BF16 against the same weights in F32")
       end

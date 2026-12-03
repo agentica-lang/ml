@@ -61,7 +61,12 @@ def emit(
 ) -> Result[Module]
   return error("a StableHLO program needs at least one output") if outs.empty?
   given = flags.unwrap_or(XlaDevice.compiler_flags(Types.Phase.Any))
-  on = Target(device: device.unwrap_or(XlaDevice.device()), by_bits: XlaDevice.half_by_bits?(given))
+  on = Target(
+    device: device.unwrap_or(XlaDevice.device()),
+    by_bits: XlaDevice.half_by_bits?(given),
+    half_products: XlaDevice.half_products?(),
+  )
+
   positions: Map[Ref, Int] = {}
   names: Map[Ref, String] = {}
   for i in 0...inputs.size
@@ -104,6 +109,7 @@ def emit(
 
   mesh = try mesh_of(lies)
   on = on.with(parts: mesh.size)
+  folded = try folded_transposes(nodes, outs)
   params: List[String] = []
   for i in 0...inputs.size
     shown = try type_of(inputs[i])
@@ -126,6 +132,7 @@ def emit(
   next = 0
   for t in nodes
     n = try Graph.node_of(t)
+    next if folded.include?(n.id)
     case n.op
       Types.Op.Input -> nil
       Types.Op.Constant(c) ->
@@ -141,7 +148,12 @@ def emit(
         params = params.push("#{arg}: #{shown}#{attributes(attrs)}")
         constants = constants.push(c)
       _ ->
-        wide = try widened(t, n, n.args.map { |a| names[Graph.id_of(a)] }, next, on.by_bits)
+        rhs = transposed_rhs(n, folded)
+        if rhs.some?
+          n = n.with(args: [n.args[0], (try Graph.node_of(n.args[1])).args[0]])
+        end
+
+        wide = try widened(t, n, n.args.map { |a| names[Graph.id_of(a)] }, next, on)
         for i in 0...wide.lines.size
           body = body.push(numbered(next + i, wide.lines[i]))
         end
@@ -155,7 +167,11 @@ def emit(
           _ -> nil
         end
 
-        defs = try define(t, wn, wide.names, next, on)
+        defs = case rhs
+          some(_) -> try matmul(t, wn.args, wide.names, next, 1)
+          none -> try define(t, wn, wide.names, next, on)
+        end
+
         for i in 0...defs.size
           body = body.push(numbered(next + i, defs[i]))
         end
@@ -261,6 +277,8 @@ private
 struct Target
   device: Types.Device
   by_bits: Bool
+  ## A `matmul` of a `BF16` weight reads it as it is (`XlaDevice.half_products?`).
+  half_products: Bool = true
   ## How many devices a split program is split over, 0 on one device.
   parts: Int = 0
 end
@@ -291,13 +309,17 @@ struct Widened
   names: List[String]
 end
 
-# A half weight is stored in 16 bits and read in 32: where a node's result is `F32` (a product, the rows of a table, an
-# attention), each half operand is converted in the program first, so the weight stays half in memory and an op never
-# mixes types. A half result (a transpose or a slice of a weight) keeps its operands as they are.
-def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, bits: Bool) -> Result[Widened]
+# A half weight is stored in 16 bits: a `matmul` reads a `BF16` one as it is (`narrowed`), and where another
+# node's result is `F32` (the rows of a table, an attention) each half operand is converted in the program first, so
+# the weight stays half in memory and an op never mixes types. A half result (a transpose or a slice of a weight) keeps
+# its operands as they are.
+def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on: Target) -> Result[Widened]
   out = Widened(lines: [], args: n.args, names: names)
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
-  by_bits = product?(n.op) and bits
+  by_bits = product?(n.op) and on.by_bits
+  # bf16 only: it keeps the range of F32, where an F16 input above 65504 would overflow
+  return narrowed(n, names, first, Types.Dtype.BF16) if narrows?(n.op) and on.half_products and weight_bf16?(n)
+
   for i in 0...n.args.size
     x = n.args[i]
     if x.dtype == Types.Dtype.F16 or x.dtype == Types.Dtype.BF16
@@ -319,6 +341,39 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, bit
 
   ok(out)
 end
+
+# A product of an `F32` input by a `BF16` weight, its right operand.
+def weight_bf16?(n: Types.Node) -> Bool
+  n.args.size == 2 and n.args[0].dtype == Types.Dtype.F32 and n.args[1].dtype == Types.Dtype.BF16
+end
+
+# A product of a half weight multiplies in the weight's type, as ggml does: its `F32` operands are converted to `half`
+# and the product answers `F32`, so the weight is read as it is stored and never widened (ml#555).
+def narrowed(n: Types.Node, names: List[String], first: Int, half: Types.Dtype) -> Result[Widened]
+  out = Widened(lines: [], args: n.args, names: names)
+  for i in 0...n.args.size
+    x = n.args[i]
+    if x.dtype == Types.Dtype.F32
+      to = x.with(dtype: half)
+      line = try ir_op(
+        "stablehlo.convert",
+        [names[i]],
+        [try ir_type(x.shape, x.dtype)],
+        try ir_type(to.shape, to.dtype),
+        [],
+        first + out.lines.size,
+      )
+
+      at = first + out.lines.size
+      out = out.with(lines: out.lines.push(line), args: out.args.set(i, to), names: out.names.set(i, "%#{at}"))
+    end
+  end
+
+  ok(out)
+end
+
+# A product whose emitter takes half operands with an `F32` result (`narrowed`): a `batch_matmul` takes one dtype.
+def narrows?(op: Types.Op) -> Bool = matmul?(op)
 
 # A `BF16` tensor widened to `F32` by its bits, its 16 bits moved to the top of an `I32`: exact, and a NeuronCore,
 # whose compiler turns a `convert` that feeds a product into a product in `BF16` (about 1e-3 off), keeps it `F32`.
@@ -400,6 +455,20 @@ def product?(op: Types.Op) -> Bool
     Types.Op.BatchMatmul -> true
     Types.Op.ExpertMatmul -> true
     Types.Op.Attention(_) -> true
+    _ -> false
+  end
+end
+
+def matmul?(op: Types.Op) -> Bool
+  case op
+    Types.Op.Matmul -> true
+    _ -> false
+  end
+end
+
+def transpose?(op: Types.Op) -> Bool
+  case op
+    Types.Op.Transpose -> true
     _ -> false
   end
 end
@@ -989,13 +1058,59 @@ def put(l: Lines, text: String) -> Lines = l.with(defs: l.defs.push(text))
 # The name of the last line of `l`.
 def last(l: Lines) -> String = "%#{l.first + l.defs.size - 1}"
 
-def matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
+# `rhs` is the axis of `args[1]` the product contracts: 1 for the `[out, in]` weight of a
+# `linear` (`folded_transposes`).
+def matmul(
+  t: Types.Tensor,
+  args: List[Types.Tensor],
+  a: List[String],
+  first: Int,
+  rhs: Int = 0,
+) -> Result[List[String]]
   if args[0].dtype != args[1].dtype
     kinds = "#{Types.dtype_name(args[0].dtype)} by #{Types.dtype_name(args[1].dtype)}"
     return error("StableHLO has no emitter for matmul of #{kinds} yet")
   end
 
-  dot(t, args, a, [], [1], [0], first)
+  dot(t, args, a, [], [1], [rhs], first)
+end
+
+# The transposes of `nodes` that only a `matmul` reads, as its right operand, and that are no output: each such
+# `matmul` contracts the transpose's operand itself on its axis 1, so no transpose of a weight is emitted (ml#555).
+def folded_transposes(nodes: List[Types.Tensor], outs: List[Types.Tensor]) -> Result[Set[Ref]]
+  reads: Map[Ref, Int] = {}
+  by_matmul: Map[Ref, Int] = {}
+  for t in nodes
+    n = try Graph.node_of(t)
+    for i in 0...n.args.size
+      id = Graph.id_of(n.args[i])
+      reads = reads.put(id, reads.get(id).unwrap_or(0) + 1)
+      if i == 1 and matmul?(n.op)
+        by_matmul = by_matmul.put(id, by_matmul.get(id).unwrap_or(0) + 1)
+      end
+    end
+  end
+
+  kept = Set.new(outs.map { |o| Graph.id_of(o) })
+  folded: Set[Ref] = Set.new([])
+  for t in nodes
+    n = try Graph.node_of(t)
+    if transpose?(n.op) and t.shape.size == 2 and !kept.include?(n.id)
+      if by_matmul.get(n.id).unwrap_or(0) == reads.get(n.id).unwrap_or(-1)
+        folded = folded.add(n.id)
+      end
+    end
+  end
+
+  ok(folded)
+end
+
+# The transpose a `matmul` `n` reads as its right operand when it is folded.
+def transposed_rhs(n: Types.Node, folded: Set[Ref]) -> Optional[Ref]
+  return none if !matmul?(n.op)
+  id = Graph.id_of(n.args[1])
+  return none if !folded.include?(id)
+  some(id)
 end
 
 def dot(

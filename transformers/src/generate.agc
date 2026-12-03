@@ -8,6 +8,7 @@ import Padded from "pkg/nn/kv"
 import Paged from "pkg/nn/paged"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
+import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Trace from "pkg/tensor/trace"
 import KvDecoder from "kv_decoder"
 import Lift from "lift"
@@ -81,6 +82,9 @@ def grown(g: Generator, cache: Cache, room: Int) -> Result[Cache] = KvDecoder.gr
 
 ## What the compiled steps of `g` cost so far, on its one device (`Stepping.Counters`).
 def counters(g: Generator) -> Stepping.Counters = KvDecoder.counters(core(g))
+
+## What each compiled step of `g` on XLA does with the weights, by plan key (`Stepping.audits`, ml#555).
+def audits(g: Generator) -> Result[Map[String, StablehloAudit.Audit]] = Stepping.audits(g.plans)
 
 ## Compiles no more plans for `g`: a later step whose plan is missing fails with `Stepping.NOT_WARMED`, so a server
 ## that warmed its plans never compiles while it serves.

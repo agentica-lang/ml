@@ -4,6 +4,7 @@
 import Support from "support"
 import Graph from "../src/graph"
 import Stablehlo from "../src/stablehlo"
+import StablehloAudit from "../src/stablehlo_audit"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 import Types from "../src/types"
@@ -204,7 +205,8 @@ def products(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
 end
 
 ## An `F16` weight stays half as an argument and is widened inside the program, where an `F32` result reads it: a product
-## and the rows of a table. A product of two other mixed dtypes is an error naming it.
+## and the rows of a table (only a `BF16` weight is read half by a product, ml#555, since an `F16` input could overflow).
+## A product of two other mixed dtypes is an error naming it.
 def test_an_f16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
   # the text of a NeuronCore widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
   return ok() if XlaDevice.half_by_bits?(XlaDevice.compiler_flags(Trace.Phase.Any))
@@ -241,10 +243,12 @@ def test_an_f16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
   ok()
 end
 
-## A `BF16` weight is widened as an `F16` one: `linear` transposes and converts the weight once, then multiplies, and `embedding` gathers
+## A `BF16` weight is read half by a product: `linear` converts its input to `BF16` and contracts the weight on its
+## input axis, with no transpose and no widening (ml#555), and `embedding` gathers
 ## the rows of the table first and converts only those.
-def test_a_bf16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
-  # the text of a NeuronCore widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
+def test_a_bf16_weight_is_read_half_by_a_product() -> Result[Void]
+  # on a NeuronCore the `to_dtype` of the rows widens by the bits (`half_by_bits?`), which
+  # `xla_half_bits_test.agc` checks
   return ok() if XlaDevice.half_by_bits?(XlaDevice.compiler_flags(Trace.Phase.Any))
   m = try Trace.stablehlo(
     [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],
@@ -256,10 +260,9 @@ def test_a_bf16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
     <<~MLIR,
       module {
         func.func public @main(%arg0: tensor<2x3xf32>, %arg1: tensor<2x3xbf16>) -> (tensor<2x2xf32>) {
-          %0 = "stablehlo.transpose"(%arg1) {permutation = array<i64: 1, 0>} : (tensor<2x3xbf16>) -> (tensor<3x2xbf16>)
-          %1 = "stablehlo.convert"(%0) : (tensor<3x2xbf16>) -> (tensor<3x2xf32>)
-          %2 = "stablehlo.dot_general"(%arg0, %1) {dot_dimension_numbers = #stablehlo.dot<lhs_contracting_dimensions = [1], rhs_contracting_dimensions = [0]>} : (tensor<2x3xf32>, tensor<3x2xf32>) -> (tensor<2x2xf32>)
-          func.return %2 : tensor<2x2xf32>
+          %0 = "stablehlo.convert"(%arg0) : (tensor<2x3xf32>) -> (tensor<2x3xbf16>)
+          %1 = "stablehlo.dot_general"(%0, %arg1) {dot_dimension_numbers = #stablehlo.dot<lhs_contracting_dimensions = [1], rhs_contracting_dimensions = [1]>} : (tensor<2x3xbf16>, tensor<2x3xbf16>) -> (tensor<2x2xf32>)
+          func.return %1 : tensor<2x2xf32>
         }
       }
     MLIR
@@ -378,6 +381,63 @@ def test_expert_matmul_text_gathers_then_contracts_each_row() -> Result[Void]
       }
     MLIR
   )
+end
+
+## The transpose of a `linear` weight is folded into its product, unless something else reads it or it is an output.
+def test_a_linear_weight_is_transposed_only_when_something_else_reads_it() -> Result[Void]
+  specs = [spec([2, 3], Tensor.Dtype.F32), spec([4, 3], Tensor.Dtype.F32)]
+  alone = try Trace.stablehlo(specs, ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) })
+  try Test.assert(!alone.text.include?("stablehlo.transpose"), alone.text)
+  try Test.assert(alone.text.include?("rhs_contracting_dimensions = [1]"), alone.text)
+  shared = try Trace.stablehlo(
+    specs,
+    ->(xs: List[Tensor.Tensor]) {
+      w = try Tensor.transpose(xs[1])
+      ok([try Tensor.matmul(xs[0], w), w])
+    },
+  )
+
+  try Test.eq(shared.text.split("stablehlo.transpose").size, 2)
+  try Test.assert(shared.text.include?("rhs_contracting_dimensions = [0]"), shared.text)
+  added = try Trace.stablehlo(
+    specs,
+    ->(xs: List[Tensor.Tensor]) {
+      w = try Tensor.transpose(xs[1])
+      ok([try Tensor.matmul(xs[0], w), try Tensor.add(w, w)])
+    },
+  )
+
+  try Test.eq(added.text.split("stablehlo.transpose").size, 2)
+  Test.assert(added.text.include?("rhs_contracting_dimensions = [0]"), added.text)
+end
+
+## The audit finds a weight transposed, widened and multiplied in F32 (the text `linear` had before ml#555), each with
+## its bytes, and only a half product in today's text.
+def test_the_audit_finds_a_weight_widened_and_transposed() -> Result[Void]
+  old = <<~MLIR
+    module {
+      func.func public @main(%arg0: tensor<2x3xf32>, %arg1: tensor<2x3xbf16>) -> (tensor<2x2xf32>) {
+        %0 = "stablehlo.transpose"(%arg1) {permutation = array<i64: 1, 0>} : (tensor<2x3xbf16>) -> (tensor<3x2xbf16>)
+        %1 = "stablehlo.convert"(%0) : (tensor<3x2xbf16>) -> (tensor<3x2xf32>)
+        %2 = "stablehlo.dot_general"(%arg0, %1) {dot_dimension_numbers = #stablehlo.dot<lhs_contracting_dimensions = [1], rhs_contracting_dimensions = [0]>} : (tensor<2x3xf32>, tensor<3x2xf32>) -> (tensor<2x2xf32>)
+        func.return %2 : tensor<2x2xf32>
+      }
+    }
+  MLIR
+  found = try StablehloAudit.audit(old, 1)
+  try Test.eq(found.half_dots, 0)
+  try Test.eq(found.transposes.map { |f| f.bytes }, [12])
+  try Test.eq(found.widens.map { |f| f.bytes }, [24])
+  try Test.eq(found.f32_dots.map { |f| f.bytes }, [24])
+  try Test.eq(found.bad_dots.size + found.other_dots.size, 0)
+  m = try Trace.stablehlo(
+    [spec([2, 3], Tensor.Dtype.F32), spec([2, 3], Tensor.Dtype.BF16)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },
+  )
+
+  now = try StablehloAudit.audit(m.text, 1)
+  try Test.eq(now.half_dots, 1)
+  Test.eq(now.transposes.size + now.widens.size + now.f32_dots.size + now.bad_dots.size, 0)
 end
 
 def spec(shape: List[Int], dtype: Tensor.Dtype) -> Trace.Spec

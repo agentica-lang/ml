@@ -1,5 +1,6 @@
 ## Compiles one function per phase on `Backend.Xla` and prints what each answers (`xla_flags_test.agc`): the flags of
-## each phase, whether its text widens a half weight by its bits, the compiles of the cache, and the values.
+## each phase, whether its text widens a half weight by its bits (a `to_dtype`), whether its product reads the weight
+## half (ml#555, any flags), the compiles of the cache, and the values.
 
 import Tensor from "../../src/tensor"
 import Trace from "../../src/trace"
@@ -23,7 +24,8 @@ def checks() -> Result[List[String]]
 
   for phase in phases
     m = try Trace.stablehlo(half, &product, phase)
-    out = out.push("#{phase} [#{m.flags}] by bits #{m.text.include?("stablehlo.shift_left")}")
+    half_dot = m.text.include?("(tensor<2x2xbf16>, tensor<2x2xbf16>) -> (tensor<2x2xf32>)")
+    out = out.push("#{phase} [#{m.flags}] by bits #{m.text.include?("stablehlo.shift_left")} half dot #{half_dot}")
   end
 
   x = try Tensor.floats([1.0, 2.0, 3.0], [3], Tensor.Backend.Xla(Tensor.xla_device()))
@@ -54,7 +56,9 @@ def checks() -> Result[List[String]]
   ok(out)
 end
 
-def product(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]] = ok([try Tensor.matmul(xs[0], xs[1])])
+def product(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
+  ok([try Tensor.matmul(xs[0], xs[1]), try Tensor.to_dtype(xs[1], Types.Dtype.F32)])
+end
 
 def square_plus(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   ok([try Tensor.add(try Tensor.mul(xs[0], xs[0]), xs[0])])

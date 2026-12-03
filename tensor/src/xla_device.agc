@@ -102,7 +102,12 @@ def page_for(bytes: Int) -> Int
   mb
 end
 
-## Whether a half weight must be widened to `F32` by its bits (`stablehlo.agc`) in a program compiled with `flags`: on
+## Whether a `matmul` of a `BF16` weight reads it as it is (`stablehlo.agc`, ml#555): on every device and
+## with any flags, unless `AGENTICA_ML_HALF_BITS=1` asks for the exact widening, which the CPU tests check.
+def half_products?() -> Bool = env("AGENTICA_ML_HALF_BITS") != "1"
+
+## Whether a half weight must be widened to `F32` by its bits (`stablehlo.agc`) in a program compiled with `flags`, a
+## `BF16` weight of a `matmul` only without `half_products?`: on
 ## a NeuronCore, unless they ask the compiler to cast products to a half type (`--auto-cast` other than `none`), which
 ## makes the exact widening a cost that buys nothing. `AGENTICA_ML_HALF_BITS=1` turns it on for any device, so the CPU
 ## tests check the widening (`xla_half_bits_test.agc`). With no `--auto-cast` the plugin's compile keeps `F32` products
