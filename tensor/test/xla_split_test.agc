@@ -58,7 +58,8 @@ def test_a_split_that_cannot_be_made_is_an_error() -> Result[Void]
   Test.eq(cases.map { |c| c[0] }, cases.map { |c| c[1] })
 end
 
-## A group of no devices makes nothing (a group of one or more makes a tensor whole on each), a ggml tensor has no group, and a group is named by its devices.
+## A group of no devices makes nothing (a group of one or more makes a tensor whole on each), ggml serves no group,
+## and a group is named by its devices.
 def test_a_group_is_named_by_its_devices_and_needs_one() -> Result[Void]
   two = Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)])
   try Test.eq(Types.backend_name(Tensor.Backend.Xla(two)), "Xla(Group(Neuron(0), Neuron(1)))")
