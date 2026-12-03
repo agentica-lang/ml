@@ -161,7 +161,8 @@ struct Stepper[M]
   ## The `[kv_heads, head_dim]` of the keys and values of a layer, for a paged cache (`open_pool`); empty for a model
   ## that has no paged cache.
   kv_shape: List[Int] = []
-  ## Whether a compiled step on XLA keeps the cache in `BF16` (`cache_dtype`): a model of `BF16` weights (ml#491).
+  ## Whether a compiled step on XLA keeps the cache in `BF16` (`cache_dtype`): a model of `BF16` weights, unless
+  ## `AGENTICA_ML_KV_F32=1` when the stepper is made (ml#491).
   half_kv: Bool = false
   ## More inputs of a step that the host makes from token ids (Qwen4-Exp's hashed n-grams): called with the ids fed
   ## before (`Cache.fed`), the ids of the step and its width (a prompt is padded to it), its tensors go after the ids,
@@ -339,12 +340,12 @@ def padded_all(xs: List[Tensor.Tensor], room: Int, split: Bool) -> Result[List[T
 end
 
 ## The dtype a compiled step of `s` keeps its cache in: `F16` on ggml (`Stepping.half_cache?`), `BF16` on XLA for a
-## model of half weights (`Stepper.half_kv`, ml#491) unless `AGENTICA_ML_KV_F32=1`; none keeps `F32`.
+## model of half weights (`Stepper.half_kv`, ml#491); none keeps `F32`.
 def cache_dtype[M](s: Stepper[M]) -> Optional[Tensor.Dtype]
   return some(Tensor.Dtype.F16) if Stepping.half_cache?(s.backend)
   case s.backend
     Tensor.Backend.Xla(_) ->
-      return some(Tensor.Dtype.BF16) if s.half_kv and System.env("AGENTICA_ML_KV_F32").unwrap_or("") != "1"
+      return some(Tensor.Dtype.BF16) if s.half_kv
       none
     _ -> none
   end
@@ -369,7 +370,7 @@ end
 ## it is kept in (`Request.half`) and kept split by heads, so the split mark is on the tensor the step answers (ml#491);
 ## elsewhere `t`, which the model converts (`Stepping.cached`).
 def answered(t: Tensor.Tensor, req: Request) -> Result[Tensor.Tensor]
-  return ok(t) if !req.split or req.in_place
+  return ok(t) if !req.split or req.in_place or req.half.none?
   kept(try Stepping.cached(t, req.half), true)
 end
 

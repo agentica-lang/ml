@@ -979,18 +979,18 @@ end
 def test_an_xla_cache_follows_the_weights() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
-      for pair in [[Tensor.Dtype.BF16, Tensor.Dtype.BF16], [Tensor.Dtype.F32, Tensor.Dtype.F32]]
-        m = try Qwen3.open("#{dir}/half_bf16", backend, pair[0])
+      for dtype in [Tensor.Dtype.BF16, Tensor.Dtype.F32]
+        m = try Qwen3.open("#{dir}/half_bf16", backend, dtype)
         g = try Generate.open(m)
         first = try Generate.step(g, Generate.start(), [1, 5, 2])
         try Test.assert(
-          (first.cache.keys + first.cache.values).all? { |t| Tensor.dtype(t) == pair[1] },
+          (first.cache.keys + first.cache.values).all? { |t| Tensor.dtype(t) == dtype },
           "after the prompt",
         )
 
         next_step = try Generate.step(g, first.cache, [first.id])
         kept = next_step.cache.keys + next_step.cache.values
-        try Test.assert(kept.all? { |t| Tensor.dtype(t) == pair[1] }, "after a decode step")
+        try Test.assert(kept.all? { |t| Tensor.dtype(t) == dtype }, "after a decode step")
         Generate.finish(next_step.cache)
         Generate.close(g)
         Qwen3.close_model(m)
@@ -1002,7 +1002,8 @@ def test_an_xla_cache_follows_the_weights() -> Result[Void]
 end
 
 ## A batch of `BF16` weights on XLA keeps every row's cache in `BF16` through the batch steps, past the first capacity
-## (16 rows, where a cache grows), and its rows give the greedy ids each row gives alone (ml#491).
+## (16 rows, where a cache grows), and its rows give the greedy ids each row gives alone with the same cache (ml#491):
+## the batch paths against the single-row one, both in `BF16`.
 def test_an_xla_batch_keeps_a_bf16_cache_past_its_capacity() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()

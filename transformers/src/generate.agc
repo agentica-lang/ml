@@ -575,7 +575,7 @@ def stepper(m: Qwen3.Qwen3, kv: Placement.Kv) -> KvDecoder.Stepper[Qwen3.Qwen3]
     rotated: false,
     kv: kv,
     kv_shape: [m.config.num_key_value_heads, m.config.head_dim],
-    half_kv: half_weights?(m),
+    half_kv: half_weights?(m) and System.env("AGENTICA_ML_KV_F32").unwrap_or("") != "1",
     traced: ->(p: Qwen3.Qwen3) { Qwen3.traced(p) },
     stepped: ->(p: Qwen3.Qwen3, req: KvDecoder.Request) { stepped(p, req) },
   )
