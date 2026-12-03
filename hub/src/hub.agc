@@ -78,15 +78,18 @@ def has?(c: Checkpoint, name: String) -> Bool = c.weight_map.key?(name)
 
 ## The tensor `name` on `backend`: a float one as `F32`, or as `F16` with `dtype: F16` (a half weight, ggml and XLA only)
 ## or as `BF16` with `dtype: BF16` (ggml, Torch and XLA only); a quantized one (Q8_0, Q4_K or Q6_K) of a GGUF file
-## dequantized to `F32`, or kept as it is with the dtype of its type (ggml only).
+## dequantized to `F32`, or kept as it is with the dtype of its type (ggml only). With `split: some(axis)` an F32, F16,
+## BF16 or quantized one is split along `axis` over the devices of `Backend.Xla(Group(...))`, each reading its part
+## (`Tensor.from_file`).
 def tensor(
   c: Checkpoint,
   name: String,
   backend: Tensor.Backend,
   dtype: Tensor.Dtype = Tensor.Dtype.F32,
+  split: Optional[Int] = none,
 ) -> Result[Tensor.Tensor]
   file = try c.weight_map.get(name).to_result("no tensor #{name} in the checkpoint")
-  Shards.tensor(c.shards[file], name, backend, dtype)
+  Shards.tensor(c.shards[file], name, backend, dtype, split)
 end
 
 ## Every tensor of the checkpoint on `backend`, by name, read as `tensor` reads one.

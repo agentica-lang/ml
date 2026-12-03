@@ -301,7 +301,7 @@ def handle_of(t: Types.Tensor) -> Result[XlaRaw.Buffer]
 end
 
 ## `values` (of `shape` and `dtype`, row-major) over `devices` (ml#250): split evenly along `axis`, a part on each in
-## order, or a whole copy on each with no axis. The tensor's backend is `Xla` of the first device; only a compiled
+## order, or a whole copy on each with no axis. The tensor's backend is the group of `devices`; only a compiled
 ## function (`Trace.compile`) computes with it, split by XLA's SPMD partitioner.
 def split(
   values: List[Types.Values],
@@ -310,62 +310,58 @@ def split(
   devices: List[Types.Device],
   axis: Optional[Int],
 ) -> Result[Types.Tensor]
-  return error("split: no devices") if devices.empty?
-  for i in 0...devices.size
-    return error("split: #{Types.device_name(devices[i])} is named twice") if devices.drop(i + 1).include?(devices[i])
+  if axis.none?
+    try distinct("split", devices)
+    return replicated(devices, shape, dtype, ->(d: Types.Device) { from_list(d, values, shape, dtype) })
   end
 
-  part = shape
-  outer = 1
-  inner = 1
-  rows = 1
-  case axis
-    some(a) ->
-      return error("split: axis #{a} of a tensor of rank #{shape.size}") if a < 0 or a >= shape.size
-      if shape[a] % devices.size != 0
-        return error("split: #{shape[a]} along axis #{a} does not split evenly over #{devices.size} devices")
-      end
+  c = try cut_of("split", shape, devices, axis.unwrap!)
+  parts(
+    devices,
+    shape,
+    dtype,
+    some(axis.unwrap!),
+    ->(k: Int) { from_list(devices[k], picked(values, c, devices.size, k), c.part, dtype) },
+  )
+end
 
-      rows = shape[a] / devices.size
-      part = shape.take(a).push(rows) + shape.drop(a + 1)
-      outer = try Types.volume(shape.take(a))
-      inner = try Types.volume(shape.drop(a + 1))
-    none -> nil
+## Creation: the tensor of `from_file` split along `axis` over `devices` (ml#250), each part read from the file for its
+## device alone. Along the first axis a part is a range of the file, which C reads into the device's buffer; along
+## another the tensor's range is read once and each part put together from its runs.
+def from_file_split(
+  devices: List[Types.Device],
+  path: String,
+  offset: Int,
+  shape: List[Int],
+  format: Types.FloatFormat,
+  dtype: Types.Dtype,
+  axis: Int,
+) -> Result[Types.Tensor]
+  c = try cut_of("from_file", shape, devices, axis)
+  bytes = Types.file_bytes(format, c.run)
+  return error("from_file: a part along axis #{axis} takes runs of #{c.run} values: #{bytes.message}") if not bytes.ok?
+
+  run_bytes = bytes.unwrap!
+  if c.outer == 1
+    return parts(
+      devices,
+      shape,
+      dtype,
+      some(axis),
+      ->(k: Int) { from_file(devices[k], path, offset + k * run_bytes, c.part, format, dtype) },
+    )
   end
 
-  buffers: List[XlaRaw.Buffer] = []
-  for k in 0...devices.size
-    mine = values
-    if !axis.none?
-      mine = []
-      block = rows * inner
-      for o in 0...outer
-        start = (o * devices.size + k) * block
-        for j in start...(start + block)
-          mine = mine.push(values[j])
-        end
-      end
-    end
-
-    made = from_list(devices[k], mine, part, dtype)
-    if not made.ok?
-      for b in buffers
-        Native.close(b)
-      end
-
-      return error(made.message)
-    end
-
-    buffers = buffers.push(try handle_of(made.unwrap!))
-  end
-
-  ok(
-    Types.Tensor(
-      shape: shape,
-      dtype: dtype,
-      backend: Types.Backend.Xla(Types.Device.Group(devices)),
-      handle: Types.Handle.XlaSplit(Types.Parts(buffers: buffers, split: Types.Split(devices: devices, axis: axis))),
-    ),
+  whole = try FileRange.read_range(path, offset, run_bytes * c.outer * devices.size)
+  parts(
+    devices,
+    shape,
+    dtype,
+    some(axis),
+    ->(k: Int) {
+      mine = (0...c.outer).map { |o| whole.slice((o * devices.size + k) * run_bytes, run_bytes) }
+      from_bytes(devices[k], Bytes.concat(mine), c.part, format, dtype)
+    },
   )
 end
 
@@ -391,34 +387,7 @@ def replicated(
   dtype: Types.Dtype,
   make: Fn[Types.Device, Result[Types.Tensor]],
 ) -> Result[Types.Tensor]
-  for i in 0...devices.size
-    d = devices[i]
-    return error("a group is made of single devices, got #{Types.device_name(d)}") if !group_of(d).empty?
-    return error("#{Types.device_name(d)} is twice in a group") if devices.drop(i + 1).include?(d)
-  end
-
-  buffers: List[XlaRaw.Buffer] = []
-  for d in devices
-    made = make.call(d)
-    if not made.ok?
-      for b in buffers
-        Native.close(b)
-      end
-
-      return error(made.message)
-    end
-
-    buffers = buffers.push(try handle_of(made.unwrap!))
-  end
-
-  ok(
-    Types.Tensor(
-      shape: shape,
-      dtype: dtype,
-      backend: Types.Backend.Xla(Types.Device.Group(devices)),
-      handle: Types.Handle.XlaSplit(Types.Parts(buffers: buffers, split: Types.Split(devices: devices))),
-    ),
-  )
+  parts(devices, shape, dtype, none, ->(k: Int) { make.call(devices[k]) })
 end
 
 ## How `t` lies over devices: its split, or none for a tensor on one device.
@@ -666,6 +635,95 @@ def open_at(path: String, op: String) -> Result[Bool]
 end
 
 private
+
+## A shape cut evenly over `n` devices along one axis: the shape of each part, which takes `outer` runs of `run`
+## values, the `o`-th of device `k` at value `(o * n + k) * run` of the whole.
+struct Cut
+  part: List[Int]
+  outer: Int
+  run: Int
+end
+
+## The cut of `shape` over `devices` along `axis`, or the error of `op` for no devices, one named twice, an axis the
+## shape lacks, or a length that does not split evenly.
+def cut_of(op: String, shape: List[Int], devices: List[Types.Device], axis: Int) -> Result[Cut]
+  try distinct(op, devices)
+  return error("#{op}: axis #{axis} of a tensor of rank #{shape.size}") if axis < 0 or axis >= shape.size
+  if shape[axis] % devices.size != 0
+    return error("#{op}: #{shape[axis]} along axis #{axis} does not split evenly over #{devices.size} devices")
+  end
+
+  rows = shape[axis] / devices.size
+  ok(
+    Cut(
+      part: shape.take(axis).push(rows) + shape.drop(axis + 1),
+      outer: try Types.volume(shape.take(axis)),
+      run: rows * try Types.volume(shape.drop(axis + 1)),
+    ),
+  )
+end
+
+## An error of `op` for no devices or a device named twice.
+def distinct(op: String, devices: List[Types.Device]) -> Result[Void]
+  return error("#{op}: no devices") if devices.empty?
+  for i in 0...devices.size
+    return error("#{op}: #{Types.device_name(devices[i])} is named twice") if devices.drop(i + 1).include?(devices[i])
+  end
+
+  ok()
+end
+
+## The values of device `k`'s part of `values`, cut as `c` over `n` devices.
+def picked(values: List[Types.Values], c: Cut, n: Int, k: Int) -> List[Types.Values]
+  mine: List[Types.Values] = []
+  for o in 0...c.outer
+    start = (o * n + k) * c.run
+    for j in start...(start + c.run)
+      mine = mine.push(values[j])
+    end
+  end
+
+  mine
+end
+
+## The tensor of `shape` over `devices` that lies as `axis` says, its part on device `k` made by `make`; a part made
+## before a failure is closed. Each device must be a single one, named once.
+def parts(
+  devices: List[Types.Device],
+  shape: List[Int],
+  dtype: Types.Dtype,
+  axis: Optional[Int],
+  make: Fn[Int, Result[Types.Tensor]],
+) -> Result[Types.Tensor]
+  for i in 0...devices.size
+    d = devices[i]
+    return error("a group is made of single devices, got #{Types.device_name(d)}") if !group_of(d).empty?
+    return error("#{Types.device_name(d)} is twice in a group") if devices.drop(i + 1).include?(d)
+  end
+
+  buffers: List[XlaRaw.Buffer] = []
+  for k in 0...devices.size
+    made = make.call(k)
+    if not made.ok?
+      for b in buffers
+        Native.close(b)
+      end
+
+      return error(made.message)
+    end
+
+    buffers = buffers.push(try handle_of(made.unwrap!))
+  end
+
+  ok(
+    Types.Tensor(
+      shape: shape,
+      dtype: dtype,
+      backend: Types.Backend.Xla(Types.Device.Group(devices)),
+      handle: Types.Handle.XlaSplit(Types.Parts(buffers: buffers, split: Types.Split(devices: devices, axis: axis))),
+    ),
+  )
+end
 
 def loaded?() -> Bool = Native.load("xla").ok?
 

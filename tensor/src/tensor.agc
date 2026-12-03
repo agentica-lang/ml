@@ -308,7 +308,9 @@ end
 ## weight, and only ggml and XLA an `F16` one, and a trace may use it only as the weight of
 ## `matmul` or `linear` and as the table of `gather` or `embedding`
 ## (`tensor/DESIGN.md` §7). It is for inference, with `linear(..., out_in:
-## true)` for a checkpoint's `[out, in]` weight.
+## true)` for a checkpoint's `[out, in]` weight. With `split: some(axis)` on `Backend.Xla(Group(devices))` the tensor
+## is split evenly along `axis` over the devices, as `split_over` splits it, each device reading only its part of the
+## file (ml#250).
 def from_file(
   path: String,
   offset: Int,
@@ -316,6 +318,7 @@ def from_file(
   format: Types.FloatFormat = Types.FloatFormat.F32,
   backend: Types.Backend = Types.Backend.Reference,
   dtype: Types.Dtype = Types.Dtype.F32,
+  split: Optional[Int] = none,
 ) -> Result[Types.Tensor]
   n = try Types.volume(shape)
   if format == Types.FloatFormat.U8
@@ -355,6 +358,17 @@ def from_file(
   bytes = try Types.file_bytes(format, n)
   if bytes > 9223372036854775807 - offset
     return error("from_file: #{n} values at offset #{offset} reach past what an Int counts")
+  end
+
+  case split
+    some(axis) ->
+      case backend
+        Types.Backend.Xla(Types.Device.Group(devices)) ->
+          return Xla.from_file_split(devices, path, offset, shape, format, dtype, axis)
+        _ -> return error("from_file splits over Backend.Xla(Group(...)), got #{Types.backend_name(backend)}")
+      end
+
+    none -> nil
   end
 
   case backend

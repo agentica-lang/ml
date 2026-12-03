@@ -751,7 +751,10 @@ end
   evenly along one axis or whole on each; `Trace.compile` over split inputs
   emits that split program, its constants split over the same devices, its
   outputs whole on each device but for one written in place, which lies as its
-  input (`test/xla_split_test.agc`). Its backend is `Xla(Device.Group(devices))`,
+  input (`test/xla_split_test.agc`). `from_file(..., split:)` reads each
+  device's part of a file straight into its buffer, or, along an inner axis,
+  reads the range once and cuts it as bytes, so no value becomes a list.
+  Its backend is `Xla(Device.Group(devices))`,
   and every tensor made on that backend is whole on each device, so a model
   opened there runs its steps as split programs with no other change. A program has the
   flags of Neuron's compiler of its phase (`Trace.Phase`: `Prompt`, `Decode`,

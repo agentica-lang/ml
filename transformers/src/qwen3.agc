@@ -86,8 +86,11 @@ end
 ## block, the table and the head on the device, and on any other backend, or with an `n` of the number of blocks or
 ## more, `n` changes nothing.
 ##
-## On `Xla(Group(devices))` the model is split over the devices by heads (ml#250, `split_heads`), and a step is one
-## program that XLA's SPMD partitioner splits over them.
+## On `Xla(Group(devices))` the model is split over the devices by heads (ml#250), Megatron-style: the query, key and
+## value projections and the gate and up of the MLP by their output rows, the output projection and the down of the MLP
+## by their input columns; the norms, the table and the head are whole on each device. Each device reads only its part
+## of each split weight from the file. The heads, the key and value heads and the MLP's width must split evenly. A step
+## is one program that XLA's SPMD partitioner splits over the devices.
 def open(
   dir: String,
   backend: Tensor.Backend,
@@ -313,53 +316,7 @@ def load(
     device: backend,
   )
 
-  case backend
-    Tensor.Backend.Xla(Tensor.Device.Group(ds)) ->
-      split = split_heads(m, ds)
-      if not split.ok?
-        close_model(m)
-      end
-
-      split
-    _ -> ok(m)
-  end
-end
-
-## `m`, whole on each of `devices`, split over them Megatron-style (ml#250): the query, key and value projections and
-## the gate and up of the MLP by their output rows (the heads, and the MLP's columns), the output projection and the
-## down of the MLP by their input columns; the norms, the embedding table and the head stay whole on each device. The
-## query and key heads and the MLP's width must split evenly. The whole weights it replaces are closed.
-def split_heads(m: Qwen3, devices: List[Tensor.Device]) -> Result[Qwen3]
-  try splits_by_heads(m.config, devices.size)
-  given = weights(m)
-  out: Map[String, Tensor.Tensor] = {}
-  old: List[Tensor.Tensor] = []
-  made: List[Tensor.Tensor] = []
-  for name in given.keys
-    t = given[name]
-    case split_axis(name)
-      some(a) ->
-        part = Tensor.split_over(t, devices, some(a))
-        if not part.ok?
-          Lift.close(made)
-          return error("#{name}: #{part.message}")
-        end
-
-        out = out.put(name, part.unwrap!)
-        made = made.push(part.unwrap!)
-        old = old.push(t)
-      none -> out = out.put(name, t)
-    end
-  end
-
-  case with_weights(m, out)
-    ok(split) ->
-      Lift.close(old)
-      ok(split)
-    error(e) ->
-      Lift.close(made)
-      error(e.message)
-  end
+  ok(m)
 end
 
 ## The batch `rows` of token ids (all of one length), through the model.
@@ -529,7 +486,17 @@ def splits_by_heads(c: Config, n: Int) -> Result[Void]
   )
 end
 
-## The axis `split_heads` splits the weight `name` along: the output rows of the query, key, value, gate and up
+## The dense layer `prefix` of `c`, split by heads (`split_axis`) on a group of XLA devices, each device reading its part
+## of the file.
+def dense(c: Hub.Checkpoint, prefix: String, backend: Tensor.Backend, weights: Tensor.Dtype) -> Result[Nn.Dense]
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(_)) ->
+      Load.dense(c, prefix, backend, weights, split_axis("#{prefix}.weight"))
+    _ -> Load.dense(c, prefix, backend, weights)
+  end
+end
+
+## The axis a group of devices splits the weight `name` along: the output rows of the query, key, value, gate and up
 ## projections (and their biases), the input columns of the output and down projections; none for every other.
 def split_axis(name: String) -> Optional[Int]
   rows = ["q_proj", "k_proj", "v_proj", "gate_proj", "up_proj"]
@@ -667,10 +634,10 @@ def block(
   end
 
   attention = Nn.Attention(
-    query: try Load.dense(c, "#{a}q_proj", backend, weights),
-    key: try Load.dense(c, "#{a}k_proj", backend, weights),
-    value: try Load.dense(c, "#{a}v_proj", backend, weights),
-    output: try Load.dense(c, "#{a}o_proj", backend, weights),
+    query: try dense(c, "#{a}q_proj", backend, weights),
+    key: try dense(c, "#{a}k_proj", backend, weights),
+    value: try dense(c, "#{a}v_proj", backend, weights),
+    output: try dense(c, "#{a}o_proj", backend, weights),
     heads: config.num_attention_heads,
     kv_heads: some(config.num_key_value_heads),
     rope: some(Nn.Rope(base: config.rope_theta)),
@@ -684,10 +651,10 @@ def block(
   try expect_shape("#{a}o_proj.weight", attention.output.w, [width, q_width])
   m = "#{p}mlp."
   mlp = Nn.Mlp(
-    up: try Load.dense(c, "#{m}up_proj", backend, weights),
-    down: try Load.dense(c, "#{m}down_proj", backend, weights),
+    up: try dense(c, "#{m}up_proj", backend, weights),
+    down: try dense(c, "#{m}down_proj", backend, weights),
     activation: Nn.Activation.Silu,
-    gate: some(try Load.dense(c, "#{m}gate_proj", backend, weights)),
+    gate: some(try dense(c, "#{m}gate_proj", backend, weights)),
   )
 
   try expect_shape("#{m}up_proj.weight", mlp.up.w, [config.intermediate_size, width])

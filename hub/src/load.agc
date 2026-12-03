@@ -137,15 +137,17 @@ def weight(c: Hub.Checkpoint, name: String, rank: Int, backend: Tensor.Backend) 
 end
 
 ## A dense layer: `{prefix}.weight` `[out, in]` (`F16` under `weights: F16` when big enough, `Q8_0` under `weights: Q8_0`
-## or `Q4_K`/`Q6_K` under `weights: Q4_K` when the file stores it so) and an optional bias.
+## or `Q4_K`/`Q6_K` under `weights: Q4_K` when the file stores it so) and an optional bias. `split` splits
+## the weight along that axis over a group of XLA devices (`Hub.tensor`), and the bias with it when the split is by rows.
 def dense(
   c: Hub.Checkpoint,
   prefix: String,
   backend: Tensor.Backend,
   weights: Tensor.Dtype = Tensor.Dtype.F32,
+  split: Optional[Int] = none,
 ) -> Result[Nn.Dense]
-  w = try matrix(c, "#{prefix}.weight", 2, backend, weights)
-  b = try bias(c, prefix, Tensor.shape(w)[0], backend)
+  w = try matrix(c, "#{prefix}.weight", 2, backend, weights, split)
+  b = try bias(c, prefix, Tensor.shape(w)[0], backend, if_rows(split))
   ok(Nn.Dense(w: w, b: b, out_in: true))
 end
 
@@ -281,10 +283,11 @@ def matrix(
   rank: Int,
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  split: Optional[Int] = none,
 ) -> Result[Tensor.Tensor]
   _ = try checked(weights, backend)
   dtype = try held_dtype(c, name, rank, weights)
-  t = try held_tensor(c, name, backend, dtype)
+  t = try held_tensor(c, name, backend, dtype, split)
 
   shape = Tensor.shape(t)
   return error("#{name}: needs rank #{rank}, got #{shape}") if shape.size != rank
@@ -329,9 +332,15 @@ def close(t: Tensor.Tensor) -> Void
 end
 
 ## `{prefix}.bias` of `[rows]`, or `none` when the checkpoint has none.
-def bias(c: Hub.Checkpoint, prefix: String, rows: Int, backend: Tensor.Backend) -> Result[Optional[Tensor.Tensor]]
+def bias(
+  c: Hub.Checkpoint,
+  prefix: String,
+  rows: Int,
+  backend: Tensor.Backend,
+  split: Optional[Int] = none,
+) -> Result[Optional[Tensor.Tensor]]
   return ok(none) if not Hub.has?(c, "#{prefix}.bias")
-  b = try weight(c, "#{prefix}.bias", 1, backend)
+  b = try matrix(c, "#{prefix}.bias", 1, backend, Tensor.Dtype.F32, split)
   return error("#{prefix}.bias: needs [#{rows}], got #{Tensor.shape(b)}") if Tensor.shape(b)[0] != rows
   ok(some(b))
 end
@@ -348,11 +357,23 @@ def kept(weights: Tensor.Dtype, stored: String) -> Tensor.Dtype
   Tensor.Dtype.F32
 end
 
+## The split of the bias of a dense layer split as `split`: by its rows with the weight's rows, else whole.
+def if_rows(split: Optional[Int]) -> Optional[Int]
+  return split if split == some(0)
+  none
+end
+
 ## The tensor `name` in `dtype`, or in `F16` for a `BF16` weight on ggml (`on_ggml`).
-def held_tensor(c: Hub.Checkpoint, name: String, backend: Tensor.Backend, dtype: Tensor.Dtype) -> Result[Tensor.Tensor]
+def held_tensor(
+  c: Hub.Checkpoint,
+  name: String,
+  backend: Tensor.Backend,
+  dtype: Tensor.Dtype,
+  split: Optional[Int] = none,
+) -> Result[Tensor.Tensor]
   half = on_ggml(dtype, backend)
-  return Hub.tensor(c, name, backend, dtype) if half.none?
-  case Hub.tensor(c, name, backend, half.unwrap!)
+  return Hub.tensor(c, name, backend, dtype, split) if half.none?
+  case Hub.tensor(c, name, backend, half.unwrap!, split)
     ok(t) -> ok(t)
     error(e) ->
       return error(e.message) if not e.message.include?("outside what F16 holds")

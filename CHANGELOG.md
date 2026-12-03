@@ -4,8 +4,13 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### hub
+
+- `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
+
 ### tensor
 
+- `Tensor.from_file(..., split: some(axis))` on `Backend.Xla(Group(devices))` reads a tensor split along `axis`, each device only its part: a range of the file along the first axis, else the tensor's range read once and cut on the host as bytes (ml#250).
 - `Device.Group(devices)`: a tensor made on `Backend.Xla(Group(...))` is whole on each device, and a split tensor's backend is that group, so a model opened there runs as split programs (ml#250).
 - `Tensor.split_over(t, devices, axis)` splits an XLA tensor over several devices, or copies it whole to each; `Trace.compile` over split tensors makes one program that XLA's SPMD partitioner splits over them (Shardy), and `to_list` and `to_device` put the parts together (ml#250).
 - On Neuron's plugin each NeuronCore compiles its own programs again, from the start: the plugin compiles a portable program but cannot run it on core 1. `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway; our CPU plugin keeps one portable program for every device (ml#508).
@@ -22,7 +27,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
-- `Qwen3.open(dir, Backend.Xla(Device.Group(devices)))` splits the model by heads over the devices (q/k/v and gate/up by rows, o and down by columns), and generation runs as programs XLA splits over them; tested on two host devices (ml#250).
+- `Qwen3.open(dir, Backend.Xla(Device.Group(devices)))` splits the model by heads over the devices (q/k/v and gate/up by rows, o and down by columns), each device reading only its part of each split weight from the file, and generation runs as programs XLA splits over them; tested on two host devices (ml#250).
 - `Generate.seal(g)`: a later step whose plan is missing fails with `Stepping.NOT_WARMED` instead of compiling, counted as `Stepping.Counters.refused` and in `Serving.Stats.refused_plans` (ml#509).
 - On XLA, a decode step of one row and a batch step write their new keys and values into the cache in place (`set_rows`, aliased): the run reuses the cache's buffers instead of writing a whole new cache. Qwen3-0.6B on an inf2.xlarge NeuronCore decodes 8% faster with one row and 26% faster with four (ml#491).
 
