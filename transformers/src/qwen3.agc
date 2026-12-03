@@ -265,7 +265,8 @@ def check_config(config: Config) -> Result[Void]
 end
 
 ## The model of an open checkpoint, its shapes checked against `config`. The tensors of the embedding table, the blocks
-## and the final norm are under `root` (`model.`), and the head is `lm_head` at the top.
+## and the final norm are under `root` (`model.`), and the head is `lm_head` at the top. A load that fails closes the
+## weights it read before (ml#533).
 def load(
   c: Hub.Checkpoint,
   config: Config,
@@ -292,9 +293,8 @@ def load(
     return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
   end
 
-  # a weight that fails closes every tensor loaded before it, which only the model would hold (ml#533)
-  loaded: Result[Qwen3] = Native.arena do loaded_weights(c, config, backend, weights, layers_on_device, root) end
-  loaded
+  # a weight that fails closes every tensor loaded before it, which only the model would hold
+  Native.arena do loaded_weights(c, config, backend, weights, layers_on_device, root) end
 end
 
 ## The batch `rows` of token ids (all of one length), through the model.

@@ -97,7 +97,7 @@ def test_a_load_that_fails_leaves_no_buffer() -> Result[Void]
     ->(dir: String) {
       before = Xla.buffers()
       failed = Qwen3.open("#{dir}/missing", Tensor.Backend.Xla(Tensor.xla_device()))
-      try Test.assert(!failed.ok?, "the model without a weight opened")
+      try Test.assert(failed.message.include?("model.layers.1.mlp.down_proj.weight"), failed.message)
       Test.eq(Xla.buffers(), before)
     },
   )
