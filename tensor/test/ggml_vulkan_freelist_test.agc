@@ -2,7 +2,8 @@
 ## does not leak stale data, closing more than 32 tensors still frees excess
 ## buffers, and distinct requested sizes do not mismatch.
 ##
-## Local only: without a Vulkan device it passes and says so on stderr.
+## Without a Vulkan device it passes and says so on stderr, unless
+## `TENSOR_REQUIRE_VULKAN` is set (the vulkan job of CI).
 
 import Ggml from "../src/ggml"
 import Tensor from "../src/tensor"
@@ -25,6 +26,8 @@ def ramp(count: Int, base: Float) -> List[Float] = (0...count).map { |i| base + 
 
 def test_reusing_a_recycled_buffer_does_not_leak_stale_data() -> Result[Void]
   if !Tensor.available(VULKAN)
+    flag = System.env("TENSOR_REQUIRE_VULKAN")
+    return error("a Vulkan device is required (TENSOR_REQUIRE_VULKAN is set)") if flag.ok? and try flag != ""
     IO.warn("SKIP: no Vulkan device 0; skipping Vulkan free list tests")
     return ok()
   end

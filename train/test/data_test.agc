@@ -214,6 +214,7 @@ end
 
 ## Without the native module, a tensor on libtorch is an error, not a halt.
 def torch_absent() -> Result[Void]
+  try S.torch_missing()
   Test.assert(!S.tensor([1.0], [1], Tensor.Dtype.F32, S.TORCH).ok?, "a torch tensor without the module")
 end
 

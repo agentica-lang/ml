@@ -109,6 +109,7 @@ end
 ## Without the native module, making a layer on libtorch is an error, not a
 ## halt.
 def absent() -> Result[Void]
+  try S.torch_missing()
   case Nn.init_dense(2, 2, 0, S.TORCH)
     ok(_) -> error("a torch layer was made without the native module")
     error(_) -> ok()

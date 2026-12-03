@@ -198,6 +198,13 @@ def ggml_present() -> Result[Bool]
   error("ggml required but not built (TENSOR_REQUIRE_GGML is set)")
 end
 
+## Ok when libtorch is not built, unless `TENSOR_REQUIRE_TORCH` is set (the torch job of CI): then an error, never a pass.
+def torch_missing() -> Result[Void]
+  flag = System.env("TENSOR_REQUIRE_TORCH")
+  return ok() if !flag.ok? or try flag == ""
+  error("libtorch required but not built (TENSOR_REQUIRE_TORCH is set)")
+end
+
 def f32(data: List[Float], shape: List[Int], backend: Tensor.Backend = REF) -> Result[Tensor.Tensor]
   Tensor.floats(data, shape, backend)
 end
