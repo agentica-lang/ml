@@ -9,6 +9,7 @@
 ## gone scheduler leaves a client is still real Bond and real HTTP.
 
 import Api from "../src/api"
+import CompileCache from "../src/compile_cache"
 import Server from "../src/server"
 import Bond from "pkg/bond/bond"
 import Bpe from "pkg/transformers/tokenizer/bpe"
@@ -321,6 +322,52 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.error?(OP.parse(Server.parser(), ["--max-active", "ten"]))
   try Test.error?(OP.parse(Server.parser(), ["--max-queue-wait-ms", "ten"]))
   ok()
+end
+
+## The command line takes the backend and compile-cache flags of `main`: each maps, through the helper `main` hands it
+## to, to the value `start` and `prepare` take, and the defaults serve on the reference backend from the local cache
+## alone. `--prepare` without a `--compile-cache` store is refused before it loads anything.
+def test_the_command_line_takes_the_backend_and_compile_cache_flags() -> Result[Void]
+  parsed = try OP.parse(
+    Server.parser(),
+    [
+      "--backend",
+      "xla",
+      "--split",
+      "2",
+      "--warm-context",
+      "64",
+      "--compile-on-demand",
+      "--compile-cache",
+      "file:///srv/cache",
+      "--require-precompiled",
+      "--prepare",
+    ],
+  )
+
+  try Test.eq(OP.string(parsed, "backend"), "xla")
+  try Test.eq(OP.int(parsed, "split"), 2)
+  try Test.eq(try Server.context_from(OP.int(parsed, "warm-context")), 64)
+  try Test.eq(Server.on_demand_from(OP.flag(parsed, "compile-on-demand")), some(true))
+  case try CompileCache.store_of(OP.string(parsed, "compile-cache"))
+    CompileCache.Store.Folder(path) -> try Test.eq(path, "/srv/cache")
+    _ -> return error("--compile-cache file:///srv/cache is not the folder /srv/cache")
+  end
+
+  try Test.eq(OP.flag(parsed, "require-precompiled"), true)
+  try Test.eq(OP.flag(parsed, "prepare"), true)
+  defaults = try OP.parse(Server.parser(), ["--model", "/none-such-dir", "--prepare"])
+  backends = try Server.backends_from(OP.string(defaults, "backend"), OP.int(defaults, "split"))
+  try Test.eq(backends, [Tensor.Backend.Reference])
+  try Test.eq(try Server.context_from(OP.int(defaults, "warm-context")), 0)
+  try Test.eq(Server.on_demand_from(OP.flag(defaults, "compile-on-demand")), none)
+  store = try CompileCache.store_of(OP.string(defaults, "compile-cache"))
+  try Test.eq(CompileCache.local?(store), true)
+  try Test.eq(OP.flag(defaults, "require-precompiled"), false)
+  case Server.prepare(OP.string(defaults, "model"), Serving.Limits(), backends, 0, store)
+    ok(_) -> error("--prepare ran without a --compile-cache store")
+    error(e) -> Test.assert(e.message.start_with?("--prepare needs --compile-cache"), e.message)
+  end
 end
 
 ## A client that leaves after one delta neither stalls the next one nor leaks its slot: the next client streams to
