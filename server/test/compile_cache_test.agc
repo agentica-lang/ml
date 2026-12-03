@@ -143,9 +143,9 @@ def test_prepare_fails_without_a_store_it_can_fill() -> Result[Void]
       storeless = Server.prepare(chat, limits, on, 0, CompileCache.Store.Local, local)
       try Test.assert(!storeless.ok? and storeless.message.include?("--compile-cache"), storeless.message)
       folder = CompileCache.Store.Folder(store)
-      # the type of the weights reaches the start, which refuses it on the reference backend before any fetch
+      # the type of the weights reaches the start, whose guard refuses it on the reference backend before any fetch
       halved = Server.prepare(chat, limits, on, 0, folder, local, weights: Tensor.Dtype.BF16)
-      try Test.assert(!halved.ok? and halved.message.include?("BF16"), halved.message)
+      try Test.assert(!halved.ok? and halved.message.include?("needs --backend xla"), halved.message)
       # a user who may write anywhere (root) cannot be refused this way
       if !Dir.mkdir("#{shelf}/probe").ok?
         refused = Server.prepare(chat, limits, on, 0, folder, local)
