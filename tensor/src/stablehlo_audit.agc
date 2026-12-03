@@ -28,7 +28,7 @@ end
 ## first, which `widens` then lists) and those that read none
 ## (`other_dots`, over activations and the KV cache); the converts and bitcasts that widen a weight to `F32`
 ## (`widens`), and the transposes of a weight (`transposes`). A product's bytes are those of the weights it reads; a
-## widen's or a transpose's, those of its result. `repeats` are the broadcasts from rank 4 to rank 5, as a key or value
+## widen's or a transpose's, those of its result. `repeats` are the non-constant broadcasts from rank 4 to rank 5, as a key or value
 ## cache repeated per query head would be (ml#556), with the bytes of their result: a repeat written another way is not
 ## counted.
 struct Audit
