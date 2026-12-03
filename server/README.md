@@ -44,7 +44,8 @@ batched, the reference backend's text).
 
 `--weights bf16` (or `f16`) loads the big matrices of the model as half weights on XLA, `f32` by default; the
 reference backend refuses it. A model whose `F32` weights do not fit the devices needs it: Qwen3-8B split
-over the two NeuronCores of an inf2 does.
+over the two NeuronCores of an inf2 does. The programs differ with the type, so `--prepare` and the servers that
+start with `--require-precompiled` take the same `--weights`.
 
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 

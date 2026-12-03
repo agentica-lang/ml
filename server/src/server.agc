@@ -118,6 +118,10 @@ def start(
     on = [Tensor.Backend.Reference]
   end
 
+  if weights != Tensor.Dtype.F32 and on.any? { |b| b == Tensor.Backend.Reference }
+    return error("weights: #{weights} needs --backend xla: the reference backend holds F32 weights only")
+  end
+
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
   root = cache_root
   if root == "" and (!CompileCache.local?(compile_cache) or require_precompiled)
