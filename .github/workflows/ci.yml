@@ -376,7 +376,7 @@ jobs:
       - name: Test
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 10000000 test/xla_test.agc test/xla_ops_test.agc test/xla_half_test.agc test/xla_bf16_test.agc test/xla_missing_test.agc test/xla_plugin_test.agc test/xla_devices_test.agc test/xla_spmd_test.agc test/xla_split_test.agc test/xla_half_bits_test.agc test/xla_flags_test.agc test/from_file_test.agc
+        run: agentica test --max-steps 10000000 test/xla*_test.agc test/from_file_test.agc
 
       - name: Test the Agentica read path of from_file on XLA
         env:
@@ -406,7 +406,17 @@ jobs:
         working-directory: transformers
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc test/xla_load_test.agc
+        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc test/xla_load_test.agc test/serving_test.agc test/speculative_test.agc test/smolvlm_vision_test.agc
+
+      # The cases that loop over every backend this machine has, XLA among them, with no backend in their name.
+      # llama_gguf_test.agc is not here: reading GGUF needs the ggml module, which this job does not build.
+      - name: Test the backend loops of transformers on XLA
+        working-directory: transformers
+        env:
+          TENSOR_REQUIRE_XLA: '1'
+        run: |
+          agentica test --max-steps 200000000 --only "across backends" test/llama_test.agc
+          agentica test --max-steps 200000000 --only "batch preflights" test/generate_batch_test.agc
 
       - name: Test Qwen3 split by heads over two XLA devices
         working-directory: transformers
@@ -461,6 +471,7 @@ jobs:
   # and TENSOR_REQUIRE_TORCH=1 makes a module that did not build fail the torch tests instead of passing them as absent.
   # The whole tensor suite runs, since much of it also compares against libtorch; coverage_check.py counts the torch
   # files of this report (src/torch.agc and the others that the packages job cannot run). Same rule as the xla job.
+  # The libtorch cases of nn/, train/ and transformers/ run after it.
   torch:
     needs: plan
     if: needs.plan.outputs.torch == 'true'
@@ -541,6 +552,29 @@ jobs:
           TENSOR_REQUIRE_TORCH: '1'
         run: agentica test --max-steps 200000000 --only "bf16 weights" test/qwen3_test.agc
 
+      - name: Test the batching of transformers on libtorch
+        working-directory: transformers
+        env:
+          TENSOR_REQUIRE_TORCH: '1'
+        run: |
+          agentica test --max-steps 200000000 --only libtorch test/serving_test.agc test/generate_batch_test.agc
+          agentica test --max-steps 200000000 --only "batch preflights" test/generate_batch_test.agc
+
+      # The libtorch cases of nn/ and train/: every test file that names `S.TORCH`.
+      - name: Test nn and train on libtorch
+        shell: bash
+        env:
+          TENSOR_REQUIRE_TORCH: '1'
+        run: |
+          set -euo pipefail
+          for package in nn train; do
+            cd "$GITHUB_WORKSPACE/$package"
+            agentica install
+            mapfile -t files < <(git grep -l 'S\.TORCH' -- 'test/*_test.agc')
+            [ "${#files[@]}" -gt 0 ]
+            agentica test --max-steps 10000000 "${files[@]}"
+          done
+
       - name: Coverage of the torch files
         run: python3 ../tools/coverage_check.py coverage/lcov.info --package tensor --only libtorch
 
@@ -559,15 +593,16 @@ jobs:
   # leaves out a device of type CPU unless it is asked for by index. TENSOR_REQUIRE_VULKAN=1 turns a run without a device
   # into a failure instead of a case that runs nowhere; the loader's own summary, under that same VK_DRIVER_FILES, names
   # the software device and must name no card driver; and the step asserts the two PASS lines of the case, so a run that
-  # skipped it or never paired is not a green run. Only that
-  # case runs here: the software device interprets shaders (about twenty times the CPU engine on these fixtures), and the
-  # packages and ggml-arm64 jobs keep the suites. The engine is the Vulkan build of tensor/tools/build-engine.sh; the
-  # packages it needs are the ones that script names when they are missing (libvulkan-dev, glslc, spirv-headers) plus the
-  # device and the loader (mesa-vulkan-drivers, libvulkan1) and vulkan-tools for the summary in the log.
+  # skipped it or never paired is not a green run. Only the Vulkan cases run here (pairing, paged walk, layer split, and
+  # the free list of tensor/): the software device interprets shaders (about twenty times the CPU engine on these
+  # fixtures), and the packages and ggml-arm64 jobs keep the suites. The engine is the Vulkan build of
+  # tensor/tools/build-engine.sh; the packages it needs are the ones that script names when they are missing
+  # (libvulkan-dev, glslc, spirv-headers) plus the device and the loader (mesa-vulkan-drivers, libvulkan1) and
+  # vulkan-tools for the summary in the log.
   vulkan:
     needs: plan
     if: needs.plan.outputs.vulkan == 'true'
-    name: ggml-vulkan (transformers)
+    name: ggml-vulkan (tensor, transformers)
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
@@ -740,6 +775,33 @@ jobs:
           grep -q "PASS .*vulkan_paged_test.agc / a paged batch on vulkan gives the ids of the contiguous batch" "$RUNNER_TEMP/vulkan_paged.log"
           grep -q "PASS .*vulkan_paged_test.agc / paged serving on vulkan gives the ids of the unpaged server" "$RUNNER_TEMP/vulkan_paged.log"
 
+      # The layers-on-the-device cases of Qwen3.5, LFM3 and GraniteMoE: the same logits with n layers on the CPU and the
+      # rest on the device. Their first case compiles its shaders cold on llvmpipe (over the 30 s default on a laptop), so
+      # each test gets 300 s here. They read the device from S.ggml_backends(), which does not fail without one: the
+      # steps above prove the device in this job.
+      - name: Test the layer split on the software Vulkan device
+        shell: bash
+        run: |
+          set -euo pipefail
+          agentica test --max-steps 10000000 --test-timeout-ms 300000 test/generate_qwen35_layers_test.agc test/generate_lfm3_layers_test.agc test/generate_granite_moe_layers_test.agc 2>&1 | tee "$RUNNER_TEMP/vulkan_layers.log"
+          grep -q "9 passed, 0 failed, 0 skipped, 0 not executed, 0 file errors" "$RUNNER_TEMP/vulkan_layers.log"
+
+      # The Vulkan buffer free list of tensor/. ggml_vulkan_mlp_test.agc is left out: it gives a wrong loss on this
+      # llvmpipe (ml#543).
+      - name: Install the locked dependencies of tensor
+        working-directory: tensor
+        run: agentica install
+
+      - name: Test tensor on the software Vulkan device
+        working-directory: tensor
+        env:
+          TENSOR_REQUIRE_VULKAN: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          agentica test --max-steps 10000000 --test-timeout-ms 300000 test/ggml_vulkan_freelist_test.agc 2>&1 | tee "$RUNNER_TEMP/vulkan_tensor.log"
+          grep -q "3 passed, 0 failed, 0 skipped, 0 not executed, 0 file errors" "$RUNNER_TEMP/vulkan_tensor.log"
+
   # The ggml engine of tensor/ on linux-arm64 (GitHub's ubuntu-26.04-arm, the architecture of AWS Graviton): the pinned
   # ggml built by tools/build-engine.sh for the CPU the runner has, and the whole suite of tensor/ and of transformers/
   # (the models, Qwen3 among them, on Backend.Ggml) with TENSOR_REQUIRE_GGML=1, so an engine that did not build fails the
@@ -849,7 +911,7 @@ jobs:
       - name: Test
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 10000000 test/xla_test.agc test/xla_ops_test.agc test/xla_half_test.agc test/xla_bf16_test.agc test/xla_missing_test.agc test/xla_plugin_test.agc test/xla_devices_test.agc test/xla_spmd_test.agc test/xla_split_test.agc test/xla_half_bits_test.agc test/xla_flags_test.agc test/from_file_test.agc
+        run: agentica test --max-steps 10000000 test/xla*_test.agc test/from_file_test.agc
 
       - name: Test the Agentica read path of from_file on XLA
         env:
