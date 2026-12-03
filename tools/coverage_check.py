@@ -73,7 +73,9 @@ def main():
         return 2
 
     excluded = EXCLUDED.get(args.package, {})
-    for name in excluded:
+    # A job that runs only the files of its NEEDS has those in its report, not the rest of EXCLUDED.
+    required = [name for name, (needs, _) in excluded.items() if not args.only or needs == args.only]
+    for name in required:
         if name not in files:
             print(f"coverage: {args.package}: excluded {name} is not in the report; update EXCLUDED", file=sys.stderr)
             return 2

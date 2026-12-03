@@ -358,8 +358,10 @@ headers; the repository never downloads it). So:
   header is the one native-gen makes from `src/native.agc`, and that the suite
   runs green with the module absent.
 - The `torch` job installs Ubuntu's `libtorch-dev` (a system package; its
-  version is printed in the job log), builds `native/torch.c` and runs the whole
-  suite with `TENSOR_REQUIRE_TORCH=1`, so a module that did not build fails the
+  version is printed in the job log), builds `native/torch.c` and runs the test
+  files that reach libtorch (`TORCH_FILES` in the workflow: the `torch_*` and
+  property files and the others that build `Backend.Torch`) with
+  `TENSOR_REQUIRE_TORCH=1`, so a module that did not build fails the
   torch tests instead of passing them as absent. It proves that the C++ compiles
   against that libtorch and that the values agree with the reference. It runs,
   in parallel with the packages, when `tensor/`, `nn/`, `train/`, `transformers/` or the
