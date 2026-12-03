@@ -1,7 +1,7 @@
-## Qwen3 split by heads over two XLA devices (ml#250), and a failed load that leaves no buffer (ml#533): our CPU plugin, loaded as the override with two host devices
+## Qwen3 split by heads over two XLA devices (ml#250): our CPU plugin, loaded as the override with two host devices
 ## (`AGENTICA_ML_XLA_CPU_DEVICES=2`), runs the tiny model of `qwen_peer.py` on one device and on both, and the split one
 ## gives the same logits and greedy ids. `fixtures/qwen_split_probe.agc` runs in a process of its own, with that
-## environment. Run from `transformers/`.
+## environment. A load that fails partway leaves no XLA buffer (ml#533). Run from `transformers/`.
 
 import S from "support"
 import Qwen3 from "../src/qwen3"
