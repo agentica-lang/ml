@@ -17,6 +17,7 @@ import CompileCache from "compile_cache"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
+import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Tensor from "pkg/tensor/tensor"
 
 ## How long a replica's warm-up waits for the others at a meeting (`meet`): their cold compiles take minutes each.
@@ -234,6 +235,12 @@ def start(
     o = opened[i]
     w = outs[i].recv(0)
     replicas = replicas.push(Replica(serving: started[i], generator: o.generator, model: o.model, warmup: w.unwrap!))
+  end
+
+  if limits.debug
+    for o in opened
+      log_audits(o)
+    end
   end
 
   sealed = not compile_on_demand.unwrap_or(not (warm > 0 and on.any? { |b| neuron?(b) }))
@@ -588,6 +595,25 @@ def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) ->
   puts(
     "precompiled #{device}: jobs=#{jobs.size} failed=#{failed.size} tasks=#{at_once} wall_ms=#{Time.monotonic_ms - began}",
   )
+
+  IO.flush()
+end
+
+## At `--log-level debug`, one line per warmed plan on XLA: what it does with the weights (`Generate.audits`, ml#555).
+def log_audits(o: Opened) -> Void
+  case o.backend
+    Tensor.Backend.Xla(_) ->
+      case Generate.audits(o.generator)
+        ok(found) ->
+          for key in found.keys.sort
+            puts("plan audit #{o.backend} [#{key}]: #{StablehloAudit.summary(found[key])}")
+          end
+
+        error(e) -> IO.warn("plan audit #{o.backend}: #{e.message}")
+      end
+
+    _ -> nil
+  end
 
   IO.flush()
 end

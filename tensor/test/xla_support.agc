@@ -38,7 +38,10 @@ def floats(xs: List[Float], shape: List[Int], backend: Tensor.Backend) -> Result
 end
 
 ## Every tensor of `got` within `TOL` of the one of `want`, relative to its largest value.
-def close(got: List[Tensor.Tensor], want: List[Tensor.Tensor]) -> Result[Void]
+def close(got: List[Tensor.Tensor], want: List[Tensor.Tensor]) -> Result[Void] = close_within(got, want, TOL)
+
+## `close` with the gap `tol`.
+def close_within(got: List[Tensor.Tensor], want: List[Tensor.Tensor], tol: Float) -> Result[Void]
   try Test.eq(got.size, want.size)
   for i in 0...got.size
     try Test.eq(Tensor.shape(got[i]), Tensor.shape(want[i]))
@@ -51,7 +54,7 @@ def close(got: List[Tensor.Tensor], want: List[Tensor.Tensor]) -> Result[Void]
       scale = [scale, b[k].abs].max.unwrap!
     end
 
-    return error("output #{i}: gap #{worst / scale} is above #{TOL}") if worst / scale > TOL
+    return error("output #{i}: gap #{worst / scale} is above #{tol}") if worst / scale > tol
   end
 
   ok()

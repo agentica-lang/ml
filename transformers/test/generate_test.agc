@@ -7,6 +7,7 @@
 
 import Generate from "../src/generate"
 import Stepping from "../src/stepping"
+import Load from "pkg/hub/load"
 import Ggml from "pkg/tensor/ggml"
 import GgmlRaw from "pkg/tensor/ggml_native"
 import KvDecoder from "../src/kv_decoder"
@@ -16,6 +17,7 @@ import Qwen3 from "../src/qwen3"
 import S from "support"
 import Sample from "../src/sample"
 import Serving from "../src/serving"
+import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 
@@ -961,6 +963,35 @@ def test_xla_decode_steps_write_the_cache_in_place() -> Result[Void]
         end
 
         try Test.assert(donated == want, "#{key} donates #{donated} inputs, not #{want}")
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## With `weights: BF16` on XLA, the prompt and decode steps read every half weight as it is stored: both inputs of its
+## product are bf16, and no weight is widened to `F32` or transposed on a run (ml#555). Only the matrices the loader
+## keeps `F32` (fewer than `Load.HALF_MIN_ELEMENTS`) are read in `F32`.
+def test_xla_bf16_steps_read_every_half_weight_as_it_is() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      g = try Generate.open(m)
+      first = try Generate.step(g, Generate.start(), [1, 5, 2])
+      next_step = try Generate.step(g, first.cache, [first.id])
+      Generate.finish(next_step.cache)
+      audits = try Generate.audits(g)
+      try Test.assert(audits.keys.any? { |k| k.include?("Decode") }, "no decode plan in #{audits.keys}")
+      for key in audits.keys
+        found = audits[key]
+        why = "#{key}: #{StablehloAudit.summary(found)}"
+        try Test.assert(found.half_dots > 0, why)
+        try Test.assert(found.bad_dots.empty? and found.widens.empty? and found.transposes.empty?, why)
+        try Test.assert(found.f32_dots.all? { |d| d.bytes < 4 * Load.HALF_MIN_ELEMENTS }, why)
       end
 
       Generate.close(g)

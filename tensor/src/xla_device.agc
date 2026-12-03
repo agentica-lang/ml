@@ -9,6 +9,10 @@ PLUGIN_ENV = "AGENTICA_ML_NEURON_PLUGIN"
 ## The flag NxD Inference passes for a transformer, which shortens the compile of a big module (ml#508).
 MODULAR_FLOW = "--internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10"
 
+## The products of a prompt or a decode step in bf16, as NxD Inference runs a bf16 model: without it a half weight is
+## widened to `F32` by its bits on each run and multiplied in `F32` (`half_by_bits?`, ml#555).
+AUTO_CAST = "--auto-cast matmult"
+
 ## The scratchpad page of Neuron's runtime when `NEURON_SCRATCHPAD_PAGE_SIZE` is unset, in MB (`neuronx-cc --help`).
 DEFAULT_PAGE_MB = 512
 
@@ -44,9 +48,9 @@ def compiler_flags(phase: Types.Phase, base: Optional[String] = none, page: Opti
 end
 
 ## The flags of `phase`: `prompt` or `decode` as given when set, else `base` (`NEURON_CC_FLAGS`) with what NxD
-## Inference adds for a transformer: `--model-type=transformer`, `MODULAR_FLOW`, and `-O1` for a prompt (a shorter
-## compile) or `-O2` for a decode step (no calls between the modules of the program), each unless `base` sets it (a
-## model type, `--internal-hlo2tensorizer-options`, a level `-ON` or `--optlevel`). `Any` is `base` alone. Every
+## Inference adds for a transformer: `--model-type=transformer`, `MODULAR_FLOW`, `AUTO_CAST` and `-O1` for a prompt
+## (a shorter compile) or `-O2` for a decode step (no calls between the modules of the program), each unless `base`
+## sets it (a model type, `--internal-hlo2tensorizer-options`, an `--auto-cast`, a level `-ON` or `--optlevel`). `Any` is `base` alone. Every
 ## phase, overrides included, gets `--hbm-scratchpad-page-size=page` when `page` (MB) is positive and the flags have
 ## none: the runtime runs every program with the page it opened with, which a program must be compiled for. The
 ## tokens are joined by one space, so equal flags are equal strings.
@@ -77,6 +81,10 @@ def defaults(phase: Types.Phase, tokens: List[String]) -> List[String]
 
   if !tokens.any? { |f| f.start_with?("--internal-hlo2tensorizer-options") }
     tokens = tokens.push(MODULAR_FLOW)
+  end
+
+  if !tokens.any? { |f| f == "--auto-cast" or f.start_with?("--auto-cast=") }
+    tokens = tokens + words(AUTO_CAST)
   end
 
   if !tokens.any? { |f| (f.size == 3 and f.start_with?("-O")) or f.start_with?("--optlevel") }

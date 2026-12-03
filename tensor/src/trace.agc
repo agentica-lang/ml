@@ -13,6 +13,7 @@ import GgmlRaw from "ggml_native"
 import Graph from "graph"
 import Lower from "lower"
 import Stablehlo from "stablehlo"
+import StablehloAudit from "stablehlo_audit"
 import Tensor from "tensor"
 import Types from "types"
 import Windows from "windows"
@@ -420,6 +421,15 @@ def run(
     none ->
       return error("run: into needs a compiled ggml function") if !into.empty?
       evaluate(compiled.outs, bind(compiled.inputs, args), compiled.backend)
+  end
+end
+
+## What the program of a function compiled on XLA does with its weights, the constants it read
+## (`StablehloAudit.audit`, ml#555).
+def audit(compiled: Compiled) -> Result[StablehloAudit.Audit]
+  case compiled.xla
+    some(p) -> StablehloAudit.audit(p.text, compiled.specs.size)
+    none -> error("an audit needs a function compiled on XLA")
   end
 end
 
