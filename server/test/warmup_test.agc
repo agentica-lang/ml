@@ -180,18 +180,39 @@ def test_the_grouped_warm_up_runs_every_group() -> Result[Void]
   end
 end
 
-## `--warm-jobs` (ml#547): given, it is the count; 0 is, on a NeuronCore, what the CPUs (4 a compile) and the RAM (20 GB
-## a compile) hold, at least 1, and 1 elsewhere; below 0 is refused.
+## `--warm-jobs` (ml#547): given, it is the count (up to 1024); 0 is, on NeuronCores, what the CPUs (4 a compile) and
+## the RAM (20 GiB a compile) of the machine or its cgroup hold, shared by the replicas, at least 1; 1 elsewhere.
 def test_the_warm_jobs_follow_the_machine() -> Result[Void]
   try Test.eq([Server.auto_jobs(32, 123), Server.auto_jobs(4, 16), Server.auto_jobs(192, 1536)], [6, 1, 48])
-  try Test.eq(try Server.jobs_for(3, [Tensor.Backend.Reference]), 3)
-  try Test.eq(try Server.jobs_for(0, [Tensor.Backend.Reference]), 1)
+  two = [Tensor.Backend.Xla(Tensor.Device.Neuron(0)), Tensor.Backend.Xla(Tensor.Device.Neuron(1))]
+  try Test.eq(try Server.jobs_for(0, two, 6), 3)
+  try Test.eq(try Server.jobs_for(0, two.take(1), 6), 6)
+  try Test.eq(try Server.jobs_for(0, two, 1), 1)
+  try Test.eq(try Server.jobs_for(3, [Tensor.Backend.Reference], 6), 3)
+  try Test.eq(try Server.jobs_for(0, [Tensor.Backend.Reference], 6), 1)
   try Test.eq(OP.int(try OP.parse(Server.parser(), []), "warm-jobs"), 0)
-  Test.error?(Server.jobs_for(-1, [Tensor.Backend.Reference]))
+  try Test.error?(Server.jobs_for(-1, [Tensor.Backend.Reference], 6))
+  try Test.error?(Server.jobs_for(1025, [Tensor.Backend.Reference], 6))
+  cpuinfo = "processor\t: 0\nmodel name\t: x\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n"
+  try Test.eq(
+    [Server.cpus_of(cpuinfo, ""), Server.cpus_of(cpuinfo, "max 100000"), Server.cpus_of(cpuinfo, "200000 100000")],
+    [4, 4, 2],
+  )
+
+  meminfo = "MemTotal:       128974848 kB\nMemFree:        1 kB\n"
+  Test.eq(
+    [
+      Server.memory_gb_of(meminfo, ""),
+      Server.memory_gb_of(meminfo, "max"),
+      Server.memory_gb_of(meminfo, "42949672960"),
+    ],
+    [123, 123, 40],
+  )
 end
 
-## With `--warm-jobs 3` a group of plans of one replica compiles in three tasks at once, never more, and the replica
-## still holds every plan open and answers; with 1 they compile one at a time. Each fake compile of our CPU plugin
+## With `--warm-jobs 3` a group of plans of one replica compiles in up to three tasks at once, more than one and never
+## more than three; the replica's own pass then finds every program compiled (its compiles take less than one fake
+## compile), holds every plan open and answers. With 1 they compile one at a time. Each fake compile of our CPU plugin
 ## takes 300 ms (`AGENTICA_ML_XLA_COMPILE_DELAY_MS`), in a probe of its own, as `xla_flags_test` of tensor does.
 def test_warm_jobs_compile_a_group_at_once_within_the_bound() -> Result[Void]
   return ok() if !try Replicas.xla_present(Tensor.Device.Cpu)
@@ -200,10 +221,13 @@ def test_warm_jobs_compile_a_group_at_once_within_the_bound() -> Result[Void]
   return ok() if System.env("NEURON_CC_FLAGS").ok?
   Replicas.with_chat do |dir|
     three = try warm_jobs_probe("#{dir}/chat", 3)
-    try Test.eq(three.drop(1), ["plans open true", "answered true"])
+    try Test.eq(three.drop(2), ["plans open true", "answered true"])
+    peak = try three[0].split(" ").last.to_i
+    try Test.assert(peak > 1 and peak <= 3, three[0])
+    main_ms = try three[1].split(" ").last.to_i
+    try Test.assert(main_ms < 300, three[1])
     one = try warm_jobs_probe("#{dir}/chat", 1)
-    try Test.eq(one[0], "peak 1")
-    Test.eq(three[0], "peak 3")
+    Test.eq(one[0], "peak 1")
   end
 end
 
@@ -307,7 +331,7 @@ end
 def warm_jobs_probe(chat: String, jobs: Int) -> Result[List[String]]
   p = try Process.spawn_captured(
     "agentica",
-    ["--max-steps", "400000000", "test/xla_warm_jobs_probe.agc", chat, "#{jobs}"],
+    ["--schedulers", "4", "--max-steps", "400000000", "test/xla_warm_jobs_probe.agc", chat, "#{jobs}"],
     Process.Options(
       timeout_ms: 600_000,
       env: {
@@ -325,5 +349,6 @@ def warm_jobs_probe(chat: String, jobs: Int) -> Result[List[String]]
   code = try Process.wait(p, 600_000)
   return error("the probe exited with #{code}: #{out.stdout} #{out.stderr}") if code != 0
   lines = out.stdout.strip.split("\n")
-  ok(lines.drop(lines.size - 3))
+  return error("the probe gave #{lines}") if lines.size < 4
+  ok(lines.drop(lines.size - 4))
 end

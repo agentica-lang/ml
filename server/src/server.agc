@@ -22,6 +22,9 @@ import Tensor from "pkg/tensor/tensor"
 ## How long a replica's warm-up waits for the others at a meeting (`meet`): their cold compiles take minutes each.
 MEET_MS = 86_400_000
 
+## The most `--warm-jobs` takes: `Task.map`'s bound.
+MAX_WARM_JOBS = 1024
+
 ## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many
 ## graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
 struct Warmup
@@ -35,11 +38,11 @@ struct Warmup
 end
 
 ## A plan of the warm-up: the prompt of `tokens`, the growth of a cache of `from` rows to `room`, or the decode step of
-## `width` rows whose prompts are `length` tokens (`decoded`).
+## `width` rows whose prompts are `length` tokens (`decoded`) at the KV `room` it is logged with.
 enum WarmJob
   Prefill(Int)
   Grow(Int, Int)
-  Decode(Int, Int)
+  Decode(Int, Int, Int)
 end
 
 ## Where the warm-ups of the replicas wait for each other (ml#521): `count` holds how many meets came so far, and the
@@ -132,7 +135,7 @@ def start(
   end
 
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
-  at_once = try jobs_for(warm_jobs, on)
+  at_once = try jobs_for(warm_jobs, on, machine_jobs())
   root = cache_root
   if root == "" and (!CompileCache.local?(compile_cache) or require_precompiled)
     root = try CompileCache.local_root()
@@ -295,7 +298,16 @@ def warmed_into(
   w = case meeting
     some(m) -> try warm_grouped(o, limits, warm, i, m, at_once)
     none ->
-      try precompiled(o, Serving.widths(o.generator, limits).map { |w| WarmJob.Decode(w, 1) }, at_once)
+      # the paged steps of `--kv-blocks` are other plans than these
+      if limits.kv_blocks == 0 and at_once > 1
+        try warmed_by(o.generator, "#{o.backend}", label(WarmJob.Prefill(1))) do
+          run_job(o.generator, WarmJob.Prefill(1))
+        end
+
+        basic = Serving.widths(o.generator, limits).map { |w| WarmJob.Decode(w, 1, 8) }
+        precompiled(o, "#{o.backend}", basic, at_once)
+      end
+
       try warmup(o.generator, limits, i % 2 == 1)
   end
 
@@ -514,7 +526,10 @@ def warm_grouped(
     widths = widths.reverse
   end
 
-  prompts = warm_jobs(o, device, [WarmJob.Prefill(1)] + rooms.map { |r| WarmJob.Prefill(r) }, at_once)
+  decodes = widths.flat_map { |w2| rooms.map { |room| WarmJob.Decode(w2, [room / 2, 1].max.unwrap!, room) } }
+  # the prompts of the decode steps too, so that the decode group's tasks find them compiled
+  lengths = ([1] + rooms + rooms.map { |room| [room / 2, 1].max.unwrap! }).uniq
+  prompts = warm_jobs(o, device, lengths.map { |n| WarmJob.Prefill(n) }, at_once)
   meet(meeting, i)
   grows: Result[Void] = ok()
   if prompts.ok?
@@ -525,8 +540,7 @@ def warm_grouped(
   meet(meeting, i)
   try prompts
   try grows
-  decodes = widths.flat_map { |w2| rooms.map { |room| WarmJob.Decode(w2, [room / 2, 1].max.unwrap!) } }
-  try precompiled(o, widths.map { |w2| WarmJob.Decode(w2, 1) } + decodes, at_once)
+  precompiled(o, device, widths.map { |w2| WarmJob.Decode(w2, 1, 8) } + decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
   for job in decodes
     try warmed_by(g, device, label(job)) do run_job(g, job) end
@@ -537,7 +551,7 @@ end
 
 ## `jobs` on the generator of `o`, in order, each logged when it compiled; first compiled in up to `at_once` tasks.
 def warm_jobs(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> Result[Void]
-  try precompiled(o, jobs, at_once)
+  precompiled(o, device, jobs, at_once)
   for job in jobs
     try warmed_by(o.generator, device, label(job)) do run_job(o.generator, job) end
   end
@@ -546,23 +560,31 @@ def warm_jobs(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> R
 end
 
 ## `jobs` run at once in up to `at_once` tasks, each on a generator of its own over the model of `o` (ml#547), so that
-## Neuron's compile cache holds their programs and the warm-up after, in its scheduler's task, only loads them. A plan
-## belongs to the task that compiled it, so the tasks' plans close with them and none goes into the plans of `o`.
-## Nothing runs with `at_once` 1 or fewer than two jobs. On a backend with no compile cache the plans compile twice.
-def precompiled(o: Opened, jobs: List[WarmJob], at_once: Int) -> Result[Void]
-  return ok() if at_once < 2 or jobs.size < 2
+## the compiled programs are cached (xla.c's own cache of the last programs, and Neuron's compile cache on disk) and
+## the warm-up after, in its scheduler's task, only loads them. A plan belongs to the task that compiled it, so the
+## tasks' plans close with them and none goes into the plans of `o`. Each task runs its step on the device too, with
+## its own caches. A job that fails is logged and left to the warm-up after, which runs every job and gives the error.
+## Nothing runs with `at_once` 1 or fewer than two jobs. The compiles are logged in one line, not counted.
+def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> Void
+  return if at_once < 2 or jobs.size < 2
+  began = Time.monotonic_ms
   done = Task.map(jobs, at_once, MEET_MS) do |job|
-    g = try Generate.open(o.model)
+    g = try Generate.open(o.model, o.generator.usable, o.generator.kv)
     ran = run_job(g, job)
     Generate.close(g)
     ran
   end
 
-  for r in done
-    try r
+  failed = (0...jobs.size).select { |k| !done[k].ok? }
+  for k in failed
+    IO.warn("precompiling #{device}: #{label(jobs[k])}: #{done[k].message}")
   end
 
-  ok()
+  puts(
+    "precompiled #{device}: jobs=#{jobs.size} failed=#{failed.size} tasks=#{at_once} wall_ms=#{Time.monotonic_ms - began}",
+  )
+
+  IO.flush()
 end
 
 def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
@@ -574,48 +596,67 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       held = try Generate.step(g, Generate.start(), List.repeat(0, from))
       Generate.finish(try Generate.grown(g, held.cache, room))
       ok()
-    WarmJob.Decode(width, length) -> decoded(g, width, length)
+    WarmJob.Decode(width, length, _) -> decoded(g, width, length)
   end
 end
 
 def label(job: WarmJob) -> String
   case job
-    WarmJob.Prefill(1) -> "prefill tokens=1"
-    WarmJob.Prefill(room) -> "prefill room=#{room}"
+    WarmJob.Prefill(tokens) -> "prefill tokens=#{tokens}"
     WarmJob.Grow(from, room) -> "grow #{from}->#{room}"
-    WarmJob.Decode(width, length) -> "decode width=#{width} room=#{[length * 2, 8].max.unwrap!}"
+    WarmJob.Decode(width, _, room) -> "decode width=#{width} room=#{room}"
   end
 end
 
-## The tasks `--warm-jobs` compiles a group of plans in (`precompiled`): `n` when given, else on a NeuronCore what the
-## machine holds (`auto_jobs`), else 1.
-def jobs_for(n: Int, backends: List[Tensor.Backend]) -> Result[Int]
-  return error("--warm-jobs is #{n}: 0 (the default) or more") if n < 0
+## The tasks of each replica for `--warm-jobs` (`precompiled`): `n` when given; else on a NeuronCore the tasks the
+## machine holds (`machine`, `machine_jobs`) shared by the replicas, which warm up at once, at least 1; else 1.
+def jobs_for(n: Int, backends: List[Tensor.Backend], machine: Int) -> Result[Int]
+  return error("--warm-jobs is #{n}: 0 (the default) to #{MAX_WARM_JOBS}") if n < 0 or n > MAX_WARM_JOBS
   return ok(n) if n > 0
   return ok(1) if !backends.any? { |b| neuron?(b) }
-  ok(auto_jobs(cpus(), memory_gb()))
+  ok([machine / [backends.size, 1].max.unwrap!, 1].max.unwrap!)
 end
 
-## A compile of Neuron's takes about 4 CPUs and up to 20 GB (Qwen3-8B, ml#250): as many as the machine holds, 1 at least.
+## A compile of Neuron's takes about 4 CPUs and up to 20 GB (Qwen3-8B, ml#250): as many as `cpus` and `memory_gb` hold,
+## 1 at least.
 def auto_jobs(cpus: Int, memory_gb: Int) -> Int = [[cpus / 4, memory_gb / 20].min.unwrap!, 1].max.unwrap!
 
-## The CPUs of `/proc/cpuinfo`, 1 when it cannot be read.
-def cpus() -> Int
-  text = File.read_text("/proc/cpuinfo", 16_000_000).unwrap_or("")
-  [text.split("\n").count { |l| l.start_with?("processor") }, 1].max.unwrap!
+## `auto_jobs` of this machine, within the limits of its cgroup (a container's) when it has them.
+def machine_jobs() -> Int
+  read = ->(path: String) { File.read_text(path, 16_000_000).unwrap_or("") }
+  auto_jobs(
+    cpus_of(read.call("/proc/cpuinfo"), read.call("/sys/fs/cgroup/cpu.max")),
+    memory_gb_of(read.call("/proc/meminfo"), read.call("/sys/fs/cgroup/memory.max")),
+  )
 end
 
-## The GB of `MemTotal` in `/proc/meminfo`, 0 when it cannot be read.
-def memory_gb() -> Int
-  text = File.read_text("/proc/meminfo", 1_000_000).unwrap_or("")
-  for line in text.split("\n")
+## The CPUs of `/proc/cpuinfo` (1 when it names none), at most the quota of a cgroup's `cpu.max` (`QUOTA PERIOD`, or
+## `max` for none).
+def cpus_of(cpuinfo: String, cpu_max: String) -> Int
+  n = [cpuinfo.split("\n").count { |l| l.start_with?("processor") }, 1].max.unwrap!
+  words = cpu_max.strip.split(" ")
+  return n if words.size != 2
+  quota = words[0].to_i.unwrap_or(0)
+  period = words[1].to_i.unwrap_or(0)
+  return n if quota <= 0 or period <= 0
+  [n, [quota / period, 1].max.unwrap!].min.unwrap!
+end
+
+## The GiB of `MemTotal` in `/proc/meminfo` (0 when it has none), at most a cgroup's `memory.max` (bytes, or `max`).
+def memory_gb_of(meminfo: String, memory_max: String) -> Int
+  gib = 0
+  for line in meminfo.split("\n")
     if line.start_with?("MemTotal:")
       words = line.split(" ").select { |w| !w.empty? }
-      return words[1].to_i.unwrap_or(0) / 1_000_000 if words.size >= 2
+      if words.size >= 2
+        gib = words[1].to_i.unwrap_or(0) / 1_048_576
+      end
     end
   end
 
-  0
+  limit = memory_max.strip.to_i.unwrap_or(0)
+  return gib if limit <= 0
+  [gib, limit / 1_073_741_824].min.unwrap!
 end
 
 def meeting_of(parties: Int) -> Meeting
