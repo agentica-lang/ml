@@ -280,3 +280,26 @@ def attention_parity(backend: Tensor.Backend) -> Result[Void]
     end
   end
 end
+
+## `F32` rows written into a `BF16` cache on XLA (ml#491) are rounded once to bf16, nearest even: 1 + 2^-8 becomes 1,
+## 1 + 3 * 2^-8 becomes 1 + 2^-6; the other rows keep their words.
+def test_f32_rows_written_into_a_bf16_cache_are_rounded_once() -> Result[Void]
+  return ok() if !try Support.present()
+  cache = try Tensor.from_list(
+    values_of((1..8).to_a.map { |i| i.to_f }),
+    [1, 1, 4, 2],
+    Tensor.Dtype.BF16,
+    Support.xla(),
+  )
+
+  rows = try Support.floats([1.00390625, 1.01171875], [1, 1, 1, 2], Support.xla())
+  at = try Tensor.from_list([Tensor.Values.Int(2)], [1], Tensor.Dtype.I32, Support.xla())
+  compiled = try Trace.compile(
+    [cache, rows, at].map { |t| Trace.spec_of(t) },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.set_rows(xs[0], xs[1], xs[2])]) },
+  )
+
+  out = try Trace.run(compiled, [cache, rows, at])
+  try Test.eq(Tensor.dtype(out[0]), Tensor.Dtype.BF16)
+  Test.eq(try floats(out[0]), [1.0, 2.0, 3.0, 4.0, 1.0, 1.015625, 7.0, 8.0])
+end

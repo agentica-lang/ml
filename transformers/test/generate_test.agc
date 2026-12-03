@@ -15,6 +15,7 @@ import Lift from "../src/lift"
 import Placement from "../src/placement"
 import Qwen3 from "../src/qwen3"
 import S from "support"
+import Speculative from "../src/speculative"
 import Sample from "../src/sample"
 import Serving from "../src/serving"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
@@ -964,6 +965,84 @@ def test_xla_decode_steps_write_the_cache_in_place() -> Result[Void]
         end
 
         try Test.assert(donated == want, "#{key} donates #{donated} inputs, not #{want}")
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## On XLA the cache of a model of `BF16` weights is kept in `BF16` after the prompt and after a decode step (ml#491),
+## and that of `F32` weights in `F32`; speculative decoding over it gives the greedy ids.
+def test_an_xla_cache_follows_the_weights() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      for dtype in [Tensor.Dtype.BF16, Tensor.Dtype.F32]
+        m = try Qwen3.open("#{dir}/half_bf16", backend, dtype)
+        g = try Generate.open(m)
+        first = try Generate.step(g, Generate.start(), [1, 5, 2])
+        try Test.assert(
+          (first.cache.keys + first.cache.values).all? { |t| Tensor.dtype(t) == dtype },
+          "after the prompt",
+        )
+
+        next_step = try Generate.step(g, first.cache, [first.id])
+        kept = next_step.cache.keys + next_step.cache.values
+        try Test.assert(kept.all? { |t| Tensor.dtype(t) == dtype }, "after a decode step")
+        Generate.finish(next_step.cache)
+        # a step of several ids over the cache (speculative verification) widens it and keeps it as it was
+        rep = [1, 2, 3, 1, 2, 3]
+        spec = try Generate.generate_speculative(g, rep, 12, options: Speculative.Options(draft_tokens: 4))
+        try Test.eq(spec.ids, try Generate.generate(g, rep, 12))
+        try Test.assert(spec.stats.drafted > 0, "no draft was verified")
+        Generate.close(g)
+        Qwen3.close_model(m)
+      end
+    end
+
+    ok()
+  end
+end
+
+## A batch of `BF16` weights on XLA keeps every row's cache in `BF16` through the batch steps, past the first capacity
+## (16 rows, where a cache grows), and its rows give the greedy ids each row gives alone with the same cache (ml#491):
+## the batch paths against the single-row one, both in `BF16`.
+def test_an_xla_batch_keeps_a_bf16_cache_past_its_capacity() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      prompts = [[1, 5, 2], [4, 4, 9]]
+      m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      g = try Generate.open(m)
+      want: List[List[Int]] = []
+      for p in prompts
+        want = want.push(try Generate.generate(g, p, 18))
+      end
+
+      rows: List[Generate.BatchRow] = []
+      ids: List[List[Int]] = []
+      for p in prompts
+        first = try Generate.step(g, Generate.start(), p)
+        rows = rows.push(Generate.BatchRow(cache: first.cache, id: first.id))
+        ids = ids.push([first.id])
+      end
+
+      for _ in 0...17
+        made = try Generate.step_batch(g, rows)
+        rows = []
+        for r in 0...made.size
+          ids = ids.set(r, ids[r].push(made[r].id))
+          rows = rows.push(Generate.BatchRow(cache: made[r].cache, id: made[r].id))
+          kept = made[r].cache.keys + made[r].cache.values
+          try Test.assert(kept.all? { |t| Tensor.dtype(t) == Tensor.Dtype.BF16 }, "a batch step widened row #{r}")
+        end
+      end
+
+      for r in 0...ids.size
+        try Test.eq(ids[r], want[r])
+        Generate.finish(rows[r].cache)
       end
 
       Generate.close(g)

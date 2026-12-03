@@ -17,8 +17,9 @@ Qwen3.8-Flash-Next) has its forward and generation with a cache (ml#436).
 `kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/src/kv.agc`; each model keeps its own
 forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
 `generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper` (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their
-`Generator`, `stepped` and `layer`. `Request.compiled` tells `stepped` that the step is traced for ggml: Qwen3 keeps
-its cache in `F16` then and Granite MoE in `F32` always. `Generate.open(m)` is the generator of a Qwen3 model, which
+`Generator`, `stepped` and `layer`. `Request.half` tells `stepped` the dtype a traced step keeps its cache in
+(`KvDecoder.cache_dtype`): `F16` on ggml, `BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE
+keeps `F32` always. `Generate.open(m)` is the generator of a Qwen3 model, which
 holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and `Generate.generate(g, ids, max_new, stop,
 sampling)` decodes greedily, or by `sample.agc` (below); `start`, then `step` (the id with the largest logit) or
 `step_logits` per call, then `finish`, are the same by hand. `Generate.step_batch(g, rows)` is one greedy decode

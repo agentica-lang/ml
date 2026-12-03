@@ -50,8 +50,8 @@ HEADS = 1
 ## One step to run: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose prediction is
 ## wanted, for a prompt of a model with `taps` the `valid` and `keep` of its `Delta.Padding`, and per layer the keys then
 ## the values, then the states. The cache the step leaves has `room` rows, of which the attention
-## reads the first `reach`; `in_place` writes the new row into the tensors of the old cache, and `compiled` says the
-## step is compiled for ggml, which keeps the cache in `F16` (`Stepping.half_cache?`; XLA keeps `F32`). `usable` and `mode` are those of the generator
+## reads the first `reach`; `in_place` writes the new row into the tensors of the old cache, and `half` is the dtype
+## the step keeps the cache in (`cache_dtype`: `F16` on ggml, `BF16` on XLA for half weights), none for `F32`. `usable` and `mode` are those of the generator
 ## and of the call (`Stepping.Head`).
 struct Request
   usable: Int
@@ -60,7 +60,7 @@ struct Request
   reach: Int
   mode: Stepping.Head
   in_place: Bool
-  compiled: Bool
+  half: Optional[Tensor.Dtype]
   ## What the attention layers turn by when it is not `xs[1]`: `[3, width]`, the three axes of a prompt with images, or
   ## `[width]` for the token after one (its index plus the `Cache.delta`).
   rotary: Optional[Tensor.Tensor] = none
@@ -161,6 +161,9 @@ struct Stepper[M]
   ## The `[kv_heads, head_dim]` of the keys and values of a layer, for a paged cache (`open_pool`); empty for a model
   ## that has no paged cache.
   kv_shape: List[Int] = []
+  ## Whether a compiled step on XLA keeps the cache in `BF16` (`cache_dtype`): a model of `BF16` weights, unless
+  ## `AGENTICA_ML_KV_F32=1` when the stepper is made (ml#491).
+  half_kv: Bool = false
   ## More inputs of a step that the host makes from token ids (Qwen4-Exp's hashed n-grams): called with the ids fed
   ## before (`Cache.fed`), the ids of the step and its width (a prompt is padded to it), its tensors go after the ids,
   ## the positions, the one-hot and the padding of a prompt, and are closed after the step.
@@ -336,6 +339,18 @@ def padded_all(xs: List[Tensor.Tensor], room: Int, split: Bool) -> Result[List[T
   ok(out)
 end
 
+## The dtype a compiled step of `s` keeps its cache in: `F16` on ggml (`Stepping.half_cache?`), `BF16` on XLA for a
+## model of half weights (`Stepper.half_kv`, ml#491); none keeps `F32`.
+def cache_dtype[M](s: Stepper[M]) -> Optional[Tensor.Dtype]
+  return some(Tensor.Dtype.F16) if Stepping.half_cache?(s.backend)
+  case s.backend
+    Tensor.Backend.Xla(_) ->
+      return some(Tensor.Dtype.BF16) if s.half_kv
+      none
+    _ -> none
+  end
+end
+
 ## True on a group of XLA devices (ml#250), where a cache lies split by heads.
 def grouped?(backend: Tensor.Backend) -> Bool
   case backend
@@ -349,6 +364,14 @@ end
 def kept(t: Tensor.Tensor, split: Bool) -> Result[Tensor.Tensor]
   return ok(t) if !split
   Tensor.keep_split(t, HEADS)
+end
+
+## The cache `t` a step without `in_place` wrote, as the step answers it: on a group of XLA devices already in the dtype
+## it is kept in (`Request.half`) and kept split by heads, so the split mark is on the tensor the step answers (ml#491);
+## elsewhere `t`, which the model converts (`Stepping.cached`).
+def answered(t: Tensor.Tensor, req: Request) -> Result[Tensor.Tensor]
+  return ok(t) if !req.split or req.in_place or req.half.none?
+  kept(try Stepping.cached(t, req.half), true)
 end
 
 ## Finishes every cache of `caches`.
@@ -582,7 +605,7 @@ def attend_cached(
     gate: heads.gate,
   )
 
-  ok(Attended(answer: seen, key: key, value: value))
+  ok(Attended(answer: seen, key: try answered(key, req), value: try answered(value, req)))
 end
 
 ## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id (`stop`, such as `<|im_end|>`).
@@ -1005,7 +1028,7 @@ def compiled_step[M](
           reach: reach,
           mode: mode,
           in_place: in_place,
-          compiled: Stepping.half_cache?(s.backend),
+          half: cache_dtype(s),
           rotary: seen.rotary,
           splice: seen.splice,
           split: grouped?(s.backend),
@@ -1242,7 +1265,7 @@ def eager_step[M](
         reach: room,
         mode: mode,
         in_place: false,
-        compiled: false,
+        half: none,
         rotary: feed.rotary,
         splice: feed.splice,
       ),
@@ -1566,7 +1589,7 @@ def compiled_paged[M](
           reach: reach,
           mode: mode,
           in_place: in_place,
-          compiled: Stepping.half_cache?(s.backend),
+          half: cache_dtype(s),
           pages: some(Pages(slots: xs[cut], rows: read)),
         ),
       )
@@ -1599,7 +1622,7 @@ def eager_paged[M](
         reach: room,
         mode: mode,
         in_place: false,
-        compiled: false,
+        half: none,
         pages: some(pages),
       ),
     )
@@ -1629,8 +1652,8 @@ def attend_paged(
   value = heads.value
   if req.in_place
     rows = p.rows.unwrap!
-    key = try Stepping.cached(try gathered(key_pool, rows, shape), req.compiled)
-    value = try Stepping.cached(try gathered(value_pool, rows, shape), req.compiled)
+    key = try Stepping.cached(try gathered(key_pool, rows, shape), req.half)
+    value = try Stepping.cached(try gathered(value_pool, rows, shape), req.half)
   else
     before_key: Optional[Tensor.Tensor] = none
     before_value: Optional[Tensor.Tensor] = none

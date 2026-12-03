@@ -456,7 +456,7 @@ def keeps_tensors?(backend: Tensor.Backend) -> Bool
   end
 end
 
-## True when the cache of a compiled step is kept in `F16`: on `Ggml`, not on `Xla`, which compiles for `F32`.
+## True when the cache of a compiled step is kept in `F16`: on `Ggml`. XLA's half cache is `KvDecoder.cache_dtype`.
 def half_cache?(backend: Tensor.Backend) -> Bool
   case backend
     Tensor.Backend.Ggml(_) -> true
@@ -464,10 +464,15 @@ def half_cache?(backend: Tensor.Backend) -> Bool
   end
 end
 
-## The cache tensor `t` as it is kept: `F16` on `Ggml` (`half`), when it is not already.
-def cached(t: Tensor.Tensor, half: Bool) -> Result[Tensor.Tensor]
-  return ok(t) if not half or Tensor.dtype(t) == Tensor.Dtype.F16
-  Tensor.to_dtype(t, Tensor.Dtype.F16)
+## The cache tensor `t` as it is kept: in `half` (`F16` on `Ggml`, `BF16` on XLA, `KvDecoder.cache_dtype`), when it is
+## not already.
+def cached(t: Tensor.Tensor, half: Optional[Tensor.Dtype]) -> Result[Tensor.Tensor]
+  case half
+    some(d) ->
+      return ok(t) if Tensor.dtype(t) == d
+      Tensor.to_dtype(t, d)
+    none -> ok(t)
+  end
 end
 
 ## The old cache tensor `t` in `F32`.

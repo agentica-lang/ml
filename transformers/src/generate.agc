@@ -575,9 +575,21 @@ def stepper(m: Qwen3.Qwen3, kv: Placement.Kv) -> KvDecoder.Stepper[Qwen3.Qwen3]
     rotated: false,
     kv: kv,
     kv_shape: [m.config.num_key_value_heads, m.config.head_dim],
+    half_kv: half_weights?(m) and System.env("AGENTICA_ML_KV_F32").unwrap_or("") != "1",
     traced: ->(p: Qwen3.Qwen3) { Qwen3.traced(p) },
     stepped: ->(p: Qwen3.Qwen3, req: KvDecoder.Request) { stepped(p, req) },
   )
+end
+
+## Whether `m` reads `BF16` weights (`--weights bf16`): a projection of a block, or the head, is `BF16`.
+def half_weights?(m: Qwen3.Qwen3) -> Bool
+  dense = [m.head]
+  for b in m.stack.blocks
+    a = b.attention
+    dense = dense + [a.query, a.key, a.value, a.output, b.mlp.up, b.mlp.down]
+  end
+
+  dense.any? { |d| Tensor.dtype(d.w) == Tensor.Dtype.BF16 }
 end
 
 ## The step: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose
@@ -590,7 +602,7 @@ def stepped(m: Qwen3.Qwen3, req: KvDecoder.Request) -> Result[List[Tensor.Tensor
   room = req.room
   reach = req.reach
   mode = req.mode
-  compiled = req.compiled
+  half = req.half
   layers = m.config.num_hidden_layers
   width = Tensor.shape(xs[0])[0]
   d = m.config.hidden_size
@@ -608,8 +620,8 @@ def stepped(m: Qwen3.Qwen3, req: KvDecoder.Request) -> Result[List[Tensor.Tensor
 
     r = try layer(m.stack.blocks[i], h, reading, old, req)
     h = r.hidden
-    keys = keys.push(try Stepping.cached(r.key, compiled))
-    values = values.push(try Stepping.cached(r.value, compiled))
+    keys = keys.push(try Stepping.cached(r.key, half))
+    values = values.push(try Stepping.cached(r.value, half))
   end
 
   case mode
@@ -732,7 +744,7 @@ def compiled_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[Li
     args.map { |t| Trace.spec_of(t) },
     ->(xs: List[Tensor.Tensor]) {
       return batch_in_place(s.traced.call(c.model), xs, rows.size, s.layers, c.usable) if in_place
-      batch_over(s, c.model, xs, rows, s.layers, c.usable, Stepping.half_cache?(s.backend))
+      batch_over(s, c.model, xs, rows, s.layers, c.usable, KvDecoder.cache_dtype(s))
     },
     Trace.Phase.Decode,
   )
@@ -751,12 +763,12 @@ def batch_over(
   rows: List[Row],
   layers: Int,
   usable: Int,
-  compiled: Bool,
+  half: Optional[Tensor.Dtype],
 ) -> Result[List[Tensor.Tensor]]
   room = rows.map { |r| r.room }.max.unwrap!
   fed = try batch_of_rows(xs, layers, room)
-  outs = try batched(s.traced.call(model), fed, usable, compiled)
-  batch_outputs(outs, layers, compiled, rows.map { |r| r.room })
+  outs = try batched(s.traced.call(model), fed, usable)
+  batch_outputs(outs, layers, half, rows.map { |r| r.room })
 end
 
 ## One batch step over `xs` on XLA that writes each row's new key and value into the row's own cache with
@@ -963,7 +975,7 @@ end
 ## the keys and the values of the batch's cache `[n, kv_heads, room, head_dim]` (each row its own tokens: the rows past
 ## its length are zero, and a row never reads the keys of another). The outputs are the picks `[1]` in row order, then
 ## per layer the keys and the values of the batch's cache.
-def batched(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], usable: Int, compiled: Bool) -> Result[List[Tensor.Tensor]]
+def batched(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], usable: Int) -> Result[List[Tensor.Tensor]]
   layers = m.config.num_hidden_layers
   positions = xs[1]
   room = Tensor.shape(xs[3])[2]
@@ -1155,12 +1167,12 @@ end
 ## The batched outputs of a batch step as the rows apart, the order the step's outputs answer: each row's pick `[1]`,
 ## then its keys and values — each cache `[1, kv_heads, own, head_dim]`. Each slice is a tensor of the row's own: it
 ## shares nothing with another row's, so one sequence may be finished (or kept) without the others, and it is kept as
-## the cache of a step is (`Stepping.cached`, F16 on ggml). Each row's cache is cut to the `room` of that row (the
+## the cache of a step is (`Stepping.cached`, F16 on ggml, BF16 on XLA for half weights). Each row's cache is cut to the `room` of that row (the
 ## batch's cache is as wide as the largest room), so the cache a step gives has the rows the next step of the row reads.
 def batch_outputs(
   outs: List[Tensor.Tensor],
   layers: Int,
-  compiled: Bool,
+  half: Optional[Tensor.Dtype],
   rooms: List[Int],
 ) -> Result[List[Tensor.Tensor]]
   n = rooms.size
@@ -1168,8 +1180,8 @@ def batch_outputs(
   values = outs.drop(n + layers).take(layers)
   out: List[Tensor.Tensor] = []
   for r in 0...n
-    a = try row_halves(keys, r, compiled, rooms[r])
-    b = try row_halves(values, r, compiled, rooms[r])
+    a = try row_halves(keys, r, half, rooms[r])
+    b = try row_halves(values, r, half, rooms[r])
     out = out.push(outs[r])
     out = out + a + b
   end
@@ -1180,12 +1192,17 @@ end
 ## Each tensor `t` `[n, kv_heads, room, head_width]` of a batch's step as the slot `which` names:
 ## `[1, kv_heads, own, head_width]`, the cache of that row alone over its `own` rows, kept as `Stepping.cached` keeps
 ## a cache.
-def row_halves(kept: List[Tensor.Tensor], which: Int, compiled: Bool, own: Int) -> Result[List[Tensor.Tensor]]
+def row_halves(
+  kept: List[Tensor.Tensor],
+  which: Int,
+  half: Optional[Tensor.Dtype],
+  own: Int,
+) -> Result[List[Tensor.Tensor]]
   out: List[Tensor.Tensor] = []
   for t in kept
     shape = Tensor.shape(t)
     row = try Tensor.slice(t, [which, 0, 0, 0], [which + 1, shape[1], own, shape[3]])
-    out = out.push(try Stepping.cached(row, compiled))
+    out = out.push(try Stepping.cached(row, half))
   end
 
   ok(out)
@@ -1202,8 +1219,8 @@ def eager_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[
 
     room = rows.map { |r| r.room }.max.unwrap!
     fed = try batch_of_rows(args, c.stepper.layers, room)
-    outs = try batched(c.model, fed, c.usable, false)
-    batch_outputs(outs, c.stepper.layers, false, rows.map { |r| r.room })
+    outs = try batched(c.model, fed, c.usable)
+    batch_outputs(outs, c.stepper.layers, none, rows.map { |r| r.room })
   end
 
   ran

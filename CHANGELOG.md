@@ -14,6 +14,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- `Tensor.set_rows` in a trace writes `F32` rows into a `BF16` cache, rounded once, as into an `F16` one on ggml (ml#491).
 - On XLA an `attention` whose keys and values have fewer heads than its query folds the query heads of each group into its rows instead of repeating the keys and values per query head, so a cached step reads its KV cache once; `StablehloAudit` counts such repeats (`repeats`), and cached Neuron programs compile again (ml#556).
 - **Breaking:** on XLA a `matmul` or `linear` of a `BF16` weight multiplies in bf16 (its `F32` operand rounded to it), on a NeuronCore too, where it was widened to `F32` by its bits; a `linear` no longer transposes its weight on each run, so cached Neuron programs compile again; a traced loss over a frozen `BF16` weight multiplies in bf16 too (ml#555).
 - `Trace.audit(compiled)` and `StablehloAudit`: the products of an XLA program that read weights in half or in F32, and the ops that widen or transpose a weight (ml#555).
@@ -41,6 +42,8 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- **Breaking:** `KvDecoder.Request.half` (the dtype a step keeps its cache in, or none) replaces `Request.compiled`, and `Stepping.cached(t, half)` takes that dtype (ml#491).
+- On XLA a Qwen3 of `BF16` weights keeps its KV cache in `BF16`, half the memory and the reads of an `F32` cache: each new key and value is rounded once when written, and the attention widens the cache inside the program (`AGENTICA_ML_KV_F32=1` keeps `F32`; not yet checked against Hugging Face's ids on a NeuronCore, ml#491).
 - `Generate.audits(g)`: what each compiled XLA step does with the weights (`StablehloAudit`); `tools/bench_qwen.agc` prints the step counters of the timed pass (ml#555).
 - A step whose plans are held past the wait (10 s) is refused with `plan_not_warmed` and logged, and compiles nothing, sealed or not; before, new empty plans took their place, which dropped the compiled steps and the seal, so a sealed server compiled again while serving (ml#520).
 - A `Qwen3.open` that fails partway (a weight missing or of another shape) closes the tensors it loaded before; they stayed allocated (ml#533).

@@ -915,7 +915,7 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
   entry = IR.block([
     try ir_type(t.shape, t.dtype),
     try ir_type(indices_shape, args[2].dtype),
-    try ir_type(updates_shape, args[1].dtype),
+    try ir_type(updates_shape, t.dtype),
   ])
 
   scalar = IR.TensorType(shape: [], element: entry.args[0].type.element)
@@ -943,23 +943,32 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
   names: Map[Ref, String] = {}
   safe = try clamped(a[2], args[2].shape, args[2].dtype, t.shape[axis], first)
   at = first + safe.size
-  names = names.put(entry.args[0].id, a[0]).put(entry.args[1].id, "%#{at}").put(entry.args[2].id, "%#{at + 1}")
-  scatter = try IR.operation(scattered.block.ops[0], names, "set_rows#{at}_", "    ")
-  ok(
-    safe +
-    [
-      try ir_op(
-        "stablehlo.reshape",
-        [last_index(safe, a[2], first)],
-        [try ir_type(args[2].shape, args[2].dtype)],
-        entry.args[1].type,
-        [],
-        at,
-      ),
-      try transpose_op(a[1], try ir_type(args[1].shape, args[1].dtype), entry.args[2].type, axes, at + 1),
-      scatter,
-    ],
+  # rows of another dtype than the cache (`F32` rows into a `BF16` cache, ml#491) are rounded to it once, as written
+  rows = try ir_type(updates_shape, args[1].dtype)
+  lines = [
+    try ir_op(
+      "stablehlo.reshape",
+      [last_index(safe, a[2], first)],
+      [try ir_type(args[2].shape, args[2].dtype)],
+      entry.args[1].type,
+      [],
+      at,
+    ),
+    try transpose_op(a[1], try ir_type(args[1].shape, args[1].dtype), rows, axes, at + 1),
+  ]
+
+  if args[1].dtype != t.dtype
+    lines = lines.push(try ir_op("stablehlo.convert", ["%#{at + 1}"], [rows], entry.args[2].type, [], at + 2))
+  end
+
+  names = (
+    names.put(entry.args[0].id, a[0])
+      .put(entry.args[1].id, "%#{at}")
+      .put(entry.args[2].id, "%#{at + lines.size - 1}")
   )
+
+  scatter = try IR.operation(scattered.block.ops[0], names, "set_rows#{at}_", "    ")
+  ok(safe + lines + [scatter])
 end
 
 def ir_type(shape: List[Int], dtype: Types.Dtype) -> Result[IR.TensorType]

@@ -402,10 +402,7 @@ def indexed(
     Answered(
       answer: try Tensor.reshape(kept.answer, shape),
       kvs: [
-        KvDecoder.Kv(
-          key: try Stepping.cached(kept.key, req.compiled),
-          value: try Stepping.cached(kept.value, req.compiled),
-        ),
+        KvDecoder.Kv(key: try Stepping.cached(kept.key, req.half), value: try Stepping.cached(kept.value, req.half)),
         KvDecoder.Kv(key: stored, value: zeros),
       ],
     ),
