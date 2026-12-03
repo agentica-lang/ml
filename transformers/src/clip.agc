@@ -88,33 +88,28 @@ end
 ## The model of an open checkpoint. The names and shapes of its tensors are checked against `config` before any is
 ## loaded, and a tensor that then fails to load closes the ones loaded before it.
 def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[Clip]
-  return error("model_type is #{config.model_type}, not clip") if config.model_type != "clip"
-  v = config.vision_config
-  x = config.text_config
-  for act in [v.hidden_act, x.hidden_act]
-    return error("hidden_act #{act} is not supported, only gelu") if act != "gelu"
-  end
+  Native.arena do
+    return error("model_type is #{config.model_type}, not clip") if config.model_type != "clip"
+    v = config.vision_config
+    x = config.text_config
+    for act in [v.hidden_act, x.hidden_act]
+      return error("hidden_act #{act} is not supported, only gelu") if act != "gelu"
+    end
 
-  for heads in [[v.hidden_size, v.num_attention_heads], [x.hidden_size, x.num_attention_heads]]
-    return error("hidden_size #{heads[0]} is not a multiple of #{heads[1]} heads") if heads[0] % heads[1] != 0
-  end
+    for heads in [[v.hidden_size, v.num_attention_heads], [x.hidden_size, x.num_attention_heads]]
+      return error("hidden_size #{heads[0]} is not a multiple of #{heads[1]} heads") if heads[0] % heads[1] != 0
+    end
 
-  if v.patch_size < 1 or v.image_size % v.patch_size != 0
-    return error("image_size #{v.image_size} is not a multiple of patch_size #{v.patch_size}")
-  end
+    if v.patch_size < 1 or v.image_size % v.patch_size != 0
+      return error("image_size #{v.image_size} is not a multiple of patch_size #{v.patch_size}")
+    end
 
-  specs = specs_of(config)
-  try Weights.check(c, specs)
-  t = try Weights.load(c, specs, backend)
-  scale = scale_of(t)
-  case scale
-    ok(_) -> nil
-    error(e) ->
-      Lift.close(t.values)
-      return error(e)
+    specs = specs_of(config)
+    try Weights.check(c, specs)
+    t = try Weights.load(c, specs, backend)
+    scale = try scale_of(t)
+    ok(Clip(config: config, vision: vision_of(t, v), text: text_of(t, x), scale: Math.exp(scale)))
   end
-
-  ok(Clip(config: config, vision: vision_of(t, v), text: text_of(t, x), scale: Math.exp(try scale)))
 end
 
 ## The embeddings `[batch, projection_dim]` of `images` (`[batch, channels, size, size]`, normalized): one graph on

@@ -3,7 +3,6 @@
 ## from the map.
 
 import Hub from "pkg/hub/hub"
-import Lift from "lift"
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
@@ -27,17 +26,14 @@ end
 
 ## Every tensor of `specs` from the checkpoint, by name. When one fails to load, the ones before it are closed.
 def load(c: Hub.Checkpoint, specs: List[Spec], backend: Tensor.Backend) -> Result[Map[String, Tensor.Tensor]]
-  out: Map[String, Tensor.Tensor] = {}
-  for s in specs
-    case Load.weight(c, s.name, s.shape.size, backend)
-      ok(t) -> out = out.put(s.name, t)
-      error(e) ->
-        Lift.close(out.values)
-        return error(e)
+  Native.arena do
+    out: Map[String, Tensor.Tensor] = {}
+    for s in specs
+      out = out.put(s.name, try Load.weight(c, s.name, s.shape.size, backend))
     end
-  end
 
-  ok(out)
+    ok(out)
+  end
 end
 
 ## The tensor `name`, which `check` has checked and `load` has loaded.

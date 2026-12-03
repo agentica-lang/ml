@@ -53,55 +53,57 @@ end
 ## The model of an open checkpoint. The names and shapes of its tensors are checked against `config` before any is
 ## loaded, and a tensor that then fails to load closes the ones loaded before it.
 def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[ViT]
-  return error("model_type is #{config.model_type}, not vit") if config.model_type != "vit"
-  return error("hidden_act #{config.hidden_act} is not supported, only gelu") if config.hidden_act != "gelu"
-  width = config.hidden_size
-  if width % config.num_attention_heads != 0
-    return error("hidden_size #{width} is not a multiple of #{config.num_attention_heads} heads")
-  end
+  Native.arena do
+    return error("model_type is #{config.model_type}, not vit") if config.model_type != "vit"
+    return error("hidden_act #{config.hidden_act} is not supported, only gelu") if config.hidden_act != "gelu"
+    width = config.hidden_size
+    if width % config.num_attention_heads != 0
+      return error("hidden_size #{width} is not a multiple of #{config.num_attention_heads} heads")
+    end
 
-  if config.patch_size < 1 or config.image_size % config.patch_size != 0
-    return error("image_size #{config.image_size} is not a multiple of patch_size #{config.patch_size}")
-  end
+    if config.patch_size < 1 or config.image_size % config.patch_size != 0
+      return error("image_size #{config.image_size} is not a multiple of patch_size #{config.patch_size}")
+    end
 
-  head = try Hub.shape(c, "classifier.weight")
-  return error("classifier.weight: needs rank 2, got #{head}") if head.size != 2
-  if !config.id2label.empty? and config.id2label.size != head[0]
-    return error("id2label names #{config.id2label.size} classes, classifier.weight has #{head[0]}")
-  end
+    head = try Hub.shape(c, "classifier.weight")
+    return error("classifier.weight: needs rank 2, got #{head}") if head.size != 2
+    if !config.id2label.empty? and config.id2label.size != head[0]
+      return error("id2label names #{config.id2label.size} classes, classifier.weight has #{head[0]}")
+    end
 
-  specs = specs_of(config, head[0])
-  try Weights.check(c, specs)
-  t = try Weights.load(c, specs, backend)
-  eps = config.layer_norm_eps
-  blocks: List[Nn.EncoderBlock] = []
-  for i in 0...config.num_hidden_layers
-    blocks = blocks.push(
-      Weights.block_of(
-        t,
-        block_names("vit.encoder.layer.#{i}."),
-        config.num_attention_heads,
-        Nn.Activation.GeluErf,
-        eps,
+    specs = specs_of(config, head[0])
+    try Weights.check(c, specs)
+    t = try Weights.load(c, specs, backend)
+    eps = config.layer_norm_eps
+    blocks: List[Nn.EncoderBlock] = []
+    for i in 0...config.num_hidden_layers
+      blocks = blocks.push(
+        Weights.block_of(
+          t,
+          block_names("vit.encoder.layer.#{i}."),
+          config.num_attention_heads,
+          Nn.Activation.GeluErf,
+          eps,
+        ),
+      )
+    end
+
+    patch = "vit.embeddings.patch_embeddings.projection"
+    ok(
+      ViT(
+        config: config,
+        patch: Nn.Conv2d(
+          weight: Weights.at(t, "#{patch}.weight"),
+          bias: some(Weights.at(t, "#{patch}.bias")),
+          stride: config.patch_size,
+        ),
+        cls: Weights.at(t, "vit.embeddings.cls_token"),
+        positions: Weights.at(t, "vit.embeddings.position_embeddings"),
+        stack: Nn.EncoderStack(blocks: blocks, final_norm: some(Weights.norm_of(t, "vit.layernorm", eps))),
+        classifier: Weights.dense_of(t, "classifier"),
       ),
     )
   end
-
-  patch = "vit.embeddings.patch_embeddings.projection"
-  ok(
-    ViT(
-      config: config,
-      patch: Nn.Conv2d(
-        weight: Weights.at(t, "#{patch}.weight"),
-        bias: some(Weights.at(t, "#{patch}.bias")),
-        stride: config.patch_size,
-      ),
-      cls: Weights.at(t, "vit.embeddings.cls_token"),
-      positions: Weights.at(t, "vit.embeddings.position_embeddings"),
-      stack: Nn.EncoderStack(blocks: blocks, final_norm: some(Weights.norm_of(t, "vit.layernorm", eps))),
-      classifier: Weights.dense_of(t, "classifier"),
-    ),
-  )
 end
 
 ## The logits `[batch, classes]` of `images` (`[batch, channels, size, size]`, normalized): one graph on ggml. The

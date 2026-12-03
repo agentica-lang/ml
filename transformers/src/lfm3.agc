@@ -144,42 +144,46 @@ def load(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   layers_on_device: Optional[Int] = none,
 ) -> Result[Lfm3]
-  return error("weights is F32 or F16, not #{weights}") if weights != Tensor.Dtype.F32 and weights != Tensor.Dtype.F16
+  Native.arena do
+    if weights != Tensor.Dtype.F32 and weights != Tensor.Dtype.F16
+      return error("weights is F32 or F16, not #{weights}")
+    end
 
-  try check_config(config)
-  if layers_on_device.some? and layers_on_device.unwrap! < 0
-    return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
+    try check_config(config)
+    if layers_on_device.some? and layers_on_device.unwrap! < 0
+      return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
+    end
+
+    width = config.hidden_size
+    side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
+    table = "model.embed_tokens.weight"
+    tokens = try Load.embedding(c, table, side.table, weights)
+    try expect_shape(table, tokens.table, [config.vocab_size, width])
+    layers: List[Layer] = []
+    for i in 0...config.num_hidden_layers
+      on = Placement.layer_backend(backend, i, layers_on_device)
+      layers = layers.push(try layer(c, "model.layers.#{i}.", config.layer_types[i], config, on, weights))
+    end
+
+    head = Nn.Dense(w: tokens.table, b: none, out_in: true)
+    if not config.tie_word_embeddings
+      head = try Load.dense(c, "lm_head", side.head, weights)
+      try expect_shape("lm_head.weight", head.w, [config.vocab_size, width])
+    elsif Tensor.backend(tokens.table) != side.head
+      head = Nn.Dense(w: (try Load.embedding(c, table, side.head, weights)).table, b: none, out_in: true)
+    end
+
+    ok(
+      Lfm3(
+        config: config,
+        tokens: tokens,
+        layers: layers,
+        final_norm: try rms(c, "model.embedding_norm", config.norm_eps, side.head),
+        head: head,
+        device: backend,
+      ),
+    )
   end
-
-  width = config.hidden_size
-  side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
-  table = "model.embed_tokens.weight"
-  tokens = try Load.embedding(c, table, side.table, weights)
-  try expect_shape(table, tokens.table, [config.vocab_size, width])
-  layers: List[Layer] = []
-  for i in 0...config.num_hidden_layers
-    on = Placement.layer_backend(backend, i, layers_on_device)
-    layers = layers.push(try layer(c, "model.layers.#{i}.", config.layer_types[i], config, on, weights))
-  end
-
-  head = Nn.Dense(w: tokens.table, b: none, out_in: true)
-  if not config.tie_word_embeddings
-    head = try Load.dense(c, "lm_head", side.head, weights)
-    try expect_shape("lm_head.weight", head.w, [config.vocab_size, width])
-  elsif Tensor.backend(tokens.table) != side.head
-    head = Nn.Dense(w: (try Load.embedding(c, table, side.head, weights)).table, b: none, out_in: true)
-  end
-
-  ok(
-    Lfm3(
-      config: config,
-      tokens: tokens,
-      layers: layers,
-      final_norm: try rms(c, "model.embedding_norm", config.norm_eps, side.head),
-      head: head,
-      device: backend,
-    ),
-  )
 end
 
 ## The batch `rows` of token ids (all of one length), through the model.

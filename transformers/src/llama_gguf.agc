@@ -108,55 +108,57 @@ def load(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   layers_on_device: Optional[Int] = none,
 ) -> Result[Llama.Llama]
-  config = try read_config(h)
-  if layers_on_device.some? and layers_on_device.unwrap! < 0
-    return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
-  end
+  Native.arena do
+    config = try read_config(h)
+    if layers_on_device.some? and layers_on_device.unwrap! < 0
+      return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
+    end
 
-  c = checkpoint_of(h)
-  rope = try rope_of(c, config)
-  width = config.hidden_size
-  side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
-  tokens = try Load.embedding(c, "token_embd.weight", side.table, weights)
-  if Tensor.shape(tokens.table) != [config.vocab_size, width]
-    err = "token_embd.weight: needs [#{config.vocab_size}, #{width}], got #{Tensor.shape(tokens.table)}"
-    Lift.close([tokens.table])
-    return error(err)
-  end
+    c = checkpoint_of(h)
+    rope = try rope_of(c, config)
+    width = config.hidden_size
+    side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
+    tokens = try Load.embedding(c, "token_embd.weight", side.table, weights)
+    if Tensor.shape(tokens.table) != [config.vocab_size, width]
+      err = "token_embd.weight: needs [#{config.vocab_size}, #{width}], got #{Tensor.shape(tokens.table)}"
+      Lift.close([tokens.table])
+      return error(err)
+    end
 
-  blocks: List[Nn.EncoderBlock] = []
-  for i in 0...config.num_hidden_layers
-    on = Placement.layer_backend(backend, i, layers_on_device)
-    case load_block(c, "blk.#{i}.", config, rope, on, weights)
-      ok(b) -> blocks = blocks.push(b)
+    blocks: List[Nn.EncoderBlock] = []
+    for i in 0...config.num_hidden_layers
+      on = Placement.layer_backend(backend, i, layers_on_device)
+      case load_block(c, "blk.#{i}.", config, rope, on, weights)
+        ok(b) -> blocks = blocks.push(b)
+        error(e) ->
+          close_partial([tokens.table], blocks, none)
+          return error(e.message)
+      end
+    end
+
+    final_norm = Nn.LayerNorm(gamma: tokens.table, beta: tokens.table, eps: 0.0, rms: true)
+    case load_rms(c, "output_norm.weight", width, config.rms_norm_eps, side.head)
+      ok(n) -> final_norm = n
       error(e) ->
         close_partial([tokens.table], blocks, none)
         return error(e.message)
     end
-  end
 
-  final_norm = Nn.LayerNorm(gamma: tokens.table, beta: tokens.table, eps: 0.0, rms: true)
-  case load_rms(c, "output_norm.weight", width, config.rms_norm_eps, side.head)
-    ok(n) -> final_norm = n
-    error(e) ->
-      close_partial([tokens.table], blocks, none)
-      return error(e.message)
-  end
-
-  case load_head(c, config, tokens, side.head, weights)
-    ok(head) ->
-      ok(
-        Llama.Llama(
-          config: config,
-          tokens: tokens,
-          stack: Nn.EncoderStack(blocks: blocks, final_norm: some(final_norm)),
-          head: head,
-          device: backend,
-        ),
-      )
-    error(e) ->
-      close_partial([tokens.table], blocks, some(final_norm))
-      error(e.message)
+    case load_head(c, config, tokens, side.head, weights)
+      ok(head) ->
+        ok(
+          Llama.Llama(
+            config: config,
+            tokens: tokens,
+            stack: Nn.EncoderStack(blocks: blocks, final_norm: some(final_norm)),
+            head: head,
+            device: backend,
+          ),
+        )
+      error(e) ->
+        close_partial([tokens.table], blocks, some(final_norm))
+        error(e.message)
+    end
   end
 end
 
