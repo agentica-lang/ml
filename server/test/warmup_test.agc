@@ -7,7 +7,9 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
+import OP from "std/option_parser"
 import Replicas from "replicas_support"
+import Xla from "pkg/tensor/xla"
 
 ## Startup warm-up covers decode batch widths `1..min(max_active, max_batch, batch_limit)` before readiness:
 ## `max_active: 1, max_batch: 4` warms `[1]`, and `max_active: 4, max_batch: 3` warms `[1, 2, 3]`.
@@ -178,6 +180,33 @@ def test_the_grouped_warm_up_runs_every_group() -> Result[Void]
   end
 end
 
+## `--warm-jobs` (ml#547): given, it is the count; 0 is, on a NeuronCore, what the CPUs (4 a compile) and the RAM (20 GB
+## a compile) hold, at least 1, and 1 elsewhere; below 0 is refused.
+def test_the_warm_jobs_follow_the_machine() -> Result[Void]
+  try Test.eq([Server.auto_jobs(32, 123), Server.auto_jobs(4, 16), Server.auto_jobs(192, 1536)], [6, 1, 48])
+  try Test.eq(try Server.jobs_for(3, [Tensor.Backend.Reference]), 3)
+  try Test.eq(try Server.jobs_for(0, [Tensor.Backend.Reference]), 1)
+  try Test.eq(OP.int(try OP.parse(Server.parser(), []), "warm-jobs"), 0)
+  Test.error?(Server.jobs_for(-1, [Tensor.Backend.Reference]))
+end
+
+## With `--warm-jobs 3` a group of plans of one replica compiles in three tasks at once, never more, and the replica
+## still holds every plan open and answers; with 1 they compile one at a time. Each fake compile of our CPU plugin
+## takes 300 ms (`AGENTICA_ML_XLA_COMPILE_DELAY_MS`), in a probe of its own, as `xla_flags_test` of tensor does.
+def test_warm_jobs_compile_a_group_at_once_within_the_bound() -> Result[Void]
+  return ok() if !try Replicas.xla_present(Tensor.Device.Cpu)
+  # a NeuronCore takes one process, this one, so the probe could not open it
+  return ok() if Tensor.xla_device() != Tensor.Device.Cpu
+  return ok() if System.env("NEURON_CC_FLAGS").ok?
+  Replicas.with_chat do |dir|
+    three = try warm_jobs_probe("#{dir}/chat", 3)
+    try Test.eq(three.drop(1), ["plans open true", "answered true"])
+    one = try warm_jobs_probe("#{dir}/chat", 1)
+    try Test.eq(one[0], "peak 1")
+    Test.eq(three[0], "peak 3")
+  end
+end
+
 ## Over a paged pool the warm-up steps the widths whose sequences fit in it: 3 usable blocks of 4 hold one 1-token
 ## prompt while it runs (the blocks of 8 tokens), so only width 1 is warmed; a larger pool warms every width.
 def test_paged_warmup_steps_the_widths_that_fit() -> Result[Void]
@@ -272,4 +301,29 @@ def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]
   result = body.call(dir)
   _ = Path.remove(dir)
   result
+end
+
+## The lines of `xla_warm_jobs_probe` over the chat fixture `chat` with `--warm-jobs jobs`.
+def warm_jobs_probe(chat: String, jobs: Int) -> Result[List[String]]
+  p = try Process.spawn_captured(
+    "agentica",
+    ["--max-steps", "400000000", "test/xla_warm_jobs_probe.agc", chat, "#{jobs}"],
+    Process.Options(
+      timeout_ms: 600_000,
+      env: {
+        "AGENTICA_ML_NEURON_PLUGIN": try Xla.plugin_path(),
+        "AGENTICA_ML_XLA_CC_FLAGS": "1",
+        "AGENTICA_ML_XLA_COMPILE_DELAY_MS": "300",
+        "AGENTICA_ML_XLA_COMPILES": "8",
+        "AGENTICA_ML_NEURON_PROMPT_FLAGS": "-O1",
+        "AGENTICA_ML_NEURON_DECODE_FLAGS": "-O2",
+      },
+    ),
+  )
+
+  out = try Process.output(p, 600_000)
+  code = try Process.wait(p, 600_000)
+  return error("the probe exited with #{code}: #{out.stdout} #{out.stderr}") if code != 0
+  lines = out.stdout.strip.split("\n")
+  ok(lines.drop(lines.size - 3))
 end

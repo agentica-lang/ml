@@ -114,6 +114,14 @@ warmed tokens (the capacity of `N`: 128 for 100) is a 503 `plan_not_warmed` befo
 as `not_warmed_requests`, and a step whose plan is missing anyway fails with the same code, counted per replica as
 `refused_plans`. `--compile-on-demand` keeps compiling such a plan while requests wait, as every other backend does.
 
+`--warm-jobs N` (ml#547) compiles each group of a replica's warm-up plans in `N` tasks at once before the replica's
+own task runs them in order. Each task steps a generator of its own over the model, so its plans close with it: the
+replica's pass after only loads the programs from Neuron's compile cache. One replica's plans used to compile one at a
+time, so this is what speeds up the cold start of `--split N`, whose one replica holds every core. `0`, the default,
+is on a NeuronCore as many as the machine holds (a compile takes about 4 CPUs and up to 20 GB, Qwen3-8B's: 6 on an
+`inf2.8xlarge`, 1 on an `inf2.xlarge`) and 1 elsewhere, where the plans would compile twice. Neuron's compiler still
+runs at most `AGENTICA_ML_XLA_COMPILES` compiles at once (half the CPUs by default).
+
 `--compile-cache file:///path` keeps the compiled programs in a folder beside Neuron's local cache (ml#524), such as a
 shared mount: before the warm-up the server copies in the programs the folder has and the local cache lacks, and after
 it, it copies out the ones the warm-up added, under the instance family (`path/inf2/...`). The unit is an entry of

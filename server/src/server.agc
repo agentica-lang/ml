@@ -34,6 +34,14 @@ struct Warmup
   ended_ms: Int = 0
 end
 
+## A plan of the warm-up: the prompt of `tokens`, the growth of a cache of `from` rows to `room`, or the decode step of
+## `width` rows whose prompts are `length` tokens (`decoded`).
+enum WarmJob
+  Prefill(Int)
+  Grow(Int, Int)
+  Decode(Int, Int)
+end
+
 ## Where the warm-ups of the replicas wait for each other (ml#521): `count` holds how many meets came so far, and the
 ## last of each round wakes every replica on its own `go`.
 struct Meeting
@@ -108,6 +116,7 @@ def start(
   require_precompiled: Bool = false,
   put_all: Bool = false,
   weights: Tensor.Dtype = Tensor.Dtype.F32,
+  warm_jobs: Int = 0,
 ) -> Result[Running]
   try check_auth(host, auth)
 
@@ -123,6 +132,7 @@ def start(
   end
 
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
+  at_once = try jobs_for(warm_jobs, on)
   root = cache_root
   if root == "" and (!CompileCache.local?(compile_cache) or require_precompiled)
     root = try CompileCache.local_root()
@@ -157,7 +167,7 @@ def start(
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
-    prepare = ->(g: Generate.Generator) { warmed_into(o.with(generator: g), limits, warm, i, meeting, out) }
+    prepare = ->(g: Generate.Generator) { warmed_into(o.with(generator: g), limits, warm, i, meeting, out, at_once) }
     case Serving.start(o.generator, limits, prepare: some(prepare))
       ok(serving) ->
         started = started.push(serving)
@@ -278,12 +288,15 @@ def warmed_into(
   i: Int,
   meeting: Optional[Meeting],
   out: Channel[Warmup],
+  at_once: Int = 1,
 ) -> Result[Void]
   began = Time.monotonic_ms
   before = Generate.counters(o.generator)
   w = case meeting
-    some(m) -> try warm_grouped(o, limits, warm, i, m)
-    none -> try warmup(o.generator, limits, i % 2 == 1)
+    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once)
+    none ->
+      try precompiled(o, Serving.widths(o.generator, limits).map { |w| WarmJob.Decode(w, 1) }, at_once)
+      try warmup(o.generator, limits, i % 2 == 1)
   end
 
   ended = Time.monotonic_ms
@@ -380,6 +393,7 @@ def prepare(
   compile_cache: CompileCache.Store,
   cache_root: String = "",
   weights: Tensor.Dtype = Tensor.Dtype.F32,
+  warm_jobs: Int = 0,
 ) -> Result[List[String]]
   if CompileCache.local?(compile_cache)
     return error("--prepare needs --compile-cache file:///path or s3://BUCKET/PREFIX")
@@ -398,6 +412,7 @@ def prepare(
     cache_root: cache_root,
     put_all: true,
     weights: weights,
+    warm_jobs: warm_jobs,
   )
 
   stopped = stop(running)
@@ -479,8 +494,16 @@ end
 ## positions, a prompt that fills it); then the growth of a cache of each smaller room to each room; then the decode
 ## steps, those of `warmup` and for every batch width of the run (`Serving.widths`) the step that grows a cache of
 ## half a room to it. The replicas meet after the prompts and after the growths (`meet`), so the compiles of a group
-## run at once. A plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished.
-def warm_grouped(o: Opened, limits: Serving.Limits, warm: Int, i: Int, meeting: Meeting) -> Result[Warmup]
+## run at once. With `at_once` above 1 each group first compiles in up to `at_once` tasks (`precompiled`, ml#547). A
+## plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished.
+def warm_grouped(
+  o: Opened,
+  limits: Serving.Limits,
+  warm: Int,
+  i: Int,
+  meeting: Meeting,
+  at_once: Int = 1,
+) -> Result[Warmup]
   g = o.generator
   device = "#{o.backend}"
   start = Generate.compiles(g)
@@ -491,54 +514,108 @@ def warm_grouped(o: Opened, limits: Serving.Limits, warm: Int, i: Int, meeting: 
     widths = widths.reverse
   end
 
-  prompts = warm_prompts(g, device, rooms)
+  prompts = warm_jobs(o, device, [WarmJob.Prefill(1)] + rooms.map { |r| WarmJob.Prefill(r) }, at_once)
   meet(meeting, i)
   grows: Result[Void] = ok()
   if prompts.ok?
-    grows = warm_grows(g, device, rooms)
+    growths = rooms.flat_map { |room| rooms.select { |f| f < room }.map { |from| WarmJob.Grow(from, room) } }
+    grows = warm_jobs(o, device, growths, at_once)
   end
 
   meet(meeting, i)
   try prompts
   try grows
+  decodes = widths.flat_map { |w2| rooms.map { |room| WarmJob.Decode(w2, [room / 2, 1].max.unwrap!) } }
+  try precompiled(o, widths.map { |w2| WarmJob.Decode(w2, 1) } + decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
-  for w2 in widths
-    for room in rooms
-      try warmed_by(g, device, "decode width=#{w2} room=#{room}") do decoded(g, w2, [room / 2, 1].max.unwrap!) end
-    end
+  for job in decodes
+    try warmed_by(g, device, label(job)) do run_job(g, job) end
   end
 
   ok(w.with(context_compiles: Generate.compiles(g) - start - w.compiles))
 end
 
-def warm_prompts(g: Generate.Generator, device: String, rooms: List[Int]) -> Result[Void]
-  try warmed_by(g, device, "prefill tokens=1") do
-    Generate.finish((try Generate.step(g, Generate.start(), [0])).cache)
-    ok()
-  end
-
-  for room in rooms
-    try warmed_by(g, device, "prefill room=#{room}") do
-      Generate.finish((try Generate.step(g, Generate.start(), List.repeat(0, room))).cache)
-      ok()
-    end
+## `jobs` on the generator of `o`, in order, each logged when it compiled; first compiled in up to `at_once` tasks.
+def warm_jobs(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> Result[Void]
+  try precompiled(o, jobs, at_once)
+  for job in jobs
+    try warmed_by(o.generator, device, label(job)) do run_job(o.generator, job) end
   end
 
   ok()
 end
 
-def warm_grows(g: Generate.Generator, device: String, rooms: List[Int]) -> Result[Void]
-  for room in rooms
-    for from in rooms.select { |f| f < room }
-      try warmed_by(g, device, "grow #{from}->#{room}") do
-        held = try Generate.step(g, Generate.start(), List.repeat(0, from))
-        Generate.finish(try Generate.grown(g, held.cache, room))
-        ok()
-      end
-    end
+## `jobs` run at once in up to `at_once` tasks, each on a generator of its own over the model of `o` (ml#547), so that
+## Neuron's compile cache holds their programs and the warm-up after, in its scheduler's task, only loads them. A plan
+## belongs to the task that compiled it, so the tasks' plans close with them and none goes into the plans of `o`.
+## Nothing runs with `at_once` 1 or fewer than two jobs. On a backend with no compile cache the plans compile twice.
+def precompiled(o: Opened, jobs: List[WarmJob], at_once: Int) -> Result[Void]
+  return ok() if at_once < 2 or jobs.size < 2
+  done = Task.map(jobs, at_once, MEET_MS) do |job|
+    g = try Generate.open(o.model)
+    ran = run_job(g, job)
+    Generate.close(g)
+    ran
+  end
+
+  for r in done
+    try r
   end
 
   ok()
+end
+
+def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
+  case job
+    WarmJob.Prefill(tokens) ->
+      Generate.finish((try Generate.step(g, Generate.start(), List.repeat(0, tokens))).cache)
+      ok()
+    WarmJob.Grow(from, room) ->
+      held = try Generate.step(g, Generate.start(), List.repeat(0, from))
+      Generate.finish(try Generate.grown(g, held.cache, room))
+      ok()
+    WarmJob.Decode(width, length) -> decoded(g, width, length)
+  end
+end
+
+def label(job: WarmJob) -> String
+  case job
+    WarmJob.Prefill(1) -> "prefill tokens=1"
+    WarmJob.Prefill(room) -> "prefill room=#{room}"
+    WarmJob.Grow(from, room) -> "grow #{from}->#{room}"
+    WarmJob.Decode(width, length) -> "decode width=#{width} room=#{[length * 2, 8].max.unwrap!}"
+  end
+end
+
+## The tasks `--warm-jobs` compiles a group of plans in (`precompiled`): `n` when given, else on a NeuronCore what the
+## machine holds (`auto_jobs`), else 1.
+def jobs_for(n: Int, backends: List[Tensor.Backend]) -> Result[Int]
+  return error("--warm-jobs is #{n}: 0 (the default) or more") if n < 0
+  return ok(n) if n > 0
+  return ok(1) if !backends.any? { |b| neuron?(b) }
+  ok(auto_jobs(cpus(), memory_gb()))
+end
+
+## A compile of Neuron's takes about 4 CPUs and up to 20 GB (Qwen3-8B, ml#250): as many as the machine holds, 1 at least.
+def auto_jobs(cpus: Int, memory_gb: Int) -> Int = [[cpus / 4, memory_gb / 20].min.unwrap!, 1].max.unwrap!
+
+## The CPUs of `/proc/cpuinfo`, 1 when it cannot be read.
+def cpus() -> Int
+  text = File.read_text("/proc/cpuinfo", 16_000_000).unwrap_or("")
+  [text.split("\n").count { |l| l.start_with?("processor") }, 1].max.unwrap!
+end
+
+## The GB of `MemTotal` in `/proc/meminfo`, 0 when it cannot be read.
+def memory_gb() -> Int
+  text = File.read_text("/proc/meminfo", 1_000_000).unwrap_or("")
+  for line in text.split("\n")
+    if line.start_with?("MemTotal:")
+      words = line.split(" ").select { |w| !w.empty? }
+      return words[1].to_i.unwrap_or(0) / 1_000_000 if words.size >= 2
+    end
+  end
+
+  0
 end
 
 def meeting_of(parties: Int) -> Meeting
@@ -697,6 +774,14 @@ def parser() -> OP.Parser
         default: "0",
         help: (
           "compile the plans of prompts and answers up to this many tokens before serving (0: none; XLA only, without --kv-blocks)"
+        ),
+      ),
+      Opt(
+        name: "warm-jobs",
+        kind: Kind.Int,
+        default: "0",
+        help: (
+          "compile each group of warm-up plans in this many tasks at once, then load them in order (0: on a NeuronCore as many as the CPUs and RAM hold, else 1)"
         ),
       ),
       Opt(
@@ -892,7 +977,7 @@ end
 
 ## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--split N] [--weights f32|bf16|f16] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
-## [--reuse-prefixes] [--warm-context N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
+## [--reuse-prefixes] [--warm-context N] [--warm-jobs N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
 ## [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
@@ -922,6 +1007,7 @@ def main() -> Void
       context_from(OP.int(options, "warm-context")).unwrap!,
       store,
       weights: weights_from(OP.string(options, "weights")).unwrap!,
+      warm_jobs: OP.int(options, "warm-jobs"),
     ).unwrap!
 
     puts("prepared: #{stored.size} programs stored")
@@ -941,6 +1027,7 @@ def main() -> Void
     compile_cache: store,
     require_precompiled: OP.flag(options, "require-precompiled"),
     weights: weights_from(OP.string(options, "weights")).unwrap!,
+    warm_jobs: OP.int(options, "warm-jobs"),
   ).unwrap!
 
   model_dir = OP.string(options, "model")
