@@ -302,7 +302,8 @@ def adam_moments(outs: List[Types.Tensor], positions: Map[Ref, Int]) -> Result[L
   ok(per_output)
 end
 
-## Per output of `outs`, the position of the input a `set_rows` writes in place when it is that output, else `-1`: the
+## Per output of `outs`, the position of the input a `set_rows` (or a `slot_rows` or `update_slice`, ml#557) writes in
+## place when it is that output, else `-1`: the
 ## cache is an input that no other node reads (not the rows or positions of that `set_rows` either) and that is not
 ## an output, and the `set_rows` is listed once among the outputs. A cache that fails any of that is copied, as ever.
 ## `positions` holds the inputs' positions.
@@ -327,7 +328,7 @@ def row_donors(outs: List[Types.Tensor], positions: Map[Ref, Int]) -> Result[Lis
     at = -1
     n = try Graph.node_of(o)
     case n.op
-      Types.Op.SetRows ->
+      Types.Op.SetRows, Types.Op.SlotRows, Types.Op.UpdateSlice ->
         cache = Graph.id_of(n.args[0])
         sound = try an_input(n.args[0]) and positions.has_key?(cache) and reads.get(cache, 0) == 1
         if sound and listed.get(cache, 0) == 0 and listed.get(n.id, 0) == 1

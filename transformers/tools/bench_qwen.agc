@@ -7,7 +7,8 @@
 ##
 ## `xla` runs on `Backend.Xla` with the plugin of the cache, or on a NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`.
 ## `BATCH=n` (n > 1) decodes `n` rows together with `Generate.step_batch` (prompts that differ in their last id), and
-## the decode rate is then the tokens of all the rows. `WEIGHTS=f16` (or `bf16`) loads the big matrices as half weights
+## the decode rate is then the tokens of all the rows; with `SLOTS=1` on XLA the rows decode over a slot cache
+## (`Generate.step_slots`, ml#557) instead. `WEIGHTS=f16` (or `bf16`) loads the big matrices as half weights
 ## (off by default) and `VULKAN_FP16=0` makes Vulkan multiply in exact `float32` (fp16 is the default).
 ## `AGENTICA_ML_KV=host` keeps the KV cache in host memory (`Placement.Kv.Host`). `AGENTICA_ML_MAX_DEVICE_BYTES=n` puts
 ## on a Vulkan device the most blocks that fit `n` bytes of it (`Qwen3.layers_that_fit`, printed as `LAYERS`), and it
@@ -102,7 +103,32 @@ end
 
 def passes(g: Generate.Generator, prompt: List[Int], rows: Int) -> Result[List[Int]]
   return pass(g, prompt) if rows == 1
+  return slotted(g, prompt, rows) if System.env("SLOTS").unwrap_or("") == "1"
   batched(g, prompt, rows)
+end
+
+## `batched` over the slots of `Generate.step_slots`: each prompt filled into its slot, then `NEW` steps of every slot.
+def slotted(g: Generate.Generator, prompt: List[Int], rows: Int) -> Result[List[Int]]
+  started = Time.monotonic_ms
+  slots = try Generate.open_slots(rows)
+  ids: List[Int] = []
+  for r in 0...rows
+    s = try Generate.step(g, Generate.start(), prompt.take(PROMPT - 1) + [2000 + r])
+    slots = try Generate.fill_slot(g, slots, r, s.cache)
+    ids = ids.push(s.id)
+  end
+
+  fed = Time.monotonic_ms - started
+  started = Time.monotonic_ms
+  for _ in 0...NEW
+    stepped = try Generate.step_slots(g, slots, (0...rows).map { |r| Generate.SlotRow(slot: r, id: ids[r]) })
+    slots = stepped.slots
+    ids = stepped.ids
+  end
+
+  decoded = Time.monotonic_ms - started
+  Generate.close_slots(slots)
+  ok([fed, decoded])
 end
 
 ## `rows` prompts, each in its own step, then `NEW` rounds of `step_batch`: the milliseconds of each part.

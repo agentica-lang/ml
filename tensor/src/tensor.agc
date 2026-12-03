@@ -1056,6 +1056,66 @@ def set_rows(cache: Types.Tensor, fresh: Types.Tensor, positions: Types.Tensor) 
   end
 end
 
+## The slot cache `cache` `[slots, kv_heads, room, head_dim]` with, for each row `i` of `fresh` `[n, kv_heads, 1,
+## head_dim]`, its key or value written at `at[i]`, an `I32` `[n, 2]` of `[slot, position]` pairs
+## (`ShapeRules.slot_write_index`, ml#557): one scatter on the axes `ShapeRules.slot_write_axes`. The pairs must be
+## distinct and inside the cache. Only in a trace: `Trace.run` on XLA writes the cache in place when it is an input
+## read by nothing else and the result an output (`Lower.row_donors`), as `set_rows` does. `F32` rows go into a `BF16`
+## or `F16` cache rounded once. No gradient.
+def slot_rows(cache: Types.Tensor, fresh: Types.Tensor, at: Types.Tensor) -> Result[Types.Tensor]
+  _ = try same_backend(cache, fresh, "slot_rows")
+  _ = try same_backend(cache, at, "slot_rows")
+  if cache.shape.size != 4
+    return error("slot_rows needs a cache [slots, kv_heads, room, head_dim], got #{cache.shape}")
+  end
+
+  _ = try float_only(cache, "slot_rows")
+  if fresh.dtype != cache.dtype and !half_cache?(cache, fresh)
+    return error("slot_rows needs rows of #{Types.dtype_name(cache.dtype)}, got #{Types.dtype_name(fresh.dtype)}")
+  end
+
+  if at.shape.size != 2 or at.shape[1] != 2 or at.dtype != Types.Dtype.I32
+    return error("slot_rows needs [slot, position] pairs of I32 [n, 2], got #{Types.dtype_name(at.dtype)} #{at.shape}")
+  end
+
+  want = [at.shape[0], cache.shape[1], 1, cache.shape[3]]
+  if fresh.shape != want
+    return error("slot_rows needs rows of shape #{want} for a cache #{cache.shape}, got #{fresh.shape}")
+  end
+
+  case cache.backend
+    Types.Backend.Trace -> Graph.same(Types.Op.SlotRows, [cache, fresh, at], cache)
+    _ -> error("slot_rows runs only in a trace (a compiled XLA step), not on #{cache.backend}")
+  end
+end
+
+## `t` with `part` written over it from the offsets `starts`, an `I32` `[rank]` read when the graph runs (StableHLO's
+## `dynamic_update_slice`, which moves an offset back so that `part` fits). `part` has the rank of `t` and is no larger
+## on any axis. Only in a trace, written in place on XLA as `slot_rows` is. `F32` parts go into a `BF16` or `F16`
+## tensor rounded once. No gradient.
+def update_slice(t: Types.Tensor, part: Types.Tensor, starts: Types.Tensor) -> Result[Types.Tensor]
+  _ = try same_backend(t, part, "update_slice")
+  _ = try same_backend(t, starts, "update_slice")
+  _ = try float_only(t, "update_slice")
+  if part.dtype != t.dtype and !half_cache?(t, part)
+    return error("update_slice needs a part of #{Types.dtype_name(t.dtype)}, got #{Types.dtype_name(part.dtype)}")
+  end
+
+  rank = t.shape.size
+  if starts.shape != [rank] or starts.dtype != Types.Dtype.I32
+    return error("update_slice needs starts of I32 [#{rank}], got #{Types.dtype_name(starts.dtype)} #{starts.shape}")
+  end
+
+  if part.shape.size != rank or (0...rank).any? { |i| part.shape[i] > t.shape[i] }
+    return error("update_slice needs a part no larger than #{t.shape}, got #{part.shape}")
+  end
+
+  case t.backend
+    Types.Backend.Trace -> Graph.same(Types.Op.UpdateSlice, [t, part, starts], t)
+    _ -> error("update_slice runs only in a trace (a compiled XLA step), not on #{t.backend}")
+  end
+end
+
 ## The indices of the `k` largest elements of the float vector `x`, or of each row of the matrix `x`, an `I32` `[k]`
 ## (`[rows, k]`), from the largest down on every backend but `Ggml`, where `ggml_top_k` gives them in no particular
 ## order. Among equal values the ones kept are not specified; the reference and `Xla` keep the lowest indices. In a trace it is one node, which `Ggml` runs on the

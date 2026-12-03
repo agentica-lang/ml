@@ -558,6 +558,8 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.Arange(start, _, step) -> arange(t, start, step, first)
     Types.Op.Gather -> gather(t, n.args, a, first)
     Types.Op.SetRows -> set_rows(t, n.args, a, first)
+    Types.Op.SlotRows -> slot_rows(t, n.args, a, first)
+    Types.Op.UpdateSlice -> update_slice(t, n.args, a, first)
     Types.Op.TopK(k) -> top_k(t, n.args[0], a[0], k, first)
     Types.Op.ScatterAdd(_) -> scatter_add(t, n.args, a, first)
     Types.Op.Attention(scale) -> attention(t, n.args, a, scale, first)
@@ -970,6 +972,86 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
 
   scatter = try IR.operation(scattered.block.ops[0], names, "set_rows#{at}_", "    ")
   ok(safe + lines + [scatter])
+end
+
+# `slot_rows`: the rows `[n, kv, 1, d]` as updates `[n, kv, d]`, scattered at the `[slot, position]` pairs on the
+# axes `ShapeRules.slot_write_axes` of the cache, so that each pair writes one `[kv, d]` window of its own slot.
+def slot_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
+  n = args[2].shape[0]
+  axes = ShapeRules.slot_write_axes()
+  window = (0...4).select { |i| !axes.include?(i) }
+  updates_shape = [n] + window.map { |i| t.shape[i] }
+  cache = try ir_type(t.shape, t.dtype)
+  updates = try ir_type(updates_shape, t.dtype)
+  l = try put_ir(
+    Lines(first: first, defs: []),
+    "stablehlo.reshape",
+    [a[1]],
+    [try ir_type(args[1].shape, args[1].dtype)],
+    try ir_type(updates_shape, args[1].dtype),
+  )
+
+  if args[1].dtype != t.dtype
+    l = try put_ir(l, "stablehlo.convert", [last(l)], [try ir_type(updates_shape, args[1].dtype)], updates)
+  end
+
+  scalar = IR.TensorType(shape: [], element: cache.element)
+  region = IR.block([scalar, scalar])
+  ended = try IR.append(region, "stablehlo.return", [region.args[1]], [])
+  dims = (
+    "update_window_dims = #{ints((1..window.size).to_a)}, inserted_window_dims = #{ints(axes)}, scatter_dims_to_operand_dims = #{ints(axes)}, index_vector_dim = 1"
+  )
+
+  attrs = [
+    IR.Attribute(key: "scatter_dimension_numbers", value: IR.Attr.DialectAttr("stablehlo", "scatter", dims)),
+    IR.Attribute(key: "indices_are_sorted", value: IR.Attr.Bool(false)),
+    IR.Attribute(key: "unique_indices", value: IR.Attr.Bool(true)),
+  ]
+
+  l = try put_ir(
+    l,
+    "stablehlo.scatter",
+    [a[0], a[2], last(l)],
+    [cache, try ir_type(args[2].shape, args[2].dtype), updates],
+    cache,
+    attrs,
+    [ended.block],
+  )
+
+  ok(l.defs)
+end
+
+# `update_slice`: StableHLO's `dynamic_update_slice`, its offsets the scalars of `starts`.
+def update_slice(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
+  rank = t.shape.size
+  out = try ir_type(t.shape, t.dtype)
+  starts = try ir_type([rank], Types.Dtype.I32)
+  one = try ir_type([1], Types.Dtype.I32)
+  scalar = try ir_type([], Types.Dtype.I32)
+  l = Lines(first: first, defs: [])
+  offsets: List[String] = []
+  for i in 0...rank
+    l = try put_slice(l, a[2], starts, [i], [i + 1])
+    l = try put_ir(l, "stablehlo.reshape", [last(l)], [one], scalar)
+    offsets = offsets.push(last(l))
+  end
+
+  part = try ir_type(args[1].shape, t.dtype)
+  name = a[1]
+  if args[1].dtype != t.dtype
+    l = try put_ir(l, "stablehlo.convert", [name], [try ir_type(args[1].shape, args[1].dtype)], part)
+    name = last(l)
+  end
+
+  l = try put_ir(
+    l,
+    "stablehlo.dynamic_update_slice",
+    [a[0], name] + offsets,
+    [out, part] + offsets.map { |_| scalar },
+    out,
+  )
+
+  ok(l.defs)
 end
 
 def ir_type(shape: List[Int], dtype: Types.Dtype) -> Result[IR.TensorType]

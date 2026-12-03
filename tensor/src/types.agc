@@ -175,6 +175,8 @@ enum Op
   AdamStep
   AdamPart(Int)
   SetRows
+  SlotRows
+  UpdateSlice
   TopK(Int)
   GatedDeltaRule
   ExpertMatmul
@@ -559,6 +561,8 @@ def op_name(op: Op) -> String
     Op.AdamStep -> "adam_step"
     Op.AdamPart(_) -> "adam_part"
     Op.SetRows -> "set_rows"
+    Op.SlotRows -> "slot_rows"
+    Op.UpdateSlice -> "update_slice"
     Op.TopK(_) -> "top_k"
     Op.GatedDeltaRule -> "gated_delta_rule"
     Op.ExpertMatmul -> "expert_matmul"
