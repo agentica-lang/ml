@@ -808,7 +808,7 @@ def close_to(got: Float, want: Float, what: String) -> Result[Void]
   Test.assert((got - want).abs <= 0.000000001 * (1.0 + want.abs), "#{what}: #{got}, expected #{want}")
 end
 
-## The `at`-th ggml backend of this machine, if it has one: the audio length makes steps of their own on it.
+## The `at`-th ggml backend of this machine, if it has one: a lost map is put back on it.
 def lost_map_is_put_back(at: Int) -> Result[Void]
   backends = try ggml_backends()
   return ok() if backends.size <= at
@@ -824,6 +824,7 @@ def lost_map_is_put_back(at: Int) -> Result[Void]
   end
 end
 
+## The `at`-th ggml backend of this machine, if it has one: the audio length makes steps of their own on it.
 def steps_follow_the_audio_length(at: Int) -> Result[Void]
   backends = try ggml_backends()
   return ok() if backends.size <= at

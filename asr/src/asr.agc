@@ -1336,8 +1336,9 @@ end
 ## stays with the task that compiled; a run of it builds the graph again if the cache has lost it. Two tasks that miss the
 ## same key both compile, and one copy is kept. The map has no bound: a caller that sends many shapes through `encode`
 ## adds an entry for each. A task that is cancelled while it holds the map loses it, so a `recv` that times out puts a
-## new, empty map back. A holder that was only slow then finds the channel full when it puts its map back, and adds its
-## entries to the new map instead (`put_plans`), so a slow holder costs no compile (ml#539).
+## new, empty map back. A holder that was only slow then puts its map back too: when it finds the channel full, it adds
+## its entries to the new map (`put_plans`); when another task is waiting, the two maps pass between tasks until a later
+## put finds the channel full and merges them. No entry is lost either way (ml#539).
 def planned(
   m: Model,
   key: String,

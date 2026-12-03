@@ -81,7 +81,8 @@ padding 1) → gelu → `+ embed_positions` → blocks → `layer_norm`. Decoder
   sends many shapes through `encode` adds an entry for each. A task cancelled
   while it holds the map loses it; the next caller whose take times out
   (10 s) puts a new, empty map back, which costs one round of compiles. A
-  holder that was only slow then adds its entries to that new map
+  holder that was only slow then adds its entries to that new map when it
+  finds the channel full; otherwise the two maps are merged by a later put
   (`put_plans`). A closed channel makes every call compile. The token ids
   and positions are I32, which ggml holds.
 
