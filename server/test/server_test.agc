@@ -899,6 +899,7 @@ def with_scripted(dir: String, serving: Serving.Server, body: Fn[Live, Result[Vo
   server = try Bond.start(Api.app(api), "127.0.0.1", 0)
   result = body.call(Live(dir: dir, port: Bond.local_port(server)))
   Bond.stop(server)
+  _ = Bond.wait(server)
   result
 end
 
@@ -1026,6 +1027,7 @@ def with_stop_server(dir: String, stop: List[Int], body: Fn[Live, Result[Void]])
   server = try Bond.start(Api.app(api), "127.0.0.1", 0)
   result = body.call(Live(dir: dir, port: Bond.local_port(server)))
   Bond.stop(server)
+  _ = Bond.wait(server)
   try Serving.stop(serving)
   Generate.close(generator)
   Qwen3.close_model(model)
