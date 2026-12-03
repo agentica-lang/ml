@@ -43,6 +43,10 @@ import Placement from "placement"
 import Sample from "sample"
 import Stepping from "stepping"
 
+## The axis of the heads of a cache tensor `[1, heads, rows, width]`: on a group of XLA devices the cache is split
+## along it, as the model's heads are (ml#250).
+HEADS = 1
+
 ## One step to run: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose prediction is
 ## wanted, for a prompt of a model with `taps` the `valid` and `keep` of its `Delta.Padding`, and per layer the keys then
 ## the values, then the states. The cache the step leaves has `room` rows, of which the attention
@@ -64,6 +68,8 @@ struct Request
   splice: Optional[Splice] = none
   ## The pool rows of a step over a paged cache (`step_paged`): the keys and values of `xs` are then the pool's.
   pages: Optional[Pages] = none
+  ## The step runs on a group of XLA devices (`grouped?`): the cache it makes lies split by heads.
+  split: Bool = false
 end
 
 ## Where a step over a paged cache writes and reads: `slots` (`I32` `[width]`) are the pool rows of the new tokens, and
@@ -288,7 +294,7 @@ def grown[M](g: Core[M], cache: Cache, room: Int) -> Result[Cache]
     [],
     [],
     tensors.map { |t| Trace.spec_of(t) },
-    ->(xs: List[Tensor.Tensor]) { padded_all(xs, room) },
+    ->(xs: List[Tensor.Tensor]) { padded_all(xs, room, grouped?(Tensor.backend(tensors[0]))) },
   )
 
   if not plan.ok?
@@ -319,15 +325,30 @@ def growable?(cache: Cache) -> Bool
 end
 
 ## Each cache tensor of `xs` (`[1, heads, rows, width]`) with zero rows after its own up to `room`.
-def padded_all(xs: List[Tensor.Tensor], room: Int) -> Result[List[Tensor.Tensor]]
+def padded_all(xs: List[Tensor.Tensor], room: Int, split: Bool) -> Result[List[Tensor.Tensor]]
   out: List[Tensor.Tensor] = []
   for t in xs
     shape = Tensor.shape(t)
     gap = try Tensor.zeros([shape[0], shape[1], room - shape[2], shape[3]], Tensor.dtype(t), Tensor.backend(t))
-    out = out.push(try Tensor.concat([t, gap], 2))
+    out = out.push(try kept(try Tensor.concat([t, gap], 2), split))
   end
 
   ok(out)
+end
+
+## True on a group of XLA devices (ml#250), where a cache lies split by heads.
+def grouped?(backend: Tensor.Backend) -> Bool
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(_)) -> true
+    _ -> false
+  end
+end
+
+## The cache tensor `t`, kept split by heads when `split` (`Tensor.keep_split`); elsewhere `t`, which ggml's half cache
+## needs.
+def kept(t: Tensor.Tensor, split: Bool) -> Result[Tensor.Tensor]
+  return ok(t) if !split
+  Tensor.keep_split(t, HEADS)
 end
 
 ## Finishes every cache of `caches`.
@@ -421,10 +442,13 @@ def rollback(cache: Cache, length: Int) -> Result[Cache]
   return ok(cache.with(length: length, fed: fed)) if tensors.empty?
 
   rolled = case Tensor.backend(tensors[0])
-    Tensor.Backend.Ggml(_) -> Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length) })
-    Tensor.Backend.Xla(_) -> Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length) })
+    Tensor.Backend.Ggml(_) ->
+      Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length, false) })
+    Tensor.Backend.Xla(device) ->
+      split = grouped?(Tensor.Backend.Xla(device))
+      Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length, split) })
     _ ->
-      ran: Result[List[Tensor.Tensor]] = Native.arena do truncated_all(tensors, length) end
+      ran: Result[List[Tensor.Tensor]] = Native.arena do truncated_all(tensors, length, false) end
 
       ran
   end
@@ -543,6 +567,10 @@ def attend_cached(
   else
     key = try Padded.written(try Stepping.widened(old.map { |kv| kv.key }), heads.key, reading.spread.unwrap!, 2)
     value = try Padded.written(try Stepping.widened(old.map { |kv| kv.value }), heads.value, reading.spread.unwrap!, 2)
+    # a cache made here lies split by heads over a group of devices; one written in place lies as the cache it was
+    # written into
+    key = try kept(key, req.split)
+    value = try kept(value, req.split)
   end
 
   seen = try Nn.attend(
@@ -785,10 +813,10 @@ struct Feed
   tag: String
 end
 
-def truncated_all(xs: List[Tensor.Tensor], length: Int) -> Result[List[Tensor.Tensor]]
+def truncated_all(xs: List[Tensor.Tensor], length: Int, split: Bool) -> Result[List[Tensor.Tensor]]
   out: List[Tensor.Tensor] = []
   for x in xs
-    out = out.push(try Padded.truncated(x, length))
+    out = out.push(try kept(try Padded.truncated(x, length), split))
   end
 
   ok(out)
@@ -980,6 +1008,7 @@ def compiled_step[M](
           compiled: Stepping.half_cache?(s.backend),
           rotary: seen.rotary,
           splice: seen.splice,
+          split: grouped?(s.backend),
         ),
       )
     },

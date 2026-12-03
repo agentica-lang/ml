@@ -754,6 +754,9 @@ end
   input (`test/xla_split_test.agc`). `from_file(..., split:)` reads each
   device's part of a file straight into its buffer, or, along an inner axis,
   reads the range once and cuts it as bytes, so no value becomes a list.
+  `keep_split(t, axis)` is Shardy's sharding constraint in a split program,
+  and an output that is one lies split along `axis`: the KV cache of a model
+  split by heads stays split by heads, so a step gathers no keys or values.
   Its backend is `Xla(Device.Group(devices))`,
   and every tensor made on that backend is whole on each device, so a model
   opened there runs its steps as split programs with no other change. A program has the

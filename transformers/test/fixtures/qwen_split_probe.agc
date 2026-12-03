@@ -1,7 +1,7 @@
 ## Runs the tiny Qwen3 of `test/qwen_peer.py` (the folder of the first argument) on the first device of the XLA plugin
 ## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
-## the greedy ids with the cache, the weights that do not lie on the axis of the Megatron split, the same for a Qwen2
-## with biases and two key heads, and a model whose heads cannot split.
+## the greedy ids with the cache and after a rollback, that a group does not batch, the weights that do not lie on the
+## axis of the Megatron split, the same for a Qwen2 with biases and two key heads, and a model whose heads cannot split.
 
 import Generate from "../../src/generate"
 import Qwen3 from "../../src/qwen3"
@@ -28,6 +28,8 @@ def checks(dir: String) -> Result[List[String]]
   g2 = try Generate.open(split)
   ids = try Generate.generate(g1, prompt, 7)
   out = out.push("greedy #{try Generate.generate(g2, prompt, 7) == ids} #{ids.size}")
+  out = out.push("rollback #{try rolled(g2, prompt) == try rolled(g1, prompt)}")
+  out = out.push("batches #{Generate.pairs(g2)}")
   Generate.close(g1)
   Generate.close(g2)
   Qwen3.close_model(one)
@@ -35,6 +37,29 @@ def checks(dir: String) -> Result[List[String]]
   out = out.concat(try qwen2_heads(dir, devices))
   out = out.push("qwen2 #{Qwen3.open("#{dir}/qwen2", Tensor.Backend.Xla(Tensor.Device.Group(devices))).message}")
   ok(out)
+end
+
+## The greedy ids of three steps after `prompt`, a rollback of the last two, and two steps again.
+def rolled(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
+  first = try Generate.step(g, Generate.start(), prompt)
+  ids = [first.id]
+  cache = first.cache
+  for _ in 0...2
+    stepped = try Generate.step(g, cache, [ids.last])
+    ids = ids.push(stepped.id)
+    cache = stepped.cache
+  end
+
+  cache = try Generate.rollback(cache, prompt.size + 1)
+  ids = ids.take(2)
+  for _ in 0...2
+    stepped = try Generate.step(g, cache, [ids.last])
+    ids = ids.push(stepped.id)
+    cache = stepped.cache
+  end
+
+  Generate.finish(cache)
+  ok(ids)
 end
 
 def qwen2_heads(dir: String, devices: List[Tensor.Device]) -> Result[List[String]]

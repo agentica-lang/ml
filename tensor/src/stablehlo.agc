@@ -103,6 +103,7 @@ def emit(
   end
 
   mesh = try mesh_of(lies)
+  on = on.with(parts: mesh.size)
   params: List[String] = []
   for i in 0...inputs.size
     shown = try type_of(inputs[i])
@@ -195,6 +196,11 @@ def emit(
       lie = Types.Split(devices: mesh)
       if sources.has_key?(j)
         lie = lies[sources[j]].unwrap!
+      else
+        case (try Graph.node_of(outs[j])).op
+          Types.Op.KeepSplit(axis) -> lie = Types.Split(devices: mesh, axis: some(axis))
+          _ -> nil
+        end
       end
 
       lying = lying.push(lie)
@@ -255,6 +261,8 @@ private
 struct Target
   device: Types.Device
   by_bits: Bool
+  ## How many devices a split program is split over, 0 on one device.
+  parts: Int = 0
 end
 
 # The indices of a node that reads or writes rows (`gather`, `scatter_add`) and how many rows there are.
@@ -411,6 +419,14 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.Full(v) -> ok([try splat(v, t.shape, t.dtype)])
     Types.Op.Copy -> ok([])
     Types.Op.Contiguous -> ok([])
+    Types.Op.KeepSplit(axis) ->
+      return ok([]) if on.parts == 0
+      if t.shape[axis] % on.parts != 0
+        return error("keep_split: #{t.shape[axis]} along axis #{axis} does not split evenly over #{on.parts} devices")
+      end
+
+      held = IR.Attr.DialectAttr("sdy", "sharding", lie(some(axis), t.shape.size))
+      ok([try ir_op("sdy.sharding_constraint", a, [out], out, [IR.Attribute(key: "sharding", value: held)], first)])
     Types.Op.ToDevice(device) ->
       return ok([]) if device == on.device
       error(
@@ -1762,9 +1778,12 @@ def split_of(t: Types.Tensor) -> Optional[Types.Split]
 end
 
 ## Shardy's annotation of a tensor of rank `rank` split along `axis` over the mesh, or whole on each device.
-def sharding(axis: Optional[Int], rank: Int) -> String
+def sharding(axis: Optional[Int], rank: Int) -> String = "sdy.sharding = #sdy.sharding<#{lie(axis, rank)}>"
+
+## The mesh and the dimensions of that annotation: `@mesh, [{}, {"m"}]`.
+def lie(axis: Optional[Int], rank: Int) -> String
   dims = (0...rank).map { |d| if_split(axis, d) }
-  "sdy.sharding = #sdy.sharding<@mesh, [#{dims.join(", ")}]>"
+  "@mesh, [#{dims.join(", ")}]"
 end
 
 def if_split(axis: Optional[Int], d: Int) -> String

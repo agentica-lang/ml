@@ -786,6 +786,7 @@ def vjp(t: Types.Tensor, n: Types.Node, ct: Types.Tensor, i: Int) -> Result[Opti
     Types.Op.Reshape -> part(Tensor.reshape(ct, x.shape))
     Types.Op.Copy -> ok(some(ct))
     Types.Op.Contiguous -> ok(some(ct))
+    Types.Op.KeepSplit(_) -> ok(some(ct))
     # A compiled program runs on one device, `Cpu` or a NeuronCore, so a move
     # there stays on its device.
     Types.Op.ToDevice(Types.Device.Cpu) -> ok(some(ct))
@@ -1210,6 +1211,7 @@ def compute(
     Types.Op.ToDevice(device) -> Tensor.to_device(args[0], device)
     Types.Op.Copy -> Tensor.copy(args[0])
     Types.Op.Contiguous -> Tensor.contiguous(args[0])
+    Types.Op.KeepSplit(axis) -> Tensor.keep_split(args[0], axis)
     Types.Op.Conv1d(stride, padding) -> Tensor.conv1d(args[0], args[1], stride, padding)
     Types.Op.AvgPool1d(kernel, stride, padding) -> Tensor.avg_pool1d(args[0], kernel, stride, padding)
     Types.Op.Conv2d(stride, padding, groups) -> Tensor.conv2d(args[0], args[1], stride, padding, groups)

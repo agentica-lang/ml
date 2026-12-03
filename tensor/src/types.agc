@@ -194,6 +194,7 @@ enum Op
   ToDevice(Device)
   Copy
   Contiguous
+  KeepSplit(Int)
   Conv1d(Int, Int)
   AvgPool1d(Int, Int, Int)
   Conv2d(Int, Int, Int)
@@ -577,6 +578,7 @@ def op_name(op: Op) -> String
     Op.ToDevice(_) -> "to_device"
     Op.Copy -> "copy"
     Op.Contiguous -> "contiguous"
+    Op.KeepSplit(_) -> "keep_split"
     Op.Conv1d(_, _) -> "conv1d"
     Op.AvgPool1d(_, _, _) -> "avg_pool1d"
     Op.Conv2d(_, _, _) -> "conv2d"
