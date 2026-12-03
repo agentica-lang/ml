@@ -16,7 +16,13 @@ def test_qwen3_split_by_heads_answers_as_on_one_device() -> Result[Void]
     "test/qwen_peer.py",
     "agentica-qwen-",
     ->(dir: String) {
-      env = {"AGENTICA_ML_NEURON_PLUGIN": try Xla.plugin_path(), "AGENTICA_ML_XLA_CPU_DEVICES": "2"}
+      hlo = try Path.join([dir, "hlo"])
+      env = {
+        "AGENTICA_ML_NEURON_PLUGIN": try Xla.plugin_path(),
+        "AGENTICA_ML_XLA_CPU_DEVICES": "2",
+        "XLA_FLAGS": "--xla_dump_to=#{hlo} --xla_dump_hlo_as_text",
+      }
+
       p = try Process.spawn_captured(
         "agentica",
         ["--max-steps", "1000000000", "test/fixtures/qwen_split_probe.agc", dir],
@@ -26,7 +32,7 @@ def test_qwen3_split_by_heads_answers_as_on_one_device() -> Result[Void]
       out = try Process.output(p, 600_000)
       code = try Process.wait(p, 600_000)
       return error("the probe exited with #{code}: #{out.stderr}") if code != 0
-      Test.eq(
+      try Test.eq(
         out.stdout.strip.split("\n"),
         [
           "devices 2",
@@ -38,8 +44,29 @@ def test_qwen3_split_by_heads_answers_as_on_one_device() -> Result[Void]
           "qwen2 the model splits by heads over 2 devices: 2 heads, 1 key and value heads and an MLP of 12 must each split evenly",
         ],
       )
+
+      gathers_nothing(hlo)
     },
   )
+end
+
+## The split programs XLA compiled (`_spmd`, as XLA dumps them after its passes) gather nothing: the caches lie split by
+## heads as the projections do (`Tensor.keep_split`), so a step needs only the all-reduces after the output and down
+## projections, and growing a cache needs no collective.
+def gathers_nothing(hlo: String) -> Result[Void]
+  split: List[String] = []
+  for name in try Dir.list(hlo)
+    next if not name.end_with?("cpu_after_optimizations.txt")
+    text = try File.read_text(try Path.join([hlo, name]))
+    if text.include?("_spmd")
+      split = split.push(text)
+    end
+  end
+
+  try Test.assert(!split.empty?, "XLA dumped no split program")
+  gathering = split.select { |t| t.include?(" all-gather(") or t.include?(" all-gather-start(") }
+  try Test.assert(gathering.empty?, "#{gathering.size} split programs gather")
+  Test.assert(split.any? { |t| t.include?(" all-reduce(") or t.include?(" all-reduce-start(") }, "nothing reduces")
 end
 
 ## A model whose heads do not split evenly over the group is refused before a weight is read.

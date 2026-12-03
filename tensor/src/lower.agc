@@ -914,6 +914,7 @@ def code(t: Types.Tensor, n: Types.Node) -> Result[Int]
     Types.Op.StopGrad -> ok(IDENTITY)
     Types.Op.Copy -> ok(IDENTITY)
     Types.Op.Contiguous -> ok(IDENTITY)
+    Types.Op.KeepSplit(_) -> ok(IDENTITY)
     # Every value is F32 on the ggml side: a mask or an integer turned into
     # a float is the same number; a float turned into an integer, an integer
     # into a mask (`!= 0`) or one integer width into another (a range check)

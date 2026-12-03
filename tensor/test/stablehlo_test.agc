@@ -503,6 +503,33 @@ def test_split_inputs_annotate_every_argument_and_result() -> Result[Void]
   )
 end
 
+## `keep_split` in a split program is Shardy's sharding constraint and makes its output lie split; on one device it
+## emits nothing, and a length that does not split evenly is refused.
+def test_keep_split_constrains_and_splits_an_output() -> Result[Void]
+  two = [Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]
+  whole = Tensor.Split(devices: two)
+  x = Graph.record(Types.Op.Input, [], [2, 4], Tensor.Dtype.F32)
+  outs = [try Tensor.keep_split(try Tensor.exp(x), 1)]
+  m = try Stablehlo.emit([x], outs, splits: [some(whole)])
+  try Test.eq(m.splits, [Tensor.Split(devices: two, axis: some(1))])
+  for part in [
+    "%1 = \"sdy.sharding_constraint\"(%0) {sharding = #sdy.sharding<@mesh, [{}, {\"m\"}]>} : (tensor<2x4xf32>) -> (tensor<2x4xf32>)",
+    "-> (tensor<2x4xf32> {sdy.sharding = #sdy.sharding<@mesh, [{}, {\"m\"}]>})",
+  ]
+    try Test.assert(m.text.include?(part), "no #{part} in #{m.text}")
+  end
+
+  one = try Stablehlo.emit([x], outs)
+  try Test.assert(!one.text.include?("sdy"), "a program on one device has no constraint: #{one.text}")
+  three = [Tensor.Device.Neuron(0), Tensor.Device.Neuron(1), Tensor.Device.Neuron(2)]
+  try Test.eq(
+    Stablehlo.emit([x], outs, splits: [some(Tensor.Split(devices: three))]).message,
+    "keep_split: 4 along axis 1 does not split evenly over 3 devices",
+  )
+
+  Test.eq(Tensor.keep_split(x, 2).message, "keep_split: axis 2 of a tensor of rank 2")
+end
+
 ## A cache split by heads and written in place keeps its split and its alias in one attribute, its output lies as it
 ## does, and the scalar flag of the index check is whole on each device.
 def test_a_split_cache_written_in_place_lies_as_its_input() -> Result[Void]

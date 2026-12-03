@@ -1372,6 +1372,18 @@ def contiguous(t: Types.Tensor) -> Result[Types.Tensor]
   end
 end
 
+## `t`, kept split along `axis` in a program split over several XLA devices (ml#250): Shardy's sharding constraint, so
+## the partitioner computes it split there, and an output that is `keep_split` lies split along `axis` (`Trace.compile`).
+## On one device, and on every other backend, it is `t` itself. The length along `axis` must split evenly over the
+## devices.
+def keep_split(t: Types.Tensor, axis: Int) -> Result[Types.Tensor]
+  return error("keep_split: axis #{axis} of a tensor of rank #{t.shape.size}") if axis < 0 or axis >= t.shape.size
+  case t.backend
+    Types.Backend.Trace -> Graph.same(Types.Op.KeepSplit(axis), [t], t)
+    _ -> ok(t)
+  end
+end
+
 ## `t` itself, as a constant of the gradient: the identity on every backend
 ## that computes, and on `Trace` a node whose backward rule is zero
 ## (`tensor/DESIGN.md` §10).

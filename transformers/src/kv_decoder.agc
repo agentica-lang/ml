@@ -43,6 +43,10 @@ import Placement from "placement"
 import Sample from "sample"
 import Stepping from "stepping"
 
+## The axis of the heads of a cache tensor `[1, heads, rows, width]`: on a group of XLA devices the cache is split
+## along it, as the model's heads are (ml#250).
+HEADS = 1
+
 ## One step to run: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose prediction is
 ## wanted, for a prompt of a model with `taps` the `valid` and `keep` of its `Delta.Padding`, and per layer the keys then
 ## the values, then the states. The cache the step leaves has `room` rows, of which the attention
@@ -324,7 +328,7 @@ def padded_all(xs: List[Tensor.Tensor], room: Int) -> Result[List[Tensor.Tensor]
   for t in xs
     shape = Tensor.shape(t)
     gap = try Tensor.zeros([shape[0], shape[1], room - shape[2], shape[3]], Tensor.dtype(t), Tensor.backend(t))
-    out = out.push(try Tensor.concat([t, gap], 2))
+    out = out.push(try Tensor.keep_split(try Tensor.concat([t, gap], 2), HEADS))
   end
 
   ok(out)
@@ -543,6 +547,9 @@ def attend_cached(
   else
     key = try Padded.written(try Stepping.widened(old.map { |kv| kv.key }), heads.key, reading.spread.unwrap!, 2)
     value = try Padded.written(try Stepping.widened(old.map { |kv| kv.value }), heads.value, reading.spread.unwrap!, 2)
+    # a cache made here lies split by heads over a group of devices; one written in place lies as the cache it was
+    key = try Tensor.keep_split(key, HEADS)
+    value = try Tensor.keep_split(value, HEADS)
   end
 
   seen = try Nn.attend(
@@ -788,7 +795,7 @@ end
 def truncated_all(xs: List[Tensor.Tensor], length: Int) -> Result[List[Tensor.Tensor]]
   out: List[Tensor.Tensor] = []
   for x in xs
-    out = out.push(try Padded.truncated(x, length))
+    out = out.push(try Tensor.keep_split(try Padded.truncated(x, length), HEADS))
   end
 
   ok(out)
