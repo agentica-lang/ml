@@ -265,7 +265,8 @@ def check_config(config: Config) -> Result[Void]
 end
 
 ## The model of an open checkpoint, its shapes checked against `config`. The tensors of the embedding table, the blocks
-## and the final norm are under `root` (`model.`), and the head is `lm_head` at the top.
+## and the final norm are under `root` (`model.`), and the head is `lm_head` at the top. A load that fails closes the
+## weights it read before (ml#533).
 def load(
   c: Hub.Checkpoint,
   config: Config,
@@ -292,31 +293,8 @@ def load(
     return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
   end
 
-  width = config.hidden_size
-  side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
-  table = "#{root}.embed_tokens.weight"
-  tokens = try Load.embedding(c, table, side.table, weights)
-  try expect_shape(table, tokens.table, [config.vocab_size, width])
-  blocks: List[Nn.EncoderBlock] = []
-  for i in 0...config.num_hidden_layers
-    blocks = blocks.push(
-      try block(c, "#{root}.layers.#{i}.", config, Placement.layer_backend(backend, i, layers_on_device), weights),
-    )
-  end
-
-  head = try head_of(c, config, tokens, side.head, weights, table)
-  m = Qwen3(
-    config: config,
-    tokens: tokens,
-    stack: Nn.EncoderStack(
-      blocks: blocks,
-      final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head)),
-    ),
-    head: head,
-    device: backend,
-  )
-
-  ok(m)
+  # a weight that fails closes every tensor loaded before it, which only the model would hold
+  Native.arena do loaded_weights(c, config, backend, weights, layers_on_device, root) end
 end
 
 ## The batch `rows` of token ids (all of one length), through the model.
@@ -476,6 +454,42 @@ def with_weights(m: Qwen3, weights: Map[String, Tensor.Tensor]) -> Result[Qwen3]
 end
 
 private
+
+## The weights of `load`, read into a model.
+def loaded_weights(
+  c: Hub.Checkpoint,
+  config: Config,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype,
+  layers_on_device: Optional[Int],
+  root: String,
+) -> Result[Qwen3]
+  width = config.hidden_size
+  side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
+  table = "#{root}.embed_tokens.weight"
+  tokens = try Load.embedding(c, table, side.table, weights)
+  try expect_shape(table, tokens.table, [config.vocab_size, width])
+  blocks: List[Nn.EncoderBlock] = []
+  for i in 0...config.num_hidden_layers
+    blocks = blocks.push(
+      try block(c, "#{root}.layers.#{i}.", config, Placement.layer_backend(backend, i, layers_on_device), weights),
+    )
+  end
+
+  head = try head_of(c, config, tokens, side.head, weights, table)
+  m = Qwen3(
+    config: config,
+    tokens: tokens,
+    stack: Nn.EncoderStack(
+      blocks: blocks,
+      final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head)),
+    ),
+    head: head,
+    device: backend,
+  )
+
+  ok(m)
+end
 
 ## An error unless the heads, the key and value heads and the MLP's width of `c` split evenly over `n` devices.
 def splits_by_heads(c: Config, n: Int) -> Result[Void]

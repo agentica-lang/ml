@@ -1,7 +1,7 @@
 ## Qwen3 split by heads over two XLA devices (ml#250): our CPU plugin, loaded as the override with two host devices
 ## (`AGENTICA_ML_XLA_CPU_DEVICES=2`), runs the tiny model of `qwen_peer.py` on one device and on both, and the split one
 ## gives the same logits and greedy ids. `fixtures/qwen_split_probe.agc` runs in a process of its own, with that
-## environment. Run from `transformers/`.
+## environment. A load that fails partway leaves no XLA buffer (ml#533). Run from `transformers/`.
 
 import S from "support"
 import Qwen3 from "../src/qwen3"
@@ -83,6 +83,22 @@ def test_a_model_whose_heads_do_not_split_is_refused() -> Result[Void]
         Qwen3.open("#{dir}/qwen2", group).message,
         "the model splits by heads over 2 devices: 2 heads, 1 key and value heads and an MLP of 12 must each split evenly",
       )
+    },
+  )
+end
+
+## A model whose last weight is missing (`missing/` of `qwen_peer.py`) is an error that leaves no XLA buffer of the
+## weights loaded before it (ml#533).
+def test_a_load_that_fails_leaves_no_buffer() -> Result[Void]
+  return ok() if (try S.xla_backends()).empty?
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      before = Xla.buffers()
+      failed = Qwen3.open("#{dir}/missing", Tensor.Backend.Xla(Tensor.xla_device()))
+      try Test.assert(failed.message.include?("model.layers.1.mlp.down_proj.weight"), failed.message)
+      Test.eq(Xla.buffers(), before)
     },
   )
 end
