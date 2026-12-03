@@ -685,7 +685,7 @@ def parser() -> OP.Parser
       Opt(
         name: "weights",
         default: "f32",
-        help: "the type the weights load as: f32, bf16 or f16 (half the memory; a big model on a NeuronCore needs it)",
+        help: "the type the model's big matrices load as: f32, bf16 or f16 (half the memory)",
       ),
       Opt(
         name: "warm-context",
