@@ -216,6 +216,9 @@ end
 ## (`AGENTICA_ML_XLA_COMPILE_DELAY_MS`), in a probe of its own, as `xla_flags_test` of tensor does.
 def test_warm_jobs_compile_a_group_at_once_within_the_bound() -> Result[Void] = warm_jobs_run(3, 32, 2)
 
+## `--warm-jobs 1` runs nothing ahead: one compile at a time, each program once.
+def test_one_warm_job_runs_nothing_ahead() -> Result[Void] = warm_jobs_run(1, 32, 0)
+
 ## Without `--warm-context` the replica compiles its 1-token prompt itself, then two tasks the decode steps of the
 ## widths 1 and 2, which its own pass finds.
 def test_warm_jobs_run_ahead_of_the_basic_warm_up() -> Result[Void] = warm_jobs_run(2, 0, 0)
@@ -353,7 +356,7 @@ def warm_jobs_run(jobs: Int, warm: Int, shared: Int) -> Result[Void]
     lines = try warm_jobs_probe("#{dir}/chat", jobs, warm)
     try Test.eq(lines.drop(2), ["plans open true", "answered true"])
     peak = try lines[0].split(" ").last.to_i
-    try Test.assert(peak > 1 and peak <= jobs, lines[0])
+    try Test.assert(peak <= jobs and (peak > 1 or jobs == 1), lines[0])
     # two jobs at once may compile a program they share (a cache's growth) twice, as xla.c does not wait for a compile
     # in flight: up to `shared` more; a replica that compiled its plans again would come near twice its plans
     words = lines[1].split(" ")

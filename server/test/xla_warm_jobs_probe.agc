@@ -1,6 +1,7 @@
-## Serves the chat fixture at `ARGV[0]` on one XLA device with `--warm-jobs ARGV[1]` and `--warm-context ARGV[2]`, under
-## fake compiles of our CPU plugin (`warmup_test.agc`), then prints the most compiles that ran at once, the programs the process compiled (the misses of xla.c's cache) and the replica's plans, whether every
-## plan of the replica is open, and whether it answers. Run from `server/`, with the plugin's environment.
+## Serves the chat fixture at `ARGV[0]` on one XLA device with `--warm-jobs ARGV[1]` and `--warm-context ARGV[2]`,
+## under fake compiles of our CPU plugin (`warmup_test.agc`), then prints the most compiles that ran at once, the
+## programs the process compiled (the misses of xla.c's cache) and the replica's plans, whether every plan of the
+## replica is open, and whether it answers. Run from `server/`, with the plugin's environment.
 
 import Server from "../src/server"
 import Replicas from "replicas_support"
