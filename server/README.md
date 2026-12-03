@@ -82,8 +82,8 @@ step, prefill or decode, the device, the rows, the positions and KV room of each
 compiled (`plan=compile`), found (`plan=hit`) or not used (`plan=none`), how long the row waited, and the ms of
 compile, upload, execute, fetch, pick and the rest, with the tokens it gave. After the warm-up on XLA it also prints
 a `plan audit` line per plan: its products that read weights in half or in F32, the ops that widen or transpose a
-weight on each run, and the broadcasts from rank 4 to rank 5 (a KV cache repeated per head), with their bytes (`Generate.audits`, ml#555,
-ml#556). The default `info` prints none.
+weight on each run, and the broadcasts from rank 4 to rank 5 (a KV cache repeated per head), with their bytes
+(`Generate.audits`, ml#555, ml#556). The default `info` prints none.
 
 Before `Server.start` binds the HTTP listener or reports ready, it warms up representative decode batch sizes
 (`1, 2, 4, ...` up to `max_width`, plus `max_width` itself, where `max_width = min(max_active, max_batch, batch_limit)`)
