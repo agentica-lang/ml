@@ -276,7 +276,7 @@ private
 struct Target
   device: Types.Device
   by_bits: Bool
-  ## A `matmul` of a half weight reads it half (`XlaDevice.half_products?`).
+  ## A `matmul` of a `BF16` weight reads it as it is (`XlaDevice.half_products?`).
   half_products: Bool = true
   ## How many devices a split program is split over, 0 on one device.
   parts: Int = 0
@@ -308,7 +308,7 @@ struct Widened
   names: List[String]
 end
 
-# A half weight is stored in 16 bits: a `matmul` reads it as it is (`narrowed`), and where another
+# A half weight is stored in 16 bits: a `matmul` reads a `BF16` one as it is (`narrowed`), and where another
 # node's result is `F32` (the rows of a table, an attention) each half operand is converted in the program first, so
 # the weight stays half in memory and an op never mixes types. A half result (a transpose or a slice of a weight) keeps
 # its operands as they are.
@@ -316,9 +316,9 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on:
   out = Widened(lines: [], args: n.args, names: names)
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
   by_bits = product?(n.op) and on.by_bits
-  half = half_operand(n)
-  if narrows?(n.op) and on.half_products and half.some?
-    return narrowed(n, names, first, half.unwrap!)
+  # bf16 only: it keeps the range of F32, where an F16 input above 65504 would overflow
+  if narrows?(n.op) and on.half_products and half_operand(n) == some(Types.Dtype.BF16)
+    return narrowed(n, names, first, Types.Dtype.BF16)
   end
 
   for i in 0...n.args.size

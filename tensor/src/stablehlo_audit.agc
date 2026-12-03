@@ -3,8 +3,8 @@
 ## follow its inputs), and a tensor is made from one when an op other than a product, a `gather` or a reduction reads
 ## weights and constants only: a reshape, a transpose, a convert or the bits of a widening, not a norm of an activation.
 ## Only `@main` is read, its nested regions included, and only its lines in generic form (`%n = "op"(...)`), which is
-## how `stablehlo.agc` writes every op it tracks: a weight that passes through another line (a split program's
-## `sdy.sharding_constraint`) is no longer followed, and its products count as `other_dots`.
+## how `stablehlo.agc` writes every op, `sdy.sharding_constraint` included: a weight that passed through a line in
+## another form would no longer be followed, and its products would count as `other_dots`.
 
 PRODUCTS = ["stablehlo.dot_general", "stablehlo.convolution"]
 ## The ops whose result is no weight: they read rows or reduce, or write a cache.

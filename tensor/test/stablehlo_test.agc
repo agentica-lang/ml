@@ -204,10 +204,11 @@ def products(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   ])
 end
 
-## An `F16` weight stays half as an argument: a product reads it as it is and converts its `F32` operand to `F16`, with an
-## `F32` result (ml#555); the rows of a table are widened. A product of two other mixed dtypes is an error naming it.
-def test_an_f16_weight_is_read_half_by_a_product_with_an_f32_result() -> Result[Void]
-  # on a NeuronCore the `to_dtype` of the rows widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
+## An `F16` weight stays half as an argument and is widened inside the program, where an `F32` result reads it: a product
+## and the rows of a table (only a `BF16` weight is read half by a product, ml#555, since an `F16` input could overflow).
+## A product of two other mixed dtypes is an error naming it.
+def test_an_f16_weight_is_widened_where_an_f32_result_reads_it() -> Result[Void]
+  # the text of a NeuronCore widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks
   return ok() if XlaDevice.half_by_bits?(XlaDevice.compiler_flags(Trace.Phase.Any))
   m = try Trace.stablehlo(
     [spec([2, 3], Tensor.Dtype.F32), spec([3, 2], Tensor.Dtype.F16)],
@@ -219,8 +220,8 @@ def test_an_f16_weight_is_read_half_by_a_product_with_an_f32_result() -> Result[
     <<~MLIR,
       module {
         func.func public @main(%arg0: tensor<2x3xf32>, %arg1: tensor<3x2xf16>) -> (tensor<2x2xf32>) {
-          %0 = "stablehlo.convert"(%arg0) : (tensor<2x3xf32>) -> (tensor<2x3xf16>)
-          %1 = "stablehlo.dot_general"(%0, %arg1) {dot_dimension_numbers = #stablehlo.dot<lhs_contracting_dimensions = [1], rhs_contracting_dimensions = [0]>} : (tensor<2x3xf16>, tensor<3x2xf16>) -> (tensor<2x2xf32>)
+          %0 = "stablehlo.convert"(%arg1) : (tensor<3x2xf16>) -> (tensor<3x2xf32>)
+          %1 = "stablehlo.dot_general"(%arg0, %0) {dot_dimension_numbers = #stablehlo.dot<lhs_contracting_dimensions = [1], rhs_contracting_dimensions = [0]>} : (tensor<2x3xf32>, tensor<3x2xf32>) -> (tensor<2x2xf32>)
           func.return %1 : tensor<2x2xf32>
         }
       }
@@ -242,8 +243,8 @@ def test_an_f16_weight_is_read_half_by_a_product_with_an_f32_result() -> Result[
   ok()
 end
 
-## A `BF16` weight is read as an `F16` one: `linear` contracts the weight on its input axis, with no transpose and no
-## widening (ml#555), and `embedding` gathers
+## A `BF16` weight is read half by a product: `linear` converts its input to `BF16` and contracts the weight on its
+## input axis, with no transpose and no widening (ml#555), and `embedding` gathers
 ## the rows of the table first and converts only those.
 def test_a_bf16_weight_is_read_half_by_a_product() -> Result[Void]
   # on a NeuronCore the `to_dtype` of the rows widens by the bits (`half_by_bits?`), which `xla_half_bits_test.agc` checks

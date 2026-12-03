@@ -33,11 +33,10 @@ Q8_REL = 0.0
 HALF_ABS = 0.01
 HALF_REL = 0.002
 
-## On XLA a product of a half weight rounds its input to the weight's type too (ml#555), so the logits move more: a
-## measured margin, up to 0.011 with F16 and 0.06 with BF16 (8 bits of mantissa). The greedy ids are checked apart.
-XLA_F16_ABS = 0.02
+## On XLA a product of a `BF16` weight rounds its input to `BF16` too (ml#555), so the logits move more: a measured
+## margin, up to 0.06 (8 bits of mantissa). The greedy ids are checked apart.
 XLA_BF16_ABS = 0.08
-XLA_HALF_REL = 0.01
+XLA_BF16_REL = 0.01
 
 def test_every_position_matches_the_peer_on_the_reference() -> Result[Void]
   with_peer do |dir|
@@ -215,11 +214,7 @@ def test_f16_weights_keep_the_big_matrices_half_and_the_logits_close() -> Result
       got = try S.floats_of(out)
       want = try S.floats_of(try Qwen3.run(whole, rows))
       try Test.assert(got != want, "the half model computed the F32 model's logits exactly")
-      if backend == S.xla()
-        try S.expect_close(got, want, XLA_F16_ABS, XLA_HALF_REL, "half on XLA against F32")
-      else
-        try S.expect_close(got, want, HALF_ABS, HALF_REL, "half against F32")
-      end
+      try S.expect_close(got, want, HALF_ABS, HALF_REL, "half against F32")
     end
 
     ok()
@@ -248,7 +243,7 @@ def test_bf16_weights_keep_the_file_values() -> Result[Void]
       if held == Tensor.Dtype.F16
         try S.expect_close(got, want, HALF_ABS, HALF_REL, "BF16 held as F16 against the same weights in F32")
       elsif backend == S.xla()
-        try S.expect_close(got, want, XLA_BF16_ABS, XLA_HALF_REL, "BF16 on XLA against the same weights in F32")
+        try S.expect_close(got, want, XLA_BF16_ABS, XLA_BF16_REL, "BF16 on XLA against the same weights in F32")
       else
         try S.expect_close(got, want, F32_ABS, F32_REL, "BF16 against the same weights in F32")
       end

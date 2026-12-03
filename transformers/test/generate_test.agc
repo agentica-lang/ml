@@ -20,6 +20,7 @@ import Serving from "../src/serving"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
+import XlaDevice from "pkg/tensor/xla_device"
 
 ABS = 0.000000001
 REL = 0.000000001
@@ -977,6 +978,8 @@ end
 ## product are bf16, and no weight is widened to `F32` or transposed on a run (ml#555). Only the matrices the loader
 ## keeps `F32` (fewer than `Load.HALF_MIN_ELEMENTS`) are read in `F32`.
 def test_xla_bf16_steps_read_every_half_weight_as_it_is() -> Result[Void]
+  # `AGENTICA_ML_HALF_BITS=1` asks for the exact widening instead
+  return ok() if !XlaDevice.half_products?()
   with_peer do |dir|
     for backend in try S.xla_backends()
       m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
