@@ -6,7 +6,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### asr
 
-- A step that waits for the model's compiled steps while another task holds them waits up to 10 s, not 50 ms, and a holder that returns after an empty map took their place adds its steps to that map; before, a short wait dropped every compiled step, which then compiled again (ml#539).
+- A step waits up to 10 s, not 50 ms, for the compiled steps another task holds; a late holder's steps are added to the map that replaced it, not lost (ml#539).
 
 ### hub
 

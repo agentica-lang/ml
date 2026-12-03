@@ -80,8 +80,9 @@ padding 1) → gelu → `+ embed_positions` → blocks → `layer_norm`. Decoder
   graph again if the cache lost it). The map has no bound: a caller that
   sends many shapes through `encode` adds an entry for each. A task cancelled
   while it holds the map loses it; the next caller whose take times out
-  (50 ms) puts a new, empty map back, which costs one round of compiles. A closed channel makes every call
-  compile. The token ids and positions are I32, which ggml holds.
+  (10 s) puts a new, empty map back, which costs one round of compiles. A
+  holder that was only slow then adds its entries to that new map
+  (`put_plans`). A closed channel makes every call compile. The token ids and positions are I32, which ggml holds.
 
 ## The log-mel frontend (`mel.agc`)
 

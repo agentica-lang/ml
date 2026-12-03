@@ -638,6 +638,8 @@ private
 ## How long a task waits for the model's map before it counts it as lost. A holder keeps it for a few VM steps, but a
 ## compile in another task (minutes on Neuron) can hold up the holder far longer than that.
 PLANS_WAIT_MS = 10_000
+## How many times `put_plans` tries to put the map back when other maps keep taking its place.
+PUT_TRIES = 8
 ## 16 kHz audio, and one log-mel frame every 160 samples (`mel.agc`).
 SAMPLE_RATE = 16000
 HOP = 160
@@ -1335,7 +1337,7 @@ end
 ## same key both compile, and one copy is kept. The map has no bound: a caller that sends many shapes through `encode`
 ## adds an entry for each. A task that is cancelled while it holds the map loses it, so a `recv` that times out puts a
 ## new, empty map back. A holder that was only slow then finds the channel full when it puts its map back, and adds its
-## entries to the new map instead (`put_plans`), so no compiled function is dropped (ml#539).
+## entries to the new map instead (`put_plans`), so a slow holder costs no compile (ml#539).
 def planned(
   m: Model,
   key: String,
@@ -1370,21 +1372,30 @@ def take_plans(m: Model) -> Optional[Map[String, Trace.Compiled]]
   none
 end
 
-## Puts `plans` back in the model's channel. When a new map took its place meanwhile (`take_plans`), the entries of
-## `plans` go into that map instead.
+## Puts `plans` back in the model's channel. When a new map took its place meanwhile (`take_plans`), that map is taken
+## and the entries of both go back as one, again until a send finds room.
 def put_plans(m: Model, plans: Map[String, Trace.Compiled]) -> Void
-  return if m.plans.send(plans, 0).ok?
-  case m.plans.recv(0)
-    ok(newer) ->
-      merged = newer
-      for name in plans.keys
-        next if merged.has_key?(name)
-        merged = merged.put(name, plans[name])
-      end
-
-      _ = m.plans.send(merged, 0)
-    error(_) -> _ = m.plans.send(plans, 0)
+  held = plans
+  for _ in 0...PUT_TRIES
+    return if m.plans.send(held, 0).ok?
+    case m.plans.recv(0)
+      ok(newer) -> held = merged(newer, held)
+      error(_) -> nil
+    end
   end
+
+  IO.warn("asr: #{held.size} compiled steps could not be put back in the model's map")
+end
+
+## `newer` with the entries of `older` it lacks.
+def merged(newer: Map[String, Trace.Compiled], older: Map[String, Trace.Compiled]) -> Map[String, Trace.Compiled]
+  out = newer
+  for name in older.keys
+    next if out.has_key?(name)
+    out = out.put(name, older[name])
+  end
+
+  out
 end
 
 ## What identifies the timestamp rules in the key of a compiled step.
