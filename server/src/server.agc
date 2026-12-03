@@ -135,7 +135,7 @@ def start(
   end
 
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
-  at_once = try jobs_for(warm_jobs, on, machine_jobs())
+  try jobs_for(warm_jobs, [], -> { 1 })
   root = cache_root
   if root == "" and (!CompileCache.local?(compile_cache) or require_precompiled)
     root = try CompileCache.local_root()
@@ -157,6 +157,9 @@ def start(
         return error(e.message)
     end
   end
+
+  # the free memory is read once the models hold theirs
+  at_once = jobs_for(warm_jobs, on, -> { machine_jobs() }).unwrap!
 
   # Each warm-up runs in the task of its replica's scheduler, which keeps the plans it compiles; all run at once.
   started: List[Serving.Server] = []
@@ -299,7 +302,7 @@ def warmed_into(
     some(m) -> try warm_grouped(o, limits, warm, i, m, at_once)
     none ->
       # the paged steps of `--kv-blocks` are other plans than these
-      if limits.kv_blocks == 0 and at_once > 1
+      if limits.kv_blocks == 0 and at_once > 1 and Generate.buckets?(o.generator)
         try warmed_by(o.generator, "#{o.backend}", label(WarmJob.Prefill(1))) do
           run_job(o.generator, WarmJob.Prefill(1))
         end
@@ -609,24 +612,30 @@ def label(job: WarmJob) -> String
 end
 
 ## The tasks of each replica for `--warm-jobs` (`precompiled`): `n` when given; else on a NeuronCore the tasks the
-## machine holds (`machine`, `machine_jobs`) shared by the replicas, which warm up at once, at least 1; else 1.
-def jobs_for(n: Int, backends: List[Tensor.Backend], machine: Int) -> Result[Int]
+## machine holds (`machine`, read only then: `machine_jobs`) shared by the replicas, which warm up at once, at least 1;
+## else 1.
+def jobs_for(n: Int, backends: List[Tensor.Backend], machine: Fn[Int]) -> Result[Int]
   return error("--warm-jobs is #{n}: 0 (the default) to #{MAX_WARM_JOBS}") if n < 0 or n > MAX_WARM_JOBS
   return ok(n) if n > 0
   return ok(1) if !backends.any? { |b| neuron?(b) }
-  ok([machine / [backends.size, 1].max.unwrap!, 1].max.unwrap!)
+  ok([machine.call() / [backends.size, 1].max.unwrap!, 1].max.unwrap!)
 end
 
 ## A compile of Neuron's takes about 4 CPUs and up to 20 GB (Qwen3-8B, ml#250): as many as `cpus` and `memory_gb` hold,
 ## 1 at least.
 def auto_jobs(cpus: Int, memory_gb: Int) -> Int = [[cpus / 4, memory_gb / 20].min.unwrap!, 1].max.unwrap!
 
-## `auto_jobs` of this machine, within the limits of its cgroup (a container's) when it has them.
+## `auto_jobs` of this machine: its CPUs and its free memory now, within the limits of its cgroup (v2, a container's)
+## when it has them. cgroup v1 limits are not read.
 def machine_jobs() -> Int
   read = ->(path: String) { File.read_text(path, 16_000_000).unwrap_or("") }
   auto_jobs(
     cpus_of(read.call("/proc/cpuinfo"), read.call("/sys/fs/cgroup/cpu.max")),
-    memory_gb_of(read.call("/proc/meminfo"), read.call("/sys/fs/cgroup/memory.max")),
+    memory_gb_of(
+      read.call("/proc/meminfo"),
+      read.call("/sys/fs/cgroup/memory.max"),
+      read.call("/sys/fs/cgroup/memory.current"),
+    ),
   )
 end
 
@@ -642,11 +651,12 @@ def cpus_of(cpuinfo: String, cpu_max: String) -> Int
   [n, [quota / period, 1].max.unwrap!].min.unwrap!
 end
 
-## The GiB of `MemTotal` in `/proc/meminfo` (0 when it has none), at most a cgroup's `memory.max` (bytes, or `max`).
-def memory_gb_of(meminfo: String, memory_max: String) -> Int
+## The free GiB: `MemAvailable` of `/proc/meminfo` (0 when it has none), at most what a cgroup's `memory.max` (bytes,
+## or `max`) leaves past its `memory.current`.
+def memory_gb_of(meminfo: String, memory_max: String, memory_current: String) -> Int
   gib = 0
   for line in meminfo.split("\n")
-    if line.start_with?("MemTotal:")
+    if line.start_with?("MemAvailable:")
       words = line.split(" ").select { |w| !w.empty? }
       if words.size >= 2
         gib = words[1].to_i.unwrap_or(0) / 1_048_576
@@ -656,7 +666,8 @@ def memory_gb_of(meminfo: String, memory_max: String) -> Int
 
   limit = memory_max.strip.to_i.unwrap_or(0)
   return gib if limit <= 0
-  [gib, limit / 1_073_741_824].min.unwrap!
+  used = memory_current.strip.to_i.unwrap_or(0)
+  [gib, [limit - used, 0].max.unwrap! / 1_073_741_824].min.unwrap!
 end
 
 def meeting_of(parties: Int) -> Meeting

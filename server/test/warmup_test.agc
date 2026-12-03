@@ -181,32 +181,32 @@ def test_the_grouped_warm_up_runs_every_group() -> Result[Void]
 end
 
 ## `--warm-jobs` (ml#547): given, it is the count (up to 1024); 0 is, on NeuronCores, what the CPUs (4 a compile) and
-## the RAM (20 GiB a compile) of the machine or its cgroup hold, shared by the replicas, at least 1; 1 elsewhere.
+## the free RAM (20 GiB a compile) of the machine or its cgroup hold, shared by the replicas, at least 1; 1 elsewhere.
 def test_the_warm_jobs_follow_the_machine() -> Result[Void]
   try Test.eq([Server.auto_jobs(32, 123), Server.auto_jobs(4, 16), Server.auto_jobs(192, 1536)], [6, 1, 48])
   two = [Tensor.Backend.Xla(Tensor.Device.Neuron(0)), Tensor.Backend.Xla(Tensor.Device.Neuron(1))]
-  try Test.eq(try Server.jobs_for(0, two, 6), 3)
-  try Test.eq(try Server.jobs_for(0, two.take(1), 6), 6)
-  try Test.eq(try Server.jobs_for(0, two, 1), 1)
-  try Test.eq(try Server.jobs_for(3, [Tensor.Backend.Reference], 6), 3)
-  try Test.eq(try Server.jobs_for(0, [Tensor.Backend.Reference], 6), 1)
+  try Test.eq(try Server.jobs_for(0, two, -> { 6 }), 3)
+  try Test.eq(try Server.jobs_for(0, two.take(1), -> { 6 }), 6)
+  try Test.eq(try Server.jobs_for(0, two, -> { 1 }), 1)
+  try Test.eq(try Server.jobs_for(3, [Tensor.Backend.Reference], -> { 6 }), 3)
+  try Test.eq(try Server.jobs_for(0, [Tensor.Backend.Reference], -> { 6 }), 1)
   try Test.eq(OP.int(try OP.parse(Server.parser(), []), "warm-jobs"), 0)
-  try Test.error?(Server.jobs_for(-1, [Tensor.Backend.Reference], 6))
-  try Test.error?(Server.jobs_for(1025, [Tensor.Backend.Reference], 6))
+  try Test.error?(Server.jobs_for(-1, [Tensor.Backend.Reference], -> { 6 }))
+  try Test.error?(Server.jobs_for(1025, [Tensor.Backend.Reference], -> { 6 }))
   cpuinfo = "processor\t: 0\nmodel name\t: x\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n"
   try Test.eq(
     [Server.cpus_of(cpuinfo, ""), Server.cpus_of(cpuinfo, "max 100000"), Server.cpus_of(cpuinfo, "200000 100000")],
     [4, 4, 2],
   )
 
-  meminfo = "MemTotal:       128974848 kB\nMemFree:        1 kB\n"
+  meminfo = "MemTotal:       128974848 kB\nMemFree:        1 kB\nMemAvailable:   104857600 kB\n"
   Test.eq(
     [
-      Server.memory_gb_of(meminfo, ""),
-      Server.memory_gb_of(meminfo, "max"),
-      Server.memory_gb_of(meminfo, "42949672960"),
+      Server.memory_gb_of(meminfo, "", ""),
+      Server.memory_gb_of(meminfo, "max", "1"),
+      Server.memory_gb_of(meminfo, "42949672960", "10737418240"),
     ],
-    [123, 123, 40],
+    [100, 100, 30],
   )
 end
 
