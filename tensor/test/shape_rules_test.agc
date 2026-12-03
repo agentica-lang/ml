@@ -5,6 +5,12 @@ import ShapeRules from "../src/shape_rules"
 
 private
 
+## A cache `[slots, 1, room, 1]` whose elements hold the sequence that wrote them, and the reads a step makes.
+struct Slots
+  shape: List[Int]
+  owner: List[Int]
+end
+
 ## The offsets of every element of `[b, heads, s, d]`, by a count in row-major order.
 def counted(b: Int, heads: Int, s: Int, d: Int) -> List[Int]
   out: List[Int] = []
@@ -75,4 +81,76 @@ def test_the_broadcast_rule() -> Result[Void]
   try Test.eq(ShapeRules.broadcast_mismatch([1, 5], [2, 3, 5]), -1)
   try Test.eq(ShapeRules.broadcast_mismatch([4, 5], [2, 3, 5]), 0)
   Test.eq(ShapeRules.broadcast_mismatch([3, 2], [3, 5]), 1)
+end
+
+def test_the_slots_are_allocated_lowest_first_and_sized_in_powers_of_two() -> Result[Void]
+  try Test.eq(ShapeRules.free_slot([], 4), 0)
+  try Test.eq(ShapeRules.free_slot([0, 2], 4), 1)
+  try Test.eq(ShapeRules.free_slot([1, 0, 3, 2], 4), -1)
+  try Test.eq((0...9).to_a.map { |h| ShapeRules.slot_width(h, 8) }, [1, 2, 4, 4, 8, 8, 8, 8, 8])
+  try Test.eq(ShapeRules.slot_width(4, 6), 6)
+  try Test.eq(ShapeRules.slot_write_index(3, 7), [3, 7])
+  try Test.eq(ShapeRules.slot_write_axes(), [0, 2])
+  try Test.eq(ShapeRules.slot_prefill_start(2), [2, 0, 0, 0])
+  try Test.eq([ShapeRules.slot_range([4, 2, 3, 5], 0), ShapeRules.slot_range([4, 2, 3, 5], 3)], [[0, 30], [90, 120]])
+  try Test.assert(ShapeRules.slots_valid([2, 0, 1], 3), "distinct slots in range")
+  Test.assert(
+    !ShapeRules.slots_valid([0, 0], 3) and !ShapeRules.slots_valid([3], 3),
+    "a repeat or a slot out of range",
+  )
+end
+
+def written(c: Slots, slot: Int, position: Int, who: Int) -> Slots
+  at = ShapeRules.offset(c.shape, [slot, 0, position, 0])
+  range = ShapeRules.slot_range(c.shape, slot)
+  return c if at < range[0] or at >= range[1]
+  c.with(owner: c.owner.set(at, who))
+end
+
+## One step of width `width` over `rows` (`[sequence, position]` per slot, sequence -1 for a free slot, a padding row
+## that writes at position 0): each live row writes at its position, then reads positions 0..its own.
+def stepped(c: Slots, rows: List[List[Int]], width: Int) -> Result[Slots]
+  out = c
+  for r in 0...width
+    who = rows[r][0]
+    at = ShapeRules.slot_write_index(r, [rows[r][1], 0].max.unwrap!)
+    out = written(out, at[0], at[1], who)
+  end
+
+  for r in 0...width
+    next if rows[r][0] < 0
+    for j in 0..rows[r][1]
+      seen = out.owner[ShapeRules.offset(out.shape, [ShapeRules.slot_of_row(r), 0, j, 0])]
+      try Test.eq(seen, rows[r][0])
+    end
+  end
+
+  ok(out)
+end
+
+## A slot reused by a later sequence: its prompt overwrites positions 0...L and the mask stops each read at the row's
+## own position, so the row never reads what the slot's last sequence or a padding row left there (ml#557).
+def test_a_reused_slot_never_shows_stale_rows() -> Result[Void]
+  room = 8
+  c = Slots(shape: [2, 1, room, 1], owner: List.repeat(-2, 2 * room))
+  # sequence 10 in slot 0 runs to position 6, sequence 11 in slot 1 to position 2
+  for p in 0...7
+    c = try stepped(c, [[10, p], [11, [p, 2].min.unwrap!]], 2)
+  end
+
+  # 10 ends: slot 0 is free and a padding row writes at its position 0 while 11 goes on
+  slot = ShapeRules.free_slot([1], 2)
+  try Test.eq(slot, 0)
+  c = try stepped(c, [[-1, 0], [11, 3]], 2)
+  # sequence 12 takes slot 0 with a prompt of 3, which overwrites positions 0...3 from the slot's start
+  start = ShapeRules.slot_prefill_start(slot)
+  for i in 0...3
+    c = written(c, start[0], start[2] + i, 12)
+  end
+
+  for p in 3...6
+    c = try stepped(c, [[12, p], [11, p + 1]], ShapeRules.slot_width(1, 2))
+  end
+
+  ok()
 end
