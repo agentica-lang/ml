@@ -241,15 +241,17 @@ def run_plan(plans: Channel[Plans], plan: Trace.Compiled, args: List[Tensor.Tens
   outs
 end
 
-## The audit of each compiled plan of `plans` by its key (`Trace.audit`): an error when the plans cannot be taken in
-## time or a plan is not on XLA.
+## The audit of each compiled plan of `plans` on XLA by its key (`Trace.audit`): an error when the plans cannot be
+## taken in time.
 def audits(plans: Channel[Plans]) -> Result[Map[String, StablehloAudit.Audit]]
   case take_plans(plans)
     some(p) ->
       _ = plans.send(p, 0)
       out: Map[String, StablehloAudit.Audit] = {}
       for key in p.graphs.keys
-        out = out.put(key, try Trace.audit(p.graphs[key]))
+        if p.graphs[key].xla.some?
+          out = out.put(key, try Trace.audit(p.graphs[key]))
+        end
       end
 
       ok(out)

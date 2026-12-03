@@ -57,7 +57,8 @@ def audit(text: String, weights_from: Int) -> Result[Audit]
     op = parts[1]
     name = line.split(" = ")[0].split(":")[0]
     args = operands(parts[2])
-    if op == "stablehlo.constant"
+    # a constant, or an op of constants only (a broadcast of one, an iota)
+    if !PRODUCTS.include?(op) and args.all? { |a| fixed.include?(a.split("#")[0]) }
       fixed = fixed.add(name)
       next
     end
