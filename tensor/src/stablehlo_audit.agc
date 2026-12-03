@@ -28,7 +28,8 @@ end
 ## first, which `widens` then lists) and those that read none
 ## (`other_dots`, over activations and the KV cache); the converts and bitcasts that widen a weight to `F32`
 ## (`widens`), and the transposes of a weight (`transposes`). A product's bytes are those of the weights it reads; a
-## widen's or a transpose's, those of its result.
+## widen's or a transpose's, those of its result. `repeats` are the broadcasts that add an axis inside a tensor of rank
+## 4, as a key or value cache repeated per query head (ml#556), with the bytes of their result.
 struct Audit
   half_dots: Int = 0
   bad_dots: List[Finding] = []
@@ -36,6 +37,7 @@ struct Audit
   other_dots: List[Finding] = []
   widens: List[Finding] = []
   transposes: List[Finding] = []
+  repeats: List[Finding] = []
 end
 
 ## The audit of `text`, whose arguments from `weights_from` on are weights.
@@ -67,6 +69,10 @@ def audit(text: String, weights_from: Int) -> Result[Audit]
 
     reads = args.map { |a| made.include?(a.split("#")[0]) }
     found = Finding(line: i + 1, op: op, bytes: 0, types: signature(line))
+    if op == "stablehlo.broadcast_in_dim" and repeat?(found.types)
+      out = out.with(repeats: out.repeats.push(found.with(bytes: bytes_of(output_of(found.types)))))
+    end
+
     if PRODUCTS.include?(op)
       ins = inputs_of(found.types)
       read = 0
@@ -115,7 +121,8 @@ def bytes(findings: List[Finding]) -> Int = findings.map { |f| f.bytes }.sum
 def summary(a: Audit) -> String
   f32 = "f32_dots=#{a.f32_dots.size}/#{bytes(a.f32_dots)}B"
   dots = "half_dots=#{a.half_dots} bad_dots=#{a.bad_dots.size} #{f32} other_dots=#{a.other_dots.size}"
-  "#{dots} widens=#{a.widens.size}/#{bytes(a.widens)}B transposes=#{a.transposes.size}/#{bytes(a.transposes)}B"
+  moved = "widens=#{a.widens.size}/#{bytes(a.widens)}B transposes=#{a.transposes.size}/#{bytes(a.transposes)}B"
+  "#{dots} #{moved} repeats=#{a.repeats.size}/#{bytes(a.repeats)}B"
 end
 
 private
@@ -163,6 +170,14 @@ def element(t: String) -> String
   dims = shape_text(t).split("x")
   dims[dims.size - 1]
 end
+
+# A signature `(rank 4) -> (rank 5)`.
+def repeat?(types: String) -> Bool
+  ins = inputs_of(types)
+  ins.size == 1 and rank(ins[0]) == 4 and rank(output_of(types)) == 5
+end
+
+def rank(t: String) -> Int = shape_text(t).split("x").size - 1
 
 def shape_text(t: String) -> String
   return "" if !t.start_with?("tensor<")

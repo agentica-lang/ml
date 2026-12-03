@@ -490,7 +490,6 @@ def test_the_ops_of_a_transformer_step_are_written() -> Result[Void]
     "stablehlo.sine",
     "stablehlo.negate",
     "stablehlo.exponential",
-    "broadcast_dimensions = array<i64: 0, 1, 3, 4>",
     "index_vector_dim = 1",
     "\"chlo.top_k\"",
     "stablehlo.sign",
@@ -503,6 +502,10 @@ def test_the_ops_of_a_transformer_step_are_written() -> Result[Void]
   for w in wanted
     try Test.assert(m.text.include?(w), "the program has no #{w}")
   end
+
+  # the attention of 4 query heads over 2 key heads reads the keys as they are, never repeated per head (ml#556)
+  found = try StablehloAudit.audit(m.text, specs.size)
+  try Test.assert(found.repeats.empty?, StablehloAudit.summary(found))
 
   ok()
 end

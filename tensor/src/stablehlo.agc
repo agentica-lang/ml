@@ -1244,7 +1244,8 @@ end
 # Attention over `[batch, heads, seq, width]` queries, keys and values (the keys and values may have fewer heads,
 # each serving a group of consecutive query heads): `softmax(q k^T scale + mask) v`, with the softmax over the
 # keys written as the maximum, `exp` and a sum, as `Reference.attention` does. A key of another dtype than the
-# query is converted.
+# query is converted. The query heads of a group are folded into its rows, `[batch, kv_heads, group * seq, width]`, so
+# both products read the keys and the values as they are, never repeated per query head (ml#556).
 def attention(
   t: Types.Tensor,
   args: List[Types.Tensor],
@@ -1254,22 +1255,33 @@ def attention(
 ) -> Result[List[String]]
   q = args[0]
   heads = q.shape[1]
-  group = heads / args[1].shape[1]
+  kv_heads = args[1].shape[1]
+  group = heads / kv_heads
+  b = q.shape[0]
+  rows = group * q.shape[2]
   l = Lines(first: first, defs: [])
-  side = try attention_side(l, args[1], q, group, a[1])
+  side = try attention_side(l, args[1], q, a[1])
   keys = side.name
-  side = try attention_side(side.lines, args[2], q, group, a[2])
+  side = try attention_side(side.lines, args[2], q, a[2])
   values = side.name
   l = side.lines
-  shape = [q.shape[0], heads, q.shape[2], args[1].shape[2]]
+  folded = try ir_type([b, kv_heads, rows, q.shape[3]], q.dtype)
+  query = a[0]
+  if group > 1
+    l = try put_ir(l, "stablehlo.reshape", [query], [try ir_type(q.shape, q.dtype)], folded)
+    query = last(l)
+  end
+
+  full = [b, heads, q.shape[2], args[1].shape[2]]
+  shape = [b, kv_heads, rows, args[1].shape[2]]
   scores = try ir_type(shape, q.dtype)
-  kt = try ir_type([q.shape[0], heads, args[1].shape[2], q.shape[3]], q.dtype)
-  vt = try ir_type([q.shape[0], heads, args[2].shape[2], args[2].shape[3]], q.dtype)
+  kt = try ir_type(args[1].shape, q.dtype)
+  vt = try ir_type(args[2].shape, q.dtype)
   l = try put_ir(
     l,
     "stablehlo.dot_general",
-    [a[0], keys],
-    [try ir_type(q.shape, q.dtype), kt],
+    [query, keys],
+    [folded, kt],
     scores,
     [dot_numbers([0, 1], [0, 1], [3], [3])],
   )
@@ -1281,17 +1293,23 @@ def attention(
     mask = args[3]
     scaled = last(l)
     masked = a[3]
-    if mask.shape != shape
-      spread = (0...mask.shape.size).to_a.map { |i| shape.size - mask.shape.size + i }
+    whole = try ir_type(full, q.dtype)
+    if mask.shape != full
+      spread = (0...mask.shape.size).to_a.map { |i| full.size - mask.shape.size + i }
       l = try put_ir(
         l,
         "stablehlo.broadcast_in_dim",
         [a[3]],
         [try ir_type(mask.shape, mask.dtype)],
-        scores,
+        whole,
         broadcast_dims(spread),
       )
 
+      masked = last(l)
+    end
+
+    if group > 1
+      l = try put_ir(l, "stablehlo.reshape", [masked], [whole], scores)
       masked = last(l)
     end
 
@@ -1299,36 +1317,26 @@ def attention(
   end
 
   l = try softmax_last(l, last(l), shape, q.dtype)
+  out = try ir_type(t.shape, t.dtype)
+  context = try ir_type([b, kv_heads, rows, args[2].shape[3]], t.dtype)
   l = try put_ir(
     l,
     "stablehlo.dot_general",
     [last(l), values],
     [scores, vt],
-    try ir_type(t.shape, t.dtype),
+    context,
     [dot_numbers([0, 1], [0, 1], [3], [2])],
   )
 
+  return ok(l.defs) if group == 1
+  l = try put_ir(l, "stablehlo.reshape", [last(l)], [context], out)
   ok(l.defs)
 end
 
-# `x` (keys or values of fewer heads) as one tensor of the query's heads, in the dtype of the query: each head repeated
-# for its group.
-def attention_side(l: Lines, x: Types.Tensor, q: Types.Tensor, group: Int, name: String) -> Result[Side]
-  source = name
-  shown = try ir_type(x.shape, x.dtype)
-  if x.dtype != q.dtype
-    wide = try ir_type(x.shape, q.dtype)
-    l = try put_ir(l, "stablehlo.convert", [source], [shown], wide)
-    shown = wide
-    source = last(l)
-  end
-
-  return ok(Side(lines: l, name: source)) if group == 1
-  b = x.shape[0]
-  spread = try ir_type([b, x.shape[1], group, x.shape[2], x.shape[3]], q.dtype)
-  merged = try ir_type([b, q.shape[1], x.shape[2], x.shape[3]], q.dtype)
-  l = try put_ir(l, "stablehlo.broadcast_in_dim", [source], [shown], spread, broadcast_dims([0, 1, 3, 4]))
-  l = try put_ir(l, "stablehlo.reshape", [last(l)], [spread], merged)
+# `x` (the keys or the values) in the dtype of the query.
+def attention_side(l: Lines, x: Types.Tensor, q: Types.Tensor, name: String) -> Result[Side]
+  return ok(Side(lines: l, name: name)) if x.dtype == q.dtype
+  l = try put_ir(l, "stablehlo.convert", [name], [try ir_type(x.shape, x.dtype)], try ir_type(x.shape, q.dtype))
   ok(Side(lines: l, name: last(l)))
 end
 
