@@ -181,9 +181,14 @@ def test_the_grouped_warm_up_runs_every_group() -> Result[Void]
 end
 
 ## `--warm-jobs` (ml#547): given, it is the count (up to 1024); 0 is, on NeuronCores, what the CPUs (4 a compile) and
-## the free RAM (20 GiB a compile) of the machine or its cgroup hold, shared by the replicas, at least 1; 1 elsewhere.
+## the free RAM (4 GiB a compile, ml#552) of the machine or its cgroup hold, shared by the replicas, at least 1; 1
+## elsewhere.
 def test_the_warm_jobs_follow_the_machine() -> Result[Void]
-  try Test.eq([Server.auto_jobs(32, 123), Server.auto_jobs(4, 16), Server.auto_jobs(192, 1536)], [6, 1, 48])
+  try Test.eq(
+    [Server.auto_jobs(32, 123), Server.auto_jobs(4, 16), Server.auto_jobs(192, 1536), Server.auto_jobs(32, 22)],
+    [8, 1, 48, 5],
+  )
+
   two = [Tensor.Backend.Xla(Tensor.Device.Neuron(0)), Tensor.Backend.Xla(Tensor.Device.Neuron(1))]
   try Test.eq(try Server.jobs_for(0, two, -> { 6 }), 3)
   try Test.eq(try Server.jobs_for(0, two.take(1), -> { 6 }), 6)
