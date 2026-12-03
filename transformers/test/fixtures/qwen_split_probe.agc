@@ -46,15 +46,21 @@ def checks(dir: String) -> Result[List[String]]
   ok(out)
 end
 
-## Two prompts stepped alone, then three batch steps of both rows (`Generate.step_batch`): the ids of each row, and the
-## axis the first row's keys lie split along over a group (none on one device).
+## Two prompts stepped alone, then three batch steps of both rows (`Generate.step_batch`, the last padded to three
+## rows): the ids of each row, and the axis the first row's keys lie split along over a group (none on one device).
 def paired(g: Generate.Generator) -> Result[Paired]
   a = try Generate.step(g, Generate.start(), [1, 5, 2])
   b = try Generate.step(g, Generate.start(), [4, 4, 9, 2, 7, 1])
   ids = [[a.id], [b.id]]
   rows = [Generate.BatchRow(cache: a.cache, id: a.id), Generate.BatchRow(cache: b.cache, id: b.id)]
-  for _ in 0...3
-    picked = try Generate.step_batch(g, rows)
+  for i in 0...3
+    # the last step pads the two rows to a width of three, a row's caches given twice
+    width = 0
+    if i == 2
+      width = 3
+    end
+
+    picked = try Generate.step_batch(g, rows, width: width)
     ids = [ids[0].push(picked[0].id), ids[1].push(picked[1].id)]
     rows = picked.map { |p| Generate.BatchRow(cache: p.cache, id: p.id) }
   end

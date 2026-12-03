@@ -54,9 +54,10 @@ def test_a_model_split_over_two_devices_answers_as_the_reference_does() -> Resul
   try Test.eq(backends.size, devices.size / 2)
   try Test.eq(backends[0], Tensor.Backend.Xla(Tensor.Device.Group(devices.take(2))))
   Replicas.with_chat do |dir|
-    want = try with_server("#{dir}/chat", [Tensor.Backend.Reference]) do |port| Replicas.answer(port) end
+    # six tokens each, so that the three requests overlap for several steps and pair
+    want = try with_server("#{dir}/chat", [Tensor.Backend.Reference]) do |port| long_answer(port) end
     with_server("#{dir}/chat", backends.take(1), warm: 64) do |port|
-      tasks = (0...3).map { |_| Task.spawn(&Replicas.answer, port) }
+      tasks = (0...3).map { |_| Task.spawn(&long_answer, port) }
       for t in tasks
         try Test.eq(try Task.await(t), want)
       end
@@ -69,6 +70,8 @@ def test_a_model_split_over_two_devices_answers_as_the_reference_does() -> Resul
 end
 
 private
+
+def long_answer(port: Int) -> Result[String] = Replicas.answer_to(port, "hi", 6)
 
 ## `body` over a server on `backends`, stopped after it whatever it answers.
 def with_server[T](dir: String, backends: List[Tensor.Backend], body: Fn[Int, Result[T]], warm: Int = 0) -> Result[T]
