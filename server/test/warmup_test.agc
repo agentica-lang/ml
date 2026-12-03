@@ -319,7 +319,8 @@ def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]
   result
 end
 
-## The lines of `xla_warm_jobs_probe` over the chat fixture `chat` with `--warm-jobs jobs` and `--warm-context warm`.
+## The last 4 lines of `xla_warm_jobs_probe` over the chat fixture `chat` with `--warm-jobs jobs` and `--warm-context
+## warm`, then `ahead true` when a group ran ahead in tasks.
 def warm_jobs_probe(chat: String, jobs: Int, warm: Int) -> Result[List[String]]
   p = try Process.spawn_captured(
     "agentica",
@@ -342,11 +343,13 @@ def warm_jobs_probe(chat: String, jobs: Int, warm: Int) -> Result[List[String]]
   return error("the probe exited with #{code}: #{out.stdout} #{out.stderr}") if code != 0
   lines = out.stdout.strip.split("\n")
   return error("the probe gave #{lines}") if lines.size < 4
-  ok(lines.drop(lines.size - 4))
+  ahead = lines.any? { |l| l.start_with?("precompiled ") }
+  ok(lines.drop(lines.size - 4).push("ahead #{ahead}"))
 end
 
 ## `xla_warm_jobs_probe` with `--warm-jobs jobs` and `--warm-context warm` on one XLA device of our CPU plugin.
-## The basic warm-up's jobs share nothing (the replica compiled their prompt first), so there `shared` is 0.
+## The basic warm-up's jobs share nothing (the replica compiled their prompt first), and with one job nothing runs at
+## once, so there `shared` is 0. The probe's lines end with whether a group ran ahead (a `precompiled` line).
 def warm_jobs_run(jobs: Int, warm: Int, shared: Int) -> Result[Void]
   return ok() if !try Replicas.xla_present(Tensor.Device.Cpu)
   # a NeuronCore takes one process, this one, so the probe could not open it
@@ -354,9 +357,14 @@ def warm_jobs_run(jobs: Int, warm: Int, shared: Int) -> Result[Void]
   return ok() if System.env("NEURON_CC_FLAGS").ok?
   Replicas.with_chat do |dir|
     lines = try warm_jobs_probe("#{dir}/chat", jobs, warm)
-    try Test.eq(lines.drop(2), ["plans open true", "answered true"])
+    try Test.eq(lines.drop(2), ["plans open true", "answered true", "ahead #{jobs > 1}"])
     peak = try lines[0].split(" ").last.to_i
-    try Test.assert(peak <= jobs and (peak > 1 or jobs == 1), lines[0])
+    if jobs == 1
+      try Test.eq(peak, 1)
+    else
+      try Test.assert(peak > 1 and peak <= jobs, lines[0])
+    end
+
     # two jobs at once may compile a program they share (a cache's growth) twice, as xla.c does not wait for a compile
     # in flight: up to `shared` more; a replica that compiled its plans again would come near twice its plans
     words = lines[1].split(" ")
