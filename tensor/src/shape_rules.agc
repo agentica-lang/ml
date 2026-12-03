@@ -96,3 +96,65 @@ def broadcast_mismatch(from: List[Int], to: List[Int]) -> Int
 
   -1
 end
+
+# The slot cache of a batch on XLA (ml#557): one cache per layer `[slots, kv, room, d]`, where row `r` of a batch step
+# is slot `r`. A step of width `W` reads slots `0...W` and writes each row's new key and value at its slot and its
+# position. A free slot below `W` is a padding row: it writes at position 0 of that slot, and nothing reads it. A
+# sequence that later takes the slot first writes its prompt over positions `0...L`, and the mask of each step hides
+# every position past the row's own. So a row reads only what its own prefill and steps wrote, never a stale row of
+# the slot's last sequence.
+
+## The lowest slot of `0...capacity` that is not in `used`, or -1 when every one is used.
+def free_slot(used: List[Int], capacity: Int) -> Int
+  for s in 0...capacity
+    return s if not used.include?(s)
+  end
+
+  -1
+end
+
+## The width of a step whose highest live slot is `highest`: the smallest power of 2 that holds `highest + 1` slots,
+## at most `capacity`.
+def slot_width(highest: Int, capacity: Int) -> Int
+  width = 1
+  for _ in 0...capacity
+    if width >= highest + 1 or width >= capacity
+      return capacity if width > capacity
+      return width
+    end
+
+    width = width * 2
+  end
+
+  capacity
+end
+
+## The slot that row `row` of a batch step reads and writes: the row itself, so a step reads the cache without a gather.
+def slot_of_row(row: Int) -> Int = row
+
+## Where a step writes the new key or value of row `row` at `position`: `[slot, position]`, on the axes
+## `slot_write_axes`.
+def slot_write_index(row: Int, position: Int) -> List[Int] = [slot_of_row(row), position]
+
+## The cache axes a step's write indexes: the slot and the position.
+def slot_write_axes() -> List[Int] = [0, 2]
+
+## Where a prompt's keys or values `[1, kv, L, d]` are written into the cache: the start of slot `slot`.
+def slot_prefill_start(slot: Int) -> List[Int] = [slot, 0, 0, 0]
+
+## The row-major offsets `[first, last + 1)` slot `slot` holds in a cache of `shape` `[slots, kv, room, d]`.
+def slot_range(shape: List[Int], slot: Int) -> List[Int]
+  size = shape[1] * shape[2] * shape[3]
+  [slot * size, (slot + 1) * size]
+end
+
+## True when `slots` are distinct and each in `0...capacity`.
+def slots_valid(slots: List[Int], capacity: Int) -> Bool
+  seen: List[Int] = []
+  for s in slots
+    return false if s < 0 or s >= capacity or seen.include?(s)
+    seen = seen.push(s)
+  end
+
+  true
+end

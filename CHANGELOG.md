@@ -14,6 +14,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- `ShapeRules` gains the slot rules of a batch's KV cache (`free_slot`, `slot_width`, `slot_write_index`, `slot_prefill_start`, `slot_range`, ...), for the slot cache of ml#557.
 - `ShapeRules` (`tensor/src/shape_rules.agc`): the shape and index rules of the StableHLO emitter (the GQA fold, the axes of `matmul`, `linear` and `batch_matmul`, broadcasts) as flat functions of Ints, which the emitter, `Reference.attention` and `broadcast_to` call; the emitted programs are unchanged (ml#567).
 - `Tensor.set_rows` in a trace writes `F32` rows into a `BF16` cache, rounded once, as into an `F16` one on ggml (ml#491).
 - On XLA an `attention` whose keys and values have fewer heads than its query folds the query heads of each group into its rows instead of repeating the keys and values per query head, so a cached step reads its KV cache once; `StablehloAudit` counts such repeats (`repeats`), and cached Neuron programs compile again (ml#556).
