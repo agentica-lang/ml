@@ -860,6 +860,7 @@ def handle_of(t: Types.Tensor) -> Result[Raw.TensorHandle]
     Types.Handle.Traced(_) -> error("a traced tensor has no native handle")
     Types.Handle.Ggml(_) -> error("a ggml tensor has no torch handle")
     Types.Handle.Xla(_) -> error("an XLA tensor has no torch handle")
+    Types.Handle.XlaSplit(_) -> error("an XLA tensor has no torch handle")
   end
 end
 

@@ -58,6 +58,10 @@ def free(t: Tensor.Tensor) -> Void
     Tensor.Handle.Traced(_) -> puts("")
     Tensor.Handle.Ggml(h) -> Native.close(h)
     Tensor.Handle.Xla(h) -> Native.close(h)
+    Tensor.Handle.XlaSplit(p) ->
+      for h in p.buffers
+        Native.close(h)
+      end
   end
 end
 

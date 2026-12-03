@@ -92,6 +92,7 @@ def native_closed(t: Tensor.Tensor) -> Bool
     Tensor.Handle.Traced(_) -> false
     Tensor.Handle.Ggml(h) -> Native.closed?(h)
     Tensor.Handle.Xla(h) -> Native.closed?(h)
+    Tensor.Handle.XlaSplit(p) -> p.buffers.any? { |h| Native.closed?(h) }
   end
 end
 

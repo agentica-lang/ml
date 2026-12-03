@@ -42,11 +42,13 @@ struct ValueAndGrad
 end
 
 ## What a compiled graph takes for one input: the shape, the dtype and the
-## backend of the tensor `run` must be given.
+## backend of the tensor `run` must be given, and how it lies over devices
+## when it is a split XLA tensor (`Tensor.split_over`, ml#250).
 struct Spec
   shape: List[Int]
   dtype: Types.Dtype
   backend: Types.Backend
+  split: Optional[Types.Split] = none
 end
 
 ## A function traced and lowered once for inputs of fixed shapes (`compile`),
@@ -263,7 +265,7 @@ def eval_many(
 end
 
 ## The spec of the tensor `t`.
-def spec_of(t: Types.Tensor) -> Spec = Spec(shape: t.shape, dtype: t.dtype, backend: t.backend)
+def spec_of(t: Types.Tensor) -> Spec = Spec(shape: t.shape, dtype: t.dtype, backend: t.backend, split: Xla.split_of(t))
 
 ## Traces `f` once over inputs of `specs` and lowers it, so that `run` neither
 ## traces nor plans. On `Ggml` the function is one ggml graph, built now and
@@ -289,7 +291,8 @@ def spec_of(t: Types.Tensor) -> Spec = Spec(shape: t.shape, dtype: t.dtype, back
 ##
 ## On XLA `phase` picks the flags of Neuron's compiler for the program (`Phase`: `Prompt`, `Decode`, `Any`; see
 ## `src/xla_device.agc`), which are part of what the program is: the same text with other flags is another program.
-## The other backends do not read it.
+## The other backends do not read it. On XLA, inputs split over several devices (`Spec.split`) make one program split
+## over them (`Stablehlo.emit`): its constants must be split over the same devices, and a run answers split tensors.
 def compile(
   specs: List[Spec],
   f: Fn[List[Types.Tensor], Result[List[Types.Tensor]]],
@@ -318,8 +321,13 @@ def compile(
         ),
       )
     Types.Backend.Xla(device) ->
-      m = try Stablehlo.emit(inputs, outs, true, true, some(device), some(Xla.compiler_flags(phase)))
-      p = try Xla.compile(m.text, m.constants, outs, m.donated, m.checked, [device], m.flags)
+      m = try Stablehlo.emit(inputs, outs, true, true, some(device), some(Xla.compiler_flags(phase)), splits_of(specs))
+      on = m.devices
+      if on.empty?
+        on = [device]
+      end
+
+      p = try Xla.compile(m.text, m.constants, outs, m.donated, m.checked, on, m.flags, m.splits)
       ok(Compiled(specs: specs, inputs: [], outs: [], backend: backend, program: none, pin: none, xla: some(p)))
     _ -> ok(Compiled(specs: specs, inputs: inputs, outs: outs, backend: backend, program: none, pin: none, xla: none))
   end
@@ -328,7 +336,7 @@ end
 ## Traces `f` once over inputs of `specs` (the backend of a spec is not read) and writes the traced outputs as one
 ## StableHLO program (`src/stablehlo.agc`). Its arguments are the inputs, then what `f` reads through `constant`: the
 ## tensors of those constants are in the module's `constants`, in argument order. The text and `Module.flags` are
-## those of a program of `phase` (`compile`, `Xla.compiler_flags`).
+## those of a program of `phase` (`compile`, `Xla.compiler_flags`); split specs give the split text `compile` emits.
 def stablehlo(
   specs: List[Spec],
   f: Fn[List[Types.Tensor], Result[List[Types.Tensor]]],
@@ -336,7 +344,8 @@ def stablehlo(
 ) -> Result[Stablehlo.Module]
   return error("a StableHLO program needs at least one input") if specs.empty?
   inputs = specs.map { |s| Graph.record(Types.Op.Input, [], s.shape, s.dtype) }
-  Stablehlo.emit(inputs, try unfused(inputs, try f.call(inputs)), flags: some(Xla.compiler_flags(phase)))
+  outs = try unfused(inputs, try f.call(inputs))
+  Stablehlo.emit(inputs, outs, flags: some(Xla.compiler_flags(phase)), splits: splits_of(specs))
 end
 
 ## `outs` with each `adam_step` node written as the ops of `Tensor.adam_composed`, which StableHLO has an emitter for;
@@ -454,10 +463,7 @@ def close_constants(compiled: Compiled) -> Void
   case compiled.xla
     some(p) ->
       for t in p.constants
-        case t.handle
-          Types.Handle.Xla(h) -> Native.close(h)
-          _ -> nil
-        end
+        Xla.close(t)
       end
 
     none -> nil
@@ -618,6 +624,12 @@ def matches(specs: List[Spec], args: List[Types.Tensor]) -> Result[Void]
   for i in 0...specs.size
     s = specs[i]
     t = args[i]
+    if Xla.split_of(t) != s.split
+      return error(
+        "input #{i}: the compiled function takes it #{lie_name(s.split)}, got it #{lie_name(Xla.split_of(t))}",
+      )
+    end
+
     if t.shape != s.shape or t.dtype != s.dtype or t.backend != s.backend
       return error(
         "input #{i}: the compiled function takes #{Types.dtype_name(s.dtype)} #{s.shape} on #{Types.backend_name(s.backend)}, " +
@@ -627,6 +639,26 @@ def matches(specs: List[Spec], args: List[Types.Tensor]) -> Result[Void]
   end
 
   ok()
+end
+
+## The splits of `specs` for `Stablehlo.emit`: none when no input is split.
+def splits_of(specs: List[Spec]) -> List[Optional[Types.Split]]
+  return [] if specs.all? { |s| s.split.none? }
+  specs.map { |s| s.split }
+end
+
+## How a tensor lies, for an error: on one device, or split over devices.
+def lie_name(split: Optional[Types.Split]) -> String
+  case split
+    some(s) ->
+      on = s.devices.map { |d| Types.device_name(d) }.join(", ")
+      case s.axis
+        some(a) -> "split along axis #{a} over #{on}"
+        none -> "whole on each of #{on}"
+      end
+
+    none -> "on one device"
+  end
 end
 
 ## The arguments of a traced tensor's node.

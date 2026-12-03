@@ -86,6 +86,19 @@ enum Backend
   Xla(Device)
 end
 
+## How an XLA tensor lies over several devices (ml#250): split evenly along `axis` among `devices`, a part on each in
+## order, or, with no axis, a whole copy on each. A program over such tensors is split by XLA's SPMD partitioner.
+struct Split
+  devices: List[Device]
+  axis: Optional[Int] = none
+end
+
+## The buffers of a split XLA tensor, one per device of `split`, in its order: each holds that device's part.
+struct Parts
+  buffers: List[XlaRaw.Buffer]
+  split: Split
+end
+
 ## Plain Agentica backing store: the row-major values of one tensor.
 struct Data
   values: List[Float]
@@ -103,6 +116,7 @@ enum Handle
   Traced(Node)
   Ggml(GgmlRaw.TensorHandle)
   Xla(XlaRaw.Buffer)
+  XlaSplit(Parts)
 end
 
 ## One dtype-tagged value: the element type of `from_list`/`to_list`.

@@ -746,7 +746,12 @@ end
   several devices (ml#250): XLA's SPMD partitioner, with Shardy's annotations
   (`sdy.sharding`, `use_shardy_partitioner`; GSPMD's `mhlo.sharding` is
   deprecated in XLA) and a device assignment of those devices, and a run takes
-  each device's shards in turn (`test/xla_spmd_test.agc`). A program has the
+  each device's shards in turn (`test/xla_spmd_test.agc`). A split tensor
+  (`Tensor.split_over`, `Handle.XlaSplit`) holds a part per device, split
+  evenly along one axis or whole on each; `Trace.compile` over split inputs
+  emits that split program, its constants split over the same devices, its
+  outputs whole on each device but for one written in place, which lies as its
+  input (`test/xla_split_test.agc`). A program has the
   flags of Neuron's compiler of its phase (`Trace.Phase`: `Prompt`, `Decode`,
   `Any`; `src/xla_device.agc`):
   Neuron's plugin reads `NEURON_CC_FLAGS` for `neuronx-cc` and keys its own

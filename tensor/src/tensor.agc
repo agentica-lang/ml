@@ -82,6 +82,8 @@ export Types.Device
 export Types.Dtype
 export Types.FloatFormat
 export Types.Handle
+export Types.Parts
+export Types.Split
 export Types.Tensor
 export Types.TopK
 export Types.Values
@@ -1312,6 +1314,14 @@ def to_dtype(t: Types.Tensor, dtype: Types.Dtype) -> Result[Types.Tensor]
     Types.Backend.Ggml(_) -> Ggml.compiled_only("to_dtype")
     Types.Backend.Xla(_) -> Xla.compiled_only("to_dtype")
   end
+end
+
+## `t` over the XLA `devices` (ml#250): split evenly along `axis`, a part on each in order, or a whole copy on each with
+## no axis. `t` is any tensor whose values `to_list` reads. Only a compiled function (`Trace.compile`) computes with a
+## split tensor: XLA's SPMD partitioner splits the program as its inputs lie, and the run answers split tensors.
+## `to_list` puts the parts together, and `to_device` puts them on one device.
+def split_over(t: Types.Tensor, devices: List[Types.Device], axis: Optional[Int] = none) -> Result[Types.Tensor]
+  Xla.split(try to_list(t), t.shape, t.dtype, devices, axis)
 end
 
 ## Moves `t` to `device`: reference tensors live on `Cpu` only.

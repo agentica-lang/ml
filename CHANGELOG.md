@@ -6,6 +6,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- `Tensor.split_over(t, devices, axis)` splits an XLA tensor over several devices, or copies it whole to each; `Trace.compile` over split tensors makes one program that XLA's SPMD partitioner splits over them (Shardy), and `to_list` and `to_device` put the parts together (ml#250).
 - On Neuron's plugin each NeuronCore compiles its own programs again, from the start: the plugin compiles a portable program but cannot run it on core 1. `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway; our CPU plugin keeps one portable program for every device (ml#508).
 - On Neuron's plugin the compiles with the same flags run at once, up to half the CPUs (`AGENTICA_ML_XLA_COMPILES` sets how many); a compile with other flags waits until they end, where every compile used to wait for the one before (ml#521).
 

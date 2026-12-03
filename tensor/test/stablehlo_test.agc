@@ -2,8 +2,11 @@
 ## refuses. The numbers are checked by the goldens of `train/` (IREE's outputs).
 
 import Support from "support"
+import Graph from "../src/graph"
+import Stablehlo from "../src/stablehlo"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
+import Types from "../src/types"
 import XlaDevice from "../src/xla_device"
 
 private
@@ -464,4 +467,89 @@ def transformer_ops(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
     try Tensor.scatter_add(xs[4], xs[5], 5),
     try Tensor.top_ids(try Tensor.reshape(q, [6, 32]), 3),
   ])
+end
+
+## Split inputs (ml#250) make a module for XLA's SPMD partitioner: the partitions, a one-axis Shardy mesh, and the
+## split of every argument and result; an output that is not written in place is whole on each device.
+def test_split_inputs_annotate_every_argument_and_result() -> Result[Void]
+  two = [Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]
+  on = Tensor.Backend.Xla(two[0])
+  m = try Trace.stablehlo(
+    [
+      Trace.Spec(shape: [2, 4], dtype: Tensor.Dtype.F32, backend: on, split: some(Tensor.Split(devices: two))),
+      Trace.Spec(
+        shape: [4, 6],
+        dtype: Tensor.Dtype.F32,
+        backend: on,
+        split: some(Tensor.Split(devices: two, axis: some(1))),
+      ),
+    ],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.matmul(xs[0], xs[1])]) },
+  )
+
+  try Test.eq(m.devices, two)
+  try Test.eq(m.splits, [Tensor.Split(devices: two)])
+  Test.eq(
+    m.text,
+    <<~MLIR,
+      module attributes {mhlo.num_partitions = 2 : i32, mhlo.num_replicas = 1 : i32} {
+        sdy.mesh @mesh = <["m"=2]>
+        func.func public @main(%arg0: tensor<2x4xf32> {sdy.sharding = #sdy.sharding<@mesh, [{}, {}]>}, %arg1: tensor<4x6xf32> {sdy.sharding = #sdy.sharding<@mesh, [{}, {"m"}]>}) -> (tensor<2x6xf32> {sdy.sharding = #sdy.sharding<@mesh, [{}, {}]>}) {
+          %0 = "stablehlo.dot_general"(%arg0, %arg1) {dot_dimension_numbers = #stablehlo.dot<lhs_contracting_dimensions = [1], rhs_contracting_dimensions = [0]>} : (tensor<2x4xf32>, tensor<4x6xf32>) -> (tensor<2x6xf32>)
+          func.return %0 : tensor<2x6xf32>
+        }
+      }
+    MLIR
+  )
+end
+
+## A cache split by heads and written in place keeps its split and its alias in one attribute, its output lies as it
+## does, and the scalar flag of the index check is whole on each device.
+def test_a_split_cache_written_in_place_lies_as_its_input() -> Result[Void]
+  two = [Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]
+  heads = Tensor.Split(devices: two, axis: some(0))
+  cache = Graph.record(Types.Op.Input, [], [2, 4, 3], Tensor.Dtype.F32)
+  fresh = Graph.record(Types.Op.Input, [], [2, 1, 3], Tensor.Dtype.F32)
+  at = Graph.record(Types.Op.Input, [], [1], Tensor.Dtype.I32)
+  outs = [try Tensor.set_rows(cache, fresh, at)]
+  m = try Stablehlo.emit(
+    [cache, fresh, at],
+    outs,
+    true,
+    true,
+    splits: [some(heads), some(heads), some(Tensor.Split(devices: two))],
+  )
+
+  try Test.eq(m.donated, [0])
+  try Test.eq(m.splits, [heads])
+  for part in [
+    "%arg0: tensor<2x4x3xf32> {tf.aliasing_output = 0 : i32, sdy.sharding = #sdy.sharding<@mesh, [{\"m\"}, {}, {}]>}",
+    "%arg2: tensor<1xi32> {sdy.sharding = #sdy.sharding<@mesh, [{}]>}",
+    "-> (tensor<2x4x3xf32> {sdy.sharding = #sdy.sharding<@mesh, [{\"m\"}, {}, {}]>}, tensor<i1> {sdy.sharding = #sdy.sharding<@mesh, []>})",
+  ]
+    try Test.assert(m.text.include?(part), "no #{part} in #{m.text}")
+  end
+
+  ok()
+end
+
+## Every argument of a split module lies over the same devices: a splits list of another length, other devices, or an
+## input on one device beside split ones is an error.
+def test_split_arguments_must_lie_over_the_same_devices() -> Result[Void]
+  two = [Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]
+  x = Graph.record(Types.Op.Input, [], [2, 4], Tensor.Dtype.F32)
+  y = Graph.record(Types.Op.Input, [], [2, 4], Tensor.Dtype.F32)
+  outs = [try Tensor.add(x, y)]
+  whole = some(Tensor.Split(devices: two))
+  other = some(Tensor.Split(devices: [Tensor.Device.Neuron(1), Tensor.Device.Neuron(0)]))
+  try Test.assert(Stablehlo.emit([x, y], outs, splits: [whole]).message.include?("1 splits for 2 inputs"), "length")
+  try Test.assert(
+    Stablehlo.emit([x, y], outs, splits: [whole, other]).message.include?("different devices"),
+    "devices",
+  )
+
+  Test.assert(
+    Stablehlo.emit([x, y], outs, splits: [whole, none]).message.include?("argument 1 is on one device"),
+    "mixed",
+  )
 end
