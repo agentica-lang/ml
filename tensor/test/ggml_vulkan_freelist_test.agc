@@ -21,16 +21,19 @@ def close(t: Tensor.Tensor) -> Result[Void]
   ok()
 end
 
+## A pass that says so on stderr, or an error when `TENSOR_REQUIRE_VULKAN` is set.
+def missing() -> Result[Void]
+  flag = System.env("TENSOR_REQUIRE_VULKAN")
+  return error("a Vulkan device is required (TENSOR_REQUIRE_VULKAN is set)") if flag.ok? and try flag != ""
+  IO.warn("SKIP: no Vulkan device 0; skipping Vulkan free list tests")
+  ok()
+end
+
 ## `count` F32 values starting at `base`.
 def ramp(count: Int, base: Float) -> List[Float] = (0...count).map { |i| base + i.to_f }
 
 def test_reusing_a_recycled_buffer_does_not_leak_stale_data() -> Result[Void]
-  if !Tensor.available(VULKAN)
-    flag = System.env("TENSOR_REQUIRE_VULKAN")
-    return error("a Vulkan device is required (TENSOR_REQUIRE_VULKAN is set)") if flag.ok? and try flag != ""
-    IO.warn("SKIP: no Vulkan device 0; skipping Vulkan free list tests")
-    return ok()
-  end
+  return missing() if !Tensor.available(VULKAN)
 
   first = [11.0, 22.0, 33.0, 44.0]
   a = try Tensor.floats(first, [4], VULKAN)
@@ -66,7 +69,7 @@ def test_reusing_a_recycled_buffer_does_not_leak_stale_data() -> Result[Void]
 end
 
 def test_closing_more_than_the_freelist_capacity_still_frees_buffers() -> Result[Void]
-  return ok() if !Tensor.available(VULKAN)
+  return missing() if !Tensor.available(VULKAN)
 
   total = FREELIST_CAP + 16
   for round in 0...3
@@ -101,7 +104,7 @@ def test_closing_more_than_the_freelist_capacity_still_frees_buffers() -> Result
 end
 
 def test_different_requested_sizes_do_not_mismatch() -> Result[Void]
-  return ok() if !Tensor.available(VULKAN)
+  return missing() if !Tensor.available(VULKAN)
 
   # Sizes include values that Vulkan may align to the same driver allocation size, plus > 4096 bytes.
   sizes = [1, 4, 17, 65, 256, 1024, 1025]

@@ -53,9 +53,9 @@ class Selection(unittest.TestCase):
         out = self.select("pull_request", "vision/vit.agc", "README.md", "site/content/x.txt")
         self.assertEqual(out["packages"], ["vision"])
 
-    def test_the_vulkan_job_runs_for_transformers_only(self):
+    def test_the_vulkan_job_runs_for_tensor_and_transformers(self):
         self.assertEqual(self.select("pull_request", "transformers/src/qwen3.agc")["vulkan"], "true")
-        # tensor/ brings transformers/ in (it depends on it), so a package that does not is the case that leaves the job out.
+        self.assertEqual(self.select("pull_request", "tensor/src/tensor.agc")["vulkan"], "true")
         self.assertEqual(self.select("pull_request", "vision/vit.agc")["vulkan"], "false")
 
     def test_the_arm_job_runs_for_transformers(self):

@@ -776,11 +776,10 @@ jobs:
           grep -q "PASS .*vulkan_paged_test.agc / paged serving on vulkan gives the ids of the unpaged server" "$RUNNER_TEMP/vulkan_paged.log"
 
       # The layers-on-the-device cases of Qwen3.5, LFM3 and GraniteMoE: the same logits with n layers on the CPU and the
-      # rest on the device. Their first case compiles its shaders cold on llvmpipe (over the 30 s default; 12-24 s warm),
-      # so each test gets 300 s here.
+      # rest on the device. Their first case compiles its shaders cold on llvmpipe (over the 30 s default on a laptop), so
+      # each test gets 300 s here. They read the device from S.ggml_backends(), which does not fail without one: the
+      # steps above prove the device in this job.
       - name: Test the layer split on the software Vulkan device
-        env:
-          TENSOR_REQUIRE_VULKAN: '1'
         shell: bash
         run: |
           set -euo pipefail

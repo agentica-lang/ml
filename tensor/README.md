@@ -362,8 +362,8 @@ headers; the repository never downloads it). So:
   suite with `TENSOR_REQUIRE_TORCH=1`, so a module that did not build fails the
   torch tests instead of passing them as absent. It proves that the C++ compiles
   against that libtorch and that the values agree with the reference. It runs,
-  in parallel with the packages, when `tensor/` or the workflow changes
-  (`tools/plan.py` decides). The line coverage of `src/torch.agc`, `src/torch_dtypes.agc` and
+  in parallel with the packages, when `tensor/`, `nn/`, `train/`, `transformers/` or the
+  workflow changes (`tools/plan.py` decides); it also runs the libtorch cases of those packages. The line coverage of `src/torch.agc`, `src/torch_dtypes.agc` and
   `src/native.agc` is counted from this job (`tools/coverage_check.py --only
   libtorch`), not from the package job.
 - The release the numbers of this README were measured on is libtorch 2.4.1+cpu
@@ -373,8 +373,9 @@ headers; the repository never downloads it). So:
   workflow's engine step), so `native/ggml.c` compiles and the ggml CPU
   checks run there; `TENSOR_REQUIRE_GGML=1` makes a module that did not build
   fail them. The `ggml-arm64` job does the same on `ubuntu-26.04-arm`, with the
-  linux-arm64 Agentica archive. Vulkan runs locally only: no hosted runner has a
-  device.
+  linux-arm64 Agentica archive. No hosted runner has a Vulkan GPU: the `vulkan`
+  job runs the Vulkan cases on Mesa's software device (lavapipe), the rest run
+  locally only.
 - The `xla` job installs the XLA plugin (cached by its sha256) and runs the XLA
   tests with `TENSOR_REQUIRE_XLA=1`, in parallel with the packages, when
   `tensor/`, `train/`, a package they depend on or the workflow changes.
