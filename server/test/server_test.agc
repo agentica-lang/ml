@@ -208,13 +208,14 @@ def test_start_defaults_to_the_documented_limits() -> Result[Void]
   end
 end
 
-## `weights:` (`--weights`) reaches the model's load: the reference backend holds no `BF16` weights, so the start fails
-## naming the type, where the default `F32` starts (the other tests).
-def test_start_loads_the_weights_as_the_type_asked() -> Result[Void]
+## Half weights on the reference backend are refused by `start` before anything is fetched or loaded, and
+## `open_replica` hands `weights` to the model's load, which refuses them on that backend too.
+def test_half_weights_are_refused_on_the_reference_backend() -> Result[Void]
   with_chat do |dir|
     refused = Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, weights: Tensor.Dtype.BF16)
-    try Test.assert(!refused.ok?, "the reference backend held BF16 weights")
-    Test.assert(refused.message.include?("BF16"), refused.message)
+    try Test.assert(!refused.ok? and refused.message.include?("needs --backend xla"), refused.message)
+    loaded = Server.open_replica("#{dir}/chat", Tensor.Backend.Reference, Tensor.Dtype.BF16)
+    Test.assert(!loaded.ok? and loaded.message.include?("BF16"), loaded.message)
   end
 end
 
