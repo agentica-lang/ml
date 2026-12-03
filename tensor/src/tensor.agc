@@ -71,6 +71,7 @@
 import Ggml from "ggml"
 import Graph from "graph"
 import Reference from "reference"
+import ShapeRules from "shape_rules"
 import Torch from "torch"
 import Types from "types"
 import Xla from "xla"
@@ -814,7 +815,8 @@ def matmul(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
   case a.backend
     Types.Backend.Reference -> Reference.matmul(a, b)
     Types.Backend.Torch(device) -> Torch.matmul(device, a, b)
-    Types.Backend.Trace -> ok(Graph.record(Types.Op.Matmul, [a, b], [a.shape[0], b.shape[1]], a.dtype))
+    Types.Backend.Trace ->
+      ok(Graph.record(Types.Op.Matmul, [a, b], ShapeRules.matmul_shape(a.shape, b.shape, 0), a.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("matmul")
     Types.Backend.Xla(_) -> Xla.compiled_only("matmul")
   end
@@ -2406,14 +2408,10 @@ def check_broadcast(from: List[Int], to: List[Int], op: String) -> Result[Bool]
   rank = from.size
   out_rank = to.size
   return error("#{op} cannot drop axes, got #{from} into #{to}") if out_rank < rank
-  lead = out_rank - rank
-  for i in 0...rank
-    dim = from[i]
-    want = to[lead + i]
-    return error("#{op} needs #{dim} to stay #{dim} or widen from 1, got #{want}") if dim != want and dim != 1
-  end
-
-  ok(true)
+  at = ShapeRules.broadcast_mismatch(from, to)
+  return ok(true) if at < 0
+  dim = from[at]
+  error("#{op} needs #{dim} to stay #{dim} or widen from 1, got #{to[out_rank - rank + at]}")
 end
 
 ## The additive mask `attention` hands its backend: `mask` checked against the

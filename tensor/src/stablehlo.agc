@@ -13,6 +13,7 @@ import Lower from "lower"
 import Reference from "reference"
 import Pool from "stablehlo_pool"
 import Reduce from "stablehlo_reduce"
+import ShapeRules from "shape_rules"
 import Delta from "stablehlo_delta"
 import Types from "types"
 import XlaDevice from "xla_device"
@@ -168,7 +169,7 @@ def emit(
         end
 
         defs = case rhs
-          some(_) -> try matmul(t, wn.args, wide.names, next, 1)
+          some(_) -> try matmul(t, wn.args, wide.names, next, ShapeRules.matmul_rhs_contract(true))
           none -> try define(t, wn, wide.names, next, on)
         end
 
@@ -528,7 +529,7 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
       ok([try fill(0.0, t), try ir_op("stablehlo.maximum", [a[0], "%#{first}"], [out, out], out, [], first + 1)])
     Types.Op.Gelu -> gelu(t, a[0], first)
     Types.Op.StopGrad -> ok([])
-    Types.Op.Matmul -> matmul(t, n.args, a, first)
+    Types.Op.Matmul -> matmul(t, n.args, a, first, ShapeRules.matmul_rhs_contract(false))
     Types.Op.Transpose -> ok([try transpose_op(a[0], ins[0], out, (0...t.shape.size).to_a.reverse, first)])
     Types.Op.Reshape -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
     Types.Op.Squeeze(_) -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
@@ -1069,19 +1070,17 @@ def last(l: Lines) -> String = "%#{l.first + l.defs.size - 1}"
 
 # `rhs` is the axis of `args[1]` the product contracts: 1 for the `[out, in]` weight of a
 # `linear` (`folded_transposes`).
-def matmul(
-  t: Types.Tensor,
-  args: List[Types.Tensor],
-  a: List[String],
-  first: Int,
-  rhs: Int = 0,
-) -> Result[List[String]]
+def matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int, rhs: Int) -> Result[List[String]]
   if args[0].dtype != args[1].dtype
     kinds = "#{Types.dtype_name(args[0].dtype)} by #{Types.dtype_name(args[1].dtype)}"
     return error("StableHLO has no emitter for matmul of #{kinds} yet")
   end
 
-  dot(t, args, a, [], [1], [rhs], first)
+  if ShapeRules.matmul_shape(args[0].shape, args[1].shape, rhs) != t.shape
+    return error("matmul of #{args[0].shape} by #{args[1].shape} on axis #{rhs} cannot answer #{t.shape}")
+  end
+
+  dot(t, args, a, [], [ShapeRules.matmul_lhs_contract()], [rhs], first)
 end
 
 # The transposes of `nodes` that only a `matmul` reads, as its right operand, and that are no output: each such
@@ -1263,26 +1262,24 @@ def attention(
   first: Int,
 ) -> Result[List[String]]
   q = args[0]
-  heads = q.shape[1]
   kv_heads = args[1].shape[1]
-  group = heads / kv_heads
-  b = q.shape[0]
-  rows = group * q.shape[2]
+  group = ShapeRules.gqa_group(q.shape[1], kv_heads)
   l = Lines(first: first, defs: [])
   side = try attention_side(l, args[1], q, a[1])
   keys = side.name
   side = try attention_side(side.lines, args[2], q, a[2])
   values = side.name
   l = side.lines
-  folded = try ir_type([b, kv_heads, rows, q.shape[3]], q.dtype)
+  folded = try ir_type(ShapeRules.gqa_folded_query(q.shape, kv_heads), q.dtype)
   query = a[0]
   if group > 1
     l = try put_ir(l, "stablehlo.reshape", [query], [try ir_type(q.shape, q.dtype)], folded)
     query = last(l)
   end
 
-  full = [b, heads, q.shape[2], args[1].shape[2]]
-  shape = [b, kv_heads, rows, args[1].shape[2]]
+  full = ShapeRules.gqa_full_scores(q.shape, args[1].shape[2])
+  shape = ShapeRules.gqa_scores_shape(q.shape, kv_heads, args[1].shape[2])
+  batch = ShapeRules.gqa_batch_dims()
   scores = try ir_type(shape, q.dtype)
   kt = try ir_type(args[1].shape, q.dtype)
   vt = try ir_type(args[2].shape, q.dtype)
@@ -1292,7 +1289,7 @@ def attention(
     [query, keys],
     [folded, kt],
     scores,
-    [dot_numbers([0, 1], [0, 1], [3], [3])],
+    [dot_numbers(batch, batch, [3], [3])],
   )
 
   product = last(l)
@@ -1304,7 +1301,7 @@ def attention(
     masked = a[3]
     whole = try ir_type(full, q.dtype)
     if mask.shape != full
-      spread = (0...mask.shape.size).to_a.map { |i| full.size - mask.shape.size + i }
+      spread = ShapeRules.broadcast_dims(mask.shape.size, full.size)
       l = try put_ir(
         l,
         "stablehlo.broadcast_in_dim",
@@ -1327,14 +1324,14 @@ def attention(
 
   l = try softmax_last(l, last(l), shape, q.dtype)
   out = try ir_type(t.shape, t.dtype)
-  context = try ir_type([b, kv_heads, rows, args[2].shape[3]], t.dtype)
+  context = try ir_type(ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3]), t.dtype)
   l = try put_ir(
     l,
     "stablehlo.dot_general",
     [last(l), values],
     [scores, vt],
     context,
-    [dot_numbers([0, 1], [0, 1], [3], [2])],
+    [dot_numbers(batch, batch, [3], [2])],
   )
 
   return ok(l.defs) if group == 1
@@ -1549,7 +1546,8 @@ def batch_matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], fir
   end
 
   rank = args[0].shape.size
-  dot(t, args, a, (0...(rank - 2)).to_a, [rank - 1], [rank - 2], first)
+  contract = ShapeRules.batch_matmul_contract(rank)
+  dot(t, args, a, ShapeRules.batch_matmul_batch(rank), [contract[0]], [contract[1]], first)
 end
 
 # `x` as another dtype: a conversion truncates a float to an integer, and a boolean is `x != 0`.
@@ -1715,8 +1713,7 @@ end
 
 def broadcast(t: Types.Tensor, from: Types.Tensor, name: String, first: Int) -> Result[List[String]]
   return ok([]) if t.shape == from.shape
-  lead = t.shape.size - from.shape.size
-  dims = (0...from.shape.size).to_a.map { |i| lead + i }
+  dims = ShapeRules.broadcast_dims(from.shape.size, t.shape.size)
   x = try ir_type(from.shape, from.dtype)
   ok([
     try ir_op("stablehlo.broadcast_in_dim", [name], [x], try ir_type(t.shape, t.dtype), broadcast_dims(dims), first),
