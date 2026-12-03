@@ -14,6 +14,9 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- **Breaking:** on XLA a `matmul`, `linear` or `batch_matmul` of a half weight multiplies in the weight's type (its `F32` operand rounded to it), and a `linear` no longer transposes its weight on each run (ml#555).
+- Prompt and decode programs on Neuron get `--auto-cast matmult` unless `NEURON_CC_FLAGS` sets an `--auto-cast` (ml#555).
+- `Trace.audit(compiled)` and `StablehloAudit`: the products of an XLA program that read weights in half or in F32, and the ops that widen or transpose a weight (ml#555).
 - `Tensor.keep_split(t, axis)`: in a program split over several XLA devices, keeps `t` split along `axis` (Shardy's sharding constraint) and makes an output lie so; elsewhere it is `t` (ml#250).
 - `Tensor.from_file(..., split: some(axis))` on `Backend.Xla(Group(devices))` reads a tensor split along `axis`, each device only its part: a range of the file along the first axis, else the tensor's range read once and cut on the host as bytes (ml#250).
 - `Device.Group(devices)`: a tensor made on `Backend.Xla(Group(...))` is whole on each device, and a split tensor's backend is that group, so a model opened there runs as split programs (ml#250).
@@ -23,6 +26,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- `--log-level debug` prints, per warmed plan on XLA, its products that read weights in half or in F32 and the ops that widen or transpose a weight (ml#555).
 - `--split N` with `--backend xla` serves a replica per `N` XLA devices, its model split by heads over them (ml#250).
 - `--warm-jobs N` (`Server.start(..., warm_jobs:)`) compiles each group of a replica's warm-up plans in `N` tasks at once, whose programs the replica's own pass then only loads; by default, on NeuronCores, as many as the CPUs and RAM of the machine or its cgroup hold, shared by the replicas, and 1 elsewhere (ml#547).
 - `--weights bf16` (or `f16`; `Server.start(..., weights:)`) loads the model's big matrices as half weights, so that Qwen3-8B split over two NeuronCores fits their memory; `f32` stays the default (ml#250).
@@ -36,6 +40,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Generate.audits(g)`: what each compiled XLA step does with the weights (`StablehloAudit`); `tools/bench_qwen.agc` prints the step counters of the timed pass (ml#555).
 - A step whose plans are held past the wait (10 s) is refused with `plan_not_warmed` and logged, and compiles nothing, sealed or not; before, new empty plans took their place, which dropped the compiled steps and the seal, so a sealed server compiled again while serving (ml#520).
 - A `Qwen3.open` that fails partway (a weight missing or of another shape) closes the tensors it loaded before; they stayed allocated (ml#533).
 - The other model loaders (BERT, DistilBERT, Llama and its GGUF form, Qwen3.5, Qwen4Exp, Granite MoE, LFM3, ResNet, ViT, CLIP and the Qwen3.5 and SmolVLM vision towers) do the same when a load fails partway (ml#537).

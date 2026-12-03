@@ -302,9 +302,10 @@ struct Widened
   names: List[String]
 end
 
-# A half weight is stored in 16 bits and read in 32: where a node's result is `F32` (a product, the rows of a table, an
-# attention), each half operand is converted in the program first, so the weight stays half in memory and an op never
-# mixes types. A half result (a transpose or a slice of a weight) keeps its operands as they are.
+# A half weight is stored in 16 bits: a `matmul` or `batch_matmul` reads it as it is (`narrowed`), and where another
+# node's result is `F32` (the rows of a table, an attention) each half operand is converted in the program first, so
+# the weight stays half in memory and an op never mixes types. A half result (a transpose or a slice of a weight) keeps
+# its operands as they are.
 def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, bits: Bool) -> Result[Widened]
   out = Widened(lines: [], args: n.args, names: names)
   return ok(out) if t.dtype != Types.Dtype.F32 or converts?(n.op)
