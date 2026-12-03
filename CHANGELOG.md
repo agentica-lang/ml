@@ -4,6 +4,10 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### asr
+
+- A step that waits for the model's compiled steps while another task holds them waits up to 10 s, not 50 ms, and a holder that returns after an empty map took their place adds its steps to that map; before, a short wait dropped every compiled step, which then compiled again (ml#539).
+
 ### hub
 
 - `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).

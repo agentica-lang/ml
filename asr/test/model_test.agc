@@ -107,6 +107,26 @@ def test_a_lost_map_is_put_back() -> Result[Void]
   end
 end
 
+## A task that holds the map for a while, longer than a few VM steps, keeps it: the caller waiting meanwhile gets it
+## back and stays warm, and no empty map takes its place (ml#539).
+def test_a_map_held_for_a_while_is_not_replaced() -> Result[Void]
+  with_fixtures do |dir|
+    for backend in try ggml_backends()
+      m = try Asr.open("#{dir}/speech/model.safetensors", backend)
+      audio = try Asr.encode(m, try f32((0...18).map { |i| (i % 5).to_f / 5.0 - 0.4 }, [1, 3, 6], backend))
+      cold = try steps_of(m, audio)
+      held = try Channel.recv(m.plans, 0)
+      waiting = Task.spawn do steps_of(m, audio) end
+      Task.sleep(300)
+      try Channel.send(m.plans, held, 0)
+      try Test.assert(try Task.await(waiting) * 2 < cold, "the waiting caller compiled again")
+      try Test.assert(try steps_of(m, audio) * 2 < cold, "the map was replaced")
+    end
+
+    ok()
+  end
+end
+
 private
 
 ## A vocabulary of 16: text 0..4, `eot` 5, specials 6..9 (`<|notimestamps|>` is 9, 7 is suppressed), timestamps 10..15,

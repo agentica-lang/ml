@@ -635,8 +635,9 @@ end
 
 private
 
-## How long a task waits for the model's map, which is held for a few VM steps.
-PLANS_WAIT_MS = 50
+## How long a task waits for the model's map before it counts it as lost. A holder keeps it for a few VM steps, but a
+## compile in another task (minutes on Neuron) can hold up the holder far longer than that.
+PLANS_WAIT_MS = 10_000
 ## 16 kHz audio, and one log-mel frame every 160 samples (`mel.agc`).
 SAMPLE_RATE = 16000
 HOP = 160
@@ -1332,9 +1333,9 @@ end
 ## miss and put in the model's map, so that later transcriptions, in any task, find it. The copy kept has no pin, which
 ## stays with the task that compiled; a run of it builds the graph again if the cache has lost it. Two tasks that miss the
 ## same key both compile, and one copy is kept. The map has no bound: a caller that sends many shapes through `encode`
-## adds an entry for each. A task that is cancelled while it holds the map loses it, so a `recv` that times out (a
-## holder that is slow takes the same path) puts a new, empty map back; with capacity one a second map cannot be made,
-## and a slow holder whose `send` then fails costs one compile.
+## adds an entry for each. A task that is cancelled while it holds the map loses it, so a `recv` that times out puts a
+## new, empty map back. A holder that was only slow then finds the channel full when it puts its map back, and adds its
+## entries to the new map instead (`put_plans`), so no compiled function is dropped (ml#539).
 def planned(
   m: Model,
   key: String,
@@ -1344,14 +1345,14 @@ def planned(
   named = "#{key} #{specs.map { |sp| "#{sp.shape} #{sp.dtype}" }.join(" ")}"
   case take_plans(m)
     some(known) ->
-      _ = m.plans.send(known, 0)
+      put_plans(m, known)
       return ok(known[named]) if known.has_key?(named)
     none -> nil
   end
 
   compiled = try Trace.compile(specs, f)
   case take_plans(m)
-    some(kept) -> _ = m.plans.send(kept.put(named, compiled.with(pin: none)), 0)
+    some(kept) -> put_plans(m, kept.put(named, compiled.with(pin: none)))
     none -> nil
   end
 
@@ -1367,6 +1368,23 @@ def take_plans(m: Model) -> Optional[Map[String, Trace.Compiled]]
   empty: Map[String, Trace.Compiled] = {}
   _ = m.plans.send(empty, 0)
   none
+end
+
+## Puts `plans` back in the model's channel. When a new map took its place meanwhile (`take_plans`), the entries of
+## `plans` go into that map instead.
+def put_plans(m: Model, plans: Map[String, Trace.Compiled]) -> Void
+  return if m.plans.send(plans, 0).ok?
+  case m.plans.recv(0)
+    ok(newer) ->
+      merged = newer
+      for name in plans.keys
+        next if merged.has_key?(name)
+        merged = merged.put(name, plans[name])
+      end
+
+      _ = m.plans.send(merged, 0)
+    error(_) -> _ = m.plans.send(plans, 0)
+  end
 end
 
 ## What identifies the timestamp rules in the key of a compiled step.
