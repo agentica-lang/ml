@@ -53,9 +53,8 @@ def test_qwen3_split_by_heads_answers_as_on_one_device() -> Result[Void]
 end
 
 ## The split programs XLA compiled (`_spmd`, as XLA dumps them after its passes) gather nothing and move no split to
-## another axis: the caches lie split by
-## heads as the projections do (`Tensor.keep_split`), so a step needs only the all-reduces after the output and down
-## projections, and growing a cache needs no collective.
+## another axis: the caches lie split by heads as the projections do (`Tensor.keep_split`), so a step needs only the
+## all-reduces after the output and down projections, and growing a cache needs no collective.
 def gathers_nothing(hlo: String) -> Result[Void]
   split: List[String] = []
   for name in try Dir.list(hlo)
