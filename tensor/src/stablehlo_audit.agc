@@ -25,12 +25,11 @@ end
 ## The products (`dot_general`, `convolution`) of a program: those that read a weight in one half type on both inputs
 ## (`half_dots`), those that mix a half input with another type (`bad_dots`), those whose inputs are `F32` and read a
 ## weight (`f32_dots`: a small matrix the loader keeps `F32`, a program of `F32` weights, or a half weight widened
-## first, which `widens` then lists) and those that read none
-## (`other_dots`, over activations and the KV cache); the converts and bitcasts that widen a weight to `F32`
-## (`widens`), and the transposes of a weight (`transposes`). A product's bytes are those of the weights it reads; a
-## widen's or a transpose's, those of its result. `repeats` are the non-constant broadcasts from rank 4 to rank 5, as a key or value
-## cache repeated per query head would be (ml#556), with the bytes of their result: a repeat written another way is not
-## counted.
+## first, which `widens` then lists) and those that read none (`other_dots`, over activations and the KV cache); the
+## converts and bitcasts that widen a weight to `F32` (`widens`), and the transposes of a weight (`transposes`). A
+## product's bytes are those of the weights it reads; a widen's or a transpose's, those of its result. `repeats` are the
+## non-constant broadcasts from rank 4 to rank 5, as a key or value cache repeated per query head would be (ml#556),
+## with the bytes of their result: a repeat written another way is not counted.
 struct Audit
   half_dots: Int = 0
   bad_dots: List[Finding] = []
