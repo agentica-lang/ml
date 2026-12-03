@@ -543,7 +543,8 @@ def warm_grouped(
   meet(meeting, i)
   try prompts
   try grows
-  precompiled(o, device, widths.map { |w2| WarmJob.Decode(w2, 1, 8) } + decodes, at_once)
+  # the steps of `warmup` are the decode steps at room 8, which `decodes` holds (`warm_rooms` starts there)
+  precompiled(o, device, decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
   for job in decodes
     try warmed_by(g, device, label(job)) do run_job(g, job) end
@@ -621,7 +622,7 @@ def jobs_for(n: Int, backends: List[Tensor.Backend], machine: Fn[Int]) -> Result
   ok([machine.call() / [backends.size, 1].max.unwrap!, 1].max.unwrap!)
 end
 
-## A compile of Neuron's takes about 4 CPUs and up to 20 GB (Qwen3-8B, ml#250): as many as `cpus` and `memory_gb` hold,
+## A compile of Neuron's takes about 4 CPUs and up to 20 GiB (Qwen3-8B, ml#250): as many as `cpus` and `memory_gb` hold,
 ## 1 at least.
 def auto_jobs(cpus: Int, memory_gb: Int) -> Int = [[cpus / 4, memory_gb / 20].min.unwrap!, 1].max.unwrap!
 

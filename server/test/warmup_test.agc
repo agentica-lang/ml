@@ -211,25 +211,14 @@ def test_the_warm_jobs_follow_the_machine() -> Result[Void]
 end
 
 ## With `--warm-jobs 3` a group of plans of one replica compiles in up to three tasks at once, more than one and never
-## more than three; the replica's own pass then finds every program compiled (its compiles take less than one fake
-## compile), holds every plan open and answers. With 1 they compile one at a time. Each fake compile of our CPU plugin
-## takes 300 ms (`AGENTICA_ML_XLA_COMPILE_DELAY_MS`), in a probe of its own, as `xla_flags_test` of tensor does.
-def test_warm_jobs_compile_a_group_at_once_within_the_bound() -> Result[Void]
-  return ok() if !try Replicas.xla_present(Tensor.Device.Cpu)
-  # a NeuronCore takes one process, this one, so the probe could not open it
-  return ok() if Tensor.xla_device() != Tensor.Device.Cpu
-  return ok() if System.env("NEURON_CC_FLAGS").ok?
-  Replicas.with_chat do |dir|
-    three = try warm_jobs_probe("#{dir}/chat", 3)
-    try Test.eq(three.drop(2), ["plans open true", "answered true"])
-    peak = try three[0].split(" ").last.to_i
-    try Test.assert(peak > 1 and peak <= 3, three[0])
-    main_ms = try three[1].split(" ").last.to_i
-    try Test.assert(main_ms < 300, three[1])
-    one = try warm_jobs_probe("#{dir}/chat", 1)
-    Test.eq(one[0], "peak 1")
-  end
-end
+## more than three; the replica's own pass finds the tasks' programs (about one compile a plan in all), and the replica
+## holds every plan open and answers. Each fake compile of our CPU plugin takes 300 ms
+## (`AGENTICA_ML_XLA_COMPILE_DELAY_MS`), in a probe of its own, as `xla_flags_test` of tensor does.
+def test_warm_jobs_compile_a_group_at_once_within_the_bound() -> Result[Void] = warm_jobs_run(3, 32, 2)
+
+## Without `--warm-context` the replica compiles its 1-token prompt itself, then two tasks the decode steps of the
+## widths 1 and 2, which its own pass finds.
+def test_warm_jobs_run_ahead_of_the_basic_warm_up() -> Result[Void] = warm_jobs_run(2, 0, 0)
 
 ## Over a paged pool the warm-up steps the widths whose sequences fit in it: 3 usable blocks of 4 hold one 1-token
 ## prompt while it runs (the blocks of 8 tokens), so only width 1 is warmed; a larger pool warms every width.
@@ -327,11 +316,11 @@ def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]
   result
 end
 
-## The lines of `xla_warm_jobs_probe` over the chat fixture `chat` with `--warm-jobs jobs`.
-def warm_jobs_probe(chat: String, jobs: Int) -> Result[List[String]]
+## The lines of `xla_warm_jobs_probe` over the chat fixture `chat` with `--warm-jobs jobs` and `--warm-context warm`.
+def warm_jobs_probe(chat: String, jobs: Int, warm: Int) -> Result[List[String]]
   p = try Process.spawn_captured(
     "agentica",
-    ["--schedulers", "4", "--max-steps", "400000000", "test/xla_warm_jobs_probe.agc", chat, "#{jobs}"],
+    ["--schedulers", "4", "--max-steps", "400000000", "test/xla_warm_jobs_probe.agc", chat, "#{jobs}", "#{warm}"],
     Process.Options(
       timeout_ms: 600_000,
       env: {
@@ -351,4 +340,25 @@ def warm_jobs_probe(chat: String, jobs: Int) -> Result[List[String]]
   lines = out.stdout.strip.split("\n")
   return error("the probe gave #{lines}") if lines.size < 4
   ok(lines.drop(lines.size - 4))
+end
+
+## `xla_warm_jobs_probe` with `--warm-jobs jobs` and `--warm-context warm` on one XLA device of our CPU plugin.
+## The basic warm-up's jobs share nothing (the replica compiled their prompt first), so there `shared` is 0.
+def warm_jobs_run(jobs: Int, warm: Int, shared: Int) -> Result[Void]
+  return ok() if !try Replicas.xla_present(Tensor.Device.Cpu)
+  # a NeuronCore takes one process, this one, so the probe could not open it
+  return ok() if Tensor.xla_device() != Tensor.Device.Cpu
+  return ok() if System.env("NEURON_CC_FLAGS").ok?
+  Replicas.with_chat do |dir|
+    lines = try warm_jobs_probe("#{dir}/chat", jobs, warm)
+    try Test.eq(lines.drop(2), ["plans open true", "answered true"])
+    peak = try lines[0].split(" ").last.to_i
+    try Test.assert(peak > 1 and peak <= jobs, lines[0])
+    # two jobs at once may compile a program they share (a cache's growth) twice, as xla.c does not wait for a compile
+    # in flight: up to `shared` more; a replica that compiled its plans again would come near twice its plans
+    words = lines[1].split(" ")
+    misses = try words[1].to_i
+    plans = try words[3].to_i
+    Test.assert(plans > 0 and misses <= plans + shared, lines[1])
+  end
 end
