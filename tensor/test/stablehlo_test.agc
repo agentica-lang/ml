@@ -440,6 +440,20 @@ def test_the_audit_finds_a_weight_widened_and_transposed() -> Result[Void]
   Test.eq(now.transposes.size + now.widens.size + now.f32_dots.size + now.bad_dots.size, 0)
 end
 
+## The audit counts a cache repeated per query head, a broadcast from rank 4 to rank 5, with its bytes (ml#556).
+def test_the_audit_counts_a_repeat_per_head() -> Result[Void]
+  repeated = <<~MLIR
+    module {
+      func.func public @main(%arg0: tensor<2x2x5x8xf32>) -> (tensor<2x4x5x8xf32>) {
+        %0 = "stablehlo.broadcast_in_dim"(%arg0) {broadcast_dimensions = array<i64: 0, 1, 3, 4>} : (tensor<2x2x5x8xf32>) -> (tensor<2x2x2x5x8xf32>)
+        %1 = "stablehlo.reshape"(%0) : (tensor<2x2x2x5x8xf32>) -> (tensor<2x4x5x8xf32>)
+        func.return %1 : tensor<2x4x5x8xf32>
+      }
+    }
+  MLIR
+  Test.eq((try StablehloAudit.audit(repeated, 1)).repeats.map { |f| f.bytes }, [1280])
+end
+
 def spec(shape: List[Int], dtype: Tensor.Dtype) -> Trace.Spec
   Trace.Spec(shape: shape, dtype: dtype, backend: Tensor.Backend.Reference)
 end
@@ -490,19 +504,23 @@ def test_the_ops_of_a_transformer_step_are_written() -> Result[Void]
     "stablehlo.sine",
     "stablehlo.negate",
     "stablehlo.exponential",
-    "broadcast_dimensions = array<i64: 0, 1, 3, 4>",
     "index_vector_dim = 1",
     "\"chlo.top_k\"",
     "stablehlo.sign",
     "stablehlo.floor",
     "#1) {start_indices",
     "\"stablehlo.scatter\"",
+    "(tensor<2x4x3x8xf32>) -> (tensor<2x2x6x8xf32>)",
     "inserted_window_dims = [0], scatter_dims_to_operand_dims = [0]",
   ]
 
   for w in wanted
     try Test.assert(m.text.include?(w), "the program has no #{w}")
   end
+
+  # the attention of 4 query heads over 2 key heads reads the keys as they are, never repeated per head (ml#556)
+  found = try StablehloAudit.audit(m.text, specs.size)
+  try Test.assert(found.repeats.empty?, StablehloAudit.summary(found))
 
   ok()
 end

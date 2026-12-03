@@ -994,6 +994,8 @@ def test_xla_bf16_steps_read_every_half_weight_as_it_is() -> Result[Void]
         why = "#{key}: #{StablehloAudit.summary(found)}"
         try Test.assert(found.half_dots > 0, why)
         try Test.assert(found.bad_dots.empty? and found.widens.empty? and found.transposes.empty?, why)
+        # 4 query heads over 2 cached key heads: the cache is read as it is (ml#556)
+        try Test.assert(found.repeats.empty?, why)
         try Test.assert(found.f32_dots.all? { |d| d.bytes < 4 * Load.HALF_MIN_ELEMENTS }, why)
       end
 
