@@ -19,6 +19,10 @@ import Sample from "sample"
 ## The start of the error of a step whose plan was not compiled before the plans were sealed.
 NOT_WARMED = "plan_not_warmed"
 
+## How long a step waits for the plans to look up its plan: longer, since the task that holds them may wait for a
+## scheduler while every scheduler compiles (minutes on Neuron).
+PLANS_LOOKUP_MS = 10_000
+
 ## The compiled steps by shape, and what they cost so far. `sealed` plans compile nothing more (`seal`): a step
 ## whose plan is missing is refused.
 struct Plans
@@ -168,7 +172,10 @@ end
 
 ## The compiled function `key` for `specs`, or the first of `ahead` that `plans` has, which do the same. With none
 ## of them it is compiled with `f` and kept at once, and the functions `behind` end: nothing has more use for them.
-## `phase` picks the flags of Neuron's compiler (`Trace.compile`).
+## `phase` picks the flags of Neuron's compiler (`Trace.compile`). When the plans cannot be taken in `wait_ms`, the
+## step is refused (`NOT_WARMED`) and logged, and counted as `refused` when the counters can be taken (a server counts
+## the request as failed either way): whether the plans are sealed cannot be told without them, so nothing is
+## compiled (ml#520).
 def planned(
   plans: Channel[Plans],
   key: String,
@@ -177,8 +184,9 @@ def planned(
   specs: List[Trace.Spec],
   f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
   phase: Trace.Phase = Trace.Phase.Any,
+  wait_ms: Int = PLANS_LOOKUP_MS,
 ) -> Result[Trace.Compiled]
-  case take_plans(plans)
+  case take_plans(plans, wait_ms)
     some(p) ->
       for same in [key] + ahead
         if p.graphs.has_key?(same)
@@ -193,13 +201,18 @@ def planned(
       end
 
       _ = plans.send(p, 0)
-    none -> nil
+    none ->
+      # sealed or not cannot be told without the plans, so nothing is compiled (ml#520)
+      why = "#{NOT_WARMED}: the plans were not free in #{wait_ms} ms to look up the plan #{key}; nothing was compiled"
+      IO.warn("stepping: #{why}")
+      count(plans, ->(c: Counters) { c.with(refused: c.refused + 1) })
+      return error(why)
   end
 
   started = Time.monotonic_ms
   compiled = try Trace.compile(specs, f, phase)
   took = Time.monotonic_ms - started
-  case take_plans(plans)
+  case take_plans(plans, wait_ms)
     some(p) ->
       graphs = p.graphs
       for old in behind
@@ -240,7 +253,7 @@ end
 ## Seals `plans`: from now on a step whose plan is missing is refused (`NOT_WARMED`), not compiled. An error when the
 ## plans could not be taken in time.
 def seal(plans: Channel[Plans]) -> Result[Void]
-  case take_plans(plans)
+  case take_plans(plans, PLANS_LOOKUP_MS)
     some(p) -> plans.send(p.with(sealed: true), 0)
     none -> error("the plans could not be taken to seal them")
   end
@@ -254,13 +267,12 @@ def count(plans: Channel[Plans], f: Fn[Counters, Counters]) -> Void
   end
 end
 
-## The plans, which the caller must put back. When they cannot be taken in time, a
-## new empty `Plans` is put in the channel in their place and the answer is `none`.
-def take_plans(plans: Channel[Plans]) -> Optional[Plans]
-  taken = plans.recv(PLANS_WAIT_MS)
+## The plans, which the caller must put back, or none when they cannot be taken in `wait_ms`. They are then held
+## elsewhere and left so: new plans in their place would drop every compiled step and the seal (ml#520). So a holder
+## stopped between taking and putting back loses them for good, and every later step of the generator is refused.
+def take_plans(plans: Channel[Plans], wait_ms: Int = PLANS_WAIT_MS) -> Optional[Plans]
+  taken = plans.recv(wait_ms)
   return some(taken.unwrap!) if taken.ok?
-
-  _ = plans.send(Plans(graphs: {}, counters: Counters()), 0)
   none
 end
 
@@ -543,7 +555,7 @@ end
 
 private
 
-## How long a call waits for the plans, which are held for a few VM steps.
+## How long a call waits for the plans, which are held for a few VM steps; the counters wait this long.
 PLANS_WAIT_MS = 50
 
 ## `chosen_next`'s choice: the id, the cache after it and the state of the draws.

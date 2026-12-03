@@ -691,7 +691,7 @@ def parser() -> OP.Parser
         name: "compile-on-demand",
         kind: Kind.Flag,
         help: (
-          "compile a plan a request needs while serving; by default a NeuronCore with --warm-context refuses it (503 plan_not_warmed)"
+          "compile a plan a request needs while serving; by default a NeuronCore with --warm-context refuses it (503 plan_not_warmed), as either does a step whose plans stay held past 10 s"
         ),
       ),
       Opt(
