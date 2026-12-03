@@ -39,12 +39,41 @@ def test_the_routes_on_xla_answer_as_the_reference_does() -> Result[Void]
   end
 end
 
+## `--split 2` (ml#250): a replica per two XLA devices, its model split by heads over them, warmed up, and three
+## requests at once, batched, each answering the text the reference backend gives.
+def test_a_model_split_over_two_devices_answers_as_the_reference_does() -> Result[Void]
+  return ok() if !try Replicas.xla_present(Tensor.xla_device())
+  devices = Tensor.xla_devices()
+  if devices.size < 2
+    shared = System.env("AGENTICA_ML_XLA_CPU_DEVICES").ok?
+    return error("one XLA device under AGENTICA_ML_XLA_CPU_DEVICES: --split 2 needs two") if shared
+    return ok()
+  end
+
+  backends = try Server.backends_from("xla", 2)
+  try Test.eq(backends.size, devices.size / 2)
+  try Test.eq(backends[0], Tensor.Backend.Xla(Tensor.Device.Group(devices.take(2))))
+  Replicas.with_chat do |dir|
+    want = try with_server("#{dir}/chat", [Tensor.Backend.Reference]) do |port| Replicas.answer(port) end
+    with_server("#{dir}/chat", backends.take(1), warm: 64) do |port|
+      tasks = (0...3).map { |_| Task.spawn(&Replicas.answer, port) }
+      for t in tasks
+        try Test.eq(try Task.await(t), want)
+      end
+
+      seen = try Replicas.settled(port, 3)
+      try Test.eq(seen.replicas.size, 1)
+      Test.assert(seen.replicas[0].pair_runs > 0, "the split replica batched nothing: #{seen}")
+    end
+  end
+end
+
 private
 
 ## `body` over a server on `backends`, stopped after it whatever it answers.
-def with_server[T](dir: String, backends: List[Tensor.Backend], body: Fn[Int, Result[T]]) -> Result[T]
+def with_server[T](dir: String, backends: List[Tensor.Backend], body: Fn[Int, Result[T]], warm: Int = 0) -> Result[T]
   limits = Serving.Limits(max_active: 2, max_batch: 2)
-  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends)
+  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends, warm: warm)
   result = body.call(Server.local_port(running))
   stop = Server.stop(running)
   out = try result

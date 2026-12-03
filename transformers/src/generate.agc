@@ -158,8 +158,8 @@ end
 ## CPU engine, a card, and the software Vulkan device Mesa's llvmpipe a CI runner without one has), libtorch CPU and XLA
 ## on the device its plugin serves (the CPU, or a NeuronCore). The device is the one the model was opened on, and a
 ## batch runs on that one: software or card is a property of the device, named in its log, never a path this code takes.
-## `Trace` does not execute a model, so it is not here and its rows would step alone, nor is a group of XLA devices
-## (ml#250) yet: its caches lie split by heads, which a batch's caches do not. `step_batch` asks this of its
+## `Trace` does not execute a model, so it is not here and its rows would step alone. On a group of XLA devices (ml#250)
+## a batch's caches lie split by heads, as a single row's do. `step_batch` asks this of its
 ## backend first, before it reads any cache: a backend left out is refused with every cache still the caller's, so a
 ## direct caller keeps its rows and a scheduler asks this once per round, as `serving.agc` does.
 def pairable(backend: Tensor.Backend) -> Bool
@@ -168,7 +168,6 @@ def pairable(backend: Tensor.Backend) -> Bool
     Tensor.Backend.Ggml(_) -> true
     Tensor.Backend.Torch(Tensor.Device.Cpu) -> true
     Tensor.Backend.Xla(Tensor.Device.Vulkan(_)) -> false
-    Tensor.Backend.Xla(Tensor.Device.Group(_)) -> false
     Tensor.Backend.Xla(_) -> true
     _ -> false
   end
@@ -752,7 +751,20 @@ def batch_over(
   room = rows.map { |r| r.room }.max.unwrap!
   fed = try batch_of_rows(xs, layers, room)
   outs = try batched(s.traced.call(model), fed, usable, compiled)
-  batch_outputs(outs, layers, compiled, rows.map { |r| r.room })
+  split = KvDecoder.grouped?(s.backend)
+  each = 1 + 2 * layers
+  # on a group each row's cache lies split by heads, as a single row's does (`KvDecoder.kept`)
+  out: List[Tensor.Tensor] = []
+  answered = try batch_outputs(outs, layers, compiled, rows.map { |r| r.room })
+  for i in 0...answered.size
+    if i % each == 0
+      out = out.push(answered[i])
+    else
+      out = out.push(try KvDecoder.kept(answered[i], split))
+    end
+  end
+
+  ok(out)
 end
 
 ## One batch step over `xs` on XLA that writes each row's new key and value into the row's own cache with

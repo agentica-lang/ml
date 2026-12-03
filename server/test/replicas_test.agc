@@ -48,6 +48,28 @@ def test_the_backend_option_is_reference_or_xla() -> Result[Void]
   Test.assert(bad.message.include?("reference or xla"), bad.message)
 end
 
+## `--split N` groups the XLA devices N at a time, a replica per group; it needs XLA, at least one device, and a count
+## of devices it divides.
+def test_the_split_option_groups_the_xla_devices() -> Result[Void]
+  four = (0...4).map { |i| Tensor.Device.Neuron(i) }
+  try Test.eq(
+    try Server.grouped(four, 2),
+    [Tensor.Backend.Xla(Tensor.Device.Group(four.take(2))), Tensor.Backend.Xla(Tensor.Device.Group(four.drop(2)))],
+  )
+
+  try Test.eq(try Server.grouped(four.take(2), 1), [Tensor.Backend.Xla(four[0]), Tensor.Backend.Xla(four[1])])
+  cases = [
+    [Server.grouped(four.take(3), 2).message, "--split 2 needs a count of XLA devices it divides, got 3"],
+    [
+      Server.backends_from("reference", 2).message,
+      "--split 2 splits a model over XLA devices: it needs --backend xla",
+    ],
+    [Server.backends_from("xla", 0).message, "--split is 0: 1 or more devices"],
+  ]
+
+  Test.eq(cases.map { |c| c[0] }, cases.map { |c| c[1] })
+end
+
 ## Two concurrent requests on a server with a replica per XLA device: both devices answer, with the same greedy text.
 def test_each_xla_device_serves_a_replica() -> Result[Void]
   return ok() if !try Replicas.xla_present(Tensor.Device.Cpu)
