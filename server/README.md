@@ -114,6 +114,23 @@ warmed tokens (the capacity of `N`: 128 for 100) is a 503 `plan_not_warmed` befo
 as `not_warmed_requests`, and a step whose plan is missing anyway fails with the same code, counted per replica as
 `refused_plans`. `--compile-on-demand` keeps compiling such a plan while requests wait, as every other backend does.
 
+`--warm-jobs N` (ml#547) runs each group of a replica's warm-up plans in up to `N` tasks at once before the replica's
+own task runs them in order. Each task steps a generator of its own over the model, on the device, so its plans close
+with it; the replica's pass then takes the programs from xla.c's cache of the last 32 unheld programs when it still
+holds them, else from Neuron's compile cache (a load of seconds, not a compile of minutes); on another XLA device a
+group past 32 programs compiles again. Two tasks that need one program at once (a cache's growth) may both compile
+it. One replica's plans used to compile one at a time: this is what speeds up the cold start of `--split N`, whose
+one replica holds every core. Each task holds its own KV caches on the replica's cores, so the warm-up's peak of
+device memory grows up to `N` times its largest job's (`--warm-context` and `--max-batch` set that). A task whose job
+fails is logged (`precompiling ...`) and leaves it to the replica's pass, which gives the error. `0`, the default, is
+on NeuronCores as many tasks as the machine (or its cgroup v2, whose page cache counts as used) holds once the models
+are loaded, about 4 CPUs and 20 GiB of free memory a compile (Qwen3-8B's), shared by the replicas, at least 1: about
+5 for one replica of Qwen3-8B on an `inf2.8xlarge`, 1 on an `inf2.xlarge`; elsewhere it is 1, and `--warm-jobs 1`
+turns it off. Programs compiled for one core are not another's (ml#526), so each replica compiles its own. Neuron's
+compiler still runs at most `AGENTICA_ML_XLA_COMPILES` compiles at once (half the CPUs by default). With
+`--kv-blocks` nothing runs ahead: its paged steps are other plans. The warm-up logs each plan as `prefill tokens=N`
+(it was `prefill room=N`).
+
 `--compile-cache file:///path` keeps the compiled programs in a folder beside Neuron's local cache (ml#524), such as a
 shared mount: before the warm-up the server copies in the programs the folder has and the local cache lacks, and after
 it, it copies out the ones the warm-up added, under the instance family (`path/inf2/...`). The unit is an entry of

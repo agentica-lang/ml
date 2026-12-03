@@ -7,7 +7,9 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
+import OP from "std/option_parser"
 import Replicas from "replicas_support"
+import Xla from "pkg/tensor/xla"
 
 ## Startup warm-up covers decode batch widths `1..min(max_active, max_batch, batch_limit)` before readiness:
 ## `max_active: 1, max_batch: 4` warms `[1]`, and `max_active: 4, max_batch: 3` warms `[1, 2, 3]`.
@@ -178,6 +180,49 @@ def test_the_grouped_warm_up_runs_every_group() -> Result[Void]
   end
 end
 
+## `--warm-jobs` (ml#547): given, it is the count (up to 1024); 0 is, on NeuronCores, what the CPUs (4 a compile) and
+## the free RAM (20 GiB a compile) of the machine or its cgroup hold, shared by the replicas, at least 1; 1 elsewhere.
+def test_the_warm_jobs_follow_the_machine() -> Result[Void]
+  try Test.eq([Server.auto_jobs(32, 123), Server.auto_jobs(4, 16), Server.auto_jobs(192, 1536)], [6, 1, 48])
+  two = [Tensor.Backend.Xla(Tensor.Device.Neuron(0)), Tensor.Backend.Xla(Tensor.Device.Neuron(1))]
+  try Test.eq(try Server.jobs_for(0, two, -> { 6 }), 3)
+  try Test.eq(try Server.jobs_for(0, two.take(1), -> { 6 }), 6)
+  try Test.eq(try Server.jobs_for(0, two, -> { 1 }), 1)
+  try Test.eq(try Server.jobs_for(3, [Tensor.Backend.Reference], -> { 6 }), 3)
+  try Test.eq(try Server.jobs_for(0, [Tensor.Backend.Reference], -> { 6 }), 1)
+  try Test.eq(OP.int(try OP.parse(Server.parser(), []), "warm-jobs"), 0)
+  try Test.error?(Server.jobs_for(-1, [Tensor.Backend.Reference], -> { 6 }))
+  try Test.error?(Server.jobs_for(1025, [Tensor.Backend.Reference], -> { 6 }))
+  cpuinfo = "processor\t: 0\nmodel name\t: x\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n"
+  try Test.eq(
+    [Server.cpus_of(cpuinfo, ""), Server.cpus_of(cpuinfo, "max 100000"), Server.cpus_of(cpuinfo, "200000 100000")],
+    [4, 4, 2],
+  )
+
+  meminfo = "MemTotal:       128974848 kB\nMemFree:        1 kB\nMemAvailable:   104857600 kB\n"
+  Test.eq(
+    [
+      Server.memory_gb_of(meminfo, "", ""),
+      Server.memory_gb_of(meminfo, "max", "1"),
+      Server.memory_gb_of(meminfo, "42949672960", "10737418240"),
+    ],
+    [100, 100, 30],
+  )
+end
+
+## With `--warm-jobs 3` a group of plans of one replica compiles in up to three tasks at once, more than one and never
+## more than three; the replica's own pass finds the tasks' programs (about one compile a plan in all), and the replica
+## holds every plan open and answers. Each fake compile of our CPU plugin takes 300 ms
+## (`AGENTICA_ML_XLA_COMPILE_DELAY_MS`), in a probe of its own, as `xla_flags_test` of tensor does.
+def test_warm_jobs_compile_a_group_at_once_within_the_bound() -> Result[Void] = warm_jobs_run(3, 32, 2)
+
+## `--warm-jobs 1` runs nothing ahead: one compile at a time, each program once.
+def test_one_warm_job_runs_nothing_ahead() -> Result[Void] = warm_jobs_run(1, 32, 0)
+
+## Without `--warm-context` the replica compiles its 1-token prompt itself, then two tasks the decode steps of the
+## widths 1 and 2, which its own pass finds.
+def test_warm_jobs_run_ahead_of_the_basic_warm_up() -> Result[Void] = warm_jobs_run(2, 0, 0)
+
 ## Over a paged pool the warm-up steps the widths whose sequences fit in it: 3 usable blocks of 4 hold one 1-token
 ## prompt while it runs (the blocks of 8 tokens), so only width 1 is warmed; a larger pool warms every width.
 def test_paged_warmup_steps_the_widths_that_fit() -> Result[Void]
@@ -272,4 +317,59 @@ def with_chat(body: Fn[String, Result[Void]]) -> Result[Void]
   result = body.call(dir)
   _ = Path.remove(dir)
   result
+end
+
+## The last 4 lines of `xla_warm_jobs_probe` over the chat fixture `chat` with `--warm-jobs jobs` and `--warm-context
+## warm`, then `ahead true` when a group ran ahead in tasks.
+def warm_jobs_probe(chat: String, jobs: Int, warm: Int) -> Result[List[String]]
+  p = try Process.spawn_captured(
+    "agentica",
+    ["--schedulers", "4", "--max-steps", "400000000", "test/xla_warm_jobs_probe.agc", chat, "#{jobs}", "#{warm}"],
+    Process.Options(
+      timeout_ms: 600_000,
+      env: {
+        "AGENTICA_ML_NEURON_PLUGIN": try Xla.plugin_path(),
+        "AGENTICA_ML_XLA_CC_FLAGS": "1",
+        "AGENTICA_ML_XLA_COMPILE_DELAY_MS": "300",
+        "AGENTICA_ML_XLA_COMPILES": "8",
+        "AGENTICA_ML_NEURON_PROMPT_FLAGS": "-O1",
+        "AGENTICA_ML_NEURON_DECODE_FLAGS": "-O2",
+      },
+    ),
+  )
+
+  out = try Process.output(p, 600_000)
+  code = try Process.wait(p, 600_000)
+  return error("the probe exited with #{code}: #{out.stdout} #{out.stderr}") if code != 0
+  lines = out.stdout.strip.split("\n")
+  return error("the probe gave #{lines}") if lines.size < 4
+  ahead = lines.any? { |l| l.start_with?("precompiled ") }
+  ok(lines.drop(lines.size - 4).push("ahead #{ahead}"))
+end
+
+## `xla_warm_jobs_probe` with `--warm-jobs jobs` and `--warm-context warm` on one XLA device of our CPU plugin.
+## The basic warm-up's jobs share nothing (the replica compiled their prompt first), and with one job nothing runs at
+## once, so there `shared` is 0. The probe's lines end with whether a group ran ahead (a `precompiled` line).
+def warm_jobs_run(jobs: Int, warm: Int, shared: Int) -> Result[Void]
+  return ok() if !try Replicas.xla_present(Tensor.Device.Cpu)
+  # a NeuronCore takes one process, this one, so the probe could not open it
+  return ok() if Tensor.xla_device() != Tensor.Device.Cpu
+  return ok() if System.env("NEURON_CC_FLAGS").ok?
+  Replicas.with_chat do |dir|
+    lines = try warm_jobs_probe("#{dir}/chat", jobs, warm)
+    try Test.eq(lines.drop(2), ["plans open true", "answered true", "ahead #{jobs > 1}"])
+    peak = try lines[0].split(" ").last.to_i
+    if jobs == 1
+      try Test.eq(peak, 1)
+    else
+      try Test.assert(peak > 1 and peak <= jobs, lines[0])
+    end
+
+    # two jobs at once may compile a program they share (a cache's growth) twice, as xla.c does not wait for a compile
+    # in flight: up to `shared` more; a replica that compiled its plans again would come near twice its plans
+    words = lines[1].split(" ")
+    misses = try words[1].to_i
+    plans = try words[3].to_i
+    Test.assert(plans > 0 and misses <= plans + shared, lines[1])
+  end
 end
