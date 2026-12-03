@@ -212,7 +212,8 @@ jobs:
         # instead of passing them through the absent path.
         # --jobs 4: one test file per vCPU of the runner (the default runs one at a time); server/ keeps one, as its
         # queue-wait cases race a 10 ms deadline under load (ml#550). TENSOR_THREADS=1: ggml's CPU threads busy-wait, so
-        # four files with a thread per core each oversubscribe the runner and stall.
+        # four files with a thread per core each oversubscribe the runner and stall; server/ keeps it too (measured so,
+        # its model runs on the reference backend).
         env:
           TENSOR_REQUIRE_GGML: ${{ contains(fromJSON('["tensor", "nn", "train", "asr", "transformers", "hub", "vision"]'), matrix.package) && '1' || '' }}
           TENSOR_THREADS: '1'
