@@ -42,6 +42,7 @@ class CoverageCheck(unittest.TestCase):
     def test_the_whole_package_still_needs_every_excluded_file(self):
         out = self.run_check([("src/tensor.agc", 10, 10), ("src/torch.agc", 100, 0)])
         self.assertEqual(out.returncode, 2)
+        self.assertIn("src/torch_dtypes.agc", out.stderr)
 
 
 if __name__ == "__main__":

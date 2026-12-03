@@ -30,7 +30,8 @@ concurrency:
 env:
   # The native-gen release that regenerates and checks the native headers.
   NATIVE_GEN_TAG: native-gen-0.6.0
-  # The tensor/ test files that reach libtorch, for `git grep -E` (the torch and torch-arm64 jobs).
+  # The tensor/ test files that reach libtorch, for `git grep -E` (the torch and torch-arm64 jobs): those that name it
+  # and those that use a helper that builds Backend.Torch. A new such helper goes in this pattern.
   TORCH_FILES: 'Torch|TORCH|torch_support|prop_support'
 
 jobs:
@@ -270,7 +271,8 @@ jobs:
       # sha256 and fetches all of them when given no names. This runs after
       # `agentica test`, so the offline suite proves it needs no model (the
       # tests use no network either; the steps before it do clone). A package
-      # without the script skips this step.
+      # without the script skips this step. The models are cached by the script that pins their sha256: a cached file
+      # that matches is kept, any other is downloaded again.
       - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         if: hashFiles(format('{0}/tools/fetch-model.sh', matrix.package)) != ''
         with:
@@ -539,6 +541,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t files < <(git grep -l -E "$TORCH_FILES" -- 'test/*_test.agc')
+          [ "${#files[@]}" -gt 0 ]
           agentica test --coverage --max-steps 10000000 "${files[@]}"
 
       - name: Test the Agentica read path of BF16 on libtorch
@@ -864,18 +867,21 @@ jobs:
           sha256: ${{ steps.pin.outputs.sha256 }}
 
       # build-engine.sh keeps the build in ~/.cache/agentica-ml under a key of its own (commit, flags, compiler, CPU);
-      # the cache restores it, so a run that changes none of them compiles nothing.
+      # the cache restores it, so a run that changes none of them compiles nothing. The key holds the CPU hash that
+      # build-engine.sh uses on aarch64, so a runner with another CPU gets (and saves) a cache of its own.
       - name: Name the engine pin
         id: engine-pin
         shell: bash
         run: |
           mkdir -p ~/.cache/agentica-ml
           echo "ggml=$(git rev-parse HEAD:third_party/ggml)" >> "$GITHUB_OUTPUT"
+          cpu=$(grep -E '^(CPU implementer|CPU part|Features)' /proc/cpuinfo | head -n 3 | sha256sum | cut -c1-8)
+          echo "cpu=$cpu" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: ~/.cache/agentica-ml
-          key: engine-arm64-${{ matrix.package }}-${{ steps.engine-pin.outputs.ggml }}-${{ hashFiles('tensor/tools/build-engine.sh') }}
+          key: engine-arm64-${{ matrix.package }}-${{ steps.engine-pin.outputs.ggml }}-${{ steps.engine-pin.outputs.cpu }}-${{ hashFiles('tensor/tools/build-engine.sh') }}
 
       - name: Build the pinned ggml
         shell: bash
@@ -955,7 +961,8 @@ jobs:
 
   # The libtorch backend of tensor/ on linux-arm64, as the torch job: Ubuntu's libtorch-dev (not in 24.04, so the
   # runner is 26.04), tools/build-torch.sh, the optional native module built by `agentica install`, and the tensor files
-  # that reach libtorch (TORCH_FILES) with TENSOR_REQUIRE_TORCH=1. The Agentica archive is the linux-arm64 one (third column of tensor/AGENTICA_VERSION).
+  # that reach libtorch (TORCH_FILES) with TENSOR_REQUIRE_TORCH=1. The Agentica archive is the linux-arm64 one (third
+  # column of tensor/AGENTICA_VERSION).
   torch-arm64:
     needs: plan
     if: needs.plan.outputs.torch == 'true'
@@ -1011,6 +1018,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t files < <(git grep -l -E "$TORCH_FILES" -- 'test/*_test.agc')
+          [ "${#files[@]}" -gt 0 ]
           agentica test --max-steps 10000000 "${files[@]}"
 
   # `test` is the required check, so it carries the result of the other jobs.
