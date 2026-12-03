@@ -315,6 +315,7 @@ end
 def neuron?(backend: Tensor.Backend) -> Bool
   case backend
     Tensor.Backend.Xla(Tensor.Device.Neuron(_)) -> true
+    Tensor.Backend.Xla(Tensor.Device.Group(ds)) -> ds.any? { |d| neuron?(Tensor.Backend.Xla(d)) }
     _ -> false
   end
 end

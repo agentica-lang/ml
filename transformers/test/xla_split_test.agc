@@ -30,9 +30,11 @@ def test_qwen3_split_by_heads_answers_as_on_one_device() -> Result[Void]
         out.stdout.strip.split("\n"),
         [
           "devices 2",
-          "lies [0, 1, 1, -1, -1]",
+          "misplaced []",
           "logits true",
           "greedy true 7",
+          "qwen2 misplaced []",
+          "qwen2 logits true",
           "qwen2 the model splits by heads over 2 devices: 2 heads, 1 key and value heads and an MLP of 12 must each split evenly",
         ],
       )

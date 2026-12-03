@@ -314,7 +314,13 @@ def load(
   )
 
   case backend
-    Tensor.Backend.Xla(Tensor.Device.Group(ds)) -> split_heads(m, ds)
+    Tensor.Backend.Xla(Tensor.Device.Group(ds)) ->
+      split = split_heads(m, ds)
+      if not split.ok?
+        close_model(m)
+      end
+
+      split
     _ -> ok(m)
   end
 end
@@ -328,19 +334,32 @@ def split_heads(m: Qwen3, devices: List[Tensor.Device]) -> Result[Qwen3]
   given = weights(m)
   out: Map[String, Tensor.Tensor] = {}
   old: List[Tensor.Tensor] = []
+  made: List[Tensor.Tensor] = []
   for name in given.keys
     t = given[name]
     case split_axis(name)
       some(a) ->
-        out = out.put(name, try Tensor.split_over(t, devices, some(a)))
+        part = Tensor.split_over(t, devices, some(a))
+        if not part.ok?
+          Lift.close(made)
+          return error("#{name}: #{part.message}")
+        end
+
+        out = out.put(name, part.unwrap!)
+        made = made.push(part.unwrap!)
         old = old.push(t)
       none -> out = out.put(name, t)
     end
   end
 
-  split = try with_weights(m, out)
-  Lift.close(old)
-  ok(split)
+  case with_weights(m, out)
+    ok(split) ->
+      Lift.close(old)
+      ok(split)
+    error(e) ->
+      Lift.close(made)
+      error(e.message)
+  end
 end
 
 ## The batch `rows` of token ids (all of one length), through the model.

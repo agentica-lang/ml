@@ -145,7 +145,12 @@ def devices() -> List[Types.Device]
 end
 
 ## True when `device` can hold XLA tensors here: the module is built, the plugin loads, and it serves `device`.
-def available(device: Types.Device) -> Bool = index_of(device, "available").ok?
+def available(device: Types.Device) -> Bool
+  on = group_of(device)
+  return index_of(device, "available").ok? if on.empty?
+  distinct = (0...on.size).all? { |i| !on.drop(i + 1).include?(on[i]) }
+  distinct and on.all? { |d| group_of(d).empty? and available(d) }
+end
 
 ## The answer of every primitive the XLA backend has no eager form of.
 def compiled_only(op: String) -> Result[Types.Tensor]
@@ -169,6 +174,10 @@ end
 
 ## Creation: `start, start + step, ...` below `stop` (above for `step < 0`), made on the reference and uploaded.
 def arange(device: Types.Device, start: Int, stop: Int, step: Int, dtype: Types.Dtype) -> Result[Types.Tensor]
+  if group_of(device).empty?
+    _ = try ready(device, dtype, "arange")
+  end
+
   uploaded(device, try Reference.arange(start, stop, step, dtype))
 end
 
@@ -360,6 +369,12 @@ def split(
   )
 end
 
+## How many parts of a split tensor `read` reads: all of them with an axis, else one.
+def if_axis(axis: Optional[Int], n: Int) -> Int
+  return 1 if axis.none?
+  n
+end
+
 ## The devices of a `Group`, or none for one device.
 def group_of(device: Types.Device) -> List[Types.Device]
   case device
@@ -376,15 +391,20 @@ def replicated(
   dtype: Types.Dtype,
   make: Fn[Types.Device, Result[Types.Tensor]],
 ) -> Result[Types.Tensor]
+  for i in 0...devices.size
+    d = devices[i]
+    return error("a group is made of single devices, got #{Types.device_name(d)}") if !group_of(d).empty?
+    return error("#{Types.device_name(d)} is twice in a group") if devices.drop(i + 1).include?(d)
+  end
+
   buffers: List[XlaRaw.Buffer] = []
   for d in devices
     made = make.call(d)
-    if not made.ok? or !group_of(d).empty?
+    if not made.ok?
       for b in buffers
         Native.close(b)
       end
 
-      return error("a group is made of single devices, got #{Types.device_name(d)}") if made.ok?
       return error(made.message)
     end
 
@@ -691,7 +711,8 @@ def read(t: Types.Tensor) -> Result[List[Float]]
   case t.handle
     Types.Handle.XlaSplit(held) ->
       parts: List[List[Float]] = []
-      for h in held.buffers
+      # a tensor whole on each device is read once
+      for h in held.buffers.take(if_axis(held.split.axis, held.buffers.size))
         return error("to_list: the XLA tensor is closed") if Native.closed?(h)
         r = XlaRaw.readback(h)
         return error("to_list: #{r.message}") if !r.ok?

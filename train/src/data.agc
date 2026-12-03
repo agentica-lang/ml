@@ -249,6 +249,11 @@ def free(t: Tensor.Tensor) -> Void
     Tensor.Handle.Native(h) -> Native.close(h)
     Tensor.Handle.Ggml(h) -> Native.close(h)
     Tensor.Handle.Xla(h) -> Native.close(h)
+    Tensor.Handle.XlaSplit(p) ->
+      for h in p.buffers
+        Native.close(h)
+      end
+
     _ -> nil
   end
 end
@@ -357,6 +362,7 @@ def closed?(t: Tensor.Tensor) -> Bool
     Tensor.Handle.Native(h) -> Native.closed?(h)
     Tensor.Handle.Ggml(h) -> Native.closed?(h)
     Tensor.Handle.Xla(h) -> Native.closed?(h)
+    Tensor.Handle.XlaSplit(p) -> p.buffers.any? { |h| Native.closed?(h) }
     _ -> false
   end
 end

@@ -65,5 +65,11 @@ def test_a_group_is_named_by_its_devices_and_needs_one() -> Result[Void]
   try Test.eq(Types.backend_name(Tensor.Backend.Xla(two)), "Xla(Group(Neuron(0), Neuron(1)))")
   empty = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Group([])))
   try Test.eq(empty.message, "zeros: Group() is a group of devices: this takes one, or a split program")
-  Test.assert(!Tensor.available(Tensor.Backend.Ggml(two)), "ggml serves a group")
+  try Test.assert(!Tensor.available(Tensor.Backend.Ggml(two)), "ggml serves a group")
+  cpu = Tensor.Device.Cpu
+  try Test.assert(!Tensor.available(Tensor.Backend.Xla(Tensor.Device.Group([cpu, cpu]))), "a device named twice")
+  nested = Tensor.Device.Group([Tensor.Device.Group([cpu])])
+  try Test.assert(!Tensor.available(Tensor.Backend.Xla(nested)), "a nested group")
+  twice = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Group([cpu, cpu])))
+  Test.eq(twice.message, "Cpu is twice in a group")
 end
