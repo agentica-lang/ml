@@ -1025,7 +1025,7 @@ end
 ## An index outside `[0, rows)` is an error. On every backend but `Ggml` the answer is a new tensor. In a trace that
 ## runs on `Ggml` it is the cache written in place (`Trace.run`): `cache` must be an input of the function, read by no
 ## other node, and the result must be an output, which is the very tensor given; `cache` is consumed (see
-## `Trace.run`), even when the run fails, and the cache must be `F32`, or `F16` for `F32` rows (ggml rounds them; a value beyond 65504 becomes infinite, as in llama.cpp); the written cache is not checked for finite
+## `Trace.run`), even when the run fails, and the cache must be `F32`, or `F16` for `F32` rows (ggml rounds them; a value beyond 65504 becomes infinite, as in llama.cpp), or in a trace for XLA `BF16` for `F32` rows (rounded once, ml#491); the written cache is not checked for finite
 ## values. `Trace.eval` writes a copy. No gradient.
 def set_rows(cache: Types.Tensor, fresh: Types.Tensor, positions: Types.Tensor) -> Result[Types.Tensor]
   _ = try same_backend(cache, fresh, "set_rows")
@@ -1033,7 +1033,7 @@ def set_rows(cache: Types.Tensor, fresh: Types.Tensor, positions: Types.Tensor) 
   rank = cache.shape.size
   return error("set_rows needs a cache of rank 2 to 4, got #{cache.shape}") if rank < 2 or rank > 4
   _ = try float_only(cache, "set_rows")
-  if fresh.dtype != cache.dtype and !f16_cache?(cache, fresh)
+  if fresh.dtype != cache.dtype and !half_cache?(cache, fresh)
     return error("set_rows needs rows of #{Types.dtype_name(cache.dtype)}, got #{Types.dtype_name(fresh.dtype)}")
   end
 
@@ -2310,9 +2310,10 @@ def not_quantized(dtype: Types.Dtype, op: String) -> Result[Bool]
   ok(true)
 end
 
-## An `F16` cache `set_rows` writes `F32` rows into, which only a graph (a trace or `Ggml`) does.
-def f16_cache?(cache: Types.Tensor, fresh: Types.Tensor) -> Bool
-  return false if cache.dtype != Types.Dtype.F16 or fresh.dtype != Types.Dtype.F32
+## An `F16` or `BF16` cache `set_rows` writes `F32` rows into, which only a graph (a trace or `Ggml`) does.
+def half_cache?(cache: Types.Tensor, fresh: Types.Tensor) -> Bool
+  return false if fresh.dtype != Types.Dtype.F32
+  return false if cache.dtype != Types.Dtype.F16 and cache.dtype != Types.Dtype.BF16
   compiled?(cache)
 end
 

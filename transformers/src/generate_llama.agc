@@ -113,7 +113,7 @@ def stepped(m: Llama.Llama, req: KvDecoder.Request) -> Result[List[Tensor.Tensor
   room = req.room
   reach = req.reach
   mode = req.mode
-  compiled = req.compiled
+  half = req.half
   layers = m.config.num_hidden_layers
   width = Tensor.shape(xs[0])[0]
   d = m.config.hidden_size
@@ -140,8 +140,8 @@ def stepped(m: Llama.Llama, req: KvDecoder.Request) -> Result[List[Tensor.Tensor
 
     r = try layer(m.stack.blocks[i], h, reading, old, req)
     h = r.hidden
-    keys = keys.push(try Stepping.cached(r.key, compiled))
-    values = values.push(try Stepping.cached(r.value, compiled))
+    keys = keys.push(try Stepping.cached(r.key, half))
+    values = values.push(try Stepping.cached(r.value, half))
   end
 
   case mode

@@ -464,10 +464,15 @@ def half_cache?(backend: Tensor.Backend) -> Bool
   end
 end
 
-## The cache tensor `t` as it is kept: `F16` on `Ggml` (`half`), when it is not already.
-def cached(t: Tensor.Tensor, half: Bool) -> Result[Tensor.Tensor]
-  return ok(t) if not half or Tensor.dtype(t) == Tensor.Dtype.F16
-  Tensor.to_dtype(t, Tensor.Dtype.F16)
+## The cache tensor `t` as it is kept: in `half` (`F16` on `Ggml`, `BF16` on XLA, `KvDecoder.cache_dtype`), when it is
+## not already.
+def cached(t: Tensor.Tensor, half: Optional[Tensor.Dtype]) -> Result[Tensor.Tensor]
+  case half
+    some(d) ->
+      return ok(t) if Tensor.dtype(t) == d
+      Tensor.to_dtype(t, d)
+    none -> ok(t)
+  end
 end
 
 ## The old cache tensor `t` in `F32`.

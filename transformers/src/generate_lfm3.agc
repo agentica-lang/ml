@@ -193,8 +193,8 @@ def stepped(m: Lfm3.Lfm3, req: KvDecoder.Request) -> Result[List[Tensor.Tensor]]
 
         kept = try KvDecoder.attend_cached(try attention_of(l), x, old, seen, req)
         mixed = kept.answer
-        keys = keys.push(try Stepping.cached(kept.key, req.compiled))
-        values = values.push(try Stepping.cached(kept.value, req.compiled))
+        keys = keys.push(try Stepping.cached(kept.key, req.half))
+        values = values.push(try Stepping.cached(kept.value, req.half))
         attention_at += 1
     end
 

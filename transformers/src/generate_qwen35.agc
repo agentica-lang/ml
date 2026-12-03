@@ -199,8 +199,8 @@ def stepped(m: Qwen3_5.Qwen3_5, req: KvDecoder.Request) -> Result[List[Tensor.Te
     h = r.hidden
     case r.kv
       some(kv) ->
-        keys = keys.push(try Stepping.cached(kv.key, req.compiled))
-        values = values.push(try Stepping.cached(kv.value, req.compiled))
+        keys = keys.push(try Stepping.cached(kv.key, req.half))
+        values = values.push(try Stepping.cached(kv.value, req.half))
       none -> nil
     end
 

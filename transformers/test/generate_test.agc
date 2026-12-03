@@ -974,6 +974,33 @@ def test_xla_decode_steps_write_the_cache_in_place() -> Result[Void]
   end
 end
 
+## On XLA the cache of a model of `BF16` weights is kept in `BF16` after the prompt and after a decode step (ml#491),
+## and that of `F32` weights in `F32`.
+def test_an_xla_cache_follows_the_weights() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      for pair in [[Tensor.Dtype.BF16, Tensor.Dtype.BF16], [Tensor.Dtype.F32, Tensor.Dtype.F32]]
+        m = try Qwen3.open("#{dir}/half_bf16", backend, pair[0])
+        g = try Generate.open(m)
+        first = try Generate.step(g, Generate.start(), [1, 5, 2])
+        try Test.assert(
+          (first.cache.keys + first.cache.values).all? { |t| Tensor.dtype(t) == pair[1] },
+          "after the prompt",
+        )
+
+        next_step = try Generate.step(g, first.cache, [first.id])
+        kept = next_step.cache.keys + next_step.cache.values
+        try Test.assert(kept.all? { |t| Tensor.dtype(t) == pair[1] }, "after a decode step")
+        Generate.finish(next_step.cache)
+        Generate.close(g)
+        Qwen3.close_model(m)
+      end
+    end
+
+    ok()
+  end
+end
+
 ## With `weights: BF16` on XLA, the prompt and decode steps read every half weight as it is stored: both inputs of its
 ## product are bf16, and no weight is widened to `F32` or transposed on a run (ml#555). Only the matrices the loader
 ## keeps `F32` (fewer than `Load.HALF_MIN_ELEMENTS`) are read in `F32`.
