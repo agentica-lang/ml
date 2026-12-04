@@ -1488,17 +1488,23 @@ def attention(
 end
 
 # The `F32` rows `x` (`[b, heads, rows, width]`) as two `BF16` parts stacked on the rows, `[b, heads, 2 rows, width]`:
-# `x` rounded to bf16, then what the rounding left out. A product of them in bf16 with an `F32` result, its two halves
-# summed back (`put_summed`), is within about 2^-16 of the product of `x` in `F32`, so an attention that reads its
-# cache in bf16 rounds neither its query nor its softmax (ml#587). The keys and values are read once. An infinite `x`
-# leaves a NaN part, as no finite query or softmax does.
+# `x` cut to its top 16 bits, then what the cut left out, rounded. A product of them in bf16 with an `F32` result, its
+# two halves summed back (`put_summed`), is within about 2^-16 of the product of `x` in `F32`, so an attention that
+# reads its cache in bf16 rounds neither its query nor its softmax (ml#587). The keys and values are read once. The cut
+# is a mask of the bits, not a round trip through `BF16`, which XLA folds to `x` (and the second part to 0) on Neuron's
+# plugin. An infinite `x` leaves a NaN part, as no finite query or softmax does.
 def put_halves(l: Lines, x: String, shape: List[Int]) -> Result[Lines]
   wide = try ir_type(shape, Types.Dtype.F32)
+  word = try ir_type(shape, Types.Dtype.I32)
   narrow = try ir_type(shape, Types.Dtype.BF16)
-  l = try put_ir(l, "stablehlo.convert", [x], [wide], narrow)
+  l = try put_ir(l, "stablehlo.bitcast_convert", [x], [wide], word)
+  # 0xFFFF0000: the sign, the exponent and the top 7 bits of the mantissa, which a `BF16` holds exactly
+  l = try bits_with(l, "and", last(l), -65536, shape, word)
+  l = try put_ir(l, "stablehlo.bitcast_convert", [last(l)], [word], wide)
+  top = last(l)
+  l = try put_ir(l, "stablehlo.convert", [top], [wide], narrow)
   high = last(l)
-  l = try put_ir(l, "stablehlo.convert", [high], [narrow], wide)
-  l = try put_binary(l, "subtract", x, last(l), wide)
+  l = try put_binary(l, "subtract", x, top, wide)
   l = try put_ir(l, "stablehlo.convert", [last(l)], [wide], narrow)
   put_ir(
     l,
