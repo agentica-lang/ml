@@ -38,7 +38,9 @@ it so far, not an inf2. The requests go round the replicas in turn (a replica wh
 on), and the bounds below hold for each replica.
 
 `--split N` (with `--backend xla`) makes a replica per `N` devices instead, in order: its model is split by heads over
-them (ml#250), each device holding about `1/N` of the split weights and of the KV cache. `N` must divide the number
+them (ml#250), each device holding about `1/N` of the split weights and of the KV cache. A head of its own (not tied
+to the embedding) whose vocabulary `N` divides is split by the vocabulary too (ml#587): the greedy pick reduces its
+maximum across the devices, and a sampled step gathers the logits. `N` must divide the number
 of devices. Only our CPU plugin with two host devices has run it so far (`test/xla_serve_test.agc`: warmed up,
 batched, the reference backend's text).
 

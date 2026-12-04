@@ -1,9 +1,9 @@
 ## Writes the StableHLO of the steps of the Qwen3 in DIR with `bf16` weights, split by heads over the two host devices
-## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode, a
-## two-row decode over slots and the slot fills. Each plan gets `<plan key>.mlir`, its phase in `<plan key>.phase`
-## (`Prompt`, `Decode` or `Any`) and the flags of Neuron's compiler for that phase in `<plan key>.flags`. The text does
-## not depend on the device, so `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
-## `agentica tools/neuron_emit.agc DIR OUT`.
+## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode,
+## the same two sampled, a two-row decode over slots and the slot fills. Each plan gets `<plan key>.mlir`, its phase
+## in `<plan key>.phase` (`Prompt`, `Decode` or `Any`) and the flags of Neuron's compiler for that phase in `<plan
+## key>.flags`. The text does not depend on the device, so `tools/neuron_compile_check.py` compiles it for a
+## NeuronCore. Run from `transformers/`: `agentica tools/neuron_emit.agc DIR OUT`.
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
