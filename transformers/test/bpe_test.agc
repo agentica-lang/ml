@@ -59,6 +59,49 @@ def test_the_split_of_lfm3_groups_digits_and_ignores_merges() -> Result[Void]
   Test.error?(Bpe.parse(try S.replaced(text, "p{N}{1,3}", "p{N}{1,2}")))
 end
 
+## Qwen4's tokenizer (`PATTERN_MARKS`, no normalizer, `ignore_merges`, merges as `"a b"` lines, and `pre: "qwen4"` in GGUF):
+## `fixtures/bpe_qwen4.json` and `qwen4.gguf` match `tokenizers`, keep decomposed accents distinct from NFC, split
+## digits one at a time and long runs of spaces, and ignore merges when a piece is already in the vocabulary.
+def test_the_split_of_qwen4_uses_marks_no_nfc_and_ignores_merges() -> Result[Void]
+  tok = try Bpe.open("test/fixtures/bpe_qwen4.json")
+  try Test.assert(tok.marks and not tok.nfc and tok.ignore_merges, "qwen4 pattern flags were not read")
+  try Test.eq(tok.digits, 1)
+  try Test.assert(not tok.gpt2, "qwen4 gpt2 flag was set")
+  checked = try Golden.bpe_of(tok, "test/fixtures/bpe_qwen4_golden.json")
+  try Test.assert(checked > 100, "only #{checked} cases ran")
+  split = ->(text: String) { Bpe.split(Unicode.codepoints(text), true).map { |w| Unicode.text_of(w) } }
+  try Test.eq(split.call("a12345b"), ["a", "1", "2", "3", "4", "5", "b"])
+  try Test.eq(split.call("a    b"), ["a", "   ", " b"])
+  try Test.eq(split.call("    "), ["    "])
+  try Test.eq(split.call("it's DON'T"), ["it", "'s", " DON", "'T"])
+  acute = String.from_code(769)
+  try Test.eq(split.call("a#{acute}b"), ["a#{acute}b"])
+  try Test.assert(try Bpe.encode(tok, "e#{acute}") != try Bpe.encode(tok, "é"), "qwen4 should not NFC-normalize")
+
+  text = try File.read_text("test/fixtures/bpe_qwen4.json")
+  merging = try Bpe.parse(try S.replaced(text, "\"ignore_merges\": true", "\"ignore_merges\": false"))
+  changed = 0
+  for c in (try Golden.read("test/fixtures/bpe_qwen4_golden.json")).encode
+    if try Bpe.encode(merging, c.text) != c.ids
+      changed += 1
+    end
+  end
+
+  try Test.assert(changed > 0, "ignore_merges changed no ids")
+
+  S.with_fixtures("test/bpe_gguf_peer.py", "agentica-bpe-gguf-") do |dir|
+    gguf = try Bpe.open_gguf("#{dir}/qwen4.gguf")
+    try Test.assert(gguf.marks and not gguf.nfc and gguf.ignore_merges, "qwen4 gguf flags were not set")
+    try Test.eq(gguf.digits, 1)
+    try Test.eq(gguf.vocab, tok.vocab)
+    try Test.eq(gguf.pieces, tok.pieces)
+    try Test.eq(gguf.ranks, tok.ranks)
+    try Test.eq(gguf.added, tok.added)
+    gguf_checked = try Golden.bpe_of(gguf, "test/fixtures/bpe_qwen4_golden.json")
+    Test.eq(gguf_checked, checked)
+  end
+end
+
 ## SmolLM2's (SmolVLM's) pre-tokenizer: `Digits` with `individual_digits`, then ByteLevel with its own GPT-2 regex
 ## (`fixtures/bpe_gpt2.json`, no normalizer): a digit is a piece of its own and takes no space, a contraction is lower
 ## case only, and the ids are those of `tokenizers`.

@@ -309,7 +309,7 @@ Lift.close([features])
 
 ## Qwen4-Exp
 
-`Qwen4Exp.open(dir, backend)` (`pkg/transformers/qwen4_exp`) loads the text model of a Qwen4-Exp checkpoint (`model_type: "qwen4_exp"`, the architecture of `Qwen/Qwen3.8-Flash-Next`) or of a Qwen4 MoE checkpoint (`model_type: "qwen4_moe"`, such as `Qwen/Qwen4-35B-A3B`, which Hugging Face's `Qwen4Moe*` classes run as Qwen4-Exp) from the folder of its official repository (`config.json`, and `model.safetensors` or its index; `F32` in memory). `Qwen4Exp.run(m, rows, last)` is the forward over whole sequences, as `Qwen3_5.run` is, with no cache, and `Qwen4Exp.close_model(m)` frees the weights; `Generate` of `pkg/transformers/generate_qwen4_exp` generates with a cache.
+`Qwen4Exp.open(dir, backend)` (`pkg/transformers/qwen4_exp`) loads the text model of a Qwen4-Exp checkpoint (`model_type: "qwen4_exp"`, the architecture of `Qwen/Qwen3.8-Flash-Next`) or of a Qwen4 MoE checkpoint (`model_type: "qwen4_moe"`, such as `Qwen/Qwen4-35B-A3B`, which Hugging Face's `Qwen4Moe*` classes run as Qwen4-Exp) from the folder of its official repository (`config.json`, and `model.safetensors` or its index; `F32` in memory). Its tokenizer is `Bpe` (`PATTERN_MARKS`, no normalizer, `ignore_merges`, and `pre: "qwen4"` in GGUF) and its chat template `Chat.apply("qwen4_moe", ..., reasoning_effort:)`. `Qwen4Exp.run(m, rows, last)` is the forward over whole sequences, as `Qwen3_5.run` is, with no cache, and `Qwen4Exp.close_model(m)` frees the weights; `Generate` of `pkg/transformers/generate_qwen4_exp` generates with a cache.
 
 ```agentica
 import Qwen4Exp from "pkg/transformers/qwen4_exp"

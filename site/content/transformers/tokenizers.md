@@ -45,7 +45,7 @@ Hello, world!<|im_end|>
 
 ## Byte-level BPE
 
-`Bpe.open(path)` reads a Qwen tokenizer: NFC normalization, the Qwen split pattern (that of Qwen3 and Qwen2.5, or that of Qwen3.5, which counts the marks `\p{M}` as letters), bytes mapped to the byte-level alphabet, and BPE merges. A file with another pattern is an error. The tokenizer of `Qwen/Qwen3.5-0.8B` (248,070 tokens; the embedding has 248,320 rows) gives Hugging Face's ids on 1,827 encode and decode cases.
+`Bpe.open(path)` reads a Qwen tokenizer: NFC normalization (omitted when the file has no normalizer, as in Qwen4), the Qwen split pattern (that of Qwen3 and Qwen2.5, or that of Qwen3.5 and Qwen4, which counts the marks `\p{M}` as letters), bytes mapped to the byte-level alphabet, and BPE merges (`ignore_merges` when set). A file with another pattern is an error. `Bpe.open_gguf(path)` accepts `pre: "qwen4"` (`PATTERN_MARKS`, `ignore_merges`, no NFC normalization) alongside `pre: "qwen2"`. The tokenizer of `Qwen/Qwen3.5-0.8B` (248,070 tokens; the embedding has 248,320 rows) gives Hugging Face's ids on 1,827 encode and decode cases, and `Qwen/Qwen4-35B-A3B`'s `tokenizer-compat/tokenizer.json` (248,077 tokens) agrees on 751 encode and decode cases (`test/fixtures/qwen4_tokenizer_golden.json`).
 
 - `Bpe.parse(text)` reads the tokenizer from the text of a `tokenizer.json`, and `Bpe.open(path)` from its file.
 - `Bpe.encode(tok, text)` gives the ids. It adds no tokens; added tokens in the text (`<|im_start|>`) are one id each.

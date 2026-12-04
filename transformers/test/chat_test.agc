@@ -1,7 +1,8 @@
 ## `Chat.apply` against Hugging Face's `apply_chat_template` (`chat_golden.py`, `fixtures/chat_golden.json`) for the
 ## templates of Qwen2.5-Instruct and Qwen3, against `chat35_golden.py` (`fixtures/chat35_golden.json`) for the one
-## of Qwen3.5, against `chat_lfm3_golden.py` (`fixtures/chat_lfm3_golden.json`) for the one of LFM3, with tools, and
-## against `chat_smolvlm_golden.py` (`fixtures/chat_smolvlm_golden.json`) for the one of SmolVLM, with images.
+## of Qwen3.5, against `chat_qwen4_golden.py` (`fixtures/chat_qwen4_golden.json`) for Qwen4 MoE, against
+## `chat_lfm3_golden.py` (`fixtures/chat_lfm3_golden.json`) for the one of LFM3, with tools, and against
+## `chat_smolvlm_golden.py` (`fixtures/chat_smolvlm_golden.json`) for the one of SmolVLM, with images.
 ## Run from `transformers/`.
 
 import Chat from "../src/chat"
@@ -33,6 +34,19 @@ end
 
 struct Golden35
   cases: List[Case35]
+end
+
+struct CaseQwen4
+  messages: List[Turn]
+  add_generation_prompt: Bool
+  enable_thinking: Optional[Bool]
+  reasoning_effort: Optional[String]
+  error: Bool
+  text: String
+end
+
+struct GoldenQwen4
+  cases: List[CaseQwen4]
 end
 
 struct CaseVlm
@@ -178,6 +192,49 @@ def test_what_only_lfm3_reads_is_an_error_for_the_others() -> Result[Void]
   try Test.error?(Chat.apply("qwen3_5", [Chat.Message(role: "user", content: "Hi", thinking: some("t"))]))
   try Test.error?(Chat.apply("lfm3", []))
   Test.error?(Chat.apply("lfm3", hi, true, none, [{"name": JSON.from("f"), "defer_loading": JSON.from("yes")}]))
+end
+
+def test_the_text_is_that_of_the_template_of_qwen4() -> Result[Void]
+  golden = try JSON.decode(try File.read_text("test/fixtures/chat_qwen4_golden.json"), GoldenQwen4)
+  try Test.eq(golden.cases.size, 31)
+  for c in golden.cases
+    messages = c.messages.map { |t| Chat.Message(role: t.role, content: t.content) }
+    made = Chat.apply("qwen4_moe", messages, c.add_generation_prompt, c.enable_thinking, [], false, c.reasoning_effort)
+    if c.error
+      try Test.error?(made)
+    else
+      try Test.eq(try made, c.text)
+    end
+  end
+
+  hi = [Chat.Message(role: "user", content: "Hi")]
+  try Test.error?(Chat.apply("qwen3", hi, true, none, [], false, some("low")))
+  try Test.error?(Chat.apply("lfm3", hi, true, none, [], false, some("low")))
+  try Test.error?(Chat.apply("qwen4_moe", hi, true, none, [{"name": JSON.from("f")}]))
+  try Test.error?(Chat.apply("qwen4_moe", hi, true, none, [], true))
+  try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "user", content: "Hi", thinking: some("t"))]))
+  try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "tool", content: "42")]))
+  try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "narrator", content: "42")]))
+  try Test.error?(
+    Chat.apply(
+      "qwen4_moe",
+      [Chat.Message(role: "user", content: "Hi"), Chat.Message(role: "assistant", content: "<think>step</think>ok")],
+    ),
+  )
+
+  try Test.error?(
+    Chat.apply(
+      "qwen4_moe",
+      [Chat.Message(role: "user", content: "Hi"), Chat.Message(role: "assistant", content: "<think>step")],
+    ),
+  )
+
+  Test.error?(
+    Chat.apply(
+      "qwen4_moe",
+      [Chat.Message(role: "user", content: "Hi"), Chat.Message(role: "assistant", content: "step</think>ok")],
+    ),
+  )
 end
 
 private
