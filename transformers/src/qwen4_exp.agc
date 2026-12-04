@@ -27,6 +27,7 @@ import NGram from "pkg/nn/ngram"
 import Nn from "pkg/nn/nn"
 import Ple from "pkg/nn/ple"
 import Qsa from "pkg/nn/qsa"
+import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Lift from "lift"
@@ -111,11 +112,28 @@ struct Text
   eos: Int = -1
 end
 
+## A file-backed n-gram table whose rows are read on demand (`Tensor.rows_from_file`), never loaded whole.
+struct LazyTable
+  path: String
+  offset: Int
+  row_bytes: Int
+  format: Tensor.FloatFormat
+  rows: Int
+  width: Int
+end
+
+## Where a PLE layer reads its n-gram embeddings: an in-memory `Nn.Embedding` (safetensors) or a file-backed
+## `LazyTable` (GGUF, read row by row via `Tensor.rows_from_file`).
+enum PleTable
+  Loaded(Nn.Embedding)
+  Lazy(LazyTable)
+end
+
 ## The PLE of a layer: the hashing of its n-grams, their table and the layer that adds them to the stream.
 struct PleLayer
   ngram: NGram.NGram
   hashing: NGram.Hashing
-  table: Nn.Embedding
+  table: PleTable
   ple: Ple.Ple
 end
 
@@ -346,9 +364,19 @@ def run(m: Qwen4Exp, rows: List[List[Int]], last: Bool = false) -> Result[Tensor
     for l in m.layers
       case l.ple
         some(p) ->
-          args = args.push(
-            try NGram.ids_tensor(try NGram.ngram_ids(p.ngram, p.hashing, NGram.start(p.ngram), row), m.device),
-          )
+          gram_ids = NGram.ngram_ids(p.ngram, p.hashing, NGram.start(p.ngram), row)
+          if not gram_ids.ok?
+            Lift.close(args)
+            return error(gram_ids.message)
+          end
+
+          made = ple_input(p, gram_ids.unwrap!, m.device)
+          if not made.ok?
+            Lift.close(args)
+            return error(made.message)
+          end
+
+          args = args.push(made.unwrap!)
         none -> nil
       end
     end
@@ -386,6 +414,33 @@ def experts_of(e: Experts, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   Tensor.add(try Moe.moe(e.moe, x), try Tensor.mul(gate, try Nn.mlp(e.shared, x)))
 end
 
+## Prepares the PLE input tensor for `[tokens, heads]` n-gram `ids`: an `I32` id tensor for an in-memory table, or
+## the `F32` `[tokens * heads, width]` rows read lazily via `Tensor.rows_from_file` for a file-backed table.
+def ple_input(p: PleLayer, ids: List[List[Int]], backend: Tensor.Backend) -> Result[Tensor.Tensor]
+  case p.table
+    PleTable.Loaded(_) -> NGram.ids_tensor(ids, backend)
+    PleTable.Lazy(t) ->
+      flat: List[Int] = []
+      for row in ids
+        for id in row
+          flat = flat.push(id)
+        end
+      end
+
+      return error("ple: row id outside 0...#{t.rows}") if not ShapeRules.ple_row_ids_valid?(flat, t.rows)
+      Tensor.rows_from_file(t.path, t.offset, t.row_bytes, t.format, flat, backend, some(t.rows))
+  end
+end
+
+## The `[tokens, embed_dim]` n-gram embedding for `ple_input`: looked up in `Nn.Embedding`, or reshaped from the lazy
+## rows already read from disk.
+def ple_embed(p: PleLayer, input: Tensor.Tensor, tokens: Int) -> Result[Tensor.Tensor]
+  case p.table
+    PleTable.Loaded(table) -> NGram.embed(table, input)
+    PleTable.Lazy(t) -> Tensor.reshape(input, [tokens, NGram.heads(p.ngram) * t.width])
+  end
+end
+
 ## The tensors of `m` as `Trace` constants (`Lift`).
 def traced(m: Qwen4Exp) -> Qwen4Exp
   m.with(
@@ -416,15 +471,27 @@ def build_values_of(t: Tensor.Tensor) -> Result[List[Float]]
 end
 
 ## Loader helper shared with `Qwen4Gguf` to load `{name}` checking its shape is `want`.
-def build_weight(c: Hub.Checkpoint, name: String, want: List[Int], backend: Tensor.Backend) -> Result[Tensor.Tensor]
-  t = try Load.weight(c, name, want.size, backend)
+def build_weight(
+  c: Hub.Checkpoint,
+  name: String,
+  want: List[Int],
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
+) -> Result[Tensor.Tensor]
+  t = try Load.weight(c, name, want.size, backend, weights)
   try build_expect_shape(name, t, want)
   ok(t)
 end
 
 ## Loader helper shared with `Qwen4Gguf` to load `{prefix}` checking its weight shape is `want`.
-def build_dense(c: Hub.Checkpoint, prefix: String, want: List[Int], backend: Tensor.Backend) -> Result[Nn.Dense]
-  d = try Load.dense(c, prefix, backend)
+def build_dense(
+  c: Hub.Checkpoint,
+  prefix: String,
+  want: List[Int],
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
+) -> Result[Nn.Dense]
+  d = try Load.dense(c, prefix, backend, weights)
   try build_expect_shape("#{prefix}.weight", d.w, want)
   ok(d)
 end
@@ -457,9 +524,10 @@ def build_head(
   tied: Bool,
   config: Text,
   backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
 ) -> Result[Nn.Dense]
   return ok(Nn.Dense(w: tokens.table, b: none, out_in: true)) if tied
-  build_dense(c, prefix, [config.vocab_size, config.hidden_size], backend)
+  build_dense(c, prefix, [config.vocab_size, config.hidden_size], backend, weights)
 end
 
 ## Loader helper shared with `Qwen4Gguf` to construct the shared `Nn.Rope`.
@@ -521,6 +589,8 @@ def build_delta(
   norm: Tensor.Tensor,
   output: Nn.Dense,
   config: Text,
+  tiled_v: Bool = false,
+  qkv_gate: Optional[Nn.Dense] = none,
 ) -> Delta.GatedDeltaNet
   Delta.GatedDeltaNet(
     qkv: qkv,
@@ -538,6 +608,8 @@ def build_delta(
     value_dim: config.linear_value_head_dim,
     eps: config.rms_norm_eps,
     sigmoid_gate: config.output_gate_type.unwrap_or(config.hidden_act) == "sigmoid",
+    qkv_gate: qkv_gate,
+    tiled_v: tiled_v,
   )
 end
 
@@ -549,6 +621,7 @@ def build_indexed(
   load_index: Fn[Tensor.Backend, Result[Nn.Dense]],
   config: Text,
   backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
 ) -> Result[Indexed]
   width = config.hidden_size
   heads = config.num_attention_heads
@@ -560,10 +633,10 @@ def build_indexed(
   ok(
     Indexed(
       attention: Nn.Attention(
-        query: try build_dense(c, "#{p}#{names.q}", [2 * heads * config.head_dim, width], backend),
-        key: try build_dense(c, "#{p}#{names.k}", [kv, width], backend),
-        value: try build_dense(c, "#{p}#{names.v}", [kv, width], backend),
-        output: try build_dense(c, "#{p}#{names.o}", [width, heads * config.head_dim], backend),
+        query: try build_dense(c, "#{p}#{names.q}", [2 * heads * config.head_dim, width], backend, weights),
+        key: try build_dense(c, "#{p}#{names.k}", [kv, width], backend, weights),
+        value: try build_dense(c, "#{p}#{names.v}", [kv, width], backend, weights),
+        output: try build_dense(c, "#{p}#{names.o}", [width, heads * config.head_dim], backend, weights),
         heads: heads,
         kv_heads: some(config.num_key_value_heads),
         rope: some(rope),
@@ -594,34 +667,44 @@ def build_experts(
   load_exps: Fn[Tensor.Backend, Result[List[Tensor.Tensor]]],
   config: Text,
   backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
 ) -> Result[Experts]
   width = config.hidden_size
   count = config.num_experts
   shared = config.shared_expert_intermediate_size
   router = try build_dense(c, "#{p}#{names.router}", [count, width], backend)
   shared_mlp = Nn.Mlp(
-    up: try build_dense(c, "#{p}#{names.up_shexp}", [shared, width], backend),
-    down: try build_dense(c, "#{p}#{names.down_shexp}", [width, shared], backend),
+    up: try build_dense(c, "#{p}#{names.up_shexp}", [shared, width], backend, weights),
+    down: try build_dense(c, "#{p}#{names.down_shexp}", [width, shared], backend, weights),
     activation: Nn.Activation.Silu,
-    gate: some(try build_dense(c, "#{p}#{names.gate_shexp}", [shared, width], backend)),
+    gate: some(try build_dense(c, "#{p}#{names.gate_shexp}", [shared, width], backend, weights)),
   )
 
   shared_gate = try load_shared_gate.call(backend)
   tensors = try load_exps.call(backend)
-  ok(
-    Experts(
-      moe: Moe.Moe(
+  moe = case tensors.size
+    3 ->
+      Moe.Moe(
+        router: router,
+        gate_up: tensors[0],
+        down: tensors[2],
+        top_k: config.num_experts_per_tok,
+        activation: Nn.Activation.Silu,
+        normalize: config.norm_topk_prob,
+        up: some(tensors[1]),
+      )
+    _ ->
+      Moe.Moe(
         router: router,
         gate_up: tensors[0],
         down: tensors[1],
         top_k: config.num_experts_per_tok,
         activation: Nn.Activation.Silu,
         normalize: config.norm_topk_prob,
-      ),
-      shared: shared_mlp,
-      shared_gate: shared_gate,
-    ),
-  )
+      )
+  end
+
+  ok(Experts(moe: moe, shared: shared_mlp, shared_gate: shared_gate))
 end
 
 ## Loader helper shared with `Qwen4Gguf` to build a `PleLayer` block in checkpoint order.
@@ -631,10 +714,11 @@ def build_ple_of(
   names: PleNames,
   ngram: NGram.NGram,
   hashing: NGram.Hashing,
-  table: Nn.Embedding,
+  table: PleTable,
   load_conv: Fn[Tensor.Backend, Result[Tensor.Tensor]],
   config: Text,
   backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
 ) -> Result[PleLayer]
   width = config.hidden_size
   stream = config.hc_count * width
@@ -646,8 +730,8 @@ def build_ple_of(
       hashing: hashing,
       table: table,
       ple: Ple.Ple(
-        key: try build_dense(c, "#{p}#{names.key}", [stream, embed], backend),
-        value: try build_dense(c, "#{p}#{names.value}", [width, embed], backend),
+        key: try build_dense(c, "#{p}#{names.key}", [stream, embed], backend, weights),
+        value: try build_dense(c, "#{p}#{names.value}", [width, embed], backend, weights),
         key_norm: try build_rms(c, "#{p}#{names.key_norm}", stream, eps, backend, some(width), names.add_one),
         query_norm: try build_rms(c, "#{p}#{names.query_norm}", stream, eps, backend, some(width), names.add_one),
         conv_norm: try build_rms(c, "#{p}#{names.conv_norm}", stream, eps, backend, some(width), names.add_one),
@@ -995,7 +1079,7 @@ def sf_ple(c: Hub.Checkpoint, p: String, index: Int, config: Text, backend: Tens
   )
 
   load_conv = ->(b: Tensor.Backend) { depthwise(c, "#{p}conv1d.weight", stream, config.ple_conv_kernel_size, b) }
-  build_ple_of(c, p, names, n, h, table, load_conv, config, backend)
+  build_ple_of(c, p, names, n, h, PleTable.Loaded(table), load_conv, config, backend)
 end
 
 ## One sequence: the stream `[seq, hc_count * width]` through a layer, with the n-gram ids of its PLE.
@@ -1004,7 +1088,8 @@ def through(m: Qwen4Exp, l: Layer, stream: Tensor.Tensor, grams: Optional[Tensor
   x = stream
   case l.ple
     some(p) ->
-      embedded = try NGram.embed(p.table, try grams.to_result("a PLE layer needs its n-gram ids"))
+      gram_t = try grams.to_result("a PLE layer needs its n-gram ids")
+      embedded = try ple_embed(p, gram_t, Tensor.shape(x)[0])
       x = try Tensor.add(x, (try Ple.ple(p.ple, x, embedded, try Ple.ple_start(p.ple, backend))).out)
     none -> nil
   end
@@ -1092,8 +1177,13 @@ def traced_layer(l: Layer) -> Layer
 
   ple = l.ple.map do |p|
     e = p.ple
+    t = case p.table
+      PleTable.Loaded(emb) -> PleTable.Loaded(Lift.embedding(emb))
+      PleTable.Lazy(_) -> p.table
+    end
+
     p.with(
-      table: Lift.embedding(p.table),
+      table: t,
       ple: e.with(
         key: Lift.dense(e.key),
         value: Lift.dense(e.value),
@@ -1143,7 +1233,12 @@ def layer_parts(l: Layer) -> List[Tensor.Tensor]
   case l.ple
     some(p) ->
       e = p.ple
-      out = out + [p.table.table, e.conv] + Lift.dense_parts(e.key) + Lift.dense_parts(e.value)
+      t = case p.table
+        PleTable.Loaded(emb) -> [emb.table]
+        PleTable.Lazy(_) -> []
+      end
+
+      out = out + t + [e.conv] + Lift.dense_parts(e.key) + Lift.dense_parts(e.value)
       out + Lift.norm_parts(e.key_norm) + Lift.norm_parts(e.query_norm) + Lift.norm_parts(e.conv_norm)
     none -> out
   end
