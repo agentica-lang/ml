@@ -8,7 +8,9 @@
 ## `xla` runs on `Backend.Xla` with the plugin of the cache, or on a NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`.
 ## `BATCH=n` (n > 1) decodes `n` rows together with `Generate.step_batch` (prompts that differ in their last id), and
 ## the decode rate is then the tokens of all the rows; with `SLOTS=1` on XLA the rows decode over a slot cache
-## (`Generate.step_slots`, ml#557) instead. `WEIGHTS=f16` (or `bf16`) loads the big matrices as half weights
+## (`Generate.step_slots`, ml#557) instead. `SAMPLE=1` (one row) samples each id (temperature 0.8, `top_p` 0.95): on XLA
+## drawn in the graph (`Generate.step_draw`, ml#493), or on the host with `AGENTICA_ML_HOST_DRAW=1` (`step_top` and
+## `Sample.pick_top`). `WEIGHTS=f16` (or `bf16`) loads the big matrices as half weights
 ## (off by default) and `VULKAN_FP16=0` makes Vulkan multiply in exact `float32` (fp16 is the default).
 ## `AGENTICA_ML_KV=host` keeps the KV cache in host memory (`Placement.Kv.Host`). `AGENTICA_ML_MAX_DEVICE_BYTES=n` puts
 ## on a Vulkan device the most blocks that fit `n` bytes of it (`Qwen3.layers_that_fit`, printed as `LAYERS`), and it
@@ -17,6 +19,7 @@
 import Generate from "../src/generate"
 import Placement from "../src/placement"
 import Qwen3 from "../src/qwen3"
+import Sample from "../src/sample"
 import Load from "pkg/hub/load"
 import Lower from "pkg/tensor/lower"
 import Tensor from "pkg/tensor/tensor"
@@ -102,6 +105,7 @@ def batch_from_env() -> Result[Int]
 end
 
 def passes(g: Generate.Generator, prompt: List[Int], rows: Int) -> Result[List[Int]]
+  return sampled(g, prompt) if rows == 1 and System.env("SAMPLE").unwrap_or("") == "1"
   return pass(g, prompt) if rows == 1
   return slotted(g, prompt, rows) if System.env("SLOTS").unwrap_or("") == "1"
   batched(g, prompt, rows)
@@ -167,6 +171,38 @@ def pass(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
     s = try Generate.step(g, cache, [id])
     cache = s.cache
     id = s.id
+  end
+
+  decoded = Time.monotonic_ms - started
+  Generate.finish(cache)
+  ok([fed, decoded])
+end
+
+## `pass` with each id sampled: drawn in the graph on XLA, or on the host (`AGENTICA_ML_HOST_DRAW=1`, or off XLA).
+def sampled(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
+  s = Sample.Sampling(temperature: 0.8, top_p: 0.95, seed: 1)
+  k = Sample.window(s, g.model.config.vocab_size)
+  host = System.env("AGENTICA_ML_HOST_DRAW").unwrap_or("") == "1" or !Generate.buckets?(g)
+  started = Time.monotonic_ms
+  first = try Generate.step(g, Generate.start(), prompt)
+  fed = Time.monotonic_ms - started
+  cache = first.cache
+  id = first.id
+  state = Sample.start(s)
+  started = Time.monotonic_ms
+  for _ in 0...NEW
+    if host
+      top = try Generate.step_top(g, cache, [id], k)
+      d = try Sample.pick_top(top.ids, top.logits, s, state)
+      cache = top.cache
+      id = d.id
+      state = d.state
+    else
+      state = Sample.after(state)
+      p = try Generate.step_draw(g, cache, [id], k, Sample.draw_inputs(s, state))
+      cache = p.cache
+      id = p.id
+    end
   end
 
   decoded = Time.monotonic_ms - started

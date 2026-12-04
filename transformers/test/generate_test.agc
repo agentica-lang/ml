@@ -23,6 +23,12 @@ import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import XlaDevice from "pkg/tensor/xla_device"
 
+## How far from the edge of two ids a draw lies for the graph's F32 draw to be the host's.
+DRAW_MARGIN = 1.0e-4
+
+## A masked logit: the float overflows to it.
+MINUS_INF = 0.0 - 1.0e308 * 10.0
+
 ABS = 0.000000001
 REL = 0.000000001
 
@@ -1218,4 +1224,179 @@ def tensor_bytes(ts: List[Tensor.Tensor]) -> Int
   end
 
   total
+end
+
+## On XLA the sampled id is drawn in the graph (ml#493, `Stepping.drawn`, traced on the reference backend too): over
+## fixed logits, at every draw whose
+## uniform number lies more than `DRAW_MARGIN` from the edge of two ids (most of them), it is the id `Sample.pick_top`
+## draws on the host. The graph sums in F32, the host in F64, so a draw nearer the edge may take the other id.
+def test_a_draw_in_the_graph_is_the_draw_of_the_host() -> Result[Void]
+  # the reference backend runs each sum element by element: few ids and draws
+  draw_cases(S.REF, 24, 4)
+end
+
+## `test_a_draw_in_the_graph_is_the_draw_of_the_host` on XLA, with masked ids, and a NaN or nothing but masked ids
+## as an error.
+def test_a_draw_in_the_graph_is_the_draw_of_the_host_on_xla() -> Result[Void]
+  for backend in try S.xla_backends()
+    try draw_cases(backend, 256, 20)
+  end
+
+  ok()
+end
+
+## The draws of `test_a_draw_in_the_graph_is_the_draw_of_the_host` over `vocab` logits, `rounds` per sampling.
+def draw_cases(backend: Tensor.Backend, vocab: Int, rounds: Int) -> Result[Void]
+  state = 7
+  logits: List[Float] = []
+  for _ in 0...vocab
+    state = Sample.after(state)
+    logits = logits.push((state % 10007).to_f / 1000.0)
+  end
+
+  if backend != S.REF
+    # masked ids, which the reference backend refuses as inputs
+    logits = logits.set(3, MINUS_INF).set(17, MINUS_INF)
+  end
+
+  x = try Tensor.from_list(logits.map { |v| Tensor.Values.Float(v) }, [vocab], Tensor.Dtype.F32, backend)
+  samplings = [
+    Sample.Sampling(temperature: 0.7, seed: 1),
+    # SPAN times 0.2 is 6, under the spread of the logits: the lowest are cut
+    Sample.Sampling(temperature: 0.2, seed: 4),
+    Sample.Sampling(temperature: 1.0, top_k: 12, seed: 2),
+    Sample.Sampling(temperature: 1.3, top_p: 0.9, seed: 3),
+  ]
+
+  checked = 0
+  for s in samplings
+    k = Sample.window(s, vocab)
+    top = try Trace.eval([x], ->(xs: List[Tensor.Tensor]) { Stepping.top_candidates(xs[0], k) })
+    ranked = try Stepping.ranked(try Tensor.to_list(top), k, vocab)
+    draws = Sample.start(s)
+    for _ in 0...rounds
+      next_state = Sample.after(draws)
+      host = try Sample.pick_top(ranked.ids, ranked.logits, s, draws)
+      inputs = try Tensor.from_list(
+        Sample.draw_inputs(s, next_state).map { |v| Tensor.Values.Float(v) },
+        [3],
+        Tensor.Dtype.F32,
+        backend,
+      )
+
+      drawn = try Trace.eval([top, inputs], ->(xs: List[Tensor.Tensor]) { Stepping.drawn(xs[0], k, xs[1]) })
+      id = try Stepping.chosen(try Tensor.to_list(drawn), vocab)
+      Lift.close([inputs, drawn])
+      if try edge_margin(ranked.logits, s, next_state) > DRAW_MARGIN
+        try Test.eq(id, host.id)
+        checked += 1
+      end
+
+      draws = next_state
+    end
+
+    Lift.close([top])
+  end
+
+  Lift.close([x])
+  try Test.assert(checked * 10 >= rounds * 4 * 9, "only #{checked} of #{rounds * 4} draws were away from an edge")
+  return ok() if backend == S.REF
+
+  # a NaN among the largest logits, or nothing but masked ids, is an error, as on the host
+  cases = [logits.set(5, MINUS_INF - MINUS_INF), logits.map { |_| MINUS_INF }]
+  for c in 0...4
+    bad = cases[c % 2]
+    # with a top_p under 1 too, where nothing is kept
+    top_p = [1.0, 0.9][c / 2]
+    y = try Tensor.from_list(bad.map { |v| Tensor.Values.Float(v) }, [vocab], Tensor.Dtype.F32, backend)
+    inputs = try Tensor.from_list([0.5, 1.0, top_p].map { |v| Tensor.Values.Float(v) }, [3], Tensor.Dtype.F32, backend)
+    drawn = try Trace.eval(
+      [y, inputs],
+      ->(xs: List[Tensor.Tensor]) { Stepping.drawn(try Stepping.top_candidates(xs[0], vocab), vocab, xs[1]) },
+    )
+
+    try Test.error?(Stepping.chosen(try Tensor.to_list(drawn), vocab))
+    Lift.close([y, inputs, drawn])
+  end
+
+  ok()
+end
+
+## A sampled `generate` on XLA draws in the graph and gives the ids of the host's draws (`step_top` and
+## `Sample.pick_top`) for a seed whose every draw lies more than `DRAW_MARGIN` from the edge of two ids.
+def test_an_xla_sampled_generate_draws_the_ids_of_the_host() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      s = Sample.Sampling(temperature: 0.8, top_p: 0.95, seed: 21)
+      prompt = [1, 5, 2]
+      host: List[Int] = []
+      cache = Generate.start()
+      feed = prompt
+      state = Sample.start(s)
+      least = 1.0
+      for _ in 0...12
+        top = try Generate.step_top(g, cache, feed, Sample.window(s, m.config.vocab_size))
+        least = [least, try edge_margin(top.logits, s, Sample.after(state))].min.unwrap!
+        d = try Sample.pick_top(top.ids, top.logits, s, state)
+        cache = top.cache
+        state = d.state
+        host = host.push(d.id)
+        feed = [d.id]
+      end
+
+      Generate.finish(cache)
+      got = try Generate.generate(g, prompt, 12, [], some(s))
+      keys = (try Generate.plan_texts(g)).keys
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.assert(least > DRAW_MARGIN, "the fixture's draws come within #{least} of an edge: pick another seed")
+      try Test.assert(keys.any? { |key| key.include?(" draw ") }, "no step drew in the graph: #{keys}")
+      try Test.eq(got, host)
+    end
+
+    ok()
+  end
+end
+
+## How far the uniform number of the draw at `state` lies from the edges of the cumulative mass of `logits` (largest
+## first) under `s`, the host's probabilities.
+def edge_margin(logits: List[Float], s: Sample.Sampling, state: Int) -> Result[Float]
+  probabilities = try Sample.probabilities(logits, s)
+  u = Sample.draw_inputs(s, state)[0]
+  seen = 0.0
+  least = 1.0
+  for p in probabilities
+    seen += p
+    least = [least, (seen - u).abs].min.unwrap!
+  end
+
+  ok(least)
+end
+
+## A draw over more than `Sample.MAX_CANDIDATES` ids (a large `top_k`) is the host's: the graph's sums are `[k, k]`.
+def test_a_wide_top_k_draws_on_the_host() -> Result[Void]
+  candidates = (0...300).to_a
+  d = Stepping.Decoder(
+    usable: 400,
+    limit: 32,
+    empty: 0,
+    pick: ->(c: Int, _ids: List[Int]) { ok(Stepping.Picked(id: 1, cache: c + 1)) },
+    top: ->(c: Int, _ids: List[Int], k: Int) {
+      ok(
+        Stepping.Candidates(
+          ids: candidates.take(k),
+          logits: candidates.take(k).map { |i| 0.0 - i.to_f },
+          cache: c + 1,
+        ),
+      )
+    },
+    finish: ->(_c: Int) { nil },
+    draw: some(->(_c: Int, _ids: List[Int], _k: Int, _inputs: List[Float]) { error("drew in the graph") }),
+  )
+
+  wide = try Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(top_k: 300, seed: 1)))
+  try Test.eq(wide.size, 3)
+  Test.error?(Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(seed: 1))))
 end

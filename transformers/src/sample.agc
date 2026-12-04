@@ -1,6 +1,7 @@
 ## Choosing the next id from the logits by sampling, with the order of Hugging Face's warpers: the temperature, then
 ## `top_k`, then `top_p`, and a draw from what is left. The pick is on the host, over the logits that
-## `Generate.step_top` reads back (the largest logits only); greedy decoding (`none`) stays in the graph.
+## `Generate.step_top` reads back (the largest logits only), except on XLA, where the graph draws by the same rules
+## (`Stepping.drawn`, ml#493); greedy decoding (`none`) stays in the graph.
 
 ## Logits more than this below the largest carry less than e^-30 (1e-13) of the mass: they are not candidates.
 SPAN = 30.0
@@ -37,7 +38,7 @@ end
 def start(s: Sampling) -> Int
   state = s.seed % (MODULUS - 1) + 1
   for _ in 0...3
-    state = (state * 48271) % MODULUS
+    state = after(state)
   end
 
   state
@@ -49,11 +50,18 @@ def pick(logits: List[Float], s: Sampling, state: Int) -> Result[Drawn]
   return error("pick needs logits") if logits.empty?
   return ok(Drawn(id: first_largest(logits), state: state)) if s.temperature == 0.0
 
-  next_state = (state * 48271) % MODULUS
+  next_state = after(state)
   u = next_state.to_f / MODULUS.to_f
   kept = try candidates(logits, s)
   ok(Drawn(id: draw(kept, u), state: next_state))
 end
+
+## The state of the generator after `state`: one draw.
+def after(state: Int) -> Int = (state * 48271) % MODULUS
+
+## The inputs of a draw in the graph (`Stepping.drawn`) at the state `state` after the draw (`after`): the uniform number
+## of `pick_top`, one over the temperature of `s` and its `top_p`.
+def draw_inputs(s: Sampling, state: Int) -> List[Float] = [state.to_f / MODULUS.to_f, 1.0 / s.temperature, s.top_p]
 
 ## How many of the largest logits a step reads back for `s` (`Generate.step_top`): its `top_k` when set, else
 ## `MAX_CANDIDATES`, and at most `vocab`.
@@ -85,7 +93,7 @@ def pick_top(ids: List[Int], logits: List[Float], s: Sampling, state: Int) -> Re
   return error("the logits are not finite") if top - top != 0.0
 
   near = found.select { |c| c.score >= top - SPAN * s.temperature }
-  next_state = (state * 48271) % MODULUS
+  next_state = after(state)
   kept = try shaped(near, s)
   ok(Drawn(id: draw(kept, next_state.to_f / MODULUS.to_f), state: next_state))
 end
