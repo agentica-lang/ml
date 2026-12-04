@@ -450,7 +450,9 @@ def lazy_ple_table(h: Gguf.Header, entry: Shards.Entry, width: Int) -> Result[Qw
     return error("#{h.path}: per_layer_token_embd.weight width #{width} does not fit #{entry.dtype} blocks")
   end
 
-  return error("#{h.path}: per_layer_token_embd.weight offset #{h.base} + #{entry.start} is out of range") if offset < 0
+  if offset < 0
+    return error("#{h.path}: per_layer_token_embd.weight offset #{h.base} + #{entry.start} is out of range")
+  end
 
   need = ShapeRules.ple_row_offset(offset, row_bytes, rows)
   return error("#{h.path}: per_layer_token_embd.weight needs more than #{I64_MAX} bytes") if need < 0

@@ -306,14 +306,8 @@ def test_qwen4_q4km_refuses_ple_table_offsets_past_i64_at_open() -> Result[Void]
   past_rows = h.with(tensors: h.tensors.map { |e| grow_ple_rows(e, most / 8) })
 
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
-    try S.expect_error(
-      Qwen4Gguf.load(Hub.gguf_checkpoint(past_start), backend, Tensor.Dtype.Q4_K),
-      "is out of range",
-    )
-    try S.expect_error(
-      Qwen4Gguf.load(Hub.gguf_checkpoint(past_rows), backend, Tensor.Dtype.Q4_K),
-      "needs more than",
-    )
+    try S.expect_error(Qwen4Gguf.load(Hub.gguf_checkpoint(past_start), backend, Tensor.Dtype.Q4_K), "is out of range")
+    try S.expect_error(Qwen4Gguf.load(Hub.gguf_checkpoint(past_rows), backend, Tensor.Dtype.Q4_K), "needs more than")
   end
 
   ok()
