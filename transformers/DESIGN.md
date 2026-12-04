@@ -384,9 +384,13 @@ generation prompt is `<think>\n` or, with `enable_thinking: some(false)`, the
 empty block. `enable_thinking` is an `Optional[Bool]` that is `none` by
 default, and `none` is what each template does when it is not told: Qwen3
 thinks, Qwen3.5 does not (its template thinks only when the option is exactly
-true), and Qwen2.5 refuses only `some(false)`. The `tokenizer.json` of
-Qwen2.5 writes a merge as `"a b"`, where Qwen3's writes `["a", "b"]`;
-`src/tokenizer/bpe.agc` reads both.
+true), and Qwen2.5 refuses only `some(false)`. `qwen4_moe` follows the template of Qwen4 MoE (`test/chat_qwen4_golden.py`, `fixtures/chat_qwen4_golden.json`):
+it accepts `reasoning_effort` (`"xhigh"`, `"high"`, `"low"` or `"off"`, defaulting to `"high"`, or `"off"` when
+`enable_thinking` is `some(false)`, refusing conflicting or unknown values), prepends a system turn
+`"Reasoning effort is set to <effort>."`, keeps `system` and `user` contents verbatim, strips every `assistant`
+message with `<think></think>` before it, and ends with `<|im_start|>assistant\n<think>` (or `<think></think>` when
+effort is `"off"`). The `tokenizer.json` of Qwen2.5 writes a merge as `"a b"`, where Qwen3's writes `["a", "b"]`;
+`src/tokenizer/bpe.agc` reads both, and `Bpe.from_gguf` reads `pre` `"qwen2"` and `"qwen4"`.
 
 ## Granite MoE
 
@@ -953,6 +957,15 @@ error row per config field.
   model that reads no images taking a sight, the sections of the config ignored, `mrope_interleaved: false` accepted,
   the model skipping the splice. The attention not passing the masks to `project` survives: `project` makes the same
   masks itself, only once for each layer.
+- `test/bpe_test.agc` on `fixtures/bpe_qwen4.json`, a tiny tokenizer with Qwen4's configuration (`PATTERN_MARKS`, no
+  normalizer, `ignore_merges`, merges as `"a b"` lines; `test/tokenizer_golden.py qwen4`, `tokenizers` 0.23.3), and
+  `qwen4.gguf` (`bpe_gguf_peer.py`, `pre: "qwen4"`): the ids and text of `tokenizers`, single-digit splits, long runs
+  of spaces, contractions, marks, and non-NFC preservation. `test/qwen4_tokenizer_test.agc` (gated by `QWEN4_MODEL`)
+  and `tools/tokenizer_check.agc bpe` check `Qwen/Qwen4-35B-A3B`'s `tokenizer-compat/tokenizer.json` against
+  `test/fixtures/qwen4_tokenizer_golden.json` (556 encode and decode cases agree).
+- `test/chat_test.agc` against `test/chat_qwen4_golden.py` (`transformers` 5.26.0, the sha256 of `chat_template.jinja`
+  and `tokenizer_config.json` asserted): 32 conversations of the Qwen4 MoE template (`reasoning_effort` set and unset,
+  `enable_thinking`, `add_generation_prompt`, multi-turn, assistant whitespace trimming, and 5 error cases).
 - `test/bpe_test.agc` on `fixtures/bpe_marks.json`, a tiny tokenizer with the
   split of Qwen3.5 (`test/tokenizer_golden.py marks`, `tokenizers` 0.23.3):
   the ids and text of `tokenizers` on the strings of the BPE test, 16 where a
