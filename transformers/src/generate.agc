@@ -1709,7 +1709,7 @@ def batch_heads(a: Nn.Attention, x: Tensor.Tensor, positions: Tensor.Tensor) -> 
     none -> nil
   end
 
-  ok(BatchHeads(query: q, key: k, value: v))
+  ok(BatchHeads(query: try Tensor.keep_split(q, 1), key: k, value: v))
 end
 
 ## The rest of a block after its cache is written: the query attends over `key` and `value` under `mask`, then the
@@ -1731,7 +1731,7 @@ end
 ## (`norm`) before the permute, as `Nn.split_heads` of a step of one row.
 def split_heads(projected: Tensor.Tensor, heads: Int, norm: Optional[Nn.LayerNorm]) -> Result[Tensor.Tensor]
   shape = Tensor.shape(projected)
-  split = try Tensor.reshape(projected, [shape[0], shape[1], heads, shape[2] / heads])
+  split = try Tensor.reshape(try Tensor.keep_split(projected, 2), [shape[0], shape[1], heads, shape[2] / heads])
   case norm
     some(n) -> split = try Nn.layer_norm(n, split)
     none -> nil

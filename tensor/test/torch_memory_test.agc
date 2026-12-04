@@ -145,7 +145,7 @@ def test_a_chain_of_adam_steps_frees_what_each_step_made() -> Result[Void]
 end
 
 ## `x` times the constant `c`, then a chain of views of it (`reshape`, `permute`, `slice`, `transpose`, a
-## `stop_grad`), each read again after the nodes it was made from are past their last reader. The sum needs the
+## `stop_grad`, a `keep_split`), each read again after the nodes it was made from are past their last reader. The sum needs the
 ## forward values in its backward: `sigmoid`, `exp`, `layer_norm` and the products.
 def views(x: Tensor.Tensor, c: Tensor.Tensor) -> Result[List[Tensor.Tensor]]
   a = try Tensor.mul(x, c)
@@ -154,12 +154,14 @@ def views(x: Tensor.Tensor, c: Tensor.Tensor) -> Result[List[Tensor.Tensor]]
   s = try Tensor.slice(p, [1, 0, 0], [3, 2, 3])
   t = try Tensor.transpose(a)
   held = try Tensor.stop_grad(r)
+  kept = try Tensor.keep_split(try Tensor.exp(a), 1)
   late = try Tensor.mul(try Tensor.exp(p), try Tensor.reshape(held, [4, 2, 3]))
   parts = [
     try Tensor.sum(try Tensor.sigmoid(s)),
     try Tensor.sum(late),
     try Tensor.sum(try Tensor.mul(t, t)),
     try Tensor.sum(try Tensor.mul(try Tensor.layer_norm(a, 0.00001), x)),
+    try Tensor.sum(try Tensor.reshape(kept, [24])),
   ]
 
   total = parts[0]

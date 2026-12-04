@@ -108,7 +108,7 @@ def test_the_names_are_the_checkpoints_and_the_weights_go_back() -> Result[Void]
   with_peer do |dir|
     for folder in ["tiny", "legacy", "nopooler"]
       m = try Bert.open("#{dir}/#{folder}", S.REF)
-      w = Bert.weights(m)
+      w = try Bert.weights(m)
       names = Hub.names(try Hub.open("#{dir}/#{folder}/model.safetensors")).select { |n: String|
         !n.start_with?("cls.")
       }
@@ -159,7 +159,7 @@ end
 def test_the_gradient_matches_a_central_difference_and_reaches_the_encoder() -> Result[Void]
   with_peer do |dir|
     m = try Bert.open("#{dir}/tiny", S.REF)
-    split = try Params.split(Bert.weights(m), ->(_name: String) { true })
+    split = try Params.split(try Bert.weights(m), ->(_name: String) { true })
     b = try batch(S.REF, 1)
     both = try Trace.value_and_grad(
       split.trainable,
@@ -198,7 +198,7 @@ end
 ## `Train.fit_batches` with AdamW: the loss falls over three steps, and every weight with a gradient moved.
 def fits(dir: String, backend: Tensor.Backend) -> Result[Void]
   m = try Bert.open("#{dir}/tiny", backend)
-  split = try Params.split(Bert.weights(m), ->(_name: String) { true })
+  split = try Params.split(try Bert.weights(m), ->(_name: String) { true })
   before = split.trainable.map { |t: Tensor.Tensor| S.floats_of(t).unwrap! }
   fit = try Train.fit_batches(
     ->(ps: List[Tensor.Tensor], b: Data.Batch) { loss(m, split, ps, b) },
@@ -272,7 +272,7 @@ def test_fit_batches_lowers_the_loss_on_xla() -> Result[Void]
   with_peer do |dir|
     for xla in try S.xla_backends()
       m = try Bert.open("#{dir}/tiny", xla)
-      split = try Params.split(Bert.weights(m), ->(_name: String) { true })
+      split = try Params.split(try Bert.weights(m), ->(_name: String) { true })
       fit = try Train.fit_batches(
         ->(ps: List[Tensor.Tensor], b: Data.Batch) { loss(m, split, ps, b) },
         split.trainable,
@@ -292,7 +292,7 @@ end
 ## The gradients of the loss of the first two pairs, one list of values per weight.
 def gradients(dir: String, backend: Tensor.Backend) -> Result[List[List[Float]]]
   m = try Bert.open(dir, backend)
-  split = try Params.split(Bert.weights(m), ->(_name: String) { true })
+  split = try Params.split(try Bert.weights(m), ->(_name: String) { true })
   b = try batch(backend, 2)
   both = try Trace.value_and_grad(
     split.trainable,

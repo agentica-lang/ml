@@ -27,7 +27,7 @@ def test_the_names_are_the_checkpoints_and_the_weights_go_back() -> Result[Void]
   with_peer do |dir|
     for folder in ["tiny", "untied", "qwen2"]
       m = try Qwen3.open("#{dir}/#{folder}", S.REF)
-      w = Qwen3.weights(m)
+      w = try Qwen3.weights(m)
       names = Hub.names(try Qwen3.checkpoint("#{dir}/#{folder}"))
       if m.config.tie_word_embeddings
         names = names.select { |name: String| name != "lm_head.weight" }
@@ -67,7 +67,7 @@ end
 
 def trains_the_last_block(dir: String, backend: Tensor.Backend) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", backend)
-  split = try Params.split(Qwen3.weights(m), ->(name: String) { name.start_with?(LAST) })
+  split = try Params.split(try Qwen3.weights(m), ->(name: String) { name.start_with?(LAST) })
   try Test.eq(split.names.size, 11)
   before: Map[String, List[String]] = {}
   for name in split.frozen.keys

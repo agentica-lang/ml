@@ -65,7 +65,7 @@ def test_the_names_are_the_checkpoints_and_the_weights_go_back() -> Result[Void]
   with_peer do |dir|
     for folder in ["tiny", "prefixed"]
       m = try DistilBert.open("#{dir}/#{folder}", S.REF)
-      w = DistilBert.weights(m)
+      w = try DistilBert.weights(m)
       names = Hub.names(try Hub.open("#{dir}/#{folder}/model.safetensors"))
       if folder == "prefixed"
         names = names.select { |name: String| name.start_with?("distilbert.") }
@@ -125,7 +125,7 @@ end
 
 def graded(dir: String, backend: Tensor.Backend) -> Result[Graded]
   m = try DistilBert.open("#{dir}/tiny", backend)
-  split = try Params.split(DistilBert.weights(m), ->(_name: String) { true })
+  split = try Params.split(try DistilBert.weights(m), ->(_name: String) { true })
   pairs = try ids(backend, [2, 2, 5])
   mask = try S.f32(MASK, [4, 5], backend)
   scores = try S.f32(SCORES, [2], backend)
@@ -184,7 +184,7 @@ end
 
 def trains(dir: String, backend: Tensor.Backend) -> Result[Void]
   m = try DistilBert.open("#{dir}/tiny", backend)
-  split = try Params.split(DistilBert.weights(m), ->(_name: String) { true })
+  split = try Params.split(try DistilBert.weights(m), ->(_name: String) { true })
   norm = ->(name: String) { name.include?("LayerNorm") or name.include?("layer_norm") }
   decay = split.names.map { |name: String| !(name.end_with?(".bias") or norm.call(name)) }
   try Test.eq(decay.select { |d| d }.size, 14)

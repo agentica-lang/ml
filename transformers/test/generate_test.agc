@@ -43,6 +43,11 @@ HALF_REL = 0.001
 XLA_ABS = 0.00005
 XLA_REL = 0.0001
 
+# On XLA a model of `BF16` weights multiplies in bf16 (ml#555), its attention included (ml#587): the logits of each
+# step stay within the margin of `qwen3_test`'s `XLA_BF16_*` (ml#562) of the `F32` model's.
+XLA_BF16_ABS = 0.08
+XLA_BF16_REL = 0.01
+
 # The two generators of `reading` read the same F16 cache: only the order of the sums of an attention may differ.
 SAME_ABS = 0.00001
 SAME_REL = 0.00001
@@ -1014,6 +1019,38 @@ def test_an_xla_cache_follows_the_weights() -> Result[Void]
   end
 end
 
+## The decode steps of a model of `BF16` weights on XLA, which read their `BF16` cache as it is stored, give logits
+## within the margin of ml#562 of the same checkpoint read in `F32`, step after step.
+def test_xla_steps_over_a_bf16_cache_stay_near_the_f32_model() -> Result[Void]
+  with_peer do |dir|
+    row = [1, 5, 2, 7, 3, 12, 9, 4, 11, 6]
+    for backend in try S.xla_backends()
+      hm = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      wm = try Qwen3.open("#{dir}/half_bf16", backend)
+      half = try Generate.open(hm)
+      whole = try Generate.open(wm)
+      a = try Generate.step_logits(half, Generate.start(), row.take(5))
+      b = try Generate.step_logits(whole, Generate.start(), row.take(5))
+      for t in 5...row.size
+        a = try Generate.step_logits(half, a.cache, [row[t]])
+        b = try Generate.step_logits(whole, b.cache, [row[t]])
+        kept = a.cache.keys + a.cache.values
+        try Test.assert(kept.all? { |k| Tensor.dtype(k) == Tensor.Dtype.BF16 }, "the cache was widened")
+        try S.expect_close(a.logits, b.logits, XLA_BF16_ABS, XLA_BF16_REL, "token #{t}")
+      end
+
+      Generate.finish(a.cache)
+      Generate.finish(b.cache)
+      Generate.close(half)
+      Generate.close(whole)
+      Qwen3.close_model(hm)
+      Qwen3.close_model(wm)
+    end
+
+    ok()
+  end
+end
+
 ## A batch of `BF16` weights on XLA keeps every row's cache in `BF16` through the batch steps, past the first capacity
 ## (16 rows, where a cache grows), and its rows give the greedy ids each row gives alone with the same cache (ml#491):
 ## the batch paths against the single-row one, both in `BF16`.
@@ -1272,6 +1309,37 @@ def test_xla_bf16_steps_read_every_half_weight_as_it_is() -> Result[Void]
         # 4 query heads over 2 cached key heads: the cache is read as it is (ml#556)
         try Test.assert(found.repeats.empty?, why)
         try Test.assert(found.f32_dots.all? { |d| d.bytes < 4 * Load.HALF_MIN_ELEMENTS }, why)
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## With `weights: BF16` on XLA a 16-bit weight is held `[in, out]` from the load, so the only half product that
+## contracts the last axis of a weight, which Neuron transposes on every run (ml#587), is the tied head's (the
+## embedding table). A smaller matrix stays `F32` and `[out, in]`. `Qwen3.weights` refuses such a model: a square
+## weight would pass for one in the checkpoint's layout.
+def test_xla_bf16_weights_are_held_in_out_and_not_given_by_name() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      b = m.stack.blocks[0]
+      try Test.assert(!b.mlp.up.out_in and Tensor.dtype(b.mlp.up.w) == Tensor.Dtype.BF16, "up is held [in, out]")
+      try Test.assert(b.attention.query.out_in, "an F32 query keeps [out, in]")
+      try S.expect_error(Qwen3.weights(m), "[in, out]")
+      try S.expect_error(Qwen3.with_weights(m, {}), "[in, out]")
+      g = try Generate.open(m)
+      first = try Generate.step(g, Generate.start(), [1, 5, 2])
+      Generate.finish((try Generate.step(g, first.cache, [first.id])).cache)
+      table = 2 * Tensor.shape(m.tokens.table).reduce(1) do |acc, d| acc * d end
+      audits = try Generate.audits(g)
+      for key in audits.keys
+        found = audits[key]
+        try Test.assert(found.last_axis_dots.all? { |d| d.bytes == table }, "#{key}: #{StablehloAudit.summary(found)}")
       end
 
       Generate.close(g)

@@ -10,6 +10,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### hub
 
+- On XLA `Load.dense` holds a weight it keeps in 16 bits as `[in, out]`, transposed once at load, so Neuron no longer transposes every weight on the TensorE at each step; `Load.expect_dense` and `Load.stored` check and give the checkpoint shape in either layout (ml#587).
 - `Gguf.bools` reads GGUF boolean arrays, `Gguf.tensor_entry`, `Gguf.has_tensor?` and `Gguf.has_any_bias?` inspect GGUF tensor entries, `Hub.gguf_checkpoint` opens a parsed header with raw GGUF tensor names, and `GgufWrite.Meta` adds `Bools` and `I64s` (ml#576).
 - `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (`Q4_K` keeps `Q4_K`, `Q6_K`, and `Q8_0` blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
 - `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
@@ -20,6 +21,9 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- `Trace.in_out(w)` transposes a checkpoint weight once on XLA, a split one staying split on the other axis, and `StablehloAudit` counts the half products that contract the last axis of a weight (`last_axis_dots`), which Neuron transposes on every run (ml#587).
+- A `reshape` of a `keep_split` tensor runs on each device's part when the parts land whole, and `nn` attention keeps its heads split, so split Qwen3 steps gather nothing on Neuron (ml#587).
+- On XLA an `attention` of an `F32` query over `BF16` keys and values reads them as stored, in bf16 products with an `F32` result over the query and the softmax split into two bf16 parts, so a decode step no longer widens its whole KV cache to `F32` (ml#587).
 - `ShapeRules.ple_bad_head`, `ple_table_offset`, `ple_row_bytes`, `ple_row_offset` and `ple_row_id` return their invalid result, not a `RUNTIME-INTEGER-OVERFLOW` halt, for header values near `I64_MAX` (ml#593).
 - `ShapeRules` gains the pure lazy PLE table rules (`ple_table_offset`, `ple_row_bytes`, `ple_bad_head`, `ple_row_id`, `ple_row_ids_valid?`, plus spec/test oracle `ple_row_offset`) (ml#576).
 - `ShapeRules` retains spec-only helpers `v_head_order`, `v_head_inverse`, `tiled_key_head`, `tiled_key_heads`, `attn_qkv_gate_splits`, `ssm_qkv_splits`, and `splits_cover?` (no production callers: in-graph `tiled_v`/`qkv_gate` replaced `v_head_inverse` and `attn_qkv_gate_splits`, `tiled_key_head(s)` is checked against `Delta.repeated` in `nn/test/delta_test.agc`, and `ssm_qkv_splits` is unused by any path, including unmerged layouts), alongside production callers `ssm_beta_alpha_splits` and `hc_down_inject_splits` (ml#576).
@@ -40,6 +44,10 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Tensor.split_over(t, devices, axis)` splits an XLA tensor over several devices, or copies it whole to each; `Trace.compile` over split tensors makes one program that XLA's SPMD partitioner splits over them (Shardy), and `to_list` and `to_device` put the parts together (ml#250).
 - On Neuron's plugin each NeuronCore compiles its own programs again, from the start: the plugin compiles a portable program but cannot run it on core 1. `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway; our CPU plugin keeps one portable program for every device (ml#508).
 - On Neuron's plugin the compiles with the same flags run at once, up to half the CPUs (`AGENTICA_ML_XLA_COMPILES` sets how many); a compile with other flags waits until they end, where every compile used to wait for the one before (ml#521).
+
+### nn
+
+- `Padded.written(..., split:)` keeps the heads split through the cache write, and attention keeps its heads split on a group of XLA devices, so their counts must split evenly over it (ml#587).
 
 ### server
 
@@ -62,6 +70,8 @@ All packages are released together at one version, each on its own tag, `<packag
 ### transformers
 
 - `Generate.prefill_slots(g, slots, prompts)` runs several prompts in one graph on XLA, straight into their free slots, and the serving scheduler uses it for prompts that wait together (up to `Serving.PREFILL_BATCH_TOKENS` tokens a graph) instead of one prompt per step (ml#587).
+- **Breaking:** `weights(m)` of `Qwen3`, `Llama`, `Bert` and `DistilBert` answers a `Result`, an error for a model whose 16-bit weights are held `[in, out]` on XLA, so a square weight is never given in the wrong layout (ml#587).
+- `test/qwen35_peer.py` (`fixtures/qwen35_peer_golden.json`), `test/qwen35_llama_golden.py` (`fixtures/qwen35_llama_golden.json`, `llama.cpp` commit `74e7f44`), and `test/qwen35_golden_test.agc` add an independent NumPy peer (max/mean abs bounds, top-1, vision-tower skip) and a pinned `llama.cpp` golden check for the Qwen3.5 CPU text decoder, with an opt-in `QWEN35_MODEL` real-checkpoint test validated on `Qwen/Qwen3.5-0.8B` (ml#599).
 - `Qwen4Gguf` returns an error, not an overflow halt, for a PLE table whose offset or size passes `I64_MAX` (ml#593).
 - `Qwen4Gguf.open(path, backend, weights:)` accepts `F32`, `Q8_0`, and `Q4_K` on ggml, keeping rank-2 and rank-3 weights quantized (`Q4_K`, `Q6_K`, `Q8_0`, split MoE `up`, merged `attn_qkv_gate`, and in-graph V-head tiling via `tiled_v`), and reads `per_layer_token_embd.weight` lazily per token via `Tensor.rows_from_file` (`Q5_0` or `F32`) in both `Qwen4Exp.run` and `Generate` without loading the full table (ml#576).
 - `Qwen4Gguf.open` loads `qwen4exp` F32 GGUF checkpoints into `Qwen4Exp` (ml#576).

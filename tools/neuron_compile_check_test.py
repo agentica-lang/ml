@@ -48,6 +48,8 @@ PARTITIONED = """module @canonical_module {
       %s = stablehlo.add %a, %b : tensor<f32>
       stablehlo.return %s : tensor<f32>
     }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>} : (tensor<2x32xf32>) -> tensor<2x32xf32>
+    %10 = stablehlo.subtract %3, %3 : tensor<2x4x16x128xf32>
+    %11 = stablehlo.subtract %3, %4 : tensor<2x4x16x128xf32>
     %3 = stablehlo.bitcast_convert %9 : (tensor<2x4x16x128xi32>) -> tensor<2x4x16x128xf32> loc(#loc7)
     %4 = stablehlo.convert %8 : (tensor<2x16x4x128xbf16>) -> tensor<2x16x4x128xf32>
     %5 = stablehlo.convert %7 : (tensor<2x4x1x128xbf16>) -> tensor<2x4x1x128xf32>
@@ -91,6 +93,9 @@ class Audit(unittest.TestCase):
         self.assertEqual([line.split(" =")[0] for line in found], ["%3", "%4"])
         self.assertEqual(len(check.widened_caches(EMITTED, check.cache_shapes(EMITTED, 1))), 1)
 
+    def test_a_value_less_itself_is_found_and_another_difference_is_not(self):
+        self.assertEqual(check.self_subtracts(PARTITIONED), ["%10 = stablehlo.subtract %3, %3 : tensor<2x4x16x128xf32>"])
+
     def test_the_verdicts_of_a_decode_step(self):
         got = check.audit("Decode", EMITTED, PARTITIONED, layers=1)
         self.assertEqual(got["unread"], [])
@@ -100,6 +105,20 @@ class Audit(unittest.TestCase):
         self.assertEqual(got["widened_in_input"], 1)
         self.assertEqual(got["replicated_head"], ["tensor<1000x4096xbf16>"])
         self.assertIsNone(check.audit("Prompt", EMITTED, PARTITIONED)["reduces_twice_per_layer"])
+
+    def test_only_the_transposes_of_the_tensor_engine_count(self):
+        def matmult(shape, transpose):
+            return {"opcode": "Matmult", "is_transpose": transpose, "ins": [{"access_shape": [1]},
+                                                                           {"access_shape": shape}]}
+
+        bir = {"functions": [{"blocks": [{"instructions": [matmult([128, 512], True), matmult([128, 64], False),
+                                                           {"opcode": "Loop", "body": [matmult([2, 3], True)]}]}]}]}
+        self.assertEqual(check.transposed(bir), 128 * 512 + 6)
+        with self.assertRaises(KeyError):
+            check.transposed({"functions": [{"instructions": [{"opcode": "MatMul", "is_transpose": True}]}]})
+        self.assertEqual(check.smallest_weight(PARTITIONED), 1000 * 4096)
+        held = PARTITIONED.replace("%arg2: tensor<1000x4096xbf16>", "%arg2: tensor<4096x1000xbf16>")
+        self.assertEqual(check.replicated(held, 1000, 4096), ["tensor<4096x1000xbf16>"])
 
     def test_a_module_the_audit_cannot_read_is_no_pass(self):
         unread = check.audit("Decode", EMITTED.replace("tf.aliasing_output", "jax.buffer_donor"), "module {}")["unread"]
@@ -139,16 +158,24 @@ class Compiled(unittest.TestCase):
         counts = {f"{pin} {name}": step["collectives"]["all_reduce"] for pin, name, step in self.steps(True)}
         self.assertEqual(set(counts.values()), {2 * check.MODEL["num_hidden_layers"]}, counts)
 
-    @known_failure(GATHERS)
     def test_a_split_step_gathers_nothing(self):
         moving = {f"{pin} {name}": step["collectives"] for pin, name, step in self.steps()
                   if not step["gathers_nothing"]}
         self.assertEqual(moving, {}, "all-gathers or moves in the post-SPMD module")
 
-    @known_failure(GATHERS)
     def test_a_step_keeps_its_half_cache_half(self):
         widened = {f"{pin} {name}": len(step["widened"]) for pin, name, step in self.steps() if step["widened"]}
         self.assertEqual(widened, {}, "bf16 caches made f32 whole")
+
+    def test_the_parts_of_a_split_value_are_not_folded_away(self):
+        folded = {f"{pin} {name}": step["self_subtracts"] for pin, name, step in self.steps() if step["self_subtracts"]}
+        self.assertEqual(folded, {}, "x - x: a split into bf16 parts whose rounding a pass folded away (ml#587)")
+
+    def test_a_step_transposes_no_weight_on_the_tensor_engine(self):
+        moved = {f"{pin} {name}": f"{step['transposed']} of {step['smallest_weight']}"
+                 for pin, name, step in self.steps()
+                 if step["smallest_weight"] and (step["transposed"] or 0) >= step["smallest_weight"]}
+        self.assertEqual(moved, {}, "elements transposed per run, not fewer than the smallest weight")
 
     def test_a_head_whole_on_every_part_is_a_warning(self):
         whole = [f"{pin} {name}: {len(step['replicated_head'])} x {step['replicated_head'][0]}"

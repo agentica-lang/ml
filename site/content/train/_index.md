@@ -194,10 +194,10 @@ Parameters are a plain `List[Tensor.Tensor]`, the list that `Trace` takes. The l
 
 ## Training part of a model
 
-`Params` (`import Params from "pkg/train/params"`) trains some weights of a model and keeps the rest frozen. The weights are a `Map[String, Tensor.Tensor]` by name, such as `Qwen3.weights(m)` gives.
+`Params` (`import Params from "pkg/train/params"`) trains some weights of a model and keeps the rest frozen. The weights are a `Map[String, Tensor.Tensor]` by name, such as `try Qwen3.weights(m)` gives.
 
 ```agentica
-weights = Qwen3.weights(m)
+weights = try Qwen3.weights(m)
 split = try Params.split(weights, ->(name: String) { name.start_with?("model.layers.27.") })
 fit = try Train.fit(
   ->(ps: List[Tensor.Tensor], b: Data.Batch) { loss(try Qwen3.with_weights(m, try Params.join(split, ps)), b) },
@@ -213,7 +213,7 @@ try SafetensorsWrite.write("last_block.safetensors", try Params.named(split, fit
 With `AdamW`, the `decay` flags follow `split.names`, the order of `split.trainable`. A fine-tune decays every weight but the biases and the layer-norm weights, which is the rule of Hugging Face's `Trainer`:
 
 ```agentica
-split = try Params.split(DistilBert.weights(m), ->(_name: String) { true })
+split = try Params.split(try DistilBert.weights(m), ->(_name: String) { true })
 norm = ->(name: String) { name.include?("LayerNorm") or name.include?("layer_norm") }
 decay = split.names.map { |name: String| !(name.end_with?(".bias") or norm.call(name)) }
 optimizer = Optim.Optimizer.AdamW(Optim.AdamW(lr: 0.00002, weight_decay: 0.01, decay: decay))
@@ -224,14 +224,14 @@ A layer norm is named by its model: `LayerNorm` in BERT, and `embeddings.LayerNo
 - `Params.split(weights, trainable)` answers a `Split`: `names` (the names `trainable` says yes to, sorted), `trainable` (their tensors, the list `fit` takes) and `frozen` (the other weights by name). A selection that matches no name is an error.
 - `Params.join(split, ps)` gives every weight by name again, with `ps` for the trainable ones. Inside the loss `ps` are traced and the frozen weights enter the trace as constants, so they get no gradient, and the optimizer keeps no state for them.
 - `Params.named(split, ps)` gives the trainable weights alone by name: what to save. `SafetensorsWrite.write` of the hub package writes them.
-- `Params.update(weights, changed)` puts the tensors of `changed` in place of the ones of the same name. To load a saved part: `Params.update(Qwen3.weights(m), try Hub.tensors(try Hub.open(path), backend))`, then `Qwen3.with_weights`. A name the model lacks or another shape is an error.
+- `Params.update(weights, changed)` puts the tensors of `changed` in place of the ones of the same name. To load a saved part: `Params.update(try Qwen3.weights(m), try Hub.tensors(try Hub.open(path), backend))`, then `Qwen3.with_weights`. A name the model lacks or another shape is an error.
 
 ## LoRA
 
 `Lora` (`import Lora from "pkg/train/lora"`) fine-tunes a model with small adapters. A weight `W` of a linear layer, `[out, in]`, stays frozen, and two small matrices are trained beside it: `A` of `[r, in]` and `B` of `[out, r]`. The layer then computes with `W + (alpha / r) · B A`. `B` starts at zero, so a new adapter changes nothing.
 
 ```agentica
-weights = Qwen3.weights(m)
+weights = try Qwen3.weights(m)
 config = Lora.Config(targets: ["q_proj", "v_proj"], r: 8, alpha: 16.0)
 adapter = try Lora.init(weights, config, 1, backend)
 fit = try Train.fit(

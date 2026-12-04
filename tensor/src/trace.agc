@@ -200,7 +200,7 @@ def last_readers(order: List[Types.Tensor]) -> Result[Map[Ref, Int]]
 end
 
 ## The nodes whose values `evaluate` does not free after their last reader: the inputs it was given, the outputs, the
-## constants (a caller's tensor), and `stop_grad` and `to_device`, which answer the tensor they were given.
+## constants (a caller's tensor), and `stop_grad`, `keep_split` and `to_device`, which answer the tensor they were given.
 def pinned(order: List[Types.Tensor], outs: List[Types.Tensor], env: Map[Ref, Types.Tensor]) -> Result[Set[Ref]]
   kept = Set.new(env.keys)
   for o in outs
@@ -213,6 +213,7 @@ def pinned(order: List[Types.Tensor], outs: List[Types.Tensor], env: Map[Ref, Ty
     case n.op
       Types.Op.Constant(_) -> kept = kept.add(n.id)
       Types.Op.StopGrad -> alias = true
+      Types.Op.KeepSplit(_) -> alias = true
       Types.Op.ToDevice(_) -> alias = true
       _ -> nil
     end
@@ -460,6 +461,40 @@ def close(compiled: Compiled) -> Void
   case compiled.xla
     some(x) -> Native.close(x.program)
     none -> nil
+  end
+end
+
+## The checkpoint weight `w` (`[out, in]`, what `linear(..., out_in: true)` reads) as `[in, out]` when that is the
+## layout the products of its backend read in place, else `none`. On XLA a dot that contracts the last axis of its
+## weight makes Neuron transpose the whole weight on the TensorE at every run (ml#587), so the weight is transposed
+## here once, by a compiled program, and `w` is closed: a weight split along one axis comes back split along the other.
+## ggml and libtorch read `[out, in]` in place, and the reference transposes either way.
+def in_out(w: Types.Tensor) -> Result[Optional[Types.Tensor]]
+  return error("in_out needs a rank-2 weight, got #{w.shape}") if w.shape.size != 2
+  case w.backend
+    Types.Backend.Xla(_) -> nil
+    _ -> return ok(none)
+  end
+
+  split: Optional[Int] = none
+  case Xla.split_of(w)
+    some(s) -> split = s.axis
+    none -> nil
+  end
+
+  compiled = try compile([spec_of(w)], ->(xs: List[Types.Tensor]) { flipped(xs[0], split) })
+  out = run(compiled, [w])
+  close(compiled)
+  laid = try out
+  Xla.close(w)
+  ok(some(laid[0]))
+end
+
+def flipped(w: Types.Tensor, split: Optional[Int]) -> Result[List[Types.Tensor]]
+  t = try Tensor.transpose(w)
+  case split
+    some(axis) -> ok([try Tensor.keep_split(t, 1 - axis)])
+    none -> ok([t])
   end
 end
 

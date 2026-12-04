@@ -21,11 +21,11 @@ def check(own: Map[String, Tensor.Tensor], given: Map[String, Tensor.Tensor]) ->
   ok()
 end
 
-def dense(out: Map[String, Tensor.Tensor], name: String, d: Nn.Dense) -> Map[String, Tensor.Tensor]
-  named = out.put("#{name}.weight", d.w)
+def dense(out: Map[String, Tensor.Tensor], name: String, d: Nn.Dense) -> Result[Map[String, Tensor.Tensor]]
+  named = out.put("#{name}.weight", try Load.checkpoint_weight("#{name}.weight", d))
   case d.b
-    some(b) -> named.put("#{name}.bias", b)
-    none -> named
+    some(b) -> ok(named.put("#{name}.bias", b))
+    none -> ok(named)
   end
 end
 
@@ -34,14 +34,18 @@ def norm(out: Map[String, Tensor.Tensor], name: String, n: Nn.LayerNorm) -> Map[
 end
 
 ## The eight layers of the block `b` under `n`, added to `out`.
-def block(out: Map[String, Tensor.Tensor], n: Load.BlockNames, b: Nn.EncoderBlock) -> Map[String, Tensor.Tensor]
+def block(
+  out: Map[String, Tensor.Tensor],
+  n: Load.BlockNames,
+  b: Nn.EncoderBlock,
+) -> Result[Map[String, Tensor.Tensor]]
   out = norm(out, n.norm1, b.norm1)
-  out = dense(out, n.query, b.attention.query)
-  out = dense(out, n.key, b.attention.key)
-  out = dense(out, n.value, b.attention.value)
-  out = dense(out, n.output, b.attention.output)
+  out = try dense(out, n.query, b.attention.query)
+  out = try dense(out, n.key, b.attention.key)
+  out = try dense(out, n.value, b.attention.value)
+  out = try dense(out, n.output, b.attention.output)
   out = norm(out, n.norm2, b.norm2)
-  out = dense(out, n.up, b.mlp.up)
+  out = try dense(out, n.up, b.mlp.up)
   dense(out, n.down, b.mlp.down)
 end
 

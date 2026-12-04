@@ -539,6 +539,26 @@ def test_the_audit_finds_a_weight_widened_and_transposed() -> Result[Void]
   Test.eq(now.transposes.size + now.widens.size + now.f32_dots.size + now.bad_dots.size, 0)
 end
 
+## A half product over an `[out, in]` weight contracts its last axis, which Neuron transposes on every run (ml#587);
+## over the same weight held `[in, out]` it does not.
+def test_the_audit_finds_a_product_over_the_last_axis_of_a_weight() -> Result[Void]
+  x = spec([2, 3], Tensor.Dtype.F32)
+  out_in = try Trace.stablehlo(
+    [x, spec([4, 3], Tensor.Dtype.BF16)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },
+  )
+
+  in_out = try Trace.stablehlo(
+    [x, spec([3, 4], Tensor.Dtype.BF16)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1])]) },
+  )
+
+  try Test.eq((try StablehloAudit.audit(out_in.text, 1)).last_axis_dots.map { |f| f.bytes }, [24])
+  found = try StablehloAudit.audit(in_out.text, 1)
+  try Test.eq(found.half_dots, 1)
+  Test.eq(found.last_axis_dots.size, 0)
+end
+
 ## The audit counts a cache repeated per query head, a broadcast from rank 4 to rank 5, with its bytes (ml#556).
 def test_the_audit_counts_a_repeat_per_head() -> Result[Void]
   repeated = <<~MLIR
@@ -729,6 +749,30 @@ def test_keep_split_constrains_and_splits_an_output() -> Result[Void]
   )
 
   Test.eq(Tensor.keep_split(x, 2).message, "keep_split: axis 2 of a tensor of rank 2")
+end
+
+## A reshape of a tensor kept split is made on each device's part, in Shardy's `manual_computation`, when the parts land
+## whole (ml#587): Neuron's partitioner would gather the whole tensor. Elsewhere it is a plain reshape.
+def test_a_reshape_of_a_kept_split_runs_on_each_part() -> Result[Void]
+  two = [Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]
+  x = Graph.record(Types.Op.Input, [], [2, 8], Tensor.Dtype.F32)
+  outs = [try Tensor.exp(try Tensor.reshape(try Tensor.keep_split(x, 1), [2, 4, 2]))]
+  m = try Stablehlo.emit([x], outs, splits: [some(Tensor.Split(devices: two))])
+  for part in [
+    "\"sdy.manual_computation\"(%0) ({",
+    "\"stablehlo.reshape\"(%ir1_0r0_a0) : (tensor<2x4xf32>) -> (tensor<2x2x2xf32>)",
+    "in_shardings = #sdy.sharding_per_value<[<@mesh, [{}, {\"m\"}]>]>",
+    "out_shardings = #sdy.sharding_per_value<[<@mesh, [{}, {\"m\"}, {}]>]>",
+    "manual_axes = #sdy<manual_axes {\"m\"}>",
+  ]
+    try Test.assert(m.text.include?(part), "no #{part} in #{m.text}")
+  end
+
+  one = try Stablehlo.emit([x], outs)
+  try Test.assert(!one.text.include?("manual_computation"), one.text)
+  plain = [try Tensor.reshape(try Tensor.keep_split(x, 1), [16])]
+  merged = try Stablehlo.emit([x], plain, splits: [some(Tensor.Split(devices: two))])
+  Test.assert(!merged.text.include?("manual_computation"), merged.text)
 end
 
 ## A cache split by heads and written in place keeps its split and its alias in one attribute, its output lies as it
