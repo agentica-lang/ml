@@ -173,6 +173,9 @@ def read_config(dir: String) -> Result[Text]
     return error("model_type is #{file.model_type}, not one of #{MODEL_TYPES.join(", ")}")
   end
 
+  want = "#{file.model_type}_text"
+  return error("text model_type is #{file.text_config.model_type}, not #{want}") if file.text_config.model_type != want
+
   tie = file.tie_word_embeddings
   if tie.none?
     tie = file.text_config.tie_word_embeddings
@@ -697,26 +700,36 @@ end
 def experts(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.Backend) -> Result[Experts]
   width = config.hidden_size
   count = config.num_experts
-  both = try expert_weights(c, p, config, backend)
   shared = config.shared_expert_intermediate_size
   s = "#{p}shared_expert."
+  router = try dense(c, "#{p}gate", [count, width], backend)
+  shared_mlp = Nn.Mlp(
+    up: try dense(c, "#{s}up_proj", [shared, width], backend),
+    down: try dense(c, "#{s}down_proj", [width, shared], backend),
+    activation: Nn.Activation.Silu,
+    gate: some(try dense(c, "#{s}gate_proj", [shared, width], backend)),
+  )
+
+  shared_gate = try dense(c, "#{p}shared_expert_gate", [1, width], backend)
+  both = expert_weights(c, p, config, backend)
+  if not both.ok?
+    Lift.close(Lift.dense_parts(router) + Lift.mlp_parts(shared_mlp) + Lift.dense_parts(shared_gate))
+    return error(both.message)
+  end
+
+  tensors = both.unwrap!
   ok(
     Experts(
       moe: Moe.Moe(
-        router: try dense(c, "#{p}gate", [count, width], backend),
-        gate_up: both[0],
-        down: both[1],
+        router: router,
+        gate_up: tensors[0],
+        down: tensors[1],
         top_k: config.num_experts_per_tok,
         activation: Nn.Activation.Silu,
         normalize: config.norm_topk_prob,
       ),
-      shared: Nn.Mlp(
-        up: try dense(c, "#{s}up_proj", [shared, width], backend),
-        down: try dense(c, "#{s}down_proj", [width, shared], backend),
-        activation: Nn.Activation.Silu,
-        gate: some(try dense(c, "#{s}gate_proj", [shared, width], backend)),
-      ),
-      shared_gate: try dense(c, "#{p}shared_expert_gate", [1, width], backend),
+      shared: shared_mlp,
+      shared_gate: shared_gate,
     ),
   )
 end

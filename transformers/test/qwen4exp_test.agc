@@ -66,18 +66,14 @@ def test_a_qwen4_moe_checkpoint_with_fused_experts_matches_hugging_face() -> Res
   ok()
 end
 
-## A fused expert weight of another shape is refused by name.
+## A fused `experts.down_proj` weight of another shape is refused by name.
 def test_a_fused_expert_weight_of_another_shape_is_refused() -> Result[Void]
-  g = try qwen4_moe(try golden())
-  name = "model.language_model.layers.1.mlp.experts.down_proj"
-  shape = g.shapes[name]
-  half = g.weights[name].size / 2
-  short = g.with(
-    weights: g.weights.put(name, g.weights[name].take(half)),
-    shapes: g.shapes.put(name, [shape[0] / 2, shape[1], shape[2]]),
-  )
+  refuse_halved_fused_weight("experts.down_proj", 0)
+end
 
-  with_model(short, g.config) do |dir| S.expect_error(Qwen4Exp.open(dir, S.REF), "experts.down_proj") end
+## A fused `experts.gate_up_proj` weight with another inner size is refused by name.
+def test_a_fused_gate_up_weight_of_another_shape_is_refused() -> Result[Void]
+  refuse_halved_fused_weight("experts.gate_up_proj", 1)
 end
 
 ## The first sequence only: the reference runs the model in Agentica, and both would pass the step budget of a test.
@@ -353,6 +349,28 @@ def test_a_qwen4_moe_config_fills_the_indexer_defaults() -> Result[Void]
   S.expect_error(Qwen4Exp.check_config(exp), "indexer_")
 end
 
+## A `qwen4_moe` config that sets one indexer_* field keeps it and fills the other four with the defaults.
+def test_a_qwen4_moe_config_fills_only_missing_indexer_fields() -> Result[Void]
+  g = try golden()
+  heads = "\"indexer_n_heads\": 2, \"indexer_kv_heads\": 1, "
+  blocks = "\"indexer_budget\": 4, \"indexer_compress_ratio\": 2, "
+  only_dim = try S.replaced(try S.replaced(g.config, heads, ""), blocks, "")
+  moe = try config_of(try moe_config(only_dim))
+  Test.eq(
+    [moe.indexer_n_heads, moe.indexer_kv_heads, moe.indexer_head_dim, moe.indexer_budget, moe.indexer_compress_ratio],
+    [some(4), some(1), some(8), some(2048), some(4)],
+  )
+end
+
+## Mismatched top-level and text_config `model_type` pairs are refused.
+def test_a_mismatched_model_type_pair_is_refused() -> Result[Void]
+  g = try golden()
+  exp_top = try S.replaced(g.config, "\"model_type\": \"qwen4_exp_text\"", "\"model_type\": \"qwen4_moe_text\"")
+  try S.expect_error(config_of(exp_top), "qwen4_exp_text")
+  moe_top = try S.replaced(g.config, "\"model_type\": \"qwen4_exp\"", "\"model_type\": \"qwen4_moe\"")
+  S.expect_error(config_of(moe_top), "qwen4_moe_text")
+end
+
 private
 
 struct Counts
@@ -364,6 +382,29 @@ struct CountsText
   num_experts: Int
   moe_intermediate_size: Int
   hidden_size: Int
+end
+
+## Halves dimension `dim` of `part` (`experts.down_proj` or `experts.gate_up_proj`) and checks it is refused by name.
+def refuse_halved_fused_weight(part: String, dim: Int) -> Result[Void]
+  g = try qwen4_moe(try golden())
+  name = "model.language_model.layers.1.mlp.#{part}"
+  shape = g.shapes[name]
+  halved: List[Int] = []
+  for i in 0...shape.size
+    size = shape[i]
+    if i == dim
+      size = size / 2
+    end
+
+    halved = halved.push(size)
+  end
+
+  short = g.with(
+    weights: g.weights.put(name, g.weights[name].take(g.weights[name].size / 2)),
+    shapes: g.shapes.put(name, halved),
+  )
+
+  with_model(short, g.config) do |dir| S.expect_error(Qwen4Exp.open(dir, S.REF), part) end
 end
 
 ## The golden as a Qwen4 MoE checkpoint: `qwen4_moe` names in its config, and the experts of each layer fused into
