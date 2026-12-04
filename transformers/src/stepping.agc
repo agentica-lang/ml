@@ -241,6 +241,25 @@ def run_plan(plans: Channel[Plans], plan: Trace.Compiled, args: List[Tensor.Tens
   outs
 end
 
+## The StableHLO text of each compiled plan of `plans` on XLA by its key: an error when the plans cannot be taken in
+## time.
+def texts(plans: Channel[Plans]) -> Result[Map[String, String]]
+  case take_plans(plans)
+    some(p) ->
+      _ = plans.send(p, 0)
+      out: Map[String, String] = {}
+      for key in p.graphs.keys
+        case p.graphs[key].xla
+          some(x) -> out = out.put(key, x.text)
+          none -> nil
+        end
+      end
+
+      ok(out)
+    none -> error("the plans could not be taken to read them")
+  end
+end
+
 ## The audit of each compiled plan of `plans` on XLA by its key (`Trace.audit`): an error when the plans cannot be
 ## taken in time.
 def audits(plans: Channel[Plans]) -> Result[Map[String, StablehloAudit.Audit]]

@@ -1,6 +1,6 @@
 ## Runs the tiny Qwen3 of `test/qwen_peer.py` (the folder of the first argument) on the first device of the XLA plugin
 ## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
-## the greedy ids with the cache, after a rollback and in a batch of two rows, the weights that do not lie on the
+## the greedy ids with the cache, after a rollback, in a batch of two rows and over slots (ml#557), the weights that do not lie on the
 ## axis of the Megatron split, the same for a Qwen2 with biases and two key heads, and a model whose heads cannot split.
 
 import Generate from "../../src/generate"
@@ -37,6 +37,8 @@ def checks(dir: String) -> Result[List[String]]
   out = out.push("rollback #{try rolled(g2, prompt) == try rolled(g1, prompt)}")
   pair = try paired(g2)
   out = out.push("batch #{pair.ids == (try paired(g1)).ids} #{pair.lie}")
+  slots = try slotted(g2)
+  out = out.push("slots #{slots.ids == (try slotted(g1)).ids} #{slots.lie}")
   Generate.close(g1)
   Generate.close(g2)
   Qwen3.close_model(one)
@@ -44,6 +46,28 @@ def checks(dir: String) -> Result[List[String]]
   out = out.concat(try qwen2_heads(dir, devices))
   out = out.push("qwen2 #{Qwen3.open("#{dir}/qwen2", Tensor.Backend.Xla(Tensor.Device.Group(devices))).message}")
   ok(out)
+end
+
+## Two prompts in slots 0 and 1, then ten steps of both over the slots (`Generate.step_slots`), past the first room:
+## the ids of each row, and the axis the slots' keys lie split along over a group (none on one device).
+def slotted(g: Generate.Generator) -> Result[Paired]
+  slots = try Generate.open_slots(2)
+  ids: List[List[Int]] = []
+  for prompt in [[1, 5, 2], [4, 4, 9, 2, 7, 1]]
+    first = try Generate.step(g, Generate.start(), prompt)
+    slots = try Generate.fill_slot(g, slots, Generate.free_slot(slots), first.cache)
+    ids = ids.push([first.id])
+  end
+
+  for _ in 0...10
+    picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r].last) })
+    slots = picked.slots
+    ids = [ids[0].push(picked.ids[0]), ids[1].push(picked.ids[1])]
+  end
+
+  lie = Xla.split_of(slots.keys[0]).map { |s| s.axis.unwrap_or(-1) }
+  Generate.close_slots(slots)
+  ok(Paired(ids: ids, lie: lie))
 end
 
 ## Two prompts stepped alone, then three batch steps of both rows (`Generate.step_batch`, the last padded to three

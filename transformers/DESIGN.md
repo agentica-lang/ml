@@ -24,7 +24,10 @@ holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and `Gene
 sampling)` decodes greedily, or by `sample.agc` (below); `start`, then `step` (the id with the largest logit) or
 `step_logits` per call, then `finish`, are the same by hand. `Generate.step_batch(g, rows)` is one greedy decode
 step for up to `Generate.MAX_BATCH` (10) decode-ready caches in one forward, each row with its own positions, mask,
-capacity and cache; `step_pair` is its two-row wrapper. A prompt still runs alone with `step`, and a generator belongs
+capacity and cache; `step_pair` is its two-row wrapper. On XLA `Generate.step_slots(g, slots, rows)` steps a batch
+over a slot cache instead (ml#557): one key and one value tensor per layer, `[slots, kv_heads, room, head_dim]`, kept on
+the device; `fill_slot` writes a prefilled cache into a free slot, and a step writes each row at its `[slot,
+position]` in place and reads the first `ShapeRules.slot_width` slots, row `r` being slot `r`, so no cache is copied. A prompt still runs alone with `step`, and a generator belongs
 to one task at a time. `Generate.close(g)` ends the compiled steps, before `Qwen3.close_model`. `Generate.open(m, usable = 0)` is how many ids a step may
 answer (below, "The ids the tokenizer cannot decode"): the embedding of Qwen3 has 151,936 rows and its tokenizer
 151,669 tokens, so a caller with a tokenizer opens with `tok.pieces.size` and the sampler never gives an id that

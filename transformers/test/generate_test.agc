@@ -1053,6 +1053,107 @@ def test_an_xla_batch_keeps_a_bf16_cache_past_its_capacity() -> Result[Void]
   end
 end
 
+## A batch over the slot cache on XLA (ml#557), in `BF16` and in `F32`, gives each sequence the greedy ids it gives
+## alone: past the first room (the slots grow, on a fill and on a step), with a free slot inside the width, with a step
+## that leaves a live slot out, and after a short prompt reuses the slot of a longer sequence that ended, whose rows
+## past the new prompt are stale. The decode program writes
+## every cache in place and concatenates none.
+def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      for dtype in [Tensor.Dtype.BF16, Tensor.Dtype.F32]
+        m = try Qwen3.open("#{dir}/half_bf16", backend, dtype)
+        g = try Generate.open(m)
+        try Test.assert(Generate.slots?(g), "no slots on #{backend}")
+        prompts = [[4, 4, 9], [1, 5, 2, 8, 8, 3, 1, 9, 4], [2, 6]]
+        want: List[List[Int]] = []
+        for p in prompts
+          want = want.push(try Generate.generate(g, p, 20))
+        end
+
+        slots = try Generate.open_slots(4)
+        got: List[List[Int]] = [[], [], []]
+        owner = [0, 1]
+        for i in 0...2
+          first = try Generate.step(g, Generate.start(), prompts[i])
+          # the second prompt needs more room than the first gave: the slots grow
+          slots = try Generate.fill_slot(g, slots, Generate.free_slot(slots), first.cache)
+          got = got.set(i, [first.id])
+        end
+
+        # refusals before the write leave the slots and the cache with the caller
+        try Test.error?(Generate.fill_slot(g, slots, 2, Generate.start()))
+        spare = try Generate.step(g, Generate.start(), prompts[2])
+        try Test.error?(Generate.fill_slot(g, slots, 1, spare.cache))
+        slots = try Generate.fill_slot(g, slots, 3, spare.cache)
+        slots = Generate.release_slot(slots, 3)
+        try Test.error?(Generate.step_slots(g, slots, [Generate.SlotRow(slot: 2, id: 1)]))
+        for k in 0...19
+          if k == 6
+            # the first sequence ends: its slot is free, inside the width of the step of slot 1 alone
+            slots = Generate.release_slot(slots, 0)
+            owner = [-1, 1]
+          end
+
+          if k == 7
+            # the third prompt takes the lowest free slot, over the stale rows of the first sequence
+            try Test.eq(Generate.free_slot(slots), 0)
+            first = try Generate.step(g, Generate.start(), prompts[2])
+            slots = try Generate.fill_slot(g, slots, 0, first.cache)
+            got = got.set(2, [first.id])
+            owner = [2, 1]
+          end
+
+          rows: List[Generate.SlotRow] = []
+          for slot in 0...2
+            next if owner[slot] < 0
+            # one step leaves slot 0 out: it writes nothing a later step reads
+            next if k == 9 and slot == 0
+            rows = rows.push(Generate.SlotRow(slot: slot, id: got[owner[slot]].last))
+          end
+
+          stepped = try Generate.step_slots(g, slots, rows)
+          slots = stepped.slots
+          for r in 0...rows.size
+            o = owner[rows[r].slot]
+            got = got.set(o, got[o].push(stepped.ids[r]))
+          end
+        end
+
+        try Test.eq(got[1], want[1])
+        try Test.eq(got[0], want[0].take(7))
+        try Test.eq(got[2], want[2].take(12))
+        try Test.assert(Generate.slot_room(slots) > 16, "the slots did not grow: #{Generate.slot_room(slots)}")
+        try Test.assert((slots.keys + slots.values).all? { |t| Tensor.dtype(t) == dtype }, "the slots changed dtype")
+        cache = Tensor.shape(slots.keys[0])
+        Generate.close_slots(slots)
+        texts = try Generate.plan_texts(g)
+        decodes = texts.keys.select { |k|
+          k.start_with?("slots ") and !k.start_with?("slots grow") and !k.start_with?("slots fill")
+        }
+
+        try Test.assert(!decodes.empty?, "no slot step in #{texts.keys}")
+        for key in decodes
+          room = key.split(" ")[2]
+          # the rotary embedding concatenates the halves of the new rows, never a cache tensor
+          joined = texts[key]
+            .split("\n")
+            .select { |l| l.include?("concatenate") and l.include?("x#{room}x#{cache[3]}x") }
+
+          try Test.assert(joined.empty?, "#{key} concatenates a cache: #{joined}")
+          aliased = texts[key].split("tf.aliasing_output").size - 1
+          try Test.eq(aliased, 2 * m.config.num_hidden_layers)
+        end
+
+        Generate.close(g)
+        Qwen3.close_model(m)
+      end
+    end
+
+    ok()
+  end
+end
+
 ## With `weights: BF16` on XLA, the prompt and decode steps read every half weight as it is stored: both inputs of its
 ## product are bf16, and no weight is widened to `F32` or transposed on a run (ml#555). Only the matrices the loader
 ## keeps `F32` (fewer than `Load.HALF_MIN_ELEMENTS`) are read in `F32`.

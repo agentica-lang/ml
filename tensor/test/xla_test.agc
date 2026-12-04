@@ -232,6 +232,68 @@ def test_a_set_rows_cache_passed_twice_is_kept() -> Result[Void]
   Support.close(got, want)
 end
 
+## A slot cache `[3, 2, 4, 2]` written in place (ml#557): `slot_rows` puts each row at its `[slot, position]`, and
+## `update_slice` puts a prompt's `[1, 2, 2, 2]` rows into slot 1 from position 0. Both consume the cache, and every
+## other value of it is kept.
+def test_slot_writes_change_only_their_own_rows_in_place() -> Result[Void]
+  return ok() if !try Support.present()
+  old = (0...48).map { |i| i.to_f }
+  rows = (0...8).map { |i| 100.0 + i.to_f }
+  writes = [[2, 1], [0, 3]]
+  pairs = (writes[0] + writes[1]).map { |v| Tensor.Values.Int(v) }
+  args = [
+    try Support.floats(old, [3, 2, 4, 2], Support.xla()),
+    try Support.floats(rows, [2, 2, 1, 2], Support.xla()),
+    try Tensor.from_list(pairs, [2, 2], Tensor.Dtype.I32, Support.xla()),
+  ]
+
+  f = try Trace.compile(
+    args.map { |t| Trace.spec_of(t) },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.slot_rows(xs[0], xs[1], xs[2])]) },
+  )
+
+  try Test.eq(f.xla.unwrap!.donated, [0])
+  # each column of the pairs is clamped into its axis, as a NeuronCore faults on an index outside the cache
+  try Test.eq(f.xla.unwrap!.text.split("stablehlo.clamp").size - 1, 2)
+  got = try Support.values((try Trace.run(f, args))[0])
+  try Test.assert(!Tensor.to_list(args[0]).ok?, "the cache was not consumed")
+  want = old
+  for r in 0...writes.size
+    for h in 0...2
+      for d in 0...2
+        want = want.set(((writes[r][0] * 2 + h) * 4 + writes[r][1]) * 2 + d, rows[(r * 2 + h) * 2 + d])
+      end
+    end
+  end
+
+  try Test.eq(got, want)
+
+  prompt = (0...8).map { |i| 200.0 + i.to_f }
+  args = [
+    try Support.floats(old, [3, 2, 4, 2], Support.xla()),
+    try Support.floats(prompt, [1, 2, 2, 2], Support.xla()),
+    try Support.labels([1, 0, 0, 0], Support.xla()),
+  ]
+
+  g = try Trace.compile(
+    args.map { |t| Trace.spec_of(t) },
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.update_slice(xs[0], xs[1], xs[2])]) },
+  )
+
+  try Test.eq(g.xla.unwrap!.donated, [0])
+  filled = try Support.values((try Trace.run(g, args))[0])
+  want = old
+  for h in 0...2
+    for p in 0...2
+      for d in 0...2
+        want = want.set(((1 * 2 + h) * 4 + p) * 2 + d, prompt[(h * 2 + p) * 2 + d])
+      end
+    end
+  end
+
+  Test.eq(filled, want)
+end
+
 ## Decode-like steps that feed the new cache back keep the live buffers flat.
 def test_set_rows_steps_that_consume_their_cache_keep_no_buffer_alive() -> Result[Void]
   return ok() if !try Support.present()

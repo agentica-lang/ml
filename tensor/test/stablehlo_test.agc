@@ -332,6 +332,105 @@ def test_set_rows_text_of_rank_two_is_a_scatter_of_the_rows() -> Result[Void]
   )
 end
 
+## The text of `slot_rows` (ml#557): each column of the `[slot, position]` pairs clamped into its axis, the `F32` rows
+## made `[n, kv, d]` and rounded once to the `BF16` cache, and one scatter on the axes 0 and 2.
+def test_slot_rows_text_is_one_scatter_on_the_slot_and_position_axes() -> Result[Void]
+  m = try Trace.stablehlo(
+    [spec([3, 2, 4, 2], Tensor.Dtype.BF16), spec([2, 2, 1, 2], Tensor.Dtype.F32), spec([2, 2], Tensor.Dtype.I32)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.slot_rows(xs[0], xs[1], xs[2])]) },
+  )
+
+  Test.eq(
+    m.text,
+    <<~MLIR,
+      module {
+        func.func public @main(%arg0: tensor<3x2x4x2xbf16>, %arg1: tensor<2x2x1x2xf32>, %arg2: tensor<2x2xi32>) -> (tensor<3x2x4x2xbf16>) {
+          %0 = "stablehlo.slice"(%arg2) {start_indices = array<i64: 0, 0>, limit_indices = array<i64: 2, 1>, strides = array<i64: 1, 1>} : (tensor<2x2xi32>) -> (tensor<2x1xi32>)
+          %1 = "stablehlo.constant"() {value = dense<0> : tensor<i32>} : () -> (tensor<i32>)
+          %2 = "stablehlo.constant"() {value = dense<2> : tensor<i32>} : () -> (tensor<i32>)
+          %3 = "stablehlo.clamp"(%1, %0, %2) : (tensor<i32>, tensor<2x1xi32>, tensor<i32>) -> (tensor<2x1xi32>)
+          %4 = "stablehlo.slice"(%arg2) {start_indices = array<i64: 0, 1>, limit_indices = array<i64: 2, 2>, strides = array<i64: 1, 1>} : (tensor<2x2xi32>) -> (tensor<2x1xi32>)
+          %5 = "stablehlo.constant"() {value = dense<0> : tensor<i32>} : () -> (tensor<i32>)
+          %6 = "stablehlo.constant"() {value = dense<3> : tensor<i32>} : () -> (tensor<i32>)
+          %7 = "stablehlo.clamp"(%5, %4, %6) : (tensor<i32>, tensor<2x1xi32>, tensor<i32>) -> (tensor<2x1xi32>)
+          %8 = "stablehlo.concatenate"(%3, %7) {dimension = 1 : i64} : (tensor<2x1xi32>, tensor<2x1xi32>) -> (tensor<2x2xi32>)
+          %9 = "stablehlo.reshape"(%arg1) : (tensor<2x2x1x2xf32>) -> (tensor<2x2x2xf32>)
+          %10 = "stablehlo.convert"(%9) : (tensor<2x2x2xf32>) -> (tensor<2x2x2xbf16>)
+          %11 = "stablehlo.scatter"(%arg0, %8, %10) ({
+          ^bb0(%ir11_0r0_a0: tensor<bf16>, %ir11_0r0_a1: tensor<bf16>):
+            "stablehlo.return"(%ir11_0r0_a1) : (tensor<bf16>) -> ()
+          }) {scatter_dimension_numbers = #stablehlo.scatter<update_window_dims = [1, 2], inserted_window_dims = [0, 2], scatter_dims_to_operand_dims = [0, 2], index_vector_dim = 1>, indices_are_sorted = false, unique_indices = false} : (tensor<3x2x4x2xbf16>, tensor<2x2xi32>, tensor<2x2x2xbf16>) -> (tensor<3x2x4x2xbf16>)
+          func.return %11 : tensor<3x2x4x2xbf16>
+        }
+      }
+    MLIR
+  )
+end
+
+## The text of `update_slice`: the offsets as scalars, the `F32` part rounded to the `BF16` tensor, and one
+## `dynamic_update_slice`.
+def test_update_slice_text_is_a_dynamic_update_slice() -> Result[Void]
+  m = try Trace.stablehlo(
+    [spec([3, 2, 4, 2], Tensor.Dtype.BF16), spec([1, 2, 2, 2], Tensor.Dtype.F32), spec([4], Tensor.Dtype.I32)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.update_slice(xs[0], xs[1], xs[2])]) },
+  )
+
+  Test.eq(
+    m.text,
+    <<~MLIR,
+      module {
+        func.func public @main(%arg0: tensor<3x2x4x2xbf16>, %arg1: tensor<1x2x2x2xf32>, %arg2: tensor<4xi32>) -> (tensor<3x2x4x2xbf16>) {
+          %0 = "stablehlo.slice"(%arg2) {start_indices = array<i64: 0>, limit_indices = array<i64: 1>, strides = array<i64: 1>} : (tensor<4xi32>) -> (tensor<1xi32>)
+          %1 = "stablehlo.reshape"(%0) : (tensor<1xi32>) -> (tensor<i32>)
+          %2 = "stablehlo.slice"(%arg2) {start_indices = array<i64: 1>, limit_indices = array<i64: 2>, strides = array<i64: 1>} : (tensor<4xi32>) -> (tensor<1xi32>)
+          %3 = "stablehlo.reshape"(%2) : (tensor<1xi32>) -> (tensor<i32>)
+          %4 = "stablehlo.slice"(%arg2) {start_indices = array<i64: 2>, limit_indices = array<i64: 3>, strides = array<i64: 1>} : (tensor<4xi32>) -> (tensor<1xi32>)
+          %5 = "stablehlo.reshape"(%4) : (tensor<1xi32>) -> (tensor<i32>)
+          %6 = "stablehlo.slice"(%arg2) {start_indices = array<i64: 3>, limit_indices = array<i64: 4>, strides = array<i64: 1>} : (tensor<4xi32>) -> (tensor<1xi32>)
+          %7 = "stablehlo.reshape"(%6) : (tensor<1xi32>) -> (tensor<i32>)
+          %8 = "stablehlo.convert"(%arg1) : (tensor<1x2x2x2xf32>) -> (tensor<1x2x2x2xbf16>)
+          %9 = "stablehlo.dynamic_update_slice"(%arg0, %8, %1, %3, %5, %7) : (tensor<3x2x4x2xbf16>, tensor<1x2x2x2xbf16>, tensor<i32>, tensor<i32>, tensor<i32>, tensor<i32>) -> (tensor<3x2x4x2xbf16>)
+          func.return %9 : tensor<3x2x4x2xbf16>
+        }
+      }
+    MLIR
+  )
+end
+
+## `slot_rows` and `update_slice` refuse what they cannot write, and run only in a trace.
+def test_slot_writes_refuse_bad_shapes_and_eager_tensors() -> Result[Void]
+  traced: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]] = ->(xs: List[Tensor.Tensor]) {
+    try Test.error?(Tensor.slot_rows(xs[0], xs[1], xs[1]))
+    try Test.error?(Tensor.slot_rows(xs[0], xs[0], xs[2]))
+    try Test.error?(Tensor.update_slice(xs[0], xs[1], xs[2]))
+    try Test.error?(Tensor.update_slice(xs[1], xs[0], xs[3]))
+    ok([xs[0]])
+  }
+
+  _ = try Trace.stablehlo(
+    [
+      spec([3, 2, 4, 2], Tensor.Dtype.F32),
+      spec([2, 2, 1, 2], Tensor.Dtype.F32),
+      spec([2, 2], Tensor.Dtype.I32),
+      spec([4], Tensor.Dtype.I32),
+    ],
+    traced,
+  )
+
+  cache = try Tensor.zeros([3, 2, 4, 2], Tensor.Dtype.F32, Tensor.Backend.Reference)
+  rows = try Tensor.zeros([1, 2, 1, 2], Tensor.Dtype.F32, Tensor.Backend.Reference)
+  at = try Tensor.from_list(
+    [Tensor.Values.Int(0), Tensor.Values.Int(0)],
+    [1, 2],
+    Tensor.Dtype.I32,
+    Tensor.Backend.Reference,
+  )
+
+  starts = try Tensor.from_list(List.repeat(Tensor.Values.Int(0), 4), [4], Tensor.Dtype.I32, Tensor.Backend.Reference)
+  try Test.error?(Tensor.slot_rows(cache, rows, at))
+  Test.error?(Tensor.update_slice(cache, rows, starts))
+end
+
 ## The text of `set_rows` on a rank-3 cache: the rows axis is the one before the width, so the updates move it to the front.
 def test_set_rows_text_of_rank_three_moves_the_rows_axis() -> Result[Void]
   m = try Trace.stablehlo(
