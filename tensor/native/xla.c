@@ -21,6 +21,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -31,13 +32,13 @@
 #include <unistd.h>
 
 /* The dtype codes of `src/xla.agc` (`code_of`), in order. */
-enum { DT_F32, DT_F64, DT_I32, DT_I64, DT_I16, DT_I8, DT_U8, DT_BOOL, DT_F16, DT_BF16, DT_COUNT };
+enum { DT_F32, DT_F64, DT_I32, DT_I64, DT_I16, DT_I8, DT_U8, DT_BOOL, DT_F16, DT_BF16, DT_F8E4M3FN, DT_COUNT };
 static const PJRT_Buffer_Type TYPES[DT_COUNT] = {
     PJRT_Buffer_Type_F32, PJRT_Buffer_Type_F64, PJRT_Buffer_Type_S32, PJRT_Buffer_Type_S64,
     PJRT_Buffer_Type_S16, PJRT_Buffer_Type_S8,  PJRT_Buffer_Type_U8,  PJRT_Buffer_Type_PRED,
-    PJRT_Buffer_Type_F16, PJRT_Buffer_Type_BF16,
+    PJRT_Buffer_Type_F16, PJRT_Buffer_Type_BF16, PJRT_Buffer_Type_F8E4M3FN,
 };
-static const size_t SIZES[DT_COUNT] = {4, 8, 4, 8, 2, 1, 1, 1, 2, 2};
+static const size_t SIZES[DT_COUNT] = {4, 8, 4, 8, 2, 1, 1, 1, 2, 2, 1};
 
 #define MAX_RANK 16
 
@@ -706,6 +707,38 @@ static uint16_t bf16_bits(double x) {
   return (uint16_t)(sign | b);
 }
 
+static uint8_t fp8_bits(float x) {
+  uint32_t bits, magnitude, exponent, rounded, shift, significand;
+  uint8_t sign;
+
+  memcpy(&bits, &x, sizeof bits);
+  magnitude = bits & UINT32_C(0x7fffffff);
+  sign = (uint8_t)((bits >> 24) & 0x80);
+  if (magnitude > UINT32_C(0x7f800000)) return sign | 0x7f;
+  if (magnitude >= UINT32_C(0x43e00000)) return sign | 0x7e;
+  exponent = magnitude >> 23;
+  if (exponent >= 121) {
+    rounded = ((magnitude + 0x7ffff + ((magnitude >> 20) & 1)) >> 20) - (120 * 8);
+  } else if (exponent >= 117) {
+    shift = 141 - exponent;
+    significand = (magnitude & 0x7fffff) | 0x800000;
+    rounded = (significand + (UINT32_C(1) << (shift - 1)) - 1 + ((significand >> shift) & 1)) >> shift;
+  } else {
+    rounded = 0;
+  }
+  return sign | (uint8_t)rounded;
+}
+
+static float fp8_value(uint8_t bits) {
+  uint16_t sign = (uint16_t)(bits & 0x80) << 8;
+  uint8_t exponent = (bits >> 3) & 0xf;
+  uint8_t mantissa = bits & 7;
+
+  if (exponent == 0) return (sign ? -0x1p-9f : 0x1p-9f) * mantissa;
+  if (exponent == 15 && mantissa == 7) return NAN;
+  return ff_half(sign | ((uint16_t)(exponent + 8) << 10) | ((uint16_t)mantissa << 7));
+}
+
 static void store(void *bytes, int dtype, int64_t i, double x) {
   switch (dtype) {
   case DT_F32: ((float *)bytes)[i] = (float)x; break;
@@ -717,6 +750,7 @@ static void store(void *bytes, int dtype, int64_t i, double x) {
   case DT_U8: ((uint8_t *)bytes)[i] = (uint8_t)x; break;
   case DT_F16: ((uint16_t *)bytes)[i] = half_bits(x); break;
   case DT_BF16: ((uint16_t *)bytes)[i] = bf16_bits(x); break;
+  case DT_F8E4M3FN: ((uint8_t *)bytes)[i] = fp8_bits((float)x); break;
   default: ((uint8_t *)bytes)[i] = x != 0.0; break;
   }
 }
@@ -732,16 +766,16 @@ static double load(const void *bytes, int dtype, int64_t i) {
   case DT_U8: return (double)((const uint8_t *)bytes)[i];
   case DT_F16: return (double)ff_half(((const uint16_t *)bytes)[i]);
   case DT_BF16: return (double)ff_bfloat(((const uint16_t *)bytes)[i]);
+  case DT_F8E4M3FN: return (double)fp8_value(((const uint8_t *)bytes)[i]);
   default: return ((const uint8_t *)bytes)[i] ? 1.0 : 0.0;
   }
 }
 
 /* A new buffer resource on the device of index `device` from the host `bytes`. */
-static an_term put(an_env *env, const void *bytes, int dtype, const int64_t *dims, size_t rank, int64_t device) {
+static bool put_buffer(an_env *env, const void *bytes, int dtype, const int64_t *dims, size_t rank, int64_t device,
+                       an_term *term, an_term *failure) {
   const PJRT_Api *a = loaded();
-  struct xla_Buffer_state *state;
   struct buffer *b;
-  an_term term;
   PJRT_Error *err;
 
   PJRT_Client_BufferFromHostBuffer_Args args = {
@@ -760,15 +794,23 @@ static an_term put(an_env *env, const void *bytes, int dtype, const int64_t *dim
     if (args.buffer != NULL) {
       buffer_drop(a, args.buffer);
     }
-    return pjrt_failed(env, err, "the upload failed");
+    *failure = pjrt_failed(env, err, "the upload failed");
+    return false;
   }
   b = buffer_new(args.buffer, device);
   if (b == NULL) {
     buffer_drop(a, args.buffer);
-    return failed(env, "out of memory");
+    *failure = failed(env, "out of memory");
+    return false;
   }
-  state = xla_Buffer_new(env, &term);
-  state->buffer = b;
+  xla_Buffer_new(env, term)->buffer = b;
+  return true;
+}
+
+static an_term put(an_env *env, const void *bytes, int dtype, const int64_t *dims, size_t rank, int64_t device) {
+  an_term term, failure;
+
+  if (!put_buffer(env, bytes, dtype, dims, rank, device, &term, &failure)) return failure;
   return xla_result_Buffer_ok(env, term);
 }
 
@@ -880,6 +922,81 @@ static an_term loaded_floats(an_env *env, xla_list_Int *shape, const char *path,
 an_term xla_load(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, int64_t format, int64_t dtype,
                  int64_t device) {
   return loaded_floats(env, &shape, path.data, path.len, offset, NULL, 0, format, dtype, device);
+}
+
+an_term xla_load_fp8(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, int64_t format,
+                    xla_list_Int part_shape, xla_list_Int start, int64_t device) {
+  int64_t dims[MAX_RANK], part[MAX_RANK], first[MAX_RANK], count, elements, unused, bytes, rows, width, row, col;
+  size_t rank;
+  uint8_t *packed;
+  float *values, *scales;
+  char why[FF_PATH_MAX + 160];
+  an_term failure, weight, scale;
+  xla_list_Buffer_builder out;
+  bool uploaded = false;
+
+  if (!device_ok(env, device, &failure)) return failure;
+  if (!dims_of(env, &shape, dims, &rank, &count, &failure)) return failure;
+  if (rank != 2 || count == 0) return failed(env, "FP8 weights need a nonempty matrix");
+  if (!dims_of(env, &part_shape, part, &rank, &elements, &failure)) return failure;
+  if (rank != 2 || elements == 0) return failed(env, "an FP8 shard needs a nonempty matrix");
+  if (!dims_of(env, &start, first, &rank, &unused, &failure)) return failure;
+  if (rank != 2 || first[0] > dims[0] - part[0] || first[1] > dims[1] - part[1])
+    return failed(env, "the FP8 shard is outside the matrix");
+  if (format != FF_F32 && format != FF_BF16 && format != FF_F16)
+    return failed(env, "FP8 weights need an F32, BF16 or F16 source");
+  bytes = ff_bytes(format, count);
+  if (!range_in_file(path.data, path.len, offset, bytes)) return failed(env, "the range reaches past the end of the file");
+
+  rows = part[0];
+  width = dims[1];
+  values = host(rows * width, DT_F32);
+  packed = host(elements, DT_F8E4M3FN);
+  scales = host(rows, DT_F32);
+  if (values == NULL || packed == NULL || scales == NULL) {
+    failure = failed(env, "out of memory");
+    goto done;
+  }
+  offset += first[0] * width * (int64_t)ff_width(format);
+  if (!ff_read(path.data, path.len, offset, rows * width, format, values, why, sizeof why)) {
+    failure = failed(env, why);
+    goto done;
+  }
+  for (row = 0; row < rows; row++) {
+    const float *source = values + row * width;
+    float max = 0.0f;
+    for (col = 0; col < width; col++) {
+      float x = source[col];
+      if (!isfinite(x)) {
+        failure = failed(env, "FP8 weights need finite values");
+        goto done;
+      }
+      if (x < 0.0f) x = -x;
+      if (x > max) max = x;
+    }
+    scales[row] = max / 448.0f;
+    if (scales[row] < 0x1p-126f) scales[row] = 0x1p-126f;
+    for (col = 0; col < part[1]; col++)
+      packed[col * rows + row] = fp8_bits(source[first[1] + col] / scales[row]);
+  }
+  dims[0] = part[1];
+  dims[1] = rows;
+  if (!put_buffer(env, packed, DT_F8E4M3FN, dims, 2, device, &weight, &failure)) goto done;
+  if (!put_buffer(env, scales, DT_F32, &rows, 1, device, &scale, &failure)) {
+    xla_Buffer_free(xla_Buffer_get(env, weight));
+    goto done;
+  }
+  uploaded = true;
+
+done:
+  free(scales);
+  free(packed);
+  free(values);
+  if (!uploaded) return failure;
+  xla_list_Buffer_begin(env, &out, 2);
+  xla_list_Buffer_push(env, &out, weight);
+  xla_list_Buffer_push(env, &out, scale);
+  return xla_result_list_Buffer_ok(env, xla_list_Buffer_end(env, &out));
 }
 
 an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t format, int64_t dtype, int64_t device) {

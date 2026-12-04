@@ -57,7 +57,24 @@ def checks(dir: String) -> Result[List[String]]
   Qwen3.close_model(split)
   out = out.concat(try qwen2_heads(dir, devices))
   out = out.push("qwen2 #{Qwen3.open("#{dir}/qwen2", Tensor.Backend.Xla(Tensor.Device.Group(devices))).message}")
+  out = out.push(try fp8_split(dir, devices))
   ok(out.push("in_out #{try laid(devices, some(0))} #{try laid(devices, some(1))} #{try laid(devices, none)}"))
+end
+
+def fp8_split(dir: String, devices: List[Tensor.Device]) -> Result[String]
+  Native.arena do
+    one = try Qwen3.open("#{dir}/tiny", Tensor.Backend.Xla(devices[0]), Tensor.Dtype.F8E4M3FN)
+    split = try Qwen3.open("#{dir}/tiny", Tensor.Backend.Xla(Tensor.Device.Group(devices)), Tensor.Dtype.F8E4M3FN)
+    prompt = [1, 5, 2]
+    want = try values(try Qwen3.run(one, [prompt]))
+    got = try values(try Qwen3.run(split, [prompt]))
+    g1 = try Generate.open(one)
+    g2 = try Generate.open(split)
+    greedy = try Generate.generate(g1, prompt, 7) == try Generate.generate(g2, prompt, 7)
+    Generate.close(g1)
+    Generate.close(g2)
+    ok("fp8 logits #{close?(want, got)} greedy #{greedy}")
+  end
 end
 
 ## A `[4, 6]` weight split along `axis` (whole on each device with none) and laid `[in, out]`: whether it is its

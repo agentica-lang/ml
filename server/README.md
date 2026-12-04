@@ -44,10 +44,11 @@ its maximum across the devices, and a sampled step, or one that answers the logi
 number of devices. Only our CPU plugin with two host devices has run it so far (`test/xla_serve_test.agc`: warmed up,
 batched, the reference backend's text).
 
-`--weights bf16` (or `f16`) loads the big matrices of the model as half weights on XLA, `f32` by default; the
-reference backend refuses it. A model whose `F32` weights do not fit the devices needs it: Qwen3-8B split
-over the two NeuronCores of an inf2 does. The programs differ with the type, so `--prepare` and the servers that
-start with `--require-precompiled` take the same `--weights`.
+`--weights` defaults to `f32`. On XLA, `--weights bf16` and `--weights f16` load the big matrices as half weights.
+With BF16, Qwen3-8B fits when split across the two NeuronCores of an inf2. `--weights fp8` quantizes the attention
+and MLP projections on XLA to E4M3FN at load time, with an F32 scale per output channel. The embedding table and
+output head use the BF16 weight policy. Compilation depends on the weight type, so use the same `--weights` for
+`--prepare` and `--require-precompiled`.
 
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 

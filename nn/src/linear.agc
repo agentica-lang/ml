@@ -14,6 +14,7 @@ struct Dense
   w: Tensor.Tensor
   b: Optional[Tensor.Tensor]
   out_in: Bool = false
+  weight_scale: Optional[Tensor.Tensor] = none
 end
 
 ## The cosine of each pair of rows of `a` and `b` (`[batch, width]` both), as `[batch]`:
@@ -39,11 +40,29 @@ end
 ## are folded into rows for `Tensor.linear` and unfolded after.
 def dense(p: Dense, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   shape = Tensor.shape(x)
-  return Tensor.linear(x, p.w, p.b, p.out_in) if shape.size == 2
   return error("dense needs rank >= 1, got #{shape}") if shape.size == 0
+  w = p.w
+  case p.weight_scale
+    some(s) ->
+      dtype = Tensor.dtype(x)
+      converted = try Tensor.to_dtype(w, dtype)
+      scale = s
+      if Tensor.dtype(scale) != dtype
+        scale = try Tensor.to_dtype(scale, dtype)
+      end
+
+      if p.out_in
+        scale = try Tensor.reshape(scale, Tensor.shape(scale) + [1])
+      end
+
+      w = try Tensor.mul(converted, try Tensor.broadcast_to(scale, Tensor.shape(w)))
+    none -> nil
+  end
+
+  return Tensor.linear(x, w, p.b, p.out_in) if shape.size == 2
   lead = shape.take(shape.size - 1)
   rows = lead.reduce(1) do |acc, d| acc * d end
-  y = try Tensor.linear(try Tensor.reshape(x, [rows, shape[shape.size - 1]]), p.w, p.b, p.out_in)
+  y = try Tensor.linear(try Tensor.reshape(x, [rows, shape[shape.size - 1]]), w, p.b, p.out_in)
   Tensor.reshape(y, lead.push(Tensor.shape(y)[1]))
 end
 

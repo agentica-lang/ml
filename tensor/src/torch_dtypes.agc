@@ -42,6 +42,7 @@ def name(dtype: Types.Dtype) -> String
     Types.Dtype.F32 -> "F32"
     Types.Dtype.F16 -> "F16"
     Types.Dtype.BF16 -> "BF16"
+    Types.Dtype.F8E4M3FN -> "F8E4M3FN"
     Types.Dtype.F64 -> "F64"
     Types.Dtype.I8 -> "I8"
     Types.Dtype.I16 -> "I16"
@@ -71,6 +72,7 @@ def code(dtype: Types.Dtype) -> Int
     Types.Dtype.U8 -> 7
     Types.Dtype.Bool -> 8
     Types.Dtype.BF16 -> 9
+    Types.Dtype.F8E4M3FN -> -1
     Types.Dtype.Q8_0 -> -1
     Types.Dtype.Q4_K -> -1
     Types.Dtype.Q6_K -> -1

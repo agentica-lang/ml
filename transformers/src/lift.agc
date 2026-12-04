@@ -52,7 +52,13 @@ end
 
 def embedding(p: Nn.Embedding) -> Nn.Embedding = Nn.Embedding(table: Trace.constant(p.table))
 
-def dense(p: Nn.Dense) -> Nn.Dense = p.with(w: Trace.constant(p.w), b: p.b.map { |b| Trace.constant(b) })
+def dense(p: Nn.Dense) -> Nn.Dense
+  p.with(
+    w: Trace.constant(p.w),
+    b: p.b.map { |b| Trace.constant(b) },
+    weight_scale: p.weight_scale.map { |s| Trace.constant(s) },
+  )
+end
 
 def conv2d(p: Nn.Conv2d) -> Nn.Conv2d
   p.with(weight: Trace.constant(p.weight), bias: p.bias.map { |b| Trace.constant(b) })
@@ -126,6 +132,11 @@ def dense_parts(p: Nn.Dense) -> List[Tensor.Tensor]
   out = [p.w]
   case p.b
     some(b) -> out = out.push(b)
+    none -> nil
+  end
+
+  case p.weight_scale
+    some(s) -> out = out.push(s)
     none -> nil
   end
 

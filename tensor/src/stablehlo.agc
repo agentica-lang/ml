@@ -1083,6 +1083,7 @@ end
 
 def ir_type(shape: List[Int], dtype: Types.Dtype) -> Result[IR.TensorType]
   case dtype
+    Types.Dtype.F8E4M3FN -> ok(IR.TensorType(shape: shape, element: IR.Element.F8E4M3FN))
     Types.Dtype.F16 -> ok(IR.TensorType(shape: shape, element: IR.Element.F16))
     Types.Dtype.BF16 -> ok(IR.TensorType(shape: shape, element: IR.Element.BF16))
     Types.Dtype.F32 -> ok(IR.TensorType(shape: shape, element: IR.Element.F32))
@@ -2125,6 +2126,7 @@ end
 # `Bool` is a one-bit unsigned integer to `compare`.
 def compare_type(dtype: Types.Dtype) -> String
   case dtype
+    Types.Dtype.F8E4M3FN -> "FLOAT"
     Types.Dtype.F32 -> "FLOAT"
     Types.Dtype.F16 -> "FLOAT"
     Types.Dtype.BF16 -> "FLOAT"

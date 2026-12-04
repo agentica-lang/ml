@@ -26,6 +26,7 @@ import Hub from "hub"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
+import Xla from "pkg/tensor/xla"
 
 ## A rank-2 weight with fewer elements than this stays `F32` under `weights: F16` or `BF16`.
 HALF_MIN_ELEMENTS = 100000
@@ -161,6 +162,13 @@ def dense(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   split: Optional[Int] = none,
 ) -> Result[Nn.Dense]
+  if weights == Tensor.Dtype.F8E4M3FN
+    case backend
+      Tensor.Backend.Xla(device) -> return Native.arena do fp8_dense(c, prefix, device, split) end
+      _ -> return error("weights: F8E4M3FN needs the XLA backend")
+    end
+  end
+
   w = try matrix(c, "#{prefix}.weight", 2, backend, weights, split)
   b = bias(c, prefix, Tensor.shape(w)[0], backend, if_rows(split))
   if not b.ok?
@@ -329,6 +337,16 @@ def held_bytes(c: Hub.Checkpoint, name: String, weights: Tensor.Dtype) -> Result
 end
 
 private
+
+def fp8_dense(c: Hub.Checkpoint, prefix: String, device: Tensor.Device, split: Optional[Int]) -> Result[Nn.Dense]
+  name = "#{prefix}.weight"
+  source = try Hub.source(c, name)
+  held = Xla.load_fp8(device, source.path, source.offset, source.shape, source.format, split)
+  return error("#{name}: #{held.message}") if !held.ok?
+  p = held.unwrap!
+  b = try bias(c, prefix, source.shape[0], Tensor.Backend.Xla(device), if_rows(split))
+  ok(Nn.Dense(w: p.weight, b: b, weight_scale: some(p.scale)))
+end
 
 ## The weight `name` of `rank`: `F32`, or `F16` or `BF16` when `weights` asks for it, it is a float file of rank 2 and it has
 ## `HALF_MIN_ELEMENTS` or more (an F64 file stays `F32`), or `Q8_0` when `weights` asks for it, the file stores it as

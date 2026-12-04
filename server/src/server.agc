@@ -1073,7 +1073,7 @@ def parser() -> OP.Parser
       Opt(
         name: "weights",
         default: "f32",
-        help: "the type the model's big matrices load as: f32, bf16 or f16 (half the memory)",
+        help: "store weights as f32, bf16, f16, or fp8 (XLA attention and MLP projections)",
       ),
       Opt(
         name: "warm-context",
@@ -1214,7 +1214,8 @@ def weights_from(name: String) -> Result[Tensor.Dtype]
     "f32" -> ok(Tensor.Dtype.F32)
     "bf16" -> ok(Tensor.Dtype.BF16)
     "f16" -> ok(Tensor.Dtype.F16)
-    _ -> error("--weights is #{name}: f32, bf16 or f16")
+    "fp8" -> ok(Tensor.Dtype.F8E4M3FN)
+    _ -> error("expected f32, bf16, f16 or fp8 for --weights, got #{name}")
   end
 end
 
@@ -1282,7 +1283,7 @@ def auth_from(name: String, no_auth: Bool) -> Result[Auth]
   end
 end
 
-## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--split N] [--weights f32|bf16|f16] [--host HOST] [--port PORT] [--max-active N]
+## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--split N] [--weights f32|bf16|f16|fp8] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--warm-jobs N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
 ## [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.

@@ -63,6 +63,11 @@ struct Target
   index: Int
 end
 
+struct ScaledWeight
+  weight: Types.Tensor
+  scale: Types.Tensor
+end
+
 ## The pinned plugins, one per machine (Linux only). `tools/install_xla.agc` downloads one, and `plugin_path` finds
 ## it by its sha256.
 def plugins() -> List[Plugin]
@@ -260,6 +265,24 @@ def from_bytes(
   at = try file_dtype(device, dtype, "from_bytes")
   made("from_bytes", shape, dtype, device) do
     XlaRaw.from_bytes(bytes, shape, Types.file_code(format), at.code, at.index)
+  end
+end
+
+def load_fp8(
+  device: Types.Device,
+  path: String,
+  offset: Int,
+  shape: List[Int],
+  format: Types.FloatFormat,
+  axis: Optional[Int] = none,
+) -> Result[ScaledWeight]
+  if shape.size != 2 or shape.any? { |s| s <= 0 }
+    return error("FP8 weights need a nonempty [out, in] matrix, got #{shape}")
+  end
+
+  case device
+    Types.Device.Group(ds) -> Native.arena do load_fp8_group(ds, path, offset, shape, format, axis) end
+    _ -> fp8_part(device, path, offset, shape, format, shape, [0, 0])
   end
 end
 
@@ -730,6 +753,68 @@ def distinct(op: String, devices: List[Types.Device]) -> Result[Void]
   ok()
 end
 
+def fp8_part(
+  device: Types.Device,
+  path: String,
+  offset: Int,
+  shape: List[Int],
+  format: Types.FloatFormat,
+  part: List[Int],
+  start: List[Int],
+) -> Result[ScaledWeight]
+  index = try index_of(device, "load_fp8")
+  held = try XlaRaw.load_fp8(path, offset, shape, Types.file_code(format), part, start, index)
+  ok(
+    ScaledWeight(
+      weight: tensor_of(device, part.reverse, Types.Dtype.F8E4M3FN, held[0]),
+      scale: tensor_of(device, [part[0]], Types.Dtype.F32, held[1]),
+    ),
+  )
+end
+
+def load_fp8_group(
+  devices: List[Types.Device],
+  path: String,
+  offset: Int,
+  shape: List[Int],
+  format: Types.FloatFormat,
+  axis: Optional[Int],
+) -> Result[ScaledWeight]
+  try distinct("load_fp8", devices)
+  part_shape = shape
+  case axis
+    some(a) -> part_shape = (try cut_of("load_fp8", shape, devices, a)).part
+    none -> nil
+  end
+
+  held: List[ScaledWeight] = []
+  for k in 0...devices.size
+    start = case axis
+      some(0) -> [k * part_shape[0], 0]
+      some(1) -> [0, k * part_shape[1]]
+      _ -> [0, 0]
+    end
+
+    held = held.push(try fp8_part(devices[k], path, offset, shape, format, part_shape, start))
+  end
+
+  weight = try parts(
+    devices,
+    shape.reverse,
+    Types.Dtype.F8E4M3FN,
+    axis.map { |a| 1 - a },
+    ->(k: Int) { ok(held[k].weight) },
+  )
+
+  scale_axis: Optional[Int] = none
+  if axis == some(0)
+    scale_axis = some(0)
+  end
+
+  scale = try parts(devices, [shape[0]], Types.Dtype.F32, scale_axis, ->(k: Int) { ok(held[k].scale) })
+  ok(ScaledWeight(weight: weight, scale: scale))
+end
+
 ## The values of device `k`'s part of `values`, cut as `c` over `n` devices.
 def picked(values: List[Types.Values], c: Cut, n: Int, k: Int) -> List[Types.Values]
   mine: List[Types.Values] = []
@@ -946,6 +1031,7 @@ def code_of(dtype: Types.Dtype, op: String) -> Result[Int]
     Types.Dtype.Bool -> ok(7)
     Types.Dtype.F16 -> ok(8)
     Types.Dtype.BF16 -> ok(9)
+    Types.Dtype.F8E4M3FN -> ok(10)
     _ -> error("#{op}: the XLA backend holds no #{Types.dtype_name(dtype)} tensor")
   end
 end

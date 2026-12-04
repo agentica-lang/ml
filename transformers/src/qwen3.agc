@@ -277,6 +277,13 @@ def load(
 ) -> Result[Qwen3]
   config = try with_head_dim(config)
   try check_config(config)
+  if weights == Tensor.Dtype.F8E4M3FN
+    case backend
+      Tensor.Backend.Xla(_) -> nil
+      _ -> return error("weights: F8E4M3FN needs the XLA backend")
+    end
+  end
+
   case backend
     Tensor.Backend.Xla(Tensor.Device.Group(ds)) -> try splits_by_heads(config, ds.size)
     _ -> nil
@@ -468,7 +475,12 @@ def loaded_weights(
   width = config.hidden_size
   side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
   table = "#{root}.embed_tokens.weight"
-  tokens = try Load.embedding(c, table, side.table, weights)
+  outer = weights
+  if weights == Tensor.Dtype.F8E4M3FN
+    outer = Tensor.Dtype.BF16
+  end
+
+  tokens = try Load.embedding(c, table, side.table, outer)
   try expect_shape(table, tokens.table, [config.vocab_size, width])
   blocks: List[Nn.EncoderBlock] = []
   for i in 0...config.num_hidden_layers
@@ -477,7 +489,7 @@ def loaded_weights(
     )
   end
 
-  head = try head_of(c, config, tokens, side.head, weights, table)
+  head = try head_of(c, config, tokens, side.head, outer, table)
   m = Qwen3(
     config: config,
     tokens: tokens,
