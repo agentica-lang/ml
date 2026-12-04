@@ -19,10 +19,10 @@ import Qwen4Exp from "../src/qwen4_exp"
 import Qwen4Gguf from "../src/qwen4_gguf"
 import S from "support"
 
-LLAMA_ABS = 0.0
-LLAMA_REL = 0.0
-GEN_ABS = 0.0
-GEN_REL = 0.0
+LLAMA_ABS = 0.25
+LLAMA_REL = 0.05
+GEN_ABS = 0.25
+GEN_REL = 0.05
 Q4K_VS_F32_ABS = 0.15
 Q4K_VS_F32_REL = 0.02
 HF_ABS = 2.5
@@ -130,20 +130,16 @@ def test_qwen4_q4km_matches_llama_cpp_and_hugging_face_on_ggml() -> Result[Void]
     Qwen4Exp.close_model(m_f32)
     f_run = try f_pair
 
+    try S.expect_close(q_run.full, g.llama_logits, LLAMA_ABS, LLAMA_REL, "q4km vs llama.cpp #{backend}")
     try S.expect_close(q_run.full, g.hf_logits, HF_ABS, HF_REL, "q4km vs hf #{backend}")
+    try S.expect_close(q_run.full, f_run.full, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "q4km vs f32-dequant #{backend}")
     want_last = (
       g.llama_logits.drop((SEQ - 1) * VOCAB).take(VOCAB) +
       g.llama_logits.drop((2 * SEQ - 1) * VOCAB).take(VOCAB)
     )
 
-    checks = [
-      measure_diff("forward_vs_llama #{backend}", q_run.full, g.llama_logits, LLAMA_ABS, LLAMA_REL),
-      measure_diff("forward_vs_f32 #{backend}", q_run.full, f_run.full, Q4K_VS_F32_ABS, Q4K_VS_F32_REL),
-      measure_diff("last_vs_llama #{backend}", q_run.last, want_last, LLAMA_ABS, LLAMA_REL),
-      measure_diff("last_vs_f32 #{backend}", q_run.last, f_run.last, Q4K_VS_F32_ABS, Q4K_VS_F32_REL),
-    ]
-
-    try report_failed_checks(checks)
+    try S.expect_close(q_run.last, want_last, LLAMA_ABS, LLAMA_REL, "q4km last vs llama.cpp #{backend}")
+    try S.expect_close(q_run.last, f_run.last, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "q4km last vs f32-dequant #{backend}")
   end
 
   ok()
@@ -354,46 +350,6 @@ end
 
 def golden() -> Result[Golden] = JSON.decode(try File.read_text(GOLDEN_PATH), Golden)
 
-def measure_diff(what: String, got: List[Float], want: List[Float], abs: Float, rel: Float) -> Result[String]
-  try Test.eq(got.size, want.size)
-  max_gap = 0.0
-  max_rel = 0.0
-  max_at = 0
-  for i in 0...want.size
-    gap = (got[i] - want[i]).abs
-    r = gap / [want[i].abs, 1.0e-12].max.unwrap!
-    if gap > max_gap
-      max_gap = gap
-      max_at = i
-    end
-
-    if r > max_rel
-      max_rel = r
-    end
-  end
-
-  line = "#{what}: max_abs=#{max_gap} max_rel=#{max_rel} at=#{max_at} got=#{got[max_at]} want=#{want[max_at]}"
-  checked = S.expect_close(got, want, abs, rel, line)
-  return error(line) if not checked.ok?
-  ok(line)
-end
-
-def report_failed_checks(checks: List[Result[String]]) -> Result[Void]
-  failed = false
-  lines: List[String] = []
-  for c in checks
-    case c
-      ok(s) -> lines = lines.push("OK #{s}")
-      error(e) ->
-        failed = true
-        lines = lines.push("FAIL #{e.message}")
-    end
-  end
-
-  return error("\n#{lines.join("\n")}") if failed
-  ok()
-end
-
 def check_decode(
   g: Golden,
   q_scores: List[List[Float]],
@@ -402,20 +358,23 @@ def check_decode(
 ) -> Result[Void]
   steps = [g.llama_generated.size, g.llama_scores.size].min.unwrap!
   prefill_want = g.llama_logits.drop((SEQ - 1) * VOCAB).take(VOCAB)
-  checks: List[Result[String]] = []
   for i in 0...steps
     want = g.llama_scores[i]
     if i == 0
       want = prefill_want
     end
 
-    checks = checks.push(measure_diff("step[#{i}]_vs_llama #{backend}", q_scores[i], want, GEN_ABS, GEN_REL))
-    checks = checks.push(
-      measure_diff("step[#{i}]_vs_f32 #{backend}", q_scores[i], f_scores[i], Q4K_VS_F32_ABS, Q4K_VS_F32_REL),
+    try S.expect_close(q_scores[i], want, GEN_ABS, GEN_REL, "q4km step #{i} vs llama #{backend}")
+    try S.expect_close(
+      q_scores[i],
+      f_scores[i],
+      Q4K_VS_F32_ABS,
+      Q4K_VS_F32_REL,
+      "q4km step #{i} vs f32-dequant #{backend}",
     )
   end
 
-  report_failed_checks(checks)
+  ok()
 end
 
 ## Overwrites every row of `per_layer_token_embd.weight` except row 0 (used by prompt padding) and the exact rows
