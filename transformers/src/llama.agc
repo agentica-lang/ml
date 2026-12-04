@@ -247,30 +247,31 @@ end
 def embeddings(_m: Llama) -> List[String] = ["model.embed_tokens.weight"]
 
 ## The weights of `m` by their Hugging Face names.
-def weights(m: Llama) -> Map[String, Tensor.Tensor]
+## An error when `Load.dense` held a weight `[in, out]` (16 bits on XLA): a square one would pass for `[out, in]`.
+def weights(m: Llama) -> Result[Map[String, Tensor.Tensor]]
   out = {"model.embed_tokens.weight": m.tokens.table}
   if not m.config.tie_word_embeddings
-    out = dense_weights(out, "lm_head", m.head)
+    out = try dense_weights(out, "lm_head", m.head)
   end
 
   for i in 0...m.stack.blocks.size
     b = m.stack.blocks[i]
     p = "model.layers.#{i}."
-    out = dense_weights(out, "#{p}self_attn.q_proj", b.attention.query)
-    out = dense_weights(out, "#{p}self_attn.k_proj", b.attention.key)
-    out = dense_weights(out, "#{p}self_attn.v_proj", b.attention.value)
-    out = dense_weights(out, "#{p}self_attn.o_proj", b.attention.output)
+    out = try dense_weights(out, "#{p}self_attn.q_proj", b.attention.query)
+    out = try dense_weights(out, "#{p}self_attn.k_proj", b.attention.key)
+    out = try dense_weights(out, "#{p}self_attn.v_proj", b.attention.value)
+    out = try dense_weights(out, "#{p}self_attn.o_proj", b.attention.output)
     out = norm_weights(out, "#{p}input_layernorm", some(b.norm1))
     out = norm_weights(out, "#{p}post_attention_layernorm", some(b.norm2))
-    out = dense_weights(out, "#{p}mlp.up_proj", b.mlp.up)
-    out = dense_weights(out, "#{p}mlp.down_proj", b.mlp.down)
+    out = try dense_weights(out, "#{p}mlp.up_proj", b.mlp.up)
+    out = try dense_weights(out, "#{p}mlp.down_proj", b.mlp.down)
     case b.mlp.gate
-      some(g) -> out = dense_weights(out, "#{p}mlp.gate_proj", g)
+      some(g) -> out = try dense_weights(out, "#{p}mlp.gate_proj", g)
       none -> nil
     end
   end
 
-  norm_weights(out, "model.norm", m.stack.final_norm)
+  ok(norm_weights(out, "model.norm", m.stack.final_norm))
 end
 
 ## `m` with the tensors of `weights` in place of its own.
@@ -373,7 +374,7 @@ def llama3_inv_freq(config: Config, s: Scaling) -> Result[List[Float]]
 end
 
 def fitting(m: Llama, given: Map[String, Tensor.Tensor]) -> Result[Void]
-  own = weights(m)
+  own = try weights(m)
   for name in given.keys.sort
     old = try own.get(name).to_result("the model has no weight #{name}")
     if Tensor.shape(given[name]) != Tensor.shape(old)
@@ -384,11 +385,11 @@ def fitting(m: Llama, given: Map[String, Tensor.Tensor]) -> Result[Void]
   ok()
 end
 
-def dense_weights(out: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense) -> Map[String, Tensor.Tensor]
-  named = out.put("#{prefix}.weight", d.w)
+def dense_weights(out: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense) -> Result[Map[String, Tensor.Tensor]]
+  named = out.put("#{prefix}.weight", try Load.checkpoint_weight("#{prefix}.weight", d))
   case d.b
-    some(b) -> named.put("#{prefix}.bias", b)
-    none -> named
+    some(b) -> ok(named.put("#{prefix}.bias", b))
+    none -> ok(named)
   end
 end
 
@@ -440,7 +441,7 @@ def load_linear(
   weights: Tensor.Dtype,
 ) -> Result[Nn.Dense]
   d = try Load.dense(c, prefix, backend, weights)
-  try expect_shape("#{prefix}.weight", d.w, want)
+  try Load.expect_dense("#{prefix}.weight", d, want)
   if expect_bias
     case d.b
       none -> return error("#{prefix}.bias is missing")

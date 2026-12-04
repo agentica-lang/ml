@@ -17,7 +17,7 @@ Hub.dtype(c, name) -> Result[String]        how the file stores it, from the hea
 Hub.source(c, name) -> Result[Shards.Source]   where an F32/F16/BF16 tensor's values are in its file (for the writer)
 Hub.metadata(c) -> Map[file, Map[String, String]]   each shard's __metadata__
 
-Load.dense(c, prefix, backend, weights = F32)   {prefix}.weight [out, in] kept as stored (Dense.out_in); {prefix}.bias if present
+Load.dense(c, prefix, backend, weights = F32)   {prefix}.weight [out, in] kept as stored (Dense.out_in), a 16-bit one on XLA held [in, out]; {prefix}.bias if present
 Load.conv1d(c, prefix, stride, padding, backend)   {prefix}.weight [out, in, kernel] as stored; bias if present
 Load.layer_norm(c, prefix, eps, backend)   {prefix}.weight, {prefix}.bias; or {prefix}.gamma, {prefix}.beta when there is no .weight (BERT)
 Load.embedding(c, name, backend, weights = F32)   [rows, width]
@@ -74,7 +74,9 @@ The test fixtures drop the `model.` part of the prefix
 - **The loader converts, nothing else.** Float weights become `F32`
   (`tensor/DESIGN.md` §6); a dense weight stays `[out, in]` as stored, and its
   `Nn.Dense` says so (`out_in`), because ggml multiplies by that layout with no
-  copy and copies `[in, out]` on every run; a missing bias is `none`
+  copy and copies `[in, out]` on every run (a 16-bit weight on XLA is held
+  `[in, out]`, transposed once at load: Neuron would transpose a `[out, in]`
+  one on every run, ml#587); a missing bias is `none`
   (Whisper's `k_proj`). Names are the caller's: Whisper's
   or BERT's live with the model code.
 - **`weights: F16` is opt-in.** `Load.dense`, `Load.embedding` and the blocks

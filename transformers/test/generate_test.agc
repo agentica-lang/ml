@@ -1232,6 +1232,37 @@ def test_xla_bf16_steps_read_every_half_weight_as_it_is() -> Result[Void]
   end
 end
 
+## With `weights: BF16` on XLA a 16-bit weight is held `[in, out]` from the load, so the only half product that
+## contracts the last axis of a weight, which Neuron transposes on every run (ml#587), is the tied head's (the
+## embedding table). A smaller matrix stays `F32` and `[out, in]`. `Qwen3.weights` refuses such a model: a square
+## weight would pass for one in the checkpoint's layout.
+def test_xla_bf16_weights_are_held_in_out_and_not_given_by_name() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      b = m.stack.blocks[0]
+      try Test.assert(!b.mlp.up.out_in and Tensor.dtype(b.mlp.up.w) == Tensor.Dtype.BF16, "up is held [in, out]")
+      try Test.assert(b.attention.query.out_in, "an F32 query keeps [out, in]")
+      try S.expect_error(Qwen3.weights(m), "[in, out]")
+      try S.expect_error(Qwen3.with_weights(m, {}), "[in, out]")
+      g = try Generate.open(m)
+      first = try Generate.step(g, Generate.start(), [1, 5, 2])
+      Generate.finish((try Generate.step(g, first.cache, [first.id])).cache)
+      table = 2 * Tensor.shape(m.tokens.table).reduce(1) do |acc, d| acc * d end
+      audits = try Generate.audits(g)
+      for key in audits.keys
+        found = audits[key]
+        try Test.assert(found.last_axis_dots.all? { |d| d.bytes == table }, "#{key}: #{StablehloAudit.summary(found)}")
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
 ## A wide XLA batch: four rows share one compiled forward, match their singleton ids, and the scheduler batches all four
 ## with `max_batch: 4` instead of stepping them alone.
 def test_a_wide_xla_batch_matches_singleton_and_the_scheduler() -> Result[Void]

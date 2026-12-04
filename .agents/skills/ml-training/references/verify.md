@@ -65,7 +65,8 @@ end
 ```
 
 Note that `Nn.dense` expects a `[in, out]` weight unless `out_in: true` is set: `Nn.init_dense` makes `[in, out]`. A
-Hugging Face weight is `[out, in]`: load it with `Load.dense`, which sets `out_in`.
+Hugging Face weight is `[out, in]`: load it with `Load.dense`, which sets `out_in` (a 16-bit weight on XLA comes
+back `[in, out]` instead, without it).
 
 ## The PyTorch peer
 

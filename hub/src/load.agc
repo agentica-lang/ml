@@ -1,7 +1,8 @@
 ## `nn/` layers from a checkpoint, by tensor name (`hub/DESIGN.md`).
 ##
 ## Names follow Hugging Face: a dense layer is `{prefix}.weight` stored
-## `[out, in]`, kept as it is (`Nn.Dense.out_in`) and an optional
+## `[out, in]`, kept as it is (`Nn.Dense.out_in`; a 16-bit one on XLA is held
+## `[in, out]`, see `dense`) and an optional
 ## `{prefix}.bias`; a layer norm is `{prefix}.weight` and `{prefix}.bias`.
 ## Float weights become `F32`, the compute dtype (`tensor/DESIGN.md` §6).
 ##
@@ -24,6 +25,7 @@
 import Hub from "hub"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
+import Trace from "pkg/tensor/trace"
 
 ## A rank-2 weight with fewer elements than this stays `F32` under `weights: F16` or `BF16`.
 HALF_MIN_ELEMENTS = 100000
@@ -150,6 +152,8 @@ end
 ## A dense layer: `{prefix}.weight` `[out, in]` (`F16` under `weights: F16` when big enough, `Q8_0` under `weights: Q8_0`
 ## or `Q4_K`/`Q6_K`/`Q8_0` under `weights: Q4_K` when the file stores it so) and an optional bias. `split` splits
 ## the weight along that axis over a group of XLA devices (`Hub.tensor`), and the bias with it when the split is by rows.
+## On XLA a weight kept in 16 bits is held `[in, out]` (`Trace.in_out`, no `out_in`): Neuron transposes a `[out, in]`
+## weight on the TensorE at every step (ml#587).
 def dense(
   c: Hub.Checkpoint,
   prefix: String,
@@ -158,8 +162,49 @@ def dense(
   split: Optional[Int] = none,
 ) -> Result[Nn.Dense]
   w = try matrix(c, "#{prefix}.weight", 2, backend, weights, split)
-  b = try bias(c, prefix, Tensor.shape(w)[0], backend, if_rows(split))
-  ok(Nn.Dense(w: w, b: b, out_in: true))
+  b = bias(c, prefix, Tensor.shape(w)[0], backend, if_rows(split))
+  if not b.ok?
+    close(w)
+    return error(b.message)
+  end
+
+  half = [Tensor.Dtype.F16, Tensor.Dtype.BF16].include?(Tensor.dtype(w))
+  return ok(Nn.Dense(w: w, b: b.unwrap!, out_in: true)) if !half
+  case Trace.in_out(w)
+    ok(some(t)) -> ok(Nn.Dense(w: t, b: b.unwrap!))
+    ok(none) -> ok(Nn.Dense(w: w, b: b.unwrap!, out_in: true))
+    error(e) ->
+      close(w)
+      case b.unwrap!
+        some(t) -> close(t)
+        none -> nil
+      end
+
+      error(e.message)
+  end
+end
+
+## The checkpoint shape `[out, in]` of `d`'s weight, whichever way `d` holds it.
+def stored(d: Nn.Dense) -> List[Int]
+  shape = Tensor.shape(d.w)
+  return shape if d.out_in
+  shape.reverse
+end
+
+## `d`'s weight as the checkpoint stores it (`[out, in]`), for a map of weights by name: an error when `dense` held it
+## `[in, out]` (a 16-bit weight on XLA), which a square weight would not show by its shape.
+def checkpoint_weight(name: String, d: Nn.Dense) -> Result[Tensor.Tensor]
+  if !d.out_in
+    return error("#{name}: the weight is held [in, out] for XLA's products, not as the checkpoint stores it")
+  end
+
+  ok(d.w)
+end
+
+## An error naming `name` when `d`'s weight is not `want` (`[out, in]`, as the checkpoint stores it).
+def expect_dense(name: String, d: Nn.Dense, want: List[Int]) -> Result[Void]
+  return error("#{name}: needs #{want}, got #{stored(d)}") if stored(d) != want
+  ok()
 end
 
 ## A conv layer: `{prefix}.weight` `[out, in, kernel]`, as stored; `{prefix}.bias` if present.
@@ -338,6 +383,12 @@ def close(t: Tensor.Tensor) -> Void
   case t.handle
     Tensor.Handle.Native(h) -> Native.close(h)
     Tensor.Handle.Ggml(h) -> Native.close(h)
+    Tensor.Handle.Xla(h) -> Native.close(h)
+    Tensor.Handle.XlaSplit(p) ->
+      for h in p.buffers
+        Native.close(h)
+      end
+
     _ -> nil
   end
 end

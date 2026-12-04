@@ -62,7 +62,7 @@ Nn.encoder_stack(p, x, mask?, causal?) / decoder_stack(p, x, memory)
                                    the blocks in order, then final_norm
 
 Moe (`pkg/nn/moe`, the mixture of experts of Granite MoE):
-struct Moe          { router: Dense ([experts, width], out_in), gate_up: [experts, 2 * inner, width] or [experts, inner, width] with `up`,
+struct Moe          { router: Dense ([experts, width], out_in; or [width, experts]), gate_up: [experts, 2 * inner, width] or [experts, inner, width] with `up`,
                       up: Optional[[experts, inner, width]] = none,
                       down: [experts, width, inner], top_k: Int, activation: Activation, normalize: Bool = true }
 Moe.moe(p, x)                      x [..., width] -> the same shape: the gated MLPs of the picked experts, added by their gates
@@ -253,7 +253,8 @@ that are the layer's own (rank of `positional`, table length, heads).
   transpose, which ggml reads with no copy (a weight `[in, out]` is copied
   transposed on every run: copies were 187 of the 296 ms of kernels of a
   whisper-medium step on Vulkan, `benchmarks/README.md`). `Tensor.linear(..., out_in)` reads it as it is on ggml and
-  libtorch.
+  libtorch. On XLA `hub/` holds a 16-bit weight `[in, out]` instead, since Neuron transposes a `[out, in]` one on every
+  run (ml#587).
 - **Attention costs what `tensor/` costs.** `Tensor.attention` is one op on
   every backend (a fused kernel on ggml and libtorch), so a layer is a few
   nodes. `Tensor.multi_head_attention` remains in `tensor/` as a wrapper over

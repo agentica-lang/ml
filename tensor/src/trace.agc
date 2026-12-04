@@ -464,6 +464,40 @@ def close(compiled: Compiled) -> Void
   end
 end
 
+## The checkpoint weight `w` (`[out, in]`, what `linear(..., out_in: true)` reads) as `[in, out]` when that is the
+## layout the products of its backend read in place, else `none`. On XLA a dot that contracts the last axis of its
+## weight makes Neuron transpose the whole weight on the TensorE at every run (ml#587), so the weight is transposed
+## here once, by a compiled program, and `w` is closed: a weight split along one axis comes back split along the other.
+## ggml and libtorch read `[out, in]` in place, and the reference transposes either way.
+def in_out(w: Types.Tensor) -> Result[Optional[Types.Tensor]]
+  return error("in_out needs a rank-2 weight, got #{w.shape}") if w.shape.size != 2
+  case w.backend
+    Types.Backend.Xla(_) -> nil
+    _ -> return ok(none)
+  end
+
+  split: Optional[Int] = none
+  case Xla.split_of(w)
+    some(s) -> split = s.axis
+    none -> nil
+  end
+
+  compiled = try compile([spec_of(w)], ->(xs: List[Types.Tensor]) { flipped(xs[0], split) })
+  out = run(compiled, [w])
+  close(compiled)
+  laid = try out
+  Xla.close(w)
+  ok(some(laid[0]))
+end
+
+def flipped(w: Types.Tensor, split: Optional[Int]) -> Result[List[Types.Tensor]]
+  t = try Tensor.transpose(w)
+  case split
+    some(axis) -> ok([try Tensor.keep_split(t, 1 - axis)])
+    none -> ok([t])
+  end
+end
+
 ## `close` and then the constants of `compiled` (what its function read from
 ## outside its inputs through `constant`) closed too: for a function that owns
 ## them, as a log-mel graph owns its basis. A run afterwards is an error naming
