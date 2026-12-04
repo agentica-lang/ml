@@ -233,3 +233,39 @@ def test_the_qwen4_fused_splits_cover_their_fused_dims_with_no_gap_or_overlap() 
   try Test.assert(not ShapeRules.splits_cover?([0, 0, 0, 6], 6), "empty split refused")
   Test.assert(not ShapeRules.splits_cover?([], 6), "empty list refused")
 end
+
+def test_the_ple_table_offsets_and_row_bounds() -> Result[Void]
+  # Real Qwen4-35B-A3B Q5_0 table: width 128 in 32-value, 22-byte blocks = 88 bytes/row
+  row_bytes = ShapeRules.ple_row_bytes(128, 32, 22)
+  try Test.eq(row_bytes, 88)
+  try Test.eq(ShapeRules.ple_row_bytes(2, 1, 4), 8)
+  try Test.eq(ShapeRules.ple_row_bytes(32, 32, 22), 22)
+  try Test.eq(ShapeRules.ple_row_bytes(33, 32, 22), 0)
+  try Test.eq(ShapeRules.ple_row_bytes(0, 32, 22), 0)
+
+  table_off = ShapeRules.ple_table_offset(11_005_056, 4096)
+  try Test.eq(table_off, 11_009_152)
+  try Test.eq(ShapeRules.ple_table_offset(-1, 4096), -1)
+  try Test.eq(ShapeRules.ple_table_offset(100, -1), -1)
+
+  try Test.eq(ShapeRules.ple_row_offset(table_off, row_bytes, 0), table_off)
+  try Test.eq(ShapeRules.ple_row_offset(table_off, row_bytes, 10), table_off + 880)
+  try Test.eq(ShapeRules.ple_row_offset(table_off, row_bytes, -1), -1)
+  try Test.eq(ShapeRules.ple_row_offset(table_off, 0, 1), -1)
+
+  offsets = [0, 53, 112, 173]
+  sizes = [53, 59, 61, 67]
+  try Test.assert(ShapeRules.ple_head_ranges_valid?(offsets, sizes, 240), "fits 240 rows")
+  try Test.assert(not ShapeRules.ple_head_ranges_valid?(offsets, sizes, 239), "short table refused")
+  try Test.assert(not ShapeRules.ple_head_ranges_valid?([0, 53], [53, 0], 240), "zero head size refused")
+  try Test.assert(not ShapeRules.ple_head_ranges_valid?([-1, 53], [53, 59], 240), "negative offset refused")
+  try Test.assert(not ShapeRules.ple_head_ranges_valid?([], [], 240), "empty heads refused")
+
+  id0 = ShapeRules.ple_row_id(100, sizes[0], offsets[0])
+  id1 = ShapeRules.ple_row_id(100, sizes[3], offsets[3])
+  try Test.eq([id0, id1], [47, 206])
+  try Test.assert(ShapeRules.ple_row_ids_valid?([id0, id1, 0, 239], 240), "ids in bounds")
+  try Test.assert(not ShapeRules.ple_row_ids_valid?([id0, 240], 240), "id == rows refused")
+  try Test.assert(not ShapeRules.ple_row_ids_valid?([-1], 240), "negative id refused")
+  Test.eq(ShapeRules.ple_row_id(-1, 53, 0), -1)
+end

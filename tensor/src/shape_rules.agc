@@ -249,3 +249,54 @@ def splits_cover?(splits: List[Int], total: Int) -> Bool
 
   at == total
 end
+
+# The lazy PLE n-gram table of `qwen4exp` (ml#576): each token hashes to `heads` rows in one shared table
+# `[rows, width]` starting at `base + start` in the GGUF file, with `row_bytes` bytes per row.
+
+## The byte offset of the PLE table in a GGUF file whose data section starts at `base` and whose tensor starts at
+## `start`, or -1 for negative inputs.
+def ple_table_offset(base: Int, start: Int) -> Int
+  return -1 if base < 0 or start < 0
+  base + start
+end
+
+## The bytes per row of a PLE table of `width` values per row in blocks of `block_values` values and `block_bytes`
+## bytes, or 0 for invalid inputs or a width that is not a multiple of `block_values`.
+def ple_row_bytes(width: Int, block_values: Int, block_bytes: Int) -> Int
+  return 0 if width < 1 or block_values < 1 or block_bytes < 1 or width % block_values != 0
+  (width / block_values) * block_bytes
+end
+
+## The byte offset of row `row_id` in a PLE table starting at `table_offset` with `row_bytes` bytes per row, or -1
+## for invalid inputs.
+def ple_row_offset(table_offset: Int, row_bytes: Int, row_id: Int) -> Int
+  return -1 if table_offset < 0 or row_bytes < 1 or row_id < 0
+  table_offset + row_id * row_bytes
+end
+
+## True when every PLE head range `[offsets[k], offsets[k] + sizes[k])` is non-empty and lies within `0...rows`.
+def ple_head_ranges_valid?(offsets: List[Int], sizes: List[Int], rows: Int) -> Bool
+  return false if offsets.empty? or offsets.size != sizes.size or rows < 1
+  for k in 0...offsets.size
+    return false if sizes[k] < 1 or offsets[k] < 0 or offsets[k] + sizes[k] > rows
+  end
+
+  true
+end
+
+## The table row id of hash `mixed` in a PLE head of `head_size` rows starting at `head_offset`, or -1 for invalid
+## inputs.
+def ple_row_id(mixed: Int, head_size: Int, head_offset: Int) -> Int
+  return -1 if mixed < 0 or head_size < 1 or head_offset < 0
+  mixed % head_size + head_offset
+end
+
+## True when every requested row id in `ids` lies within `0...rows`.
+def ple_row_ids_valid?(ids: List[Int], rows: Int) -> Bool
+  return false if rows < 1
+  for id in ids
+    return false if id < 0 or id >= rows
+  end
+
+  true
+end
