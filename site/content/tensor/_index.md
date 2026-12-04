@@ -87,7 +87,7 @@ A tensor carries its backend, so tensors on different backends can live in one p
 
 `Tensor.available(backend)` says whether a backend works on this machine. A backend needs its native module (compiled C or C++ code). Without it, the backend answers `error("backend not available")`.
 
-`Torch` has 51 of the 52 primitives (the basic ops). `to_device` answers an error that names the op.
+`Torch` implements the basic primitives except `to_device`, which answers an error that names the op (and does not implement `set_rows`, `top_ids`, `expert_matmul`, `gated_delta_rule`, `slot_rows`, or `update_slice`).
 
 On `Ggml`, a direct call to an op is an eager call: it runs the op right away. Eager calls only create, read and copy tensors. Every other op is an error that points to `Trace`, because ggml is fast when a whole computation is one graph.
 
