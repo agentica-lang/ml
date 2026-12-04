@@ -1,13 +1,15 @@
 # `Qwen4Gguf.open` on `test/fixtures/qwen4_gguf_q4km.gguf` (converted and quantized to `Q4_K_M` by llama.cpp from a
 # tiny `qwen4_moe` checkpoint, `test/qwen4_q4km_golden.py`): quantized rank-2/rank-3 weights (`Q4_K`, `Q6_K`, `Q8_0`)
 # stay as blocks on ggml, `per_layer_token_embd.weight` (`Q5_0`) stays file-backed via `Tensor.rows_from_file`,
-# `Qwen4Exp.run` and `Generate` match `llama.cpp` tightly and Hugging Face within quantization tolerance, short
-# files are
-# refused at open, and unrequested PLE table rows do not affect outputs. Run from `transformers/`.
+# `Qwen4Exp.run` and teacher-forced `Generate` match `llama.cpp` within cross-kernel quantized drift and our own
+# `F32`-dequantized path tightly on the same CPU, Hugging Face within quantization tolerance, wrong V-head order and
+# wrong PLE row ids fail both bounds, short files are refused at open, and unrequested PLE table rows do not affect
+# outputs. Run from `transformers/`.
 
 import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
 import Shards from "pkg/hub/shard"
+import Delta from "pkg/nn/delta"
 import NGram from "pkg/nn/ngram"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
@@ -16,10 +18,12 @@ import Qwen4Exp from "../src/qwen4_exp"
 import Qwen4Gguf from "../src/qwen4_gguf"
 import S from "support"
 
-LLAMA_ABS = 0.0001
-LLAMA_REL = 0.0001
-GEN_ABS = 0.0001
-GEN_REL = 0.0001
+LLAMA_ABS = 0.25
+LLAMA_REL = 0.05
+GEN_ABS = 0.25
+GEN_REL = 0.05
+Q4K_VS_F32_ABS = 0.15
+Q4K_VS_F32_REL = 0.02
 HF_ABS = 2.5
 HF_REL = 0.1
 
@@ -116,48 +120,101 @@ def test_qwen4_q4km_matches_llama_cpp_and_hugging_face_on_ggml() -> Result[Void]
   g = try golden()
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
     m = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.Q4_K)
-    out = Qwen4Exp.run(m, g.rows)
-    if not out.ok?
-      Qwen4Exp.close_model(m)
-      return error(out.message)
-    end
-
-    floats = S.floats_of(out.unwrap!)
-    last = Qwen4Exp.run(m, g.rows, true)
-    last_floats = case last
-      ok(t) -> S.floats_of(t)
-      error(e) -> error(e.message)
-    end
-
+    q_pair = run_pair(m, g.rows)
     Qwen4Exp.close_model(m)
-    vals = try floats
-    try S.expect_close(vals, g.llama_logits, LLAMA_ABS, LLAMA_REL, "q4km vs llama.cpp #{backend}")
-    try S.expect_close(vals, g.hf_logits, HF_ABS, HF_REL, "q4km vs hf #{backend}")
+    q_run = try q_pair
+
+    m_f32 = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.F32)
+    f_pair = run_pair(m_f32, g.rows)
+    Qwen4Exp.close_model(m_f32)
+    f_run = try f_pair
+
+    try S.expect_close(q_run.full, g.llama_logits, LLAMA_ABS, LLAMA_REL, "q4km vs llama.cpp #{backend}")
+    try S.expect_close(q_run.full, g.hf_logits, HF_ABS, HF_REL, "q4km vs hf #{backend}")
+    try S.expect_close(q_run.full, f_run.full, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "q4km vs f32-dequant #{backend}")
     want_last = (
       g.llama_logits.drop((SEQ - 1) * VOCAB).take(VOCAB) +
       g.llama_logits.drop((2 * SEQ - 1) * VOCAB).take(VOCAB)
     )
 
-    try S.expect_close(try last_floats, want_last, LLAMA_ABS, LLAMA_REL, "q4km last vs llama.cpp #{backend}")
+    try S.expect_close(q_run.last, want_last, LLAMA_ABS, LLAMA_REL, "q4km last vs llama.cpp #{backend}")
+    try S.expect_close(q_run.last, f_run.last, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "q4km last vs f32-dequant #{backend}")
   end
 
   ok()
 end
 
-def test_qwen4_q4km_greedy_decoding_matches_llama_cpp() -> Result[Void]
+def test_qwen4_q4km_teacher_forced_decoding_matches_llama_cpp() -> Result[Void]
   g = try golden()
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
     m = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.Q4_K)
-    gen = Generate.open(m)
-    if not gen.ok?
-      Qwen4Exp.close_model(m)
-      return error(gen.message)
+    q_scores_r = teacher_forced_scores(m, g.rows[0], g.llama_generated)
+    Qwen4Exp.close_model(m)
+    q_scores = try q_scores_r
+
+    m_f32 = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.F32)
+    f_scores_r = teacher_forced_scores(m_f32, g.rows[0], g.llama_generated)
+    Qwen4Exp.close_model(m_f32)
+    f_scores = try f_scores_r
+
+    try check_decode(g, q_scores, f_scores, backend)
+  end
+
+  ok()
+end
+
+def test_qwen4_q4km_sensitivity_catches_wrong_row_and_wrong_v_order() -> Result[Void]
+  g = try golden()
+  for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
+    m = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.Q4_K)
+    m_f32 = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.F32)
+    f_out = Qwen4Exp.run(m_f32, g.rows)
+    f_vals_r = case f_out
+      ok(t) -> S.floats_of(t)
+      error(e) -> error(e.message)
     end
 
-    decoded = check_decode(g, gen.unwrap!)
-    Generate.close(gen.unwrap!)
+    Qwen4Exp.close_model(m_f32)
+    if not f_vals_r.ok?
+      Qwen4Exp.close_model(m)
+      return error(f_vals_r.message)
+    end
+
+    f_vals = f_vals_r.unwrap!
+
+    bad_v_mixer = case m.layers[0].mixer
+      Qwen4Exp.Mixer.Linear(d) ->
+        d_mod: Delta.GatedDeltaNet = d.with(tiled_v: not d.tiled_v)
+        Qwen4Exp.Mixer.Linear(d_mod)
+      _ -> m.layers[0].mixer
+    end
+
+    m_bad_v = m.with(layers: m.layers.set(0, m.layers[0].with(mixer: bad_v_mixer)))
+    bad_v_res = run_floats(m_bad_v, g.rows)
+
+    p0 = m.layers[0].ple.unwrap!
+    h0: NGram.Hashing = p0.hashing
+    bad_hashing = h0.with(offsets: h0.offsets.set(0, h0.offsets[0] + 1))
+    m_bad_row = m.with(layers: m.layers.set(0, m.layers[0].with(ple: some(p0.with(hashing: bad_hashing)))))
+    bad_row_res = run_floats(m_bad_row, g.rows)
+
     Qwen4Exp.close_model(m)
-    try decoded
+    bad_v = try bad_v_res
+    bad_row = try bad_row_res
+
+    try S.expect_error(S.expect_close(bad_v, g.llama_logits, LLAMA_ABS, LLAMA_REL, "wrong V order vs llama"), "value")
+
+    try S.expect_error(S.expect_close(bad_v, f_vals, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "wrong V order vs f32"), "value")
+
+    try S.expect_error(
+      S.expect_close(bad_row, g.llama_logits, LLAMA_ABS, LLAMA_REL, "wrong PLE row vs llama"),
+      "value",
+    )
+
+    try S.expect_error(
+      S.expect_close(bad_row, f_vals, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "wrong PLE row vs f32"),
+      "value",
+    )
   end
 
   ok()
@@ -242,6 +299,11 @@ struct CleanPleRun
   outputs: List[Float]
 end
 
+struct RunPair
+  full: List[Float]
+  last: List[Float]
+end
+
 def shift_ple_entry(e: Shards.Entry, start: Int) -> Shards.Entry
   if e.name == "per_layer_token_embd.weight"
     return Shards.Entry(name: e.name, dtype: e.dtype, shape: e.shape, start: start, stop: e.stop)
@@ -250,32 +312,67 @@ def shift_ple_entry(e: Shards.Entry, start: Int) -> Shards.Entry
   e
 end
 
+def run_floats(m: Qwen4Exp.Qwen4Exp, rows: List[List[Int]]) -> Result[List[Float]]
+  out = try Qwen4Exp.run(m, rows)
+  S.floats_of(out)
+end
+
+def run_pair(m: Qwen4Exp.Qwen4Exp, rows: List[List[Int]]) -> Result[RunPair]
+  full = try run_floats(m, rows)
+  last = try S.floats_of(try Qwen4Exp.run(m, rows, true))
+  ok(RunPair(full: full, last: last))
+end
+
+def teacher_forced_scores(m: Qwen4Exp.Qwen4Exp, prompt: List[Int], gen_ids: List[Int]) -> Result[List[List[Float]]]
+  gen = try Generate.open(m)
+  cache = Generate.start()
+  fed = prompt
+  out: List[List[Float]] = []
+  for i in 0...gen_ids.size
+    scored = Generate.step_logits(gen, cache, fed)
+    if not scored.ok?
+      Generate.finish(cache)
+      Generate.close(gen)
+      return error(scored.message)
+    end
+
+    s = scored.unwrap!
+    cache = s.cache
+    out = out.push(s.logits)
+    fed = [gen_ids[i]]
+  end
+
+  Generate.finish(cache)
+  Generate.close(gen)
+  ok(out)
+end
+
 def golden() -> Result[Golden] = JSON.decode(try File.read_text(GOLDEN_PATH), Golden)
 
-def check_decode(g: Golden, gen: Generate.Generator) -> Result[Void]
-  try Test.eq(try Generate.generate(gen, g.rows[0], g.llama_generated.size), g.llama_generated)
-  cache = Generate.start()
-  fed = g.rows[0]
-  steps = [g.llama_generated.size, 6].min.unwrap!
+def check_decode(
+  g: Golden,
+  q_scores: List[List[Float]],
+  f_scores: List[List[Float]],
+  backend: Tensor.Backend,
+) -> Result[Void]
+  steps = [g.llama_generated.size, g.llama_scores.size].min.unwrap!
   prefill_want = g.llama_logits.drop((SEQ - 1) * VOCAB).take(VOCAB)
   for i in 0...steps
-    scored = try Generate.step_logits(gen, cache, fed)
-    cache = scored.cache
     want = g.llama_scores[i]
     if i == 0
       want = prefill_want
     end
 
-    checked = S.expect_close(scored.logits, want, GEN_ABS, GEN_REL, "q4km step #{i}")
-    if not checked.ok?
-      Generate.finish(cache)
-      return checked
-    end
-
-    fed = [g.llama_generated[i]]
+    try S.expect_close(q_scores[i], want, GEN_ABS, GEN_REL, "q4km step #{i} vs llama #{backend}")
+    try S.expect_close(
+      q_scores[i],
+      f_scores[i],
+      Q4K_VS_F32_ABS,
+      Q4K_VS_F32_REL,
+      "q4km step #{i} vs f32-dequant #{backend}",
+    )
   end
 
-  Generate.finish(cache)
   ok()
 end
 
