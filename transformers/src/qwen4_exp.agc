@@ -15,7 +15,8 @@
 ##
 ## A Qwen3.8 checkpoint stores one tensor per expert, a Qwen4 MoE one the experts of a layer fused
 ## (`experts.gate_up_proj` `[experts, 2 * inner, width]`, the gates first, and `experts.down_proj`); either loads. The
-## n-gram table of a PLE layer is in `split_ngram_parts` shards, which the loader joins. The real n-gram tables are very large (about 90 GiB for Qwen3.8-Flash-Next).
+## n-gram table of a PLE layer is in `split_ngram_parts` shards, which the loader joins. The real n-gram tables are
+## very large (about 90 GiB for Qwen3.8-Flash-Next).
 
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"

@@ -48,7 +48,11 @@ end
 ## it reads such a checkpoint.
 def test_a_qwen4_moe_checkpoint_with_fused_experts_matches_hugging_face() -> Result[Void]
   g = try qwen4_moe(try golden())
-  try Test.false?(g.weights.key?("model.language_model.layers.0.mlp.experts.0.gate_proj.weight"))
+  try Test.assert(
+    not g.weights.key?("model.language_model.layers.0.mlp.experts.0.gate_proj.weight"),
+    "per-expert weight still present",
+  )
+
   try with_model(g, g.config) do |dir|
     m = try Qwen4Exp.open(dir, S.REF)
     out = try Qwen4Exp.run(m, [g.rows[0]])
@@ -66,9 +70,11 @@ end
 def test_a_fused_expert_weight_of_another_shape_is_refused() -> Result[Void]
   g = try qwen4_moe(try golden())
   name = "model.language_model.layers.1.mlp.experts.down_proj"
+  shape = g.shapes[name]
+  half = g.weights[name].size / 2
   short = g.with(
-    weights: g.weights.put(name, g.weights[name].drop(VOCAB)),
-    shapes: g.shapes.put(name, [g.shapes[name][0] - 2, g.shapes[name][1], g.shapes[name][2]]),
+    weights: g.weights.put(name, g.weights[name].take(half)),
+    shapes: g.shapes.put(name, [shape[0] / 2, shape[1], shape[2]]),
   )
 
   with_model(short, g.config) do |dir| S.expect_error(Qwen4Exp.open(dir, S.REF), "experts.down_proj") end
