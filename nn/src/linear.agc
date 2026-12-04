@@ -45,10 +45,10 @@ def dense(p: Dense, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   case p.weight_scale
     some(s) ->
       dtype = Tensor.dtype(x)
-      converted = try Tensor.to_dtype(w, dtype)
+      converted = try Tensor.to_dtype(w, Tensor.Dtype.F32)
       scale = s
-      if Tensor.dtype(scale) != dtype
-        scale = try Tensor.to_dtype(scale, dtype)
+      if Tensor.dtype(scale) != Tensor.Dtype.F32
+        scale = try Tensor.to_dtype(scale, Tensor.Dtype.F32)
       end
 
       if p.out_in
@@ -56,6 +56,10 @@ def dense(p: Dense, x: Tensor.Tensor) -> Result[Tensor.Tensor]
       end
 
       w = try Tensor.mul(converted, try Tensor.broadcast_to(scale, Tensor.shape(w)))
+      if dtype != Tensor.Dtype.F32
+        w = try Tensor.to_dtype(w, dtype)
+      end
+
     none -> nil
   end
 

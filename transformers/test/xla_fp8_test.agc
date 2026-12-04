@@ -16,6 +16,20 @@ def test_xla_fp8_dense_uses_one_scale_per_output() -> Result[Void]
   result
 end
 
+def test_xla_fp8_dense_dequantizes_before_rounding_to_f16() -> Result[Void]
+  return ok() if (try S.xla_backends()).empty? or Tensor.xla_device() != Tensor.Device.Cpu
+  Native.arena do
+    backend = S.xla()
+    w = try Tensor.full([1, 1], Tensor.Values.Float(448.0), Tensor.Dtype.F8E4M3FN, backend)
+    scale = try S.f32([1.0 / 33554432.0], [1], backend)
+    x = try Tensor.ones([1, 1], Tensor.Dtype.F16, backend)
+    p = Nn.Dense(w: w, b: none, weight_scale: some(scale))
+    y = try Trace.eval([x], ->(xs: List[Tensor.Tensor]) { Nn.dense(Lift.dense(p), xs[0]) })
+    try Test.eq(Tensor.dtype(y), Tensor.Dtype.F16)
+    Test.eq(try S.floats_of(y), [448.0 / 33554432.0])
+  end
+end
+
 private
 
 def check_dense(path: String) -> Result[Void]

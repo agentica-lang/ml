@@ -73,6 +73,8 @@ def fp8_split(dir: String, devices: List[Tensor.Device]) -> Result[String]
     greedy = try Generate.generate(g1, prompt, 7) == try Generate.generate(g2, prompt, 7)
     Generate.close(g1)
     Generate.close(g2)
+    Qwen3.close_model(one)
+    Qwen3.close_model(split)
     ok("fp8 logits #{close?(want, got)} greedy #{greedy}")
   end
 end
