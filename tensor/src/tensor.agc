@@ -1470,6 +1470,7 @@ end
 
 ## `t`, kept split along `axis` in a program split over several XLA devices (ml#250): Shardy's sharding constraint, so
 ## the partitioner computes it split there, and an output that is `keep_split` lies split along `axis` (`Trace.compile`).
+## A `reshape` of it runs on each device's part when the parts land whole on an axis of the result (ml#587).
 ## On one device, and on every other backend, it is `t` itself. The length along `axis` must split evenly over the
 ## devices.
 def keep_split(t: Types.Tensor, axis: Int) -> Result[Types.Tensor]

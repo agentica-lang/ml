@@ -139,7 +139,6 @@ class Compiled(unittest.TestCase):
         counts = {f"{pin} {name}": step["collectives"]["all_reduce"] for pin, name, step in self.steps(True)}
         self.assertEqual(set(counts.values()), {2 * check.MODEL["num_hidden_layers"]}, counts)
 
-    @known_failure(GATHERS)
     def test_a_split_step_gathers_nothing(self):
         moving = {f"{pin} {name}": step["collectives"] for pin, name, step in self.steps()
                   if not step["gathers_nothing"]}

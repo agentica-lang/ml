@@ -531,7 +531,9 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.StopGrad -> ok([])
     Types.Op.Matmul -> matmul(t, n.args, a, first, ShapeRules.matmul_rhs_contract(false))
     Types.Op.Transpose -> ok([try transpose_op(a[0], ins[0], out, (0...t.shape.size).to_a.reverse, first)])
-    Types.Op.Reshape -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
+    Types.Op.Reshape ->
+      x = n.args[0]
+      ok([try reshaped(a[0], x.shape, t.shape, t.dtype, kept_axis(x), on.parts, first)])
     Types.Op.Squeeze(_) -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
     Types.Op.Unsqueeze(_) -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
     Types.Op.Permute(axes) -> ok([try transpose_op(a[0], ins[0], out, axes, first)])
@@ -562,7 +564,7 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.UpdateSlice -> update_slice(t, n.args, a, first)
     Types.Op.TopK(k) -> top_k(t, n.args[0], a[0], k, first)
     Types.Op.ScatterAdd(_) -> scatter_add(t, n.args, a, first)
-    Types.Op.Attention(scale) -> attention(t, n.args, a, scale, first)
+    Types.Op.Attention(scale) -> attention(t, n.args, a, scale, first, heads_parts(n, on))
     Types.Op.AdamStep -> adam(t, n.args, a, first)
     Types.Op.AdamPart(i) -> adam_part(t, n.args[0], a[0], i, first)
     _ -> error("StableHLO has no emitter for #{Types.op_name(n.op)} yet")
@@ -1204,6 +1206,65 @@ def folded_transposes(nodes: List[Types.Tensor], outs: List[Types.Tensor]) -> Re
   ok(folded)
 end
 
+# The axis `t` is kept split along (`keep_split`): the axis of its `KeepSplit` node, none for any other tensor.
+def kept_axis(t: Types.Tensor) -> Optional[Int]
+  case Graph.node_of(t)
+    ok(n) ->
+      case n.op
+        Types.Op.KeepSplit(axis) -> some(axis)
+        _ -> none
+      end
+
+    error(_) -> none
+  end
+end
+
+# `name` of `shape` and `dtype` reshaped to `to`. In a program split over `parts` devices, a tensor split along `split`
+# is reshaped on each device, inside Shardy's `manual_computation`, when its parts land whole on the parts of an axis
+# of `to` (`ShapeRules.split_landing`): Neuron's partitioner gathers the whole tensor for a reshape that splits or
+# merges a split axis, such as the heads of a projection, and slices it again (ml#587).
+def reshaped(
+  name: String,
+  shape: List[Int],
+  to: List[Int],
+  dtype: Types.Dtype,
+  split: Optional[Int],
+  parts: Int,
+  first: Int,
+) -> Result[String]
+  from = try ir_type(shape, dtype)
+  out = try ir_type(to, dtype)
+  at = -1
+  if parts > 0 and split.some?
+    at = ShapeRules.split_landing(shape, to, split.unwrap!, parts)
+  end
+
+  return ir_op("stablehlo.reshape", [name], [from], out, [], first) if at < 0
+  axis = split.unwrap!
+  body = IR.block([try ir_type(shape.set(axis, shape[axis] / parts), dtype)])
+  local = try IR.append(body, "stablehlo.reshape", body.args, [try ir_type(to.set(at, to[at] / parts), dtype)])
+  done = try IR.append(local.block, "sdy.return", local.values, [])
+  attrs = [
+    IR.Attribute(key: "in_shardings", value: per_value(some(axis), shape.size)),
+    IR.Attribute(key: "out_shardings", value: per_value(some(at), to.size)),
+    IR.Attribute(key: "manual_axes", value: IR.Attr.DialectEnum("sdy", "manual_axes", "{\"m\"}")),
+  ]
+
+  ir_op("sdy.manual_computation", [name], [from], out, attrs, first, [done.block])
+end
+
+# The devices an attention folds its query heads on, each its own heads (`reshaped`): those of a split program when the
+# query is kept split by heads (`keep_split` on axis 1), else 0, one reshape for all of them.
+def heads_parts(n: Types.Node, on: Target) -> Int
+  return on.parts if kept_axis(n.args[0]) == some(1)
+  0
+end
+
+# Shardy's sharding of one value of a `manual_computation`.
+def per_value(axis: Optional[Int], rank: Int) -> IR.Attr
+  IR.Attr.DialectAttr("sdy", "sharding_per_value", "[<#{lie(axis, rank)}>]")
+end
+
 # The transpose a `matmul` `n` reads as its right operand when it is folded.
 def transposed_rhs(n: Types.Node, folded: Set[Ref]) -> Optional[Ref]
   return none if !matmul?(n.op)
@@ -1351,6 +1412,7 @@ def attention(
   a: List[String],
   scale: Float,
   first: Int,
+  parts: Int,
 ) -> Result[List[String]]
   q = args[0]
   kv_heads = args[1].shape[1]
@@ -1364,7 +1426,19 @@ def attention(
   folded = try ir_type(ShapeRules.gqa_folded_query(q.shape, kv_heads), q.dtype)
   query = a[0]
   if group > 1
-    l = try put_ir(l, "stablehlo.reshape", [query], [try ir_type(q.shape, q.dtype)], folded)
+    l = put(
+      l,
+      try reshaped(
+        query,
+        q.shape,
+        ShapeRules.gqa_folded_query(q.shape, kv_heads),
+        q.dtype,
+        some(1),
+        parts,
+        l.first + l.defs.size,
+      ),
+    )
+
     query = last(l)
   end
 
@@ -1406,7 +1480,7 @@ def attention(
     end
 
     if group > 1
-      l = try put_ir(l, "stablehlo.reshape", [masked], [whole], scores)
+      l = put(l, try reshaped(masked, full, shape, q.dtype, some(1), parts, l.first + l.defs.size))
       masked = last(l)
     end
 
@@ -1414,7 +1488,6 @@ def attention(
   end
 
   l = try softmax_last(l, last(l), shape, q.dtype)
-  out = try ir_type(t.shape, t.dtype)
   context = try ir_type(ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3]), t.dtype)
   l = try put_ir(
     l,
@@ -1426,7 +1499,19 @@ def attention(
   )
 
   return ok(l.defs) if group == 1
-  l = try put_ir(l, "stablehlo.reshape", [last(l)], [context], out)
+  l = put(
+    l,
+    try reshaped(
+      last(l),
+      ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3]),
+      t.shape,
+      t.dtype,
+      some(1),
+      parts,
+      l.first + l.defs.size,
+    ),
+  )
+
   ok(l.defs)
 end
 

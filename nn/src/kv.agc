@@ -119,12 +119,14 @@ end
 ## at the rows `spread` (`[capacity, n]`) names, padded with zeros to `capacity`
 ## rows. The rows are axis `axis` of both (`1` of `[1, rows, d]`, `2` of
 ## `[1, heads, rows, width]`). A product with a 0/1 matrix and a sum with
-## zeros, so exact in F32.
+## zeros, so exact in F32. `split` is the axis of `fresh` split over a group of XLA devices (the heads, `1`), kept split
+## through the product so that no device gathers the others' heads (`Tensor.keep_split`, ml#587).
 def written(
   old: Optional[Tensor.Tensor],
   fresh: Tensor.Tensor,
   spread: Tensor.Tensor,
   axis: Int,
+  split: Optional[Int] = none,
 ) -> Result[Tensor.Tensor]
   shape = Tensor.shape(fresh)
   if axis < 0 or axis >= shape.size
@@ -142,8 +144,12 @@ def written(
     width *= k
   end
 
-  flat = try Tensor.reshape(try Tensor.permute(fresh, order), [n, width])
-  moved = try Tensor.reshape(try Tensor.matmul(spread, flat), [room] + kept)
+  flat = try Tensor.reshape(
+    try kept_on(try Tensor.permute(fresh, order), split.map { |s| order.index(s).unwrap! }),
+    [n, width],
+  )
+
+  moved = try Tensor.reshape(try kept_on(try Tensor.matmul(spread, flat), split.map { |_| 1 }), [room] + kept)
   placed = try Tensor.permute(moved, inverse)
   case old
     none -> ok(placed)
@@ -161,6 +167,13 @@ def written(
 end
 
 private
+
+def kept_on(t: Tensor.Tensor, axis: Optional[Int]) -> Result[Tensor.Tensor]
+  case axis
+    some(a) -> Tensor.keep_split(t, a)
+    none -> ok(t)
+  end
+end
 
 def axis_rows(shape: List[Int], i: Int, axis: Int, rows: Int) -> Int
   return rows if i == axis
