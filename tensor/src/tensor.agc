@@ -305,9 +305,9 @@ end
 ## 256 for the K formats), and the tensor is `F32` (dequantized at load, on
 ## every backend) or, with the `dtype` of the same name (`Q8_0`, `Q4_K` or `Q6_K`), a quantized weight that
 ## keeps the blocks (a quarter to a seventh of the memory of `F32`; a rank-2
-## weight of rows of whole blocks). Only the ggml backend holds a quantized
+## or rank-3 weight of rows of whole blocks). Only the ggml backend holds a quantized
 ## weight, and only ggml and XLA an `F16` one, and a trace may use it only as the weight of
-## `matmul` or `linear` and as the table of `gather` or `embedding`
+## `matmul`, `linear` or `expert_matmul` and as the table of `gather` or `embedding`
 ## (`tensor/DESIGN.md` §7). It is for inference, with `linear(..., out_in:
 ## true)` for a checkpoint's `[out, in]` weight. With `split: some(axis)` on `Backend.Xla(Group(devices))` the tensor
 ## is split evenly along `axis` over the devices, as `split_over` splits it, each device reading only its part of the
@@ -343,9 +343,9 @@ def from_file(
     end
 
     block = Types.block_of(format).unwrap!
-    if shape.size != 2 or shape[1] % block.values != 0
+    if (shape.size != 2 and shape.size != 3) or shape[shape.size - 1] % block.values != 0
       return error(
-        "from_file with dtype #{name} reads a rank-2 weight whose rows hold whole blocks of #{block.values} values, got #{shape}",
+        "from_file with dtype #{name} reads a rank-2 or rank-3 weight whose rows hold whole blocks of #{block.values} values, got #{shape}",
       )
     end
   end
@@ -1182,13 +1182,14 @@ end
 ## - `x`: `[tokens, uses, inner]`, or `[tokens, 1, inner]` for one input that every use of the token shares.
 ## - `ids`: `I32 [tokens, uses]`, each in `0...experts` (an id outside is an `error`).
 ## - The answer is `[tokens, uses, rows]`.
-## `F32` only. In a trace it is one node: `Ggml` runs `ggml_mul_mat_id` (CPU and Vulkan), and `XLA` gathers
+## `F32` inputs, and in a trace `weights` may also be a quantized (`Q8_0`, `Q4_K`, `Q6_K`) or half (`F16`, `BF16`) weight.
+## In a trace it is one node: `Ggml` runs `ggml_mul_mat_id` (CPU and Vulkan), and `XLA` gathers
 ## the selected weights and runs a batched product. The eager implementation loops over the pairs. No gradient.
 def expert_matmul(weights: Types.Tensor, x: Types.Tensor, ids: Types.Tensor) -> Result[Types.Tensor]
   try check_expert_matmul(weights, x, ids)
   out_shape = [ids.shape[0], ids.shape[1], weights.shape[1]]
   case weights.backend
-    Types.Backend.Trace -> ok(Graph.record(Types.Op.ExpertMatmul, [weights, x, ids], out_shape, weights.dtype))
+    Types.Backend.Trace -> ok(Graph.record(Types.Op.ExpertMatmul, [weights, x, ids], out_shape, x.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("expert_matmul")
     Types.Backend.Xla(_) -> Xla.compiled_only("expert_matmul")
     _ -> expert_matmul_composed(weights, x, ids)
@@ -1199,8 +1200,10 @@ end
 def check_expert_matmul(weights: Types.Tensor, x: Types.Tensor, ids: Types.Tensor) -> Result[Void]
   _ = try same_backend(weights, x, "expert_matmul")
   _ = try same_backend(weights, ids, "expert_matmul")
-  _ = try same_dtype(weights, x, "expert_matmul")
-  if weights.dtype != Types.Dtype.F32
+  _ = try weight_dtype(x, weights, "expert_matmul")
+  return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(x.dtype)}") if x.dtype != Types.Dtype.F32
+
+  if weights.backend != Types.Backend.Trace and weights.dtype != Types.Dtype.F32
     return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(weights.dtype)}")
   end
 

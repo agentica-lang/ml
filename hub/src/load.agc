@@ -14,10 +14,10 @@
 ## `weights: BF16` keeps the same matrices in `BF16` on Torch and XLA: a `bfloat16` checkpoint's words as they are, an
 ## `F32` or `F16` one rounded once. On ggml they are `F16`, as under `weights: F16` (`held_tensor`).
 ##
-## With `weights: Q8_0` a rank-2 weight that the file stores as Q8_0 (a GGUF file) is kept as its blocks on the ggml
+## With `weights: Q8_0` a rank-2 or rank-3 weight that the file stores as Q8_0 (a GGUF file) is kept as its blocks on the ggml
 ## backend, about a quarter of the memory of `F32` (`tensor/DESIGN.md` §7); everything else stays `F32` (a Q8_0
 ## tensor of any other rank is dequantized, and a tensor that is not Q8_0 in its file is not quantized). With
-## `weights: Q4_K` the same holds for the rank-2 weights that the file stores as Q4_K or Q6_K (a Q4_K_M file mixes the
+## `weights: Q4_K` the same holds for the rank-2 or rank-3 weights that the file stores as Q4_K or Q6_K (a Q4_K_M file mixes the
 ## two: each tensor keeps the bit width it has). Without either a quantized tensor is dequantized to `F32` at load,
 ## on every backend.
 
@@ -131,9 +131,16 @@ def vulkan_fp16_from_env(default: Bool = false) -> Result[Void]
   end
 end
 
-## The float tensor `name` as `F32`, of `rank`.
-def weight(c: Hub.Checkpoint, name: String, rank: Int, backend: Tensor.Backend) -> Result[Tensor.Tensor]
-  matrix(c, name, rank, backend, Tensor.Dtype.F32)
+## The weight `name` of `rank`, as `F32` or, when `rank` is 2 or 3 and `weights` asks for `Q8_0` or `Q4_K` and the file
+## stores it so, as its quantized blocks (`held_dtype`).
+def weight(
+  c: Hub.Checkpoint,
+  name: String,
+  rank: Int,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
+) -> Result[Tensor.Tensor]
+  matrix(c, name, rank, backend, weights)
 end
 
 ## A dense layer: `{prefix}.weight` `[out, in]` (`F16` under `weights: F16` when big enough, `Q8_0` under `weights: Q8_0`
@@ -276,7 +283,7 @@ private
 
 ## The weight `name` of `rank`: `F32`, or `F16` or `BF16` when `weights` asks for it, it is a float file of rank 2 and it has
 ## `HALF_MIN_ELEMENTS` or more (an F64 file stays `F32`), or `Q8_0` when `weights` asks for it, the file stores it as
-## Q8_0 and it has rank 2, or the Q4_K or Q6_K of the file when `weights` is Q4_K (the same conditions).
+## Q8_0 and `rank` is 2 or 3, or the Q4_K or Q6_K of the file when `weights` is Q4_K (the same conditions).
 def matrix(
   c: Hub.Checkpoint,
   name: String,
@@ -303,7 +310,7 @@ end
 ## The dtype `matrix` keeps the weight `name` of `rank` in under `weights`, before any backend is asked.
 def held_dtype(c: Hub.Checkpoint, name: String, rank: Int, weights: Tensor.Dtype) -> Result[Tensor.Dtype]
   dtype = Tensor.Dtype.F32
-  if rank == 2 and (weights == Tensor.Dtype.Q8_0 or weights == Tensor.Dtype.Q4_K)
+  if (rank == 2 or rank == 3) and (weights == Tensor.Dtype.Q8_0 or weights == Tensor.Dtype.Q4_K)
     dtype = kept(weights, try Hub.dtype(c, name))
   end
 

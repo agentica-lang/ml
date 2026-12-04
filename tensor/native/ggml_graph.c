@@ -1002,6 +1002,7 @@ static an_term bad_list(an_env *env, int r, const char *text) { return r == -1 ?
 static const char *packed_misuse(int64_t op, int i, const struct gnode *x) {
   if (!ggml_is_quantized(x->t->type) && x->t->type != GGML_TYPE_F16 && x->t->type != GGML_TYPE_BF16) return NULL;
   if (op == OP_MATMUL && i == 1) return NULL;
+  if (op == OP_EXPERT_MATMUL && i == 0 && x->op == OP_LEAF) return NULL;
   if (x->t->type == GGML_TYPE_F16) {
     /* an F16 cache: written in place by set_rows, read by attention, widened by a cast */
     if (op == OP_SET_ROWS && i == 0 && x->op == OP_LEAF) return NULL;
@@ -1016,7 +1017,7 @@ static const char *packed_misuse(int64_t op, int i, const struct gnode *x) {
   if (x->t->type == GGML_TYPE_BF16 && x->op == OP_LEAF &&
       (op == OP_CAST || (op == OP_ATTENTION && (i == 1 || i == 2)))) return NULL;
   if (x->op == OP_LEAF && (op == OP_TRANSPOSE || (op == OP_GATHER && i == 0))) return NULL;
-  return "a quantized, F16 or BF16 weight goes only into the weight of a matmul, a transpose of the weight itself or the table of a gather; an F16 cache only into a set_rows (a leaf), the key or value of an attention, a slice that an attention reads, a cast (a leaf) or a gather of the rows a set_rows wrote; a BF16 leaf only into a cast or the key or value of an attention";
+  return "a quantized, F16 or BF16 weight goes only into the weight of a matmul or expert_matmul, a transpose of the weight itself or the table of a gather; an F16 cache only into a set_rows (a leaf), the key or value of an attention, a slice that an attention reads, a cast (a leaf) or a gather of the rows a set_rows wrote; a BF16 leaf only into a cast or the key or value of an attention";
 }
 
 an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_list_Int args_list,
@@ -1084,8 +1085,8 @@ an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_
       /* ints[0]: the type the leaf is bound to, as `Types.held_code`: 0 F32, 1 F16, 2 Q8_0, 3 Q4_K, 4 Q6_K */
       if (nints > 0 && (ints[0] < 0 || ints[0] > HELD_BF16)) return tg_error(env, "a leaf is F32, F16, BF16, Q8_0, Q4_K or Q6_K");
       type = nints > 0 ? held_type(ints[0]) : GGML_TYPE_F32;
-      if (ggml_is_quantized(type) && (rank != 2 || n->ne[0] % ggml_blck_size(type) != 0)) {
-        return tg_error(env, "a quantized leaf is a rank-2 weight whose rows hold whole blocks");
+      if (ggml_is_quantized(type) && ((rank != 2 && rank != 3) || n->ne[0] % ggml_blck_size(type) != 0)) {
+        return tg_error(env, "a quantized leaf is a rank-2 or rank-3 weight whose rows hold whole blocks");
       }
       t = ggml_new_tensor_4d(p->port_ctx, type, n->ne[0], n->ne[1], n->ne[2], n->ne[3]);
       ggml_set_input(t);
@@ -1392,7 +1393,11 @@ an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_
       }
       weights = operand(p, a);
       inputs = operand(p, b);
-      if (weights->type != GGML_TYPE_F32 || inputs->type != GGML_TYPE_F32) return tg_error(env, "expert_matmul takes F32 tensors");
+      if (inputs->type != GGML_TYPE_F32) return tg_error(env, "expert_matmul takes F32 inputs");
+      if (weights->type == GGML_TYPE_BF16) weights = ggml_cast(p->ctx, weights, GGML_TYPE_F32);
+      if (weights->type != GGML_TYPE_F32 && weights->type != GGML_TYPE_F16 && !ggml_is_quantized(weights->type)) {
+        return tg_error(env, "expert_matmul takes F32, F16 or quantized weights");
+      }
       /* the ids are F32 in this layer; an id outside the experts is counted by the guard and refused by `run` */
       ids = ggml_reshape_2d(p->ctx, row_ids(p, c, a->ne[2], OP_EXPERT_MATMUL, &n->guard), c->ne[0], c->ne[1]);
       t = ggml_mul_mat_id(p->ctx, weights, inputs, ids);
