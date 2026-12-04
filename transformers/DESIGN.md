@@ -1057,16 +1057,21 @@ error row per config field.
   `Tensor.rows_from_file` and `ShapeRules.ple_*` in both `Qwen4Exp.run` and `Generate`
   (reading `4` rows / `176` bytes per token out of `240` rows / `10,560` bytes;
   poisoning all unrequested rows shows they do not affect `run` or `Generate` outputs).
-  Measured max absolute logit gaps on ggml CPU are `4.76e-7` against `llama.cpp` forward
-  (24 x 32 logits) locally on AVX2 (CI x86/arm64 kernel drift was observed as `1.37e-5` on
-  `tok0.ple_out4[0]` and `0.0193` on `tok0.logits[0]`), `0.0622` forward and `0.0569` over
-  14 teacher-forced decode steps between `Q4_K` and our own `F32`-dequantized path on the
-  same CPU (`Q8_K` activation quantization), and `1.501` (`Q4_K`) / `1.481` (`F32` dequantized)
-  against `float32` Hugging Face. Wrong V-head order and wrong PLE row ids shift logits by
-  `1.83+` against both `llama.cpp` and `F32`-dequantized outputs; the `F32`-dequantized
-  bound catches quantized-path-only bugs (`Q4_K`/`Q6_K`/`Q8_0` loading and matmul) while
-  shared-code bugs (`Delta`, `NGram`) move both paths equally. Non-ggml backends refuse
-  `weights: Q4_K`.
+  `test/qwen4_q4km_golden.py` searches seeds and prompts jointly across Hugging Face `float32`
+  and `llama.cpp` `Q4_K_M` until every MoE router `top_k` and QSA indexer `top_k` across the
+  2x12 forward prompt, greedy decode, and 14 teacher-forced decode steps has gap >= `0.10`
+  (current seed `7`: `min_router_gap = 0.1308`, `min_indexer_gap = 0.1010`), preventing
+  cross-kernel `Q8_K` activation drift from flipping discrete routing choices across CPUs.
+  Measured max absolute logit gaps on ggml CPU are `6.00e-7` against `llama.cpp` forward
+  (24 x 32 logits) and `0.0177` over 14 teacher-forced `F16`-KV decode steps locally on AVX2
+  (checked under `LLAMA_ABS = GEN_ABS = 0.05`, `REL = 0.0`, pending CI x86 AVX512/VNNI and arm64
+  confirmation), `0.1548` forward and `0.1344` decode between `Q4_K` and our own
+  `F32`-dequantized path on the same CPU (`Q8_K` activation quantization), and `0.990`
+  (`Q4_K`) / `0.982` (`F32` dequantized) against `float32` Hugging Face. Wrong V-head order and
+  wrong PLE row ids shift logits by `2.15+` against both `llama.cpp` and `F32`-dequantized
+  outputs; the `F32`-dequantized bound catches quantized-path-only bugs (`Q4_K`/`Q6_K`/`Q8_0`
+  loading and matmul) while shared-code bugs (`Delta`, `NGram`) move both paths equally. Non-ggml
+  backends refuse `weights: Q4_K`.
 - `tools/generate_qwen35_check.agc` against Hugging Face's greedy `generate`
   (`test/qwen35_check_golden.py`, manual): 24 new ids for each of six prompts
   of `Qwen/Qwen3.5-0.8B` (5 to 375 tokens, the last one padded to 512 rows),

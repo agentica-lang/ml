@@ -19,11 +19,14 @@ import Qwen4Exp from "../src/qwen4_exp"
 import Qwen4Gguf from "../src/qwen4_gguf"
 import S from "support"
 
-LLAMA_ABS = 0.25
-LLAMA_REL = 0.05
-GEN_ABS = 0.25
-GEN_REL = 0.05
-Q4K_VS_F32_ABS = 0.15
+# Keep LLAMA/GEN within observed cross-kernel Q8_K activation drift (no router/indexer near-ties remain:
+# golden asserts router_gap >= 0.10 and indexer_gap >= 0.10 across HF float32 and llama.cpp Q4_K_M); CI x86/arm64
+# measurements will confirm final headroom over the tie-free fixture.
+LLAMA_ABS = 0.05
+LLAMA_REL = 0.0
+GEN_ABS = 0.05
+GEN_REL = 0.0
+Q4K_VS_F32_ABS = 0.25
 Q4K_VS_F32_REL = 0.02
 HF_ABS = 2.5
 HF_REL = 0.1
@@ -36,6 +39,10 @@ F32_PATH = "test/fixtures/qwen4_gguf_f32.gguf"
 GOLDEN_PATH = "test/fixtures/qwen4_gguf_q4km_golden.json"
 
 struct Golden
+  router_margin: Float
+  indexer_margin: Float
+  min_router_gap: Float
+  min_indexer_gap: Float
   rows: List[List[Int]]
   llama_logits: List[Float]
   llama_generated: List[Int]
@@ -43,6 +50,15 @@ struct Golden
   hf_logits: List[Float]
   hf_generated: List[Int]
   hf_scores: List[List[Float]]
+end
+
+def test_qwen4_q4km_golden_has_no_router_or_indexer_near_ties() -> Result[Void]
+  g = try golden()
+  try Test.eq(g.router_margin >= 0.10, true)
+  try Test.eq(g.indexer_margin >= 0.10, true)
+  try Test.eq(g.min_router_gap >= g.router_margin, true)
+  try Test.eq(g.min_indexer_gap >= g.indexer_margin, true)
+  ok()
 end
 
 def test_qwen4_q4km_keeps_quantized_weights_and_lazy_q5_0_table() -> Result[Void]
