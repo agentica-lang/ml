@@ -24,8 +24,10 @@ Manual, not run by the tests (they read the committed fixtures):
 """
 
 import contextlib
+import hashlib
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,6 +61,9 @@ PROMPT_LEN = 12
 NEW = 14
 ROUTER_MARGIN = 0.10
 INDEXER_MARGIN = 0.10
+ROUTER_K = SHAPE["num_experts_per_tok"]
+INDEXER_K = SHAPE["indexer_budget"] // SHAPE["indexer_compress_ratio"]
+MISSING_GAP_SENTINEL = 1e9
 
 LLAMA_DUMPER_C = r"""
 #include <math.h>
@@ -153,10 +158,10 @@ int main(int argc, char **argv) {
 
   struct gap_stats st = {0};
   st.active = 1;
-  st.router_k = 2;
-  st.indexer_k = 2;
-  st.min_router_gap = 1e9;
-  st.min_indexer_gap = 1e9;
+  st.router_k = __ROUTER_K__;
+  st.indexer_k = __INDEXER_K__;
+  st.min_router_gap = __SENTINEL__;
+  st.min_indexer_gap = __SENTINEL__;
 
   FILE *f = fopen(ids_path, "r");
   if (!f) return 1;
@@ -174,8 +179,8 @@ int main(int argc, char **argv) {
       p = end;
     }
     if (n == 0) continue;
-    st.min_router_gap = 1e9;
-    st.min_indexer_gap = 1e9;
+    st.min_router_gap = __SENTINEL__;
+    st.min_indexer_gap = __SENTINEL__;
 
     struct llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t)(n + max_new + 4);
@@ -313,6 +318,28 @@ def flat(t):
     return [round(x, 8) for x in t.detach().reshape(-1).tolist()]
 
 
+def _indexer_topk_gaps(
+    scores: torch.Tensor, attention_mask: torch.Tensor, budget: int, group_size: int
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Return (per-position top-k vs (k+1)-th gap, valid mask) where valid candidate groups exceed k."""
+    am = torch.atleast_2d(attention_mask)
+    counts = am[:, -(scores.shape[-2] + 1) :, None]
+    increments = counts.diff(dim=1)
+    query_counts = counts[:, 1:].masked_fill(increments == 0, 0)
+    sequence_starts = torch.where(increments > 1, query_counts - 1, 0).cummax(dim=1)[0]
+    first_group = sequence_starts // group_size
+    complete_groups = query_counts // group_size
+    candidates = torch.arange(scores.shape[-1], device=scores.device)
+    invalid = (candidates < first_group) | (candidates >= complete_groups)
+    masked = scores.masked_fill(invalid, float("-inf"))
+    k = budget // group_size
+    need = torch.isfinite(masked).sum(dim=-1) > k
+    if not need.any():
+        return None
+    sv, _ = masked.float().sort(dim=-1, descending=True)
+    return sv[..., k - 1] - sv[..., k], need
+
+
 @contextlib.contextmanager
 def watch_topk_margins():
     """Live tie guard recording minimum k-th vs (k+1)-th gap on MoE routers, QSA indexers, and torch.topk."""
@@ -330,22 +357,10 @@ def watch_topk_margins():
         return logits, scores, indices
 
     def guarded_sel(scores, attention_mask, budget, group_size, include_tail=True):
-        am = torch.atleast_2d(attention_mask)
-        counts = am[:, -(scores.shape[-2] + 1) :, None]
-        increments = counts.diff(dim=1)
-        query_counts = counts[:, 1:].masked_fill(increments == 0, 0)
-        sequence_starts = torch.where(increments > 1, query_counts - 1, 0).cummax(dim=1)[0]
-        first_group = sequence_starts // group_size
-        complete_groups = query_counts // group_size
-        candidates = torch.arange(scores.shape[-1], device=scores.device)
-        invalid = (candidates < first_group) | (candidates >= complete_groups)
-        masked = scores.masked_fill(invalid, float("-inf"))
-        k = budget // group_size
-        n_valid = torch.isfinite(masked).sum(dim=-1)
-        need = n_valid > k
-        if need.any():
-            sv, _ = masked.float().sort(dim=-1, descending=True)
-            gap = (sv[..., k - 1] - sv[..., k])[need].min().item()
+        res = _indexer_topk_gaps(scores, attention_mask, budget, group_size)
+        if res is not None:
+            gaps, need = res
+            gap = gaps[need].min().item()
             if gap < stats["indexer"]:
                 stats["indexer"] = gap
         return orig_sel(scores, attention_mask, budget, group_size, include_tail=include_tail)
@@ -412,23 +427,11 @@ def batch_hf_margins(
         return logits, scores, indices
 
     def spy_sel(scores, attention_mask, budget, group_size, include_tail=True):
-        am = torch.atleast_2d(attention_mask)
-        counts = am[:, -(scores.shape[-2] + 1) :, None]
-        increments = counts.diff(dim=1)
-        query_counts = counts[:, 1:].masked_fill(increments == 0, 0)
-        sequence_starts = torch.where(increments > 1, query_counts - 1, 0).cummax(dim=1)[0]
-        first_group = sequence_starts // group_size
-        complete_groups = query_counts // group_size
-        candidates = torch.arange(scores.shape[-1], device=scores.device)
-        invalid = (candidates < first_group) | (candidates >= complete_groups)
-        masked = scores.masked_fill(invalid, float("-inf"))
-        k = budget // group_size
-        n_valid = torch.isfinite(masked).sum(dim=-1)
-        need = n_valid > k
-        if need.any():
-            sv, _ = masked.float().sort(dim=-1, descending=True)
-            gaps = (sv[..., k - 1] - sv[..., k]).masked_fill(~need, 1e9).min(dim=1).values.cpu()
-            torch.minimum(i_mins, gaps, out=i_mins)
+        res = _indexer_topk_gaps(scores, attention_mask, budget, group_size)
+        if res is not None:
+            gaps, need = res
+            batch_gaps = gaps.masked_fill(~need, 1e9).min(dim=1).values.cpu()
+            torch.minimum(i_mins, batch_gaps, out=i_mins)
         return orig_sel(scores, attention_mask, budget, group_size, include_tail=include_tail)
 
     qwen4_mod.Qwen4MoeTextTopKRouter.forward = spy_router
@@ -589,7 +592,13 @@ def dump_llama_logits(
     bin_file = folder / "dump"
     ids_file = folder / "ids.txt"
     if not bin_file.exists():
-        c_file.write_text(LLAMA_DUMPER_C)
+        c_src = (
+            LLAMA_DUMPER_C
+            .replace("__ROUTER_K__", str(ROUTER_K))
+            .replace("__INDEXER_K__", str(INDEXER_K))
+            .replace("__SENTINEL__", repr(MISSING_GAP_SENTINEL))
+        )
+        c_file.write_text(c_src)
         build_bin = LLAMA_CPP_DIR / "build/bin"
         subprocess.check_call([
             "cc", "-O2", "-o", str(bin_file), str(c_file),
@@ -600,13 +609,20 @@ def dump_llama_logits(
             f"-Wl,-rpath,{build_bin}",
         ])
     ids_file.write_text("\n".join(" ".join(str(x) for x in r) for r in rows) + "\n")
-    return json.loads(
+    data = json.loads(
         subprocess.check_output(
             [str(bin_file), str(gguf_path), str(ids_file), str(max_new)],
             text=True,
             stderr=subprocess.DEVNULL if quiet else None,
         )
     )
+    for idx, case in enumerate(data["cases"]):
+        if case["r_gap"] >= MISSING_GAP_SENTINEL or case["i_gap"] >= MISSING_GAP_SENTINEL:
+            raise RuntimeError(
+                f"llama.cpp case {idx} did not observe router/indexer tensors "
+                f"(r_gap={case['r_gap']}, i_gap={case['i_gap']})"
+            )
+    return data
 
 
 def main():
@@ -622,40 +638,45 @@ def main():
             model.save_pretrained(folder)
             write_minimal_tokenizer(folder)
             f32_gguf = folder / "f32.gguf"
+            q4_gguf = folder / "q4.gguf"
             convert_to_f32_gguf(folder, f32_gguf)
-            quantize_to_q4km(f32_gguf, out_gguf)
-            llama_dump = dump_llama_logits(out_gguf, folder, rows)
+            quantize_to_q4km(f32_gguf, q4_gguf)
+            llama_dump = dump_llama_logits(q4_gguf, folder, rows)
 
-        llama_r = min(llama_dump["cases"][0]["r_gap"], llama_dump["cases"][1]["r_gap"])
-        llama_i = min(llama_dump["cases"][0]["i_gap"], llama_dump["cases"][1]["i_gap"])
-        if llama_r < ROUTER_MARGIN or llama_i < INDEXER_MARGIN:
-            print(f"seed {seed} failed llama.cpp tie guard (router={llama_r:.4f}, indexer={llama_i:.4f}), retrying")
-            continue
+            llama_r = min(llama_dump["cases"][0]["r_gap"], llama_dump["cases"][1]["r_gap"])
+            llama_i = min(llama_dump["cases"][0]["i_gap"], llama_dump["cases"][1]["i_gap"])
+            if llama_r < ROUTER_MARGIN or llama_i < INDEXER_MARGIN:
+                print(f"seed {seed} failed llama.cpp tie guard (router={llama_r:.4f}, indexer={llama_i:.4f}), retrying")
+                continue
 
-        logits, made, hf_r, hf_i = measure_hf_all(model, rows, llama_dump["cases"][0]["generated"])
-        llama_logits = llama_dump["cases"][0]["logits"] + llama_dump["cases"][1]["logits"]
-        hf_logits = flat(logits)
-        max_q_err = max(abs(a - b) for a, b in zip(llama_logits, hf_logits))
-        min_router_gap = min(hf_r, llama_r)
-        min_indexer_gap = min(hf_i, llama_i)
-        out_json.write_text(json.dumps({
-            "seed": seed,
-            "rows": rows,
-            "router_margin": ROUTER_MARGIN,
-            "indexer_margin": INDEXER_MARGIN,
-            "min_router_gap": min_router_gap,
-            "min_indexer_gap": min_indexer_gap,
-            "hf_min_router_gap": hf_r,
-            "hf_min_indexer_gap": hf_i,
-            "llama_min_router_gap": llama_r,
-            "llama_min_indexer_gap": llama_i,
-            "llama_logits": llama_logits,
-            "llama_generated": llama_dump["cases"][0]["generated"],
-            "llama_scores": llama_dump["cases"][0]["scores"],
-            "hf_logits": hf_logits,
-            "hf_generated": made.sequences[0, len(rows[0]):].tolist(),
-            "hf_scores": [flat(step[0]) for step in made.scores],
-        }) + "\n")
+            logits, made, hf_r, hf_i = measure_hf_all(model, rows, llama_dump["cases"][0]["generated"])
+            llama_logits = llama_dump["cases"][0]["logits"] + llama_dump["cases"][1]["logits"]
+            hf_logits = flat(logits)
+            max_q_err = max(abs(a - b) for a, b in zip(llama_logits, hf_logits))
+            min_router_gap = min(hf_r, llama_r)
+            min_indexer_gap = min(hf_i, llama_i)
+            out_gguf.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(q4_gguf, out_gguf)
+            gguf_sha256 = hashlib.sha256(out_gguf.read_bytes()).hexdigest()
+            out_json.write_text(json.dumps({
+                "seed": seed,
+                "gguf_sha256": gguf_sha256,
+                "rows": rows,
+                "router_margin": ROUTER_MARGIN,
+                "indexer_margin": INDEXER_MARGIN,
+                "min_router_gap": min_router_gap,
+                "min_indexer_gap": min_indexer_gap,
+                "hf_min_router_gap": hf_r,
+                "hf_min_indexer_gap": hf_i,
+                "llama_min_router_gap": llama_r,
+                "llama_min_indexer_gap": llama_i,
+                "llama_logits": llama_logits,
+                "llama_generated": llama_dump["cases"][0]["generated"],
+                "llama_scores": llama_dump["cases"][0]["scores"],
+                "hf_logits": hf_logits,
+                "hf_generated": made.sequences[0, len(rows[0]):].tolist(),
+                "hf_scores": [flat(step[0]) for step in made.scores],
+            }) + "\n")
         print(f"seed={seed} rows={rows}")
         print(f"wrote {out_gguf} ({out_gguf.stat().st_size} bytes) and {out_json} ({out_json.stat().st_size} bytes)")
         print(f"min_router_gap={min_router_gap:.4f} (hf={hf_r:.4f}, llama={llama_r:.4f})")
