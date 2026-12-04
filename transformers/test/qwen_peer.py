@@ -13,6 +13,7 @@ path, and leaves:
   value projections, no `head_dim` in the config (it is `hidden_size / num_attention_heads`);
 - `qwen2_heads/`: the Qwen2 layout with four query heads and two key heads (of 2), whose heads split over two
   devices (no expected logits: the split test compares it with itself on one device);
+- `untied_even/`: `untied` with a vocabulary of 14, whose head splits by it over two devices (ml#587);
 - `missing/`: `tiny` without one weight;
 - `tiny.gguf`, `tied.gguf` (no `output.weight`), `untied.gguf`, `half.gguf` (and `llama.gguf`, `scaled.gguf`, which the loader must refuse): the same models as GGUF version 3 with llama.cpp's names, `output.weight`
   written for the tied one too (a copy of the table, as its converter does), and `half.gguf` in `float16`;

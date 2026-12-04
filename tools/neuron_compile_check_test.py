@@ -47,11 +47,12 @@ PARTITIONED = """module @canonical_module {
     ^bb0(%a: tensor<f32>, %b: tensor<f32>):
       %s = stablehlo.add %a, %b : tensor<f32>
       stablehlo.return %s : tensor<f32>
-    }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>} : (tensor<2x32xf32>) -> tensor<2x32xf32>
+    }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>} : (tensor<2x4096xf32>) -> tensor<2x4096xf32>
     %3 = stablehlo.bitcast_convert %9 : (tensor<2x4x16x128xi32>) -> tensor<2x4x16x128xf32> loc(#loc7)
     %4 = stablehlo.convert %8 : (tensor<2x16x4x128xbf16>) -> tensor<2x16x4x128xf32>
     %5 = stablehlo.convert %7 : (tensor<2x4x1x128xbf16>) -> tensor<2x4x1x128xf32>
-    %6 = stablehlo.all_reduce(%5) across replicas {channel_handle = #stablehlo.channel_handle<handle = 2, type = 1>}
+    %6 = stablehlo.all_reduce(%5) across replicas {channel_handle = #stablehlo.channel_handle<handle = 2, type = 1>} \
+: (tensor<1x4096xf32>) -> tensor<1x4096xf32>
     %7:2 = stablehlo.all_to_all %6, %5 split_dimension = 1 : (tensor<2x4x1x128xf32>) -> tensor<2x4x1x128xf32>
   }
 }
@@ -102,8 +103,16 @@ class Audit(unittest.TestCase):
         self.assertEqual(check.collective_results(head)[2], ("all_reduce", [()]))
         got = check.audit("Decode", EMITTED, head, layers=1)
         self.assertTrue(got["reduces_twice_per_layer"])
+        self.assertEqual(got["head_reduces"], 1)
         self.assertTrue(got["gathers_logits"])
         self.assertFalse(check.audit("Decode", EMITTED, PARTITIONED, layers=1)["gathers_logits"])
+        both = '    %8:2 = "stablehlo.all_reduce"(%a, %b) ({\n    }) : (tensor<f32>, tensor<1x4096xbf16>) -> ' \
+               '(tensor<f32>, tensor<1x4096xbf16>)\n'
+        self.assertEqual(check.collective_results(both), [("all_reduce", [(), (1, 4096)])])
+        self.assertFalse(check.head_reduce([(), (1, 4096)], 4096))
+        untyped = PARTITIONED.replace("} : (tensor<1x4096xf32>) -> tensor<1x4096xf32>", "}")
+        self.assertIn("a collective whose result type the audit cannot read",
+                      check.audit("Decode", EMITTED, untyped, layers=1)["unread"])
 
     def test_the_verdicts_of_a_decode_step(self):
         got = check.audit("Decode", EMITTED, PARTITIONED, layers=1)
@@ -152,6 +161,9 @@ class Compiled(unittest.TestCase):
     def test_a_decode_step_reduces_twice_per_layer(self):
         counts = {f"{pin} {name}": step["layer_reduces"] for pin, name, step in self.steps(True)}
         self.assertEqual(set(counts.values()), {2 * check.MODEL["num_hidden_layers"]}, counts)
+        # the head split by the vocabulary adds its pick's maximum and first index, or a draw's few (ml#587)
+        head = {f"{pin} {name}": step["head_reduces"] for pin, name, step in self.steps(True) if step["head_reduces"] > 2}
+        self.assertEqual(head, {})
 
     @known_failure(GATHERS)
     def test_a_split_step_gathers_nothing(self):
@@ -170,6 +182,10 @@ class Compiled(unittest.TestCase):
         whole = {f"{pin} {name}": step["replicated_head"] for pin, name, step in self.steps()
                  if step["phase"] in ("Prompt", "Decode") and len(step["replicated_head"]) > 1}
         self.assertEqual(whole, {})
+        part = (check.MODEL["vocab_size"] // check.PARTS, check.MODEL["hidden_size"])
+        unsplit = [f"{pin} {name}" for pin, name, step in self.steps()
+                   if step["phase"] in ("Prompt", "Decode") and part not in step["arguments"]]
+        self.assertEqual(unsplit, [])
         gathered = [f"{pin} {name}" for pin, name, step in self.steps() if step["gathers_logits"] and "draw" not in name]
         self.assertEqual(gathered, [])
 

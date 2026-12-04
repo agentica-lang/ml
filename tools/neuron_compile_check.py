@@ -213,25 +213,37 @@ def count_ops(module):
 
 
 def collective_results(module):
-    """(op, result shapes) of each collective of `module`, in order; a result whose type the text does not give has no
-    shapes."""
+    """(op, result shapes) of each collective of `module`, in order: the type of the op's own statement, on its line
+    or on the line that closes its region (`}) ... -> ...`); None when the text gives none there."""
     found = []
     ops = "|".join(COLLECTIVES)
-    for m in re.finditer(rf'= "?stablehlo\.({ops})["\s(]', module):
-        typed = re.search(r"\) -> \(?((?:tensor<[^>]*>(?:, )?)+)\)?", module[m.end():].split("\n    %", 1)[0])
-        shapes = []
+    lines = module.splitlines()
+    for i, line in enumerate(lines):
+        m = re.search(rf'= "?stablehlo\.({ops})["\s(]', line)
+        if not m:
+            continue
+        indent = len(line) - len(line.lstrip())
+        statement = line
+        if " -> " not in line:
+            statement = ""
+            for later in lines[i + 1:]:
+                # a block label of the region (`^bb0(...)`) sits at the op's indent
+                if len(later) - len(later.lstrip()) <= indent and not later.lstrip().startswith("^"):
+                    statement = later if later.lstrip().startswith("}") else ""
+                    break
+        typed = re.search(r"\) -> \(?((?:tensor<[^>]*>(?:, )?)+)\)?", statement)
+        shapes = None
         if typed:
-            for t in re.findall(r"tensor<([^>]*)>", typed.group(1)):
-                dims = t.split("x")[:-1]
-                shapes.append(tuple(int(d) for d in dims if d.isdigit()))
+            shapes = [tuple(int(d) for d in t.split("x")[:-1] if d.isdigit())
+                      for t in re.findall(r"tensor<([^>]*)>", typed.group(1))]
         found.append((m.group(1), shapes))
     return found
 
 
 def head_reduce(shapes, hidden):
-    """Whether an all-reduce of `shapes` is the head's pick over logits split by the vocabulary (ml#587): a scalar or
-    a short vector, never a row of `hidden` as a layer's reduce."""
-    return bool(shapes) and all(len(s) == 0 or (len(s) == 1 and s[0] < hidden) for s in shapes)
+    """Whether an all-reduce of `shapes` is the head's pick over logits split by the vocabulary (ml#587): results
+    whose last axis is not `hidden` (a scalar, or a few candidates), where a layer's reduces a row of `hidden`."""
+    return bool(shapes) and all(len(s) == 0 or s[-1] != hidden for s in shapes)
 
 
 def cache_shapes(text, parts):
@@ -285,13 +297,18 @@ def replicated(module, vocab, hidden):
 
 def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
     """The audit of one step of `phase` (`neuron_emit.agc`): its collectives, the caches it widens to `f32` (in the
-    module and already in our `text`), the tables it keeps whole on every part, the verdicts (`gathers_nothing`,
-    `reduces_twice_per_layer` for a decode step, `keeps_cache_half`), and `unread`: what the audit could not find where
-    it must be, so that a verdict would pass for want of reading (a module in another form, a cache it cannot see)."""
+    module and already in our `text`), the tables it keeps whole on every part, the verdicts (`gathers_nothing` but the
+    logits, `gathers_logits`, `reduces_twice_per_layer` for a decode step from its layers' reduces apart from the
+    head's, `keeps_cache_half`), and `unread`: what the audit could not find where it must be, so that a verdict would
+    pass for want of reading (a module in another form, a cache or a collective's type it cannot see)."""
     counts = count_ops(module)
     results = collective_results(module)
     vocab, hidden = MODEL["vocab_size"], MODEL["hidden_size"]
-    layer_reduces = sum(1 for op, shapes in results if op == "all_reduce" and not head_reduce(shapes, hidden))
+    reduces = [shapes for op, shapes in results if op == "all_reduce"]
+    head_reduces = sum(1 for shapes in reduces if shapes is not None and head_reduce(shapes, hidden))
+    layer_reduces = len(reduces) - head_reduces
+    logits = sum(1 for op, shapes in results
+                 if op != "all_reduce" and shapes and any(vocab in shape for shape in shapes))
     caches = cache_shapes(text, parts)
     widened = widened_caches(module, caches)
     ours = widened_caches(text, cache_shapes(text, 1))
@@ -301,6 +318,8 @@ def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
     unread = []
     if not re.search(r"func\.func.*@main\(%arg0: tensor<", module):
         unread.append("no @main with tensor arguments in the module")
+    if any(shapes is None for _, shapes in results):
+        unread.append("a collective whose result type the audit cannot read")
     if phase in ("Prompt", "Decode") and counts["all_reduce"] == 0:
         unread.append("no all-reduce in a split compute step")
     if decode and not any(kind in ("bf16", "f16") for _, kind in caches):
@@ -319,10 +338,12 @@ def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
         "widened_in_input": len(ours),
         "replicated_head": head,
         "decode": decode,
-        "gathers_nothing": moving == 0,
+        "gathers_nothing": moving - logits == 0,
         "layer_reduces": layer_reduces,
+        "head_reduces": head_reduces,
+        "arguments": sorted({shape for shape, _ in arguments(module)}),
         "reduces_twice_per_layer": (layer_reduces == 2 * layers) if decode else None,
-        "gathers_logits": any(vocab in shape for _, shapes in results for shape in shapes),
+        "gathers_logits": logits > 0,
         "keeps_cache_half": not widened,
     }
 

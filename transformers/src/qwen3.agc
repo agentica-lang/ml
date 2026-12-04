@@ -591,7 +591,8 @@ def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void
 end
 
 ## The output head on `backend`: the embedding table when the config ties them and it is there (else a copy of it on
-## `backend`; the file's `lm_head.weight`, if any, is then ignored), else `lm_head`.
+## `backend`; the file's `lm_head.weight`, if any, is then ignored), else `lm_head`, split by the vocabulary over a
+## group of devices (`vocab_split`).
 def head_of(
   c: Hub.Checkpoint,
   config: Config,
