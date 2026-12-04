@@ -42,13 +42,15 @@ end
 ## A plan of the warm-up: the prompt of `tokens`, the growth of a cache of `from` rows to `room`, or the decode step of
 ## `width` rows whose prompts are `length` tokens (`decoded`) at the KV `room` it is logged with. Over a slot cache
 ## (`Serving.slotted?`, ml#557) of `slots` slots of `room` rows: the writes of a prompt of `tokens` into the first slot
-## and into another (`SlotFill`), and the decode step of `width` slots (`SlotDecode`).
+## and into another (`SlotFill`), the decode step of `width` slots (`SlotDecode`), and `count` prompts of `tokens`
+## prefilled together into slots that hold caches (`SlotPrefill(count, tokens, slots, room)`, ml#587).
 enum WarmJob
   Prefill(Int)
   Grow(Int, Int)
   Decode(Int, Int, Int)
   SlotFill(Int, Int, Int)
   SlotDecode(Int, Int, Int)
+  SlotPrefill(Int, Int, Int, Int)
 end
 
 ## Where the warm-ups of the replicas wait for each other (ml#521): `count` holds how many meets came so far, and the
@@ -573,7 +575,9 @@ end
 ## the prompts (a 1-token prompt, and for every room `8, 16, ...` up to the capacity of `warm`, within the model's
 ## positions, a prompt that fills it); then the growth of a cache of each smaller room to each room; then the decode
 ## steps, those of `warmup` and for every batch width of the run (`Serving.widths`) the step that grows a cache of
-## half a room to it. The replicas meet after the prompts and after the growths (`meet`), so the compiles of a group
+## half a room to it. Over slots the growths are the fills of each prompt, and the prompts prefilled together
+## (`prefill_jobs`) are a group after them. The replicas meet after the prompts, the growths and the prompts prefilled
+## together (`meet`), so the compiles of a group
 ## run at once. With `at_once` above 1 each group first compiles in up to `at_once` tasks (`precompiled`, ml#547). A
 ## plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished.
 def warm_grouped(
@@ -628,8 +632,16 @@ def warm_grouped(
   end
 
   meet(meeting, i)
+  # the prompts prefilled together are prompt plans, compiled with other flags than the fills: a group of their own
+  together: Result[Void] = ok()
+  if prompts.ok? and grows.ok?
+    together = warm_jobs(o, device, prefill_jobs(g, limits, lengths), fill_at_once)
+  end
+
+  meet(meeting, i)
   try prompts
   try grows
+  try together
   # the steps of `warmup` are the decode steps at room 8, which `decodes` holds (`warm_rooms` starts there)
   precompiled(o, device, decodes, fill_at_once)
   w = try warmup(g, limits, i % 2 == 1)
@@ -697,6 +709,15 @@ def log_audits(o: Opened) -> Void
   IO.flush()
 end
 
+## The `SlotPrefill` jobs of prompts of each of `lengths`: one per count `Serving.prefill_widths` allows, none where
+## the run is not over slots.
+def prefill_jobs(g: Generate.Generator, limits: Serving.Limits, lengths: List[Int]) -> List[WarmJob]
+  slots = Serving.batch_width(g, limits)
+  lengths.flat_map { |n|
+    Serving.prefill_widths(g, limits, n).map { |w| WarmJob.SlotPrefill(w, n, slots, limits.slot_room) }
+  }
+end
+
 def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
   case job
     WarmJob.Prefill(tokens) ->
@@ -719,6 +740,12 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       q = try Generate.open_slots(slots, room)
       q = try slot_decoded(g, q, width)
       Generate.close_slots(q)
+      ok()
+    WarmJob.SlotPrefill(count, tokens, slots, room) ->
+      prompts = (0...count).map { |k| Generate.SlotPrompt(slot: k, ids: List.repeat(0, tokens)) }
+      # into slots that hold caches, as serving runs them (`Serving.prefilled_together`)
+      q = Generate.release_slot(try filled_slot(g, try Generate.open_slots(slots, room), 0, tokens), 0)
+      Generate.close_slots((try Generate.prefill_slots(g, q, prompts)).slots)
       ok()
   end
 end
@@ -767,6 +794,8 @@ def label(job: WarmJob) -> String
     WarmJob.Decode(width, _, room) -> "decode width=#{width} room=#{room}"
     WarmJob.SlotFill(tokens, slots, room) -> "slot fill tokens=#{tokens} slots=#{slots} room=#{room}"
     WarmJob.SlotDecode(width, slots, room) -> "slot decode width=#{width} slots=#{slots} room=#{room}"
+    WarmJob.SlotPrefill(count, tokens, slots, room) ->
+      "slot prefill count=#{count} tokens=#{tokens} slots=#{slots} room=#{room}"
   end
 end
 

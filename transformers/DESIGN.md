@@ -27,7 +27,11 @@ step for up to `Generate.batch_width` decode-ready caches (`MAX_BATCH`, 64, on X
 capacity and cache; `step_pair` is its two-row wrapper. On XLA `Generate.step_slots(g, slots, rows)` steps a batch
 over a slot cache instead (ml#557): one key and one value tensor per layer, `[slots, kv_heads, room, head_dim]`, kept on
 the device; `fill_slot` writes a prefilled cache into a free slot, and a step writes each row at its `[slot,
-position]` in place and reads the first `ShapeRules.slot_width` slots, row `r` being slot `r`, so no cache is copied. A prompt still runs alone with `step`, and a generator belongs
+position]` in place and reads the first `ShapeRules.slot_width` slots, row `r` being slot `r`, so no cache is copied.
+`prefill_slots(g, slots, prompts)` runs several prompts in one graph straight into their free slots (ml#587): padded
+to one span (`prompt_span`), each attends causally over its own tokens and writes every token at its `[slot,
+position]`; the serving scheduler uses it for prompts that wait together (`Serving.prefill_widths`, at most
+`PREFILL_BATCH_TOKENS` tokens a graph), and the server warms those plans. Elsewhere a prompt runs alone with `step`, and a generator belongs
 to one task at a time. `Generate.close(g)` ends the compiled steps, before `Qwen3.close_model`. `Generate.open(m, usable = 0)` is how many ids a step may
 answer (below, "The ids the tokenizer cannot decode"): the embedding of Qwen3 has 151,936 rows and its tokenizer
 151,669 tokens, so a caller with a tokenizer opens with `tok.pieces.size` and the sampler never gives an id that

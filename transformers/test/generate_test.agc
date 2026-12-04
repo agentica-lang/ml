@@ -1097,6 +1097,93 @@ def test_an_xla_batch_keeps_a_bf16_cache_past_its_capacity() -> Result[Void]
   end
 end
 
+## Prompts of other lengths prefilled into the slots in one graph on XLA (`prefill_slots`, ml#587), in `BF16` and in
+## `F32`, into fresh slots and next to a live one, give each sequence the greedy ids it gives alone; refusals before the
+## step leave the slots with the caller.
+def test_xla_prompts_prefilled_together_into_slots_give_the_ids_of_each_alone() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      for dtype in [Tensor.Dtype.BF16, Tensor.Dtype.F32]
+        m = try Qwen3.open("#{dir}/half_bf16", backend, dtype)
+        g = try Generate.open(m)
+        prompts = [[4, 4, 9], [1, 5, 2, 8, 8, 3, 1, 9, 4], [2, 6]]
+        want: List[List[Int]] = []
+        for p in prompts
+          want = want.push(try Generate.generate(g, p, 8))
+        end
+
+        slots = try Generate.open_slots(4)
+        try Test.error?(Generate.prefill_slots(g, slots, []))
+        twice = [Generate.SlotPrompt(slot: 0, ids: [1]), Generate.SlotPrompt(slot: 0, ids: [2])]
+        try Test.error?(Generate.prefill_slots(g, slots, twice))
+        first = try Generate.prefill_slots(
+          g,
+          slots,
+          [Generate.SlotPrompt(slot: 1, ids: prompts[0]), Generate.SlotPrompt(slot: 0, ids: prompts[1])],
+        )
+
+        try Test.error?(Generate.prefill_slots(g, first.slots, [Generate.SlotPrompt(slot: 1, ids: [3])]))
+        # slots that hold caches never grow here: a prompt longer than their rows is refused, the slots kept
+        long = [Generate.SlotPrompt(slot: 2, ids: List.repeat(1, 16))]
+        try Test.assert(!Generate.prefill_ready?(g, first.slots, long), "slots too short for the prompt")
+        try Test.error?(Generate.prefill_slots(g, first.slots, long))
+
+        later = try Generate.prefill_slots(g, first.slots, [Generate.SlotPrompt(slot: 2, ids: prompts[2])])
+        got = [[first.ids[0]], [first.ids[1]], [later.ids[0]]]
+        slots = later.slots
+        owner_of = [1, 0, 2]
+        for _ in 0...7
+          rows = (0...3).map { |i| Generate.SlotRow(slot: owner_of[i], id: got[i].last) }
+          stepped = try Generate.step_slots(g, slots, rows)
+          slots = stepped.slots
+          for i in 0...3
+            got = got.set(i, got[i].push(stepped.ids[i]))
+          end
+        end
+
+        try Test.eq(got, want)
+        # a short prompt into the slot of the longest sequence, which ended, reads none of its rows
+        short = [7, 3]
+        alone = try Generate.generate(g, short, 4)
+        slots = Generate.release_slot(slots, 0)
+        again = try Generate.prefill_slots(g, slots, [Generate.SlotPrompt(slot: 0, ids: short)])
+        slots = again.slots
+        reused = again.ids
+        for _ in 0...3
+          stepped = try Generate.step_slots(g, slots, [Generate.SlotRow(slot: 0, id: reused.last)])
+          slots = stepped.slots
+          reused = reused.push(stepped.ids[0])
+        end
+
+        try Test.eq(reused, alone)
+        # into used slots the graph writes the caches in place, and sealed plans without a graph refuse it before
+        # it runs
+        texts = try Generate.plan_texts(g)
+        used = texts.keys.select { |k| k.start_with?("slots prefill ") and k.end_with?(" false") }
+        try Test.assert(!used.empty?, "no prefill into used slots in #{texts.keys}")
+        for key in used
+          try Test.eq(texts[key].split("tf.aliasing_output").size - 1, 2 * m.config.num_hidden_layers)
+        end
+
+        try Generate.seal(g)
+        slots = Generate.release_slot(slots, 0)
+        try Test.assert(
+          Generate.prefill_ready?(g, slots, [Generate.SlotPrompt(slot: 0, ids: short)]),
+          "a warmed prefill",
+        )
+
+        three = [0, 2, 3].map { |k| Generate.SlotPrompt(slot: k, ids: short) }
+        try Test.assert(!Generate.prefill_ready?(g, Generate.release_slot(slots, 2), three), "an unwarmed prefill")
+        Generate.close_slots(slots)
+        Generate.close(g)
+        Qwen3.close_model(m)
+      end
+    end
+
+    ok()
+  end
+end
+
 ## A batch over the slot cache on XLA (ml#557), in `BF16` and in `F32`, gives each sequence the greedy ids it gives
 ## alone: past the first room (the slots grow, on a fill and on a step), with a free slot inside the width, with a step
 ## that leaves a live slot out, and after a short prompt reuses the slot of a longer sequence that ended, whose rows

@@ -1,12 +1,13 @@
 ## Runs the tiny Qwen3 of `test/qwen_peer.py` (the folder of the first argument) on the first device of the XLA plugin
 ## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
-## the greedy ids with the cache, after a rollback, in a batch of two rows and over slots (ml#557), the weights that do not lie on the
-## axis of the Megatron split, the same for a Qwen2 with biases and two key heads, a model whose heads cannot split, and
-## a weight split along each axis, or whole on each device, laid `[in, out]` (`Trace.in_out`): its transpose, split
-## along the other axis or whole.
+## the greedy ids with the cache, after a rollback, in a batch of two rows, over slots (ml#557) and prefilled together
+## into slots (ml#587), the weights that do not lie on the axis of the Megatron split, the same for a Qwen2 with
+## biases and two key heads, a model whose heads cannot split, and a weight split along each axis, or whole on each
+## device, laid `[in, out]` (`Trace.in_out`): its transpose, split along the other axis or whole.
 
 import Generate from "../../src/generate"
 import Qwen3 from "../../src/qwen3"
+import Sample from "../../src/sample"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
@@ -18,7 +19,13 @@ struct Paired
 end
 
 def main() -> Void
-  case checks(System.args()[0])
+  args = System.args()
+  run = ->(dir: String) { checks(dir) }
+  if args.size > 1 and args[1] == "vocab"
+    run = ->(dir: String) { vocab_head(dir, Xla.devices()) }
+  end
+
+  case run.call(args[0])
     ok(lines) -> puts(lines.join("\n"))
     error(e) -> puts("error: #{e.message}")
   end
@@ -42,6 +49,8 @@ def checks(dir: String) -> Result[List[String]]
   out = out.push("batch #{pair.ids == (try paired(g1)).ids} #{pair.lie}")
   slots = try slotted(g2)
   out = out.push("slots #{slots.ids == (try slotted(g1)).ids} #{slots.lie}")
+  together = try prefilled(g2)
+  out = out.push("prefill #{together.ids == (try prefilled(g1)).ids} #{together.lie}")
   Generate.close(g1)
   Generate.close(g2)
   Qwen3.close_model(one)
@@ -78,6 +87,27 @@ def slotted(g: Generate.Generator) -> Result[Paired]
   end
 
   for _ in 0...10
+    picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r].last) })
+    slots = picked.slots
+    ids = [ids[0].push(picked.ids[0]), ids[1].push(picked.ids[1])]
+  end
+
+  lie = Xla.split_of(slots.keys[0]).map { |s| s.axis.unwrap_or(-1) }
+  Generate.close_slots(slots)
+  ok(Paired(ids: ids, lie: lie))
+end
+
+## Two prompts prefilled together into slots 0 and 1 (`Generate.prefill_slots`), into fresh slots and again into the
+## same slots once they hold caches and are free (the graph serving runs), then three steps of both over the slots:
+## the ids of each row, and the axis the slots' keys lie split along over a group (none on one device).
+def prefilled(g: Generate.Generator) -> Result[Paired]
+  prompts = [Generate.SlotPrompt(slot: 0, ids: [1, 5, 2]), Generate.SlotPrompt(slot: 1, ids: [4, 4, 9, 2, 7, 1])]
+  fresh = try Generate.prefill_slots(g, try Generate.open_slots(2), prompts)
+  first = try Generate.prefill_slots(g, Generate.release_slot(Generate.release_slot(fresh.slots, 0), 1), prompts)
+  return error("prefill into used slots: #{first.ids}, into fresh ones: #{fresh.ids}") if first.ids != fresh.ids
+  slots = first.slots
+  ids = first.ids.map { |id| [id] }
+  for _ in 0...3
     picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r].last) })
     slots = picked.slots
     ids = [ids[0].push(picked.ids[0]), ids[1].push(picked.ids[1])]
@@ -136,6 +166,38 @@ def rolled(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
 
   Generate.finish(cache)
   ok(ids)
+end
+
+## With the argument `vocab`: a head of its own over a vocabulary that splits evenly lies split by it (ml#587), and
+## what it answers is what one device answers: the axis of the split head, the logits, the greedy ids (alone, in a
+## batch and over slots), a sampled draw, and greedy ids under a mask of the last ids (`usable`). Whole logits and a
+## draw gather the split logits, so this runs apart from the programs `xla_split_test.agc` checks for gathers.
+def vocab_head(dir: String, devices: List[Tensor.Device]) -> Result[List[String]]
+  one = try Qwen3.open("#{dir}/untied_even", Tensor.Backend.Xla(devices[0]))
+  split = try Qwen3.open("#{dir}/untied_even", Tensor.Backend.Xla(Tensor.Device.Group(devices)))
+  want = try values(try Qwen3.run(one, [[1, 5, 2]]))
+  got = try values(try Qwen3.run(split, [[1, 5, 2]]))
+  out = ["head #{axis_of(split.head.w)}", "head logits #{close?(want, got)}"]
+  g1 = try Generate.open(one)
+  g2 = try Generate.open(split)
+  ids = try Generate.generate(g1, [1, 5, 2], 7)
+  out = out.push("head greedy #{try Generate.generate(g2, [1, 5, 2], 7) == ids}")
+  out = out.push("head batch #{(try paired(g2)).ids == (try paired(g1)).ids}")
+  out = out.push("head slots #{(try slotted(g2)).ids == (try slotted(g1)).ids}")
+  sampling = some(Sample.Sampling(temperature: 0.8, top_k: 5, seed: 3))
+  drawn = try Generate.generate(g1, [1, 5, 2], 7, [], sampling)
+  out = out.push("head sampled #{try Generate.generate(g2, [1, 5, 2], 7, [], sampling) == drawn} #{drawn != ids}")
+  Generate.close(g1)
+  Generate.close(g2)
+  m1 = try Generate.open(one, 11)
+  m2 = try Generate.open(split, 11)
+  masked = try Generate.generate(m1, [1, 5, 2], 7)
+  out = out.push("head usable #{try Generate.generate(m2, [1, 5, 2], 7) == masked} #{masked.all? { |id| id < 11 }}")
+  Generate.close(m1)
+  Generate.close(m2)
+  Qwen3.close_model(one)
+  Qwen3.close_model(split)
+  ok(out)
 end
 
 def qwen2_heads(dir: String, devices: List[Tensor.Device]) -> Result[List[String]]

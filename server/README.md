@@ -37,9 +37,11 @@ to serve on both NeuronCores (the site's "XLA on AWS Neuron" page). Only our CPU
 it so far, not an inf2. The requests go round the replicas in turn (a replica whose queue refuses passes the request
 on), and the bounds below hold for each replica.
 
-`--split N` (with `--backend xla`) makes a replica per `N` devices instead, in order: its model is split by heads over
-them (ml#250), each device holding about `1/N` of the split weights and of the KV cache. `N` must divide the number
-of devices. Only our CPU plugin with two host devices has run it so far (`test/xla_serve_test.agc`: warmed up,
+`--split N` (with `--backend xla`) makes a replica per `N` devices instead, in order: its model is split by heads
+over them (ml#250), each device holding about `1/N` of the split weights and of the KV cache. A head of its own (not
+tied to the embedding) whose vocabulary `N` divides is split by the vocabulary too (ml#587): the greedy pick reduces
+its maximum across the devices, and a sampled step, or one that answers the logits, gathers them. `N` must divide the
+number of devices. Only our CPU plugin with two host devices has run it so far (`test/xla_serve_test.agc`: warmed up,
 batched, the reference backend's text).
 
 `--weights bf16` (or `f16`) loads the big matrices of the model as half weights on XLA, `f32` by default; the
@@ -230,7 +232,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `replicas` (so `tokens_per_second` is the sum of their rates, and `rejected_requests` counts each replica's
   refusals, one request refused by two counting twice): `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
-  `rejected_requests`, `prefill_requests`, `decode_steps`, `pair_runs`, `padded_runs`, `first_token_requests`, `generated_tokens`,
+  `rejected_requests`, `prefill_requests`, `prefill_batches` (graphs of prompts prefilled together over slots), `decode_steps`, `pair_runs`, `padded_runs`, `first_token_requests`, `generated_tokens`,
   `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and
   `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
   The compiled steps of each replica's device add `compiles` (each a shape without a plan), `plan_hits`,

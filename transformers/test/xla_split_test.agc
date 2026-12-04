@@ -42,6 +42,7 @@ def test_qwen3_split_by_heads_answers_as_on_one_device() -> Result[Void]
           "rollback true",
           "batch true some(1)",
           "slots true some(1)",
+          "prefill true some(1)",
           "qwen2 misplaced []",
           "qwen2 logits true",
           "qwen2 the model splits by heads over 2 devices: 2 heads, 1 key and value heads and an MLP of 12 must each split evenly",
@@ -72,6 +73,41 @@ def gathers_nothing(hlo: String) -> Result[Void]
   gathering = split.select { |t| moving.any? { |op| t.include?(op) } }
   try Test.assert(gathering.empty?, "#{gathering.size} split programs gather or move a split")
   Test.assert(split.any? { |t| t.include?(" all-reduce(") or t.include?(" all-reduce-start(") }, "nothing reduces")
+end
+
+## A head of its own whose vocabulary splits over the two devices lies split by it (ml#587) and answers as one device
+## does: the logits, greedy ids alone, in a batch and over slots, a sampled draw, and a mask of the last ids.
+def test_a_head_split_by_the_vocabulary_answers_as_on_one_device() -> Result[Void]
+  return ok() if (try S.xla_backends()).empty?
+  return ok() if Tensor.xla_device() != Tensor.Device.Cpu
+  S.with_fixtures(
+    "test/qwen_peer.py",
+    "agentica-qwen-",
+    ->(dir: String) {
+      env = {"AGENTICA_ML_NEURON_PLUGIN": try Xla.plugin_path(), "AGENTICA_ML_XLA_CPU_DEVICES": "2"}
+      p = try Process.spawn_captured(
+        "agentica",
+        ["--max-steps", "1000000000", "test/fixtures/qwen_split_probe.agc", dir, "vocab"],
+        Process.Options(timeout_ms: 600_000, env: env),
+      )
+
+      out = try Process.output(p, 600_000)
+      code = try Process.wait(p, 600_000)
+      return error("the probe exited with #{code}: #{out.stderr}") if code != 0
+      Test.eq(
+        out.stdout.strip.split("\n"),
+        [
+          "head 0",
+          "head logits true",
+          "head greedy true",
+          "head batch true",
+          "head slots true",
+          "head sampled true true",
+          "head usable true true",
+        ],
+      )
+    },
+  )
 end
 
 ## A model whose heads do not split evenly over the group is refused before a weight is read.
