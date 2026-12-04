@@ -303,36 +303,27 @@ def permute_v_rows(t: Tensor.Tensor, skip: Int, dim: Int, order: List[Int]) -> R
 end
 
 ## Merged `qkv_gate` (`[qkv | z]`) and GGUF-tiled value heads (`tiled_v: true` via `ShapeRules.v_head_order`) match
-## the split/grouped golden on the reference and on ggml CPU.
+## the split/grouped golden on the reference and on ggml CPU (with unread `qkv`/`z` placeholders when `qkv_gate` is set).
 def test_qkv_gate_and_tiled_v_match_hugging_face() -> Result[Void]
   for c in (try golden()).cases
     p = try layer_of(c, S.REF)
     x = try S.f32(c.x, [c.tokens, c.hidden])
     merged = Nn.Dense(w: try Tensor.concat([p.qkv.w, p.z.w], 0), b: none, out_in: true)
-    r_gate = try Delta.gated_delta_net(p.with(qkv_gate: some(merged)), x, try Delta.delta_start(p, S.REF))
+    poison_w = try Tensor.full(Tensor.shape(p.qkv.w), Tensor.Values.Float(-999.0), Tensor.Dtype.F32, S.REF)
+    placeholder = Nn.Dense(w: poison_w, b: none, out_in: true)
+    r_gate = try Delta.gated_delta_net(
+      p.with(qkv: placeholder, z: placeholder, qkv_gate: some(merged)),
+      x,
+      try Delta.delta_start(p, S.REF),
+    )
+
     try S.expect_close(try S.floats_of(r_gate.out), c.out, ABS, REL, "qkv_gate #{c.value_heads}")
 
     if c.value_heads > c.key_heads
-      inv = ShapeRules.v_head_order(c.value_heads / c.key_heads, c.value_heads)
-      qk = 2 * c.key_heads * c.width
-      p_tiled = p.with(
-        qkv: p.qkv.with(w: try permute_v_rows(p.qkv.w, qk, c.width, inv)),
-        z: p.z.with(w: try permute_v_rows(p.z.w, 0, c.width, inv)),
-        b: p.b.with(w: try permute_v_rows(p.b.w, 0, 1, inv)),
-        a: p.a.with(w: try permute_v_rows(p.a.w, 0, 1, inv)),
-        conv: try permute_v_rows(p.conv, qk, c.width, inv),
-        dt_bias: try permute_v_rows(p.dt_bias, 0, 1, inv),
-        a_log: try permute_v_rows(p.a_log, 0, 1, inv),
-        output: p.output.with(
-          w: try Tensor.transpose(try permute_v_rows(try Tensor.transpose(p.output.w), 0, c.width, inv)),
-        ),
-        tiled_v: true,
-      )
-
+      p_tiled = try tiled_layer(p, c)
       merged_tiled = Nn.Dense(w: try Tensor.concat([p_tiled.qkv.w, p_tiled.z.w], 0), b: none, out_in: true)
-
       r_tiled = try Delta.gated_delta_net(
-        p_tiled.with(qkv_gate: some(merged_tiled)),
+        p_tiled.with(qkv: placeholder, z: placeholder, qkv_gate: some(merged_tiled)),
         x,
         try Delta.delta_start(p_tiled, S.REF),
       )
@@ -343,27 +334,72 @@ def test_qkv_gate_and_tiled_v_match_hugging_face() -> Result[Void]
 
   return ok() if !try S.ggml_present()
   c = (try golden()).cases[1]
+  try run_ggml_qkv_gate_and_tiled(c, false)
+  run_ggml_qkv_gate_and_tiled(c, true)
+end
+
+def tiled_layer(p: Delta.GatedDeltaNet, c: Case) -> Result[Delta.GatedDeltaNet]
+  inv = ShapeRules.v_head_order(c.value_heads / c.key_heads, c.value_heads)
+  qk = 2 * c.key_heads * c.width
+  ok(
+    p.with(
+      qkv: p.qkv.with(w: try permute_v_rows(p.qkv.w, qk, c.width, inv)),
+      z: p.z.with(w: try permute_v_rows(p.z.w, 0, c.width, inv)),
+      b: p.b.with(w: try permute_v_rows(p.b.w, 0, 1, inv)),
+      a: p.a.with(w: try permute_v_rows(p.a.w, 0, 1, inv)),
+      conv: try permute_v_rows(p.conv, qk, c.width, inv),
+      dt_bias: try permute_v_rows(p.dt_bias, 0, 1, inv),
+      a_log: try permute_v_rows(p.a_log, 0, 1, inv),
+      output: p.output.with(
+        w: try Tensor.transpose(try permute_v_rows(try Tensor.transpose(p.output.w), 0, c.width, inv)),
+      ),
+      tiled_v: true,
+    ),
+  )
+end
+
+def run_ggml_qkv_gate_and_tiled(c: Case, tiled: Bool) -> Result[Void]
+  p_ref = try layer_of(c, S.REF)
+  tag = "qkv_gate ggml"
+  if tiled
+    p_ref = try tiled_layer(p_ref, c)
+    tag = "tiled_v + qkv_gate ggml"
+  end
+
+  w_qg_ref = try Tensor.concat([p_ref.qkv.w, p_ref.z.w], 0)
   p_cpu = try layer_of(c, S.CPU)
   x_cpu = try S.f32(c.x, [c.tokens, c.hidden], S.CPU)
   start_cpu = try Delta.delta_start(p_cpu, S.CPU)
+  poison_cpu = try Tensor.full(Tensor.shape(p_cpu.qkv.w), Tensor.Values.Float(-999.0), Tensor.Dtype.F32, S.CPU)
+  placeholder = Nn.Dense(w: poison_cpu, b: none, out_in: true)
+  qg_cpu = try S.f32(try S.floats_of(w_qg_ref), Tensor.shape(w_qg_ref), S.CPU)
+  b_cpu = try S.f32(try S.floats_of(p_ref.b.w), Tensor.shape(p_ref.b.w), S.CPU)
+  a_cpu = try S.f32(try S.floats_of(p_ref.a.w), Tensor.shape(p_ref.a.w), S.CPU)
+  conv_cpu = try S.f32(try S.floats_of(p_ref.conv), Tensor.shape(p_ref.conv), S.CPU)
+  dt_cpu = try S.f32(try S.floats_of(p_ref.dt_bias), Tensor.shape(p_ref.dt_bias), S.CPU)
+  a_log_cpu = try S.f32(try S.floats_of(p_ref.a_log), Tensor.shape(p_ref.a_log), S.CPU)
+  norm_cpu = try S.f32(try S.floats_of(p_ref.norm), Tensor.shape(p_ref.norm), S.CPU)
+  out_w_cpu = try S.f32(try S.floats_of(p_ref.output.w), Tensor.shape(p_ref.output.w), S.CPU)
   out_cpu = try Trace.eval([
-    x_cpu, start_cpu.conv, start_cpu.recurrent, p_cpu.qkv.w, p_cpu.z.w, p_cpu.b.w, p_cpu.a.w, p_cpu.conv,
-    p_cpu.dt_bias, p_cpu.a_log, p_cpu.norm, p_cpu.output.w,
+    x_cpu, start_cpu.conv, start_cpu.recurrent, qg_cpu, b_cpu, a_cpu, conv_cpu, dt_cpu, a_log_cpu, norm_cpu, out_w_cpu,
   ]) do |t|
-    w_qg = try Tensor.concat([t[3], t[4]], 0)
+    qg = Nn.Dense(w: t[3], b: none, out_in: true)
     q = p_cpu.with(
-      qkv_gate: some(Nn.Dense(w: w_qg, b: none, out_in: true)),
-      b: p_cpu.b.with(w: t[5]),
-      a: p_cpu.a.with(w: t[6]),
-      conv: t[7],
-      dt_bias: t[8],
-      a_log: t[9],
-      norm: t[10],
-      output: p_cpu.output.with(w: t[11]),
+      qkv: placeholder,
+      z: placeholder,
+      qkv_gate: some(qg),
+      b: p_cpu.b.with(w: t[4]),
+      a: p_cpu.a.with(w: t[5]),
+      conv: t[6],
+      dt_bias: t[7],
+      a_log: t[8],
+      norm: t[9],
+      output: p_cpu.output.with(w: t[10]),
+      tiled_v: tiled,
     )
 
     ok((try Delta.gated_delta_net(q, t[0], Delta.DeltaState(conv: t[1], recurrent: t[2]))).out)
   end
 
-  S.expect_close(try S.floats_of(out_cpu), c.out, ABS, REL, "qkv_gate ggml")
+  S.expect_close(try S.floats_of(out_cpu), c.out, ABS, REL, tag)
 end

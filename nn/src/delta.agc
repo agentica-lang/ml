@@ -4,11 +4,13 @@
 ## the length of the sequence.
 
 import Nn from "nn"
+import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 
 ## `qkv`, `z`, `b` and `a` are the projections of the input, stored `[outputs, inputs]` (`out_in`), with no bias.
 ## When `qkv_gate` is `some(qg)`, one merged projection (`[channels + values, width]`) produces `[qkv | z]` in the graph
-## so a quantized weight need not be sliced at load time.
+## so a quantized weight need not be sliced at load time; `qkv` and `z` are then unread placeholders and only `qkv_gate`
+## is read or closed (`Lift.delta_parts`).
 ## `conv` is the depthwise convolution over the `qkv` channels, `[channels, taps]` (a checkpoint has `[channels, 1,
 ## taps]`). `dt_bias` and `a_log` are per value head, `norm` is the weight of the gated RMS norm over a value head.
 ## Each key head serves `value_heads / key_heads` value heads (`tiled_v: true` repeats keys and queries in GGUF tiled
@@ -253,13 +255,25 @@ def if_real(live: Bool) -> Float
 end
 
 ## `x` `[tokens, heads, width]` with each head repeated `times` times: grouped (`repeat_interleave`, Hugging Face) when
-## `tiled` is false, or tiled (`[times, heads]`, llama.cpp GGUF) when `tiled` is true.
+## `tiled` is false, or tiled (`ShapeRules.tiled_key_heads`, llama.cpp GGUF) when `tiled` is true.
 def repeated(x: Tensor.Tensor, times: Int, tiled: Bool) -> Result[Tensor.Tensor]
   return ok(x) if times == 1
   s = Tensor.shape(x)
   if tiled
-    spread = try Tensor.broadcast_to(try Tensor.reshape(x, [s[0], 1, s[1], s[2]]), [s[0], times, s[1], s[2]])
-    return Tensor.reshape(spread, [s[0], times * s[1], s[2]])
+    heads = s[1]
+    order = ShapeRules.tiled_key_heads(heads, times * heads)
+    return error("repeated needs positive heads and repeat count, got #{heads} and #{times}") if order.size == 0
+    cols: List[Tensor.Tensor] = []
+    for k in 0...heads
+      cols = cols.push(try Tensor.slice(x, [0, k, 0], [s[0], k + 1, s[2]]))
+    end
+
+    slices: List[Tensor.Tensor] = []
+    for k in order
+      slices = slices.push(cols[k])
+    end
+
+    return Tensor.concat(slices, 1)
   end
 
   spread = try Tensor.broadcast_to(try Tensor.reshape(x, [s[0], s[1], 1, s[2]]), [s[0], s[1], times, s[2]])
