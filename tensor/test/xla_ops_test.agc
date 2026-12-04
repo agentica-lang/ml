@@ -203,18 +203,34 @@ def test_elementwise_ops_and_dtype_conversions_match_the_reference() -> Result[V
   )
 end
 
-## At the edges a sigmoid saturates: `exp(-x)` overflowing to infinity gives exactly 0, and only a NaN gives a NaN.
+## At the edges a sigmoid saturates: `exp(-x)` overflowing to infinity gives exactly 0, and only a NaN gives a NaN. In
+## `F16` that overflow comes below about -11.1, so -12 gives 0 (6.1e-6 exactly); `BF16` has the range of `F32`.
 def test_sigmoid_saturates_at_the_edges() -> Result[Void]
   return ok() if !try Support.present()
   inf = 1.0e308 * 10.0
-  xs = [88.0, -88.0, 10000.0, -10000.0, -inf, inf, inf - inf, 0.0]
-  x = try Support.floats(xs, [8], Support.xla())
-  compiled = try Trace.compile([Trace.spec_of(x)], ->(ts: List[Tensor.Tensor]) { ok([try Tensor.sigmoid(ts[0])]) })
-  got = try Support.values((try Trace.run(compiled, [x]))[0])
-  try Test.assert((got[0] - 1.0).abs < 0.000001, "sigmoid(88) = #{got[0]}")
-  try Test.assert(got[1] >= 0.0 and got[1] < 0.000001, "sigmoid(-88) = #{got[1]}")
-  try Test.eq([got[2], got[3], got[4], got[5], got[7]], [1.0, 0.0, 0.0, 1.0, 0.5])
-  Test.assert(got[6] != got[6], "sigmoid(NaN) = #{got[6]}")
+  xs = [88.0, -88.0, 10000.0, -10000.0, -inf, inf, inf - inf, 0.0, -12.0]
+  for dtype in [Tensor.Dtype.F32, Tensor.Dtype.BF16, Tensor.Dtype.F16]
+    x = try Support.floats(xs, [9], Support.xla())
+    compiled = try Trace.compile(
+      [Trace.spec_of(x)],
+      ->(ts: List[Tensor.Tensor]) {
+        ok([try Tensor.to_dtype(try Tensor.sigmoid(try Tensor.to_dtype(ts[0], dtype)), Tensor.Dtype.F32)])
+      },
+    )
+    got = try Support.values((try Trace.run(compiled, [x]))[0])
+    try Test.eq([got[2], got[3], got[4], got[5], got[7]], [1.0, 0.0, 0.0, 1.0, 0.5])
+    try Test.assert(got[6] != got[6], "sigmoid(NaN) = #{got[6]}")
+    small = 0.0
+    if dtype != Tensor.Dtype.F16
+      try Test.eq(got[0], 1.0)
+      try Test.assert(got[1] >= 0.0 and got[1] < 0.000001, "sigmoid(-88) = #{got[1]}")
+      small = 0.0000061
+    end
+
+    try Test.assert((got[8] - small).abs < 0.0000002, "sigmoid(-12) in #{dtype} = #{got[8]}")
+  end
+
+  ok()
 end
 
 def test_shape_ops_match_the_reference() -> Result[Void]

@@ -1803,7 +1803,8 @@ def gelu(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
 end
 
 # 1 / (1 + exp(-x)), the form jax-neuronx writes: neuronx-cc 2.29 fails (NCC_ILTO901, ml#585) on `logistic` times its
-# operand after a `BF16` product that answers `F32`.
+# operand after a `BF16` product that answers `F32`. In `F16`, `exp(-x)` overflows below about -11.1, so the
+# sigmoid there is 0 where it is under about 1.5e-5.
 def sigmoid(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
   out = try ir_type(t.shape, t.dtype)
   l = try put_unary(Lines(first: first, defs: []), "negate", x, out)

@@ -580,7 +580,7 @@ end
 ## operand after a `BF16` product that answers `F32`.
 def test_sigmoid_is_written_as_one_over_one_plus_exp() -> Result[Void]
   m = try Trace.stablehlo(
-    [spec([2], Tensor.Dtype.F32)],
+    [spec([2], Tensor.Dtype.BF16)],
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.sigmoid(xs[0])]) },
   )
 
@@ -588,13 +588,13 @@ def test_sigmoid_is_written_as_one_over_one_plus_exp() -> Result[Void]
     m.text,
     <<~MLIR,
       module {
-        func.func public @main(%arg0: tensor<2xf32>) -> (tensor<2xf32>) {
-          %0 = "stablehlo.negate"(%arg0) : (tensor<2xf32>) -> (tensor<2xf32>)
-          %1 = "stablehlo.exponential"(%0) : (tensor<2xf32>) -> (tensor<2xf32>)
-          %2 = "stablehlo.constant"() {value = dense<1.0> : tensor<2xf32>} : () -> (tensor<2xf32>)
-          %3 = "stablehlo.add"(%2, %1) : (tensor<2xf32>, tensor<2xf32>) -> (tensor<2xf32>)
-          %4 = "stablehlo.divide"(%2, %3) : (tensor<2xf32>, tensor<2xf32>) -> (tensor<2xf32>)
-          func.return %4 : tensor<2xf32>
+        func.func public @main(%arg0: tensor<2xbf16>) -> (tensor<2xbf16>) {
+          %0 = "stablehlo.negate"(%arg0) : (tensor<2xbf16>) -> (tensor<2xbf16>)
+          %1 = "stablehlo.exponential"(%0) : (tensor<2xbf16>) -> (tensor<2xbf16>)
+          %2 = "stablehlo.constant"() {value = dense<1.0> : tensor<2xbf16>} : () -> (tensor<2xbf16>)
+          %3 = "stablehlo.add"(%2, %1) : (tensor<2xbf16>, tensor<2xbf16>) -> (tensor<2xbf16>)
+          %4 = "stablehlo.divide"(%2, %3) : (tensor<2xbf16>, tensor<2xbf16>) -> (tensor<2xbf16>)
+          func.return %4 : tensor<2xbf16>
         }
       }
     MLIR

@@ -1088,7 +1088,7 @@ The price:
   (below 0 for `U8`, at or above the rows when they are past its maximum) is
   left out) and `adam_step` (the ops of its composed form over the 7 numbers,
   its three results stacked; a part is a `slice`), and the shape and dtype ops of
-  a transformer step: `sigmoid` (`logistic`), `pow` (`power`), `clamp`,
+  a transformer step: `sigmoid` (`1 / (1 + exp(-x))`, ml#585), `pow` (`power`), `clamp`,
   `to_dtype` (`convert`; a boolean is a compare with 0, and a float to an
   integer truncates, as the reference does), `permute` (`transpose`), `concat`
   (`concatenate`), `stack` (a `reshape` of each, then `concatenate`), `squeeze`
