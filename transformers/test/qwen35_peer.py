@@ -509,10 +509,14 @@ def eval_checkpoint(model_dir: Path, ids: list[int]) -> dict:
     last = logits[-1]
     top5 = [int(i) for i in np.argsort(last)[::-1][:5]]
     return {
-        "ids": ids,
-        "last": [float(x) for x in last],
-        "top1": top5[0],
-        "top5": top5,
+        "cases": [
+            {
+                "ids": ids,
+                "last": [float(x) for x in last],
+                "top1": top5[0],
+                "top5": [top5],
+            }
+        ]
     }
 
 
