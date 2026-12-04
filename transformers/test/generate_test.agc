@@ -1086,6 +1086,7 @@ def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Voi
         spare = try Generate.step(g, Generate.start(), prompts[2])
         try Test.error?(Generate.fill_slot(g, slots, 1, spare.cache))
         slots = try Generate.fill_slot(g, slots, 3, spare.cache)
+        try Test.eq(Generate.slot_bytes(g, 4, slots.keys[0].shape[2]), tensor_bytes(slots.keys + slots.values))
         slots = Generate.release_slot(slots, 3)
         try Test.error?(Generate.step_slots(g, slots, [Generate.SlotRow(slot: 2, id: 1)]))
         for k in 0...19
@@ -1197,4 +1198,24 @@ def test_a_wide_xla_batch_matches_singleton_and_the_scheduler() -> Result[Void]
 
     ok()
   end
+end
+
+## The bytes of `ts` on their device: 2 an element in half, 4 in F32.
+def tensor_bytes(ts: List[Tensor.Tensor]) -> Int
+  total = 0
+  for t in ts
+    each = 4
+    if t.dtype == Tensor.Dtype.BF16 or t.dtype == Tensor.Dtype.F16
+      each = 2
+    end
+
+    count = 1
+    for n in t.shape
+      count *= n
+    end
+
+    total += count * each
+  end
+
+  total
 end

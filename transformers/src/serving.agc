@@ -244,7 +244,8 @@ def percentile(sorted: List[Int], p: Int) -> Int
 end
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
-## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` is the first thing it runs;
+## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` and `check_width` are the
+## first things it runs;
 ## with `kv_blocks` the pool is opened next (on a backend that batches, `Generate.pairs`), and the scheduler closes it
 ## when it ends. `prepare` (a warm-up) runs in the scheduler's task before it serves, so the plans it compiles live as
 ## long as the scheduler: a plan compiled in a task that ends is closed with it. `ready` waits for it; when it fails the
@@ -255,6 +256,7 @@ def start(
   prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none,
 ) -> Result[Server]
   try check_limits(limits)
+  try check_width(g, limits)
 
   pool: Optional[Generate.Pool] = none
   if limits.kv_blocks > 0
@@ -449,6 +451,24 @@ def stats(s: Server) -> Result[Stats]
   end
 end
 
+## An error when `limits.max_batch` is wider than the batches of `g` (`Generate.batch_limit`), or when a batch wider
+## than `Generate.MAX_HOST_BATCH` would not run over a slot cache (`slotted?`): only the slots of XLA take up to
+## `Generate.MAX_BATCH` rows, where a batch of caches would hold every row's cache apart (ml#558).
+def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
+  most = Generate.batch_limit(g)
+  if most > 0 and limits.max_batch > most
+    return error("serving: max_batch is #{limits.max_batch}, at most #{most} on #{g.model.device}")
+  end
+
+  if batch_width(g, limits) > Generate.MAX_HOST_BATCH and !slotted?(g, limits)
+    return error(
+      "serving: max_batch is #{limits.max_batch}: a batch over #{Generate.MAX_HOST_BATCH} rows needs the slots of XLA, with max_active at most max_batch and no kv_blocks",
+    )
+  end
+
+  ok()
+end
+
 ## The widest batch of a run of `g` under `limits`: no wider than the rows that can be active.
 def batch_width(g: Generate.Generator, limits: Limits) -> Int
   [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
@@ -476,7 +496,8 @@ private
 struct Args
   g: Generate.Generator
   limits: Limits
-  ## `Limits.max_batch` clamped to `Generate.batch_limit` of the backend and at least 1 for a real execution backend.
+  ## `Limits.max_batch` clamped to the active rows (`batch_width`): at most `Generate.batch_limit`, which
+  ## `check_width` keeps.
   batch_width: Int
   inbox: Channel[Command]
   metrics: Channel[Stats]

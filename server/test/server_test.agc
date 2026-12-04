@@ -247,7 +247,7 @@ def test_start_refuses_limits_it_cannot_run() -> Result[Void]
   # The boundaries a run takes reach loading, so the error is the missing folder, not a limit.
   good = [
     Serving.Limits(max_pending: Serving.MAX_PENDING),
-    Serving.Limits(max_active: Generate.MAX_BATCH + 1, max_batch: Generate.MAX_BATCH),
+    Serving.Limits(max_active: Generate.MAX_HOST_BATCH + 1, max_batch: Generate.MAX_HOST_BATCH),
     Serving.Limits(max_queue_wait_ms: 1),
     Serving.Limits(max_queue_wait_ms: Serving.MAX_QUEUE_WAIT_MS),
   ]
@@ -1433,4 +1433,47 @@ def standalone(dir: String, content: String, max_new: Int) -> Result[String]
   Generate.close(g)
   Qwen3.close_model(m)
   ok(text)
+end
+
+## The slot caches a warm-up holds at once (ml#558): all `at_once` when the free memory is not known, as many as fit
+## when it is, a cache split over a group counted per device, and an error when not one fits.
+def test_slot_caches_fit_the_free_memory() -> Result[Void]
+  try Test.eq(try Server.slot_caches(100, 1, none, 8), 8)
+  try Test.eq(try Server.slot_caches(100, 1, some(350), 8), 3)
+  try Test.eq(try Server.slot_caches(100, 1, some(350), 2), 2)
+  try Test.eq(try Server.slot_caches(300, 2, some(150), 8), 1)
+  try Test.error?(Server.slot_caches(300, 1, some(150), 8))
+  Test.error?(Server.slot_caches(301, 2, some(150), 8))
+end
+
+## `slot_fit` (ml#558): slots that grow are not checked, a known free memory bounds the warm-up's slot caches, and a
+## cache that does not fit is refused with the device in the error.
+def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
+  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 0, bytes: 0, parts: 1), some(1), 3), 3)
+  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2), none, 3), 3)
+  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2), some(100), 3), 2)
+  refused = Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 1), some(99), 3)
+  try Test.error?(refused)
+  try Test.assert(refused.message.start_with?("dev: "), refused.message)
+  group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]))
+  try Test.eq(Server.parts_of(group), 2)
+  try Test.eq(Server.parts_of(Tensor.Backend.Reference), 1)
+  try Test.eq(try Server.free_of(group, 0), none)
+  Test.eq(try Server.free_of(Tensor.Backend.Reference, 64), none)
+end
+
+## `slot_need`: the slots of a run are its batch width, of the room of its limits, in the bytes `Generate.slot_bytes`
+## gives.
+def test_slot_need_is_the_batch_width_of_the_room() -> Result[Void]
+  with_chat do |dir|
+    model = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
+    g = try Generate.open(model)
+    limits = Serving.Limits(max_active: 2, max_batch: 4, slot_room: 16)
+    need = Server.slot_need(g, limits, Tensor.Backend.Reference)
+    want = Server.SlotNeed(slots: 2, room: 16, bytes: Generate.slot_bytes(g, 2, 16), parts: 1)
+    Generate.close(g)
+    Qwen3.close_model(model)
+    try Test.eq(need, want)
+    Test.assert(need.bytes > 0, "no bytes in #{need}")
+  end
 end

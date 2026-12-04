@@ -59,11 +59,12 @@ Auth is off by default, for a server behind a proxy or an app that does it. Ther
   anything loads, and `--no-auth` with a key is refused too.
 
 `--max-active` is how many sequences step at once (1 or more), `--max-batch` how many of the decode-ready ones share
-one graph (1 to 10), `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's
+one graph (1 to 10, or up to 64 over the slot cache of XLA: `--max-active` at most `--max-batch`, no `--kv-blocks`), `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's
 capacity minus its one command), and `--max-queue-wait-ms` how many milliseconds a pending request may wait in the
 queue before admission (1 to 86,400,000, i.e. 24 h); the defaults are 2, 2, 4 and 30000 (30 s). A width is clamped to the live rows, so
 `--max-active` may be larger than `--max-batch`. The bounds are read once per process and checked before the model
-loads; they are not per-request knobs. Ten is the test case below, not a fixed deployment size.
+loads, except the width of the backend (`--max-batch` over 10 off the slots of XLA), which is refused once it has
+loaded; they are not per-request knobs. With `--warm-context` on a slot cache, the KV cache of `--max-batch` slots of that room is checked against the device's free memory before the warm-up (per device of a `--split`), and logged as `kv slots ...`; the warm-up's tasks then hold no more slot caches at once than fit. Ten is the test case below, not a fixed deployment size.
 
 `--kv-blocks N` (0 by default: a cache per sequence) keeps the KV of every sequence in one paged pool of `N` blocks of
 `--kv-block-size` tokens (16 by default), one of them the zero block. The answers are the same. A request is admitted

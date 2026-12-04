@@ -19,6 +19,7 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Tensor from "pkg/tensor/tensor"
+import Xla from "pkg/tensor/xla"
 
 ## How long a replica's warm-up waits for the others at a meeting (`meet`): their cold compiles take minutes each.
 MEET_MS = 86_400_000
@@ -78,6 +79,14 @@ struct Opened
   model: Qwen3.Qwen3
   generator: Generate.Generator
   backend: Tensor.Backend
+end
+
+## The slot cache of a run, for `slot_fit`: `slots` of `room` rows (0: they grow), `bytes` in all over `parts` devices.
+struct SlotNeed
+  slots: Int
+  room: Int
+  bytes: Int
+  parts: Int
 end
 
 ## What the server borrows while it runs: everything `stop` undoes, in reverse.
@@ -181,11 +190,22 @@ def start(
     run_limits = limits.with(slot_room: warm_rooms(warm, opened[0].model.config.max_position_embeddings).last)
   end
 
+  # the warm-up's tasks each hold slots of their own: no more of them at once than the device holds (ml#558)
+  slot_at_once = at_once
+  for o in opened
+    case kv_fits(o, run_limits, at_once)
+      ok(n) -> slot_at_once = [slot_at_once, n].min.unwrap!
+      error(e) ->
+        close_opened(opened)
+        return error(e.message)
+    end
+  end
+
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
     prepare = ->(g: Generate.Generator) {
-      warmed_into(o.with(generator: g), run_limits, warm, i, meeting, out, at_once)
+      warmed_into(o.with(generator: g), run_limits, warm, i, meeting, out, at_once, slot_at_once)
     }
 
     case Serving.start(o.generator, run_limits, prepare: some(prepare))
@@ -315,11 +335,12 @@ def warmed_into(
   meeting: Optional[Meeting],
   out: Channel[Warmup],
   at_once: Int = 1,
+  slot_at_once: Int = 1,
 ) -> Result[Void]
   began = Time.monotonic_ms
   before = Generate.counters(o.generator)
   w = case meeting
-    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once)
+    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once, slot_at_once)
     none ->
       # the paged steps of `--kv-blocks` are other plans than these
       if limits.kv_blocks == 0 and at_once > 1 and Generate.buckets?(o.generator)
@@ -562,6 +583,7 @@ def warm_grouped(
   i: Int,
   meeting: Meeting,
   at_once: Int = 1,
+  slot_at_once: Int = 1,
 ) -> Result[Warmup]
   g = o.generator
   device = "#{o.backend}"
@@ -577,6 +599,12 @@ def warm_grouped(
   # the prompts of the decode steps too, so that the decode group's tasks find them compiled
   lengths = ([1] + rooms + rooms.map { |room| [room / 2, 1].max.unwrap! }).uniq
   slotted = Serving.slotted?(g, limits)
+  # the jobs of the growths and the decodes, each with slots of its own over slots
+  fill_at_once = at_once
+  if slotted
+    fill_at_once = slot_at_once
+  end
+
   if slotted
     # over slots of the room of `warm` from the start: the writes of each prompt, and a step per width; a prompt one
     # token short of a room has the cache of that room and leaves a row for the next token, and the 1-token prompt
@@ -596,14 +624,14 @@ def warm_grouped(
       growths = lengths.map { |n| WarmJob.SlotFill(n, Serving.batch_width(g, limits), limits.slot_room) }
     end
 
-    grows = warm_jobs(o, device, growths, at_once)
+    grows = warm_jobs(o, device, growths, fill_at_once)
   end
 
   meet(meeting, i)
   try prompts
   try grows
   # the steps of `warmup` are the decode steps at room 8, which `decodes` holds (`warm_rooms` starts there)
-  precompiled(o, device, decodes, at_once)
+  precompiled(o, device, decodes, fill_at_once)
   w = try warmup(g, limits, i % 2 == 1)
   for job in decodes
     try warmed_by(g, device, label(job)) do run_job(g, job) end
@@ -865,6 +893,73 @@ def abandon(m: Meeting) -> Void
   end
 end
 
+## How many slot caches of a run of `o` under `limits` (`Serving.slotted?`, with the room of `--warm-context`) the
+## warm-up may hold at once, at most `at_once`: as many as the free memory of its XLA device holds, and an error when
+## not one fits, before anything warms (ml#558). Its size is logged as `kv slots DEVICE: ...`. A run without slots of
+## a fixed room, or on a device whose plugin does not tell its memory (our CPU plugin), is not checked: `at_once`.
+def kv_fits(o: Opened, limits: Serving.Limits, at_once: Int) -> Result[Int]
+  return ok(at_once) if !Serving.slotted?(o.generator, limits)
+  need = slot_need(o.generator, limits, o.backend)
+  slot_fit("#{o.backend}", need, try free_of(o.backend, need.room), at_once)
+end
+
+## The slot cache of a run of `g` on `backend` under `limits`: `Serving.batch_width` slots of `Limits.slot_room` rows.
+def slot_need(g: Generate.Generator, limits: Serving.Limits, backend: Tensor.Backend) -> SlotNeed
+  slots = Serving.batch_width(g, limits)
+  room = [limits.slot_room, 0].max.unwrap!
+  SlotNeed(slots: slots, room: room, bytes: Generate.slot_bytes(g, slots, room), parts: parts_of(backend))
+end
+
+## The devices a cache on `backend` is split over: those of a group of XLA devices, else 1.
+def parts_of(backend: Tensor.Backend) -> Int
+  return case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(ds)) -> ds.size
+    _ -> 1
+  end
+end
+
+## The free bytes of the device of `backend` (`Xla.free_bytes`) for slots of `room` rows: none for slots that grow
+## (`room` 0) or off XLA.
+def free_of(backend: Tensor.Backend, room: Int) -> Result[Optional[Int]]
+  return ok(none) if room < 1
+  return case backend
+    Tensor.Backend.Xla(d) -> Xla.free_bytes(d)
+    _ -> ok(none)
+  end
+end
+
+## `kv_fits` once its numbers are read: logs them, and gives `slot_caches` of them, `at_once` for slots that grow.
+def slot_fit(device: String, n: SlotNeed, free: Optional[Int], at_once: Int) -> Result[Int]
+  if n.room < 1
+    puts("kv slots #{device}: slots=#{n.slots} grow from the first prompt: not checked")
+    IO.flush()
+    return ok(at_once)
+  end
+
+  told = free.map { |f| "#{f}" }.unwrap_or("unknown")
+  puts("kv slots #{device}: slots=#{n.slots} room=#{n.room} bytes=#{n.bytes} parts=#{n.parts} free=#{told}")
+  IO.flush()
+  fits = slot_caches(n.bytes, n.parts, free, at_once)
+  return error("#{device}: #{fits.message}") if !fits.ok?
+  fits
+end
+
+## How many caches of `need` bytes split over `parts` devices fit in `free` bytes of each, at most `at_once`: `at_once`
+## when `free` is not known, and an error when not one fits. It keeps no margin for the programs and their
+## activations, which a device that is nearly full may still lack.
+def slot_caches(need: Int, parts: Int, free: Optional[Int], at_once: Int) -> Result[Int]
+  each = (need + parts - 1) / parts
+  return ok(at_once) if free.none?
+  f = free.unwrap!
+  if each > f
+    return error(
+      "#{parts} part(s) of #{each} bytes of KV cache, the device has #{f} free: lower --max-batch or --warm-context",
+    )
+  end
+
+  ok([at_once, f / [each, 1].max.unwrap!].min.unwrap!)
+end
+
 ## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.
 def warm_rooms(context: Int, positions: Int) -> List[Int]
   rooms: List[Int] = []
@@ -1014,7 +1109,7 @@ def parser() -> OP.Parser
         name: "max-batch",
         kind: Kind.Int,
         default: "#{defaults.max_batch}",
-        help: "decode rows sharing one graph, 1 to #{Generate.MAX_BATCH}",
+        help: "decode rows sharing one graph, 1 to #{Generate.MAX_BATCH} on XLA, #{Generate.MAX_HOST_BATCH} elsewhere",
       ),
       Opt(
         name: "max-pending",

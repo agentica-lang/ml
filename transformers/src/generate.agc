@@ -19,8 +19,11 @@ import Sample from "sample"
 import Speculative from "speculative"
 import Stepping from "stepping"
 
-## The widest batch `step_batch` runs: one compiled graph over at most this many rows.
-MAX_BATCH = 10
+## The widest batch a step runs on any backend: one graph over at most this many rows, on XLA (ml#558).
+MAX_BATCH = 64
+
+## The widest batch on the other real execution backends, whose graphs hold every row's cache apart.
+MAX_HOST_BATCH = 10
 
 ## A model and the compiled steps it has run (on `Ggml`), which every sequence of the model shares: the fields of a
 ## `KvDecoder.Core` (see there), which `core` makes of it.
@@ -211,6 +214,20 @@ def slot_room(slots: Slots) -> Int
   Tensor.shape(slots.keys[0])[2]
 end
 
+## The bytes of the keys and values of `count` slots of `room` rows on the device of `g`: every layer's two tensors
+## `[count, kv_heads, room, head_dim]` in the dtype its cache keeps (`KvDecoder.cache_dtype`), so that a server checks
+## them against the device's free memory before it warms (ml#558).
+def slot_bytes(g: Generator, count: Int, room: Int) -> Int
+  s = core(g).stepper
+  config = g.model.config
+  each = 4
+  if KvDecoder.cache_dtype(s).some?
+    each = 2
+  end
+
+  count * s.layers * 2 * config.num_key_value_heads * room * config.head_dim * each
+end
+
 ## The lowest free slot of `slots` (`ShapeRules.free_slot`), `-1` when every slot holds a sequence.
 def free_slot(slots: Slots) -> Int
   ShapeRules.free_slot((0...slots.lengths.size).select { |i| slots.lengths[i] >= 0 }, slots.lengths.size)
@@ -370,21 +387,22 @@ def pairable(backend: Tensor.Backend) -> Bool
   end
 end
 
-## The widest batch `step_batch` runs on `backend`: `MAX_BATCH` on every real execution backend — the reference backend,
-## every ggml device, libtorch CPU and XLA on its device — and 0 where a model does not execute (`Trace`). `step_batch`
-## refuses a wider batch before it reads any cache, and `serving.agc` clamps its groups to `Limits.max_batch` and this.
+## The widest batch `step_batch` (and `step_slots`) runs on `backend`: `MAX_BATCH` on XLA on its device,
+## `MAX_HOST_BATCH` on the other real execution backends — the reference backend, every ggml device and libtorch CPU —
+## and 0 where a model does not execute (`Trace`). `step_batch` refuses a wider batch before it reads any cache, and
+## `serving.agc` clamps its groups to `Limits.max_batch` and this.
 def batch_width(backend: Tensor.Backend) -> Int
-  if pairable(backend)
-    MAX_BATCH
-  else
-    0
+  return 0 if !pairable(backend)
+  case backend
+    Tensor.Backend.Xla(_) -> MAX_BATCH
+    _ -> MAX_HOST_BATCH
   end
 end
 
 ## Whether the steps of `g` may be batched: `batch_limit` is at least one (every real execution backend).
 def pairs(g: Generator) -> Bool = batch_limit(g) > 0
 
-## The widest batch the steps of `g` take: `batch_width` of its backend (`MAX_BATCH` on every real execution backend).
+## The widest batch the steps of `g` take: `batch_width` of its backend.
 def batch_limit(g: Generator) -> Int = batch_width(core(g).stepper.backend)
 
 ## True when the batches of `g` pad to a `width` and its caches grow to the room of a batch (`KvDecoder.buckets?`).
@@ -402,8 +420,8 @@ def buckets?(g: Generator) -> Bool = KvDecoder.buckets?(core(g).stepper.backend)
 ## On a ggml device or `Xla` the step is one compiled graph, kept in the plans of `g` like any other step; on the
 ## reference backend or libtorch the same forward runs eagerly in an arena, vectorized over the rows and not promised as
 ## one kernel. The caches the step takes are dead afterwards, even when the step fails, as with `step`, and each cache
-## it gives is the tensors of that row alone. `rows` is at most `batch_limit(g)`: `MAX_BATCH` on every real execution
-## backend, so the caller's `Limits.max_batch` is what decides a served run. A wider batch, token budgets, chunked
+## it gives is the tensors of that row alone. `rows` is at most `batch_limit(g)` (`batch_width`), and a served run
+## keeps a batch of caches to `MAX_HOST_BATCH` on XLA too (`Serving.check_width`). A wider batch, token budgets, chunked
 ## prefill and batching on another device are not here (a paged cache is `step_batch_paged`), and a prompt, a row that
 ## decodes alone and the pick of one row stay in `step`. A generator whose backend does not execute a model (`Trace`)
 ## refuses the step before any cache is read, so that refusal leaves every cache to its caller; every other error, of a
