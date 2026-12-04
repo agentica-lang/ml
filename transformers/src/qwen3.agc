@@ -592,7 +592,8 @@ def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void
 end
 
 ## The output head on `backend`: the embedding table when the config ties them and it is there (else a copy of it on
-## `backend`; the file's `lm_head.weight`, if any, is then ignored), else `lm_head`.
+## `backend`; the file's `lm_head.weight`, if any, is then ignored), else `lm_head`, split by the vocabulary over a
+## group of devices (`vocab_split`).
 def head_of(
   c: Hub.Checkpoint,
   config: Config,
@@ -608,9 +609,20 @@ def head_of(
     return ok(Nn.Dense(w: copy.table, b: none, out_in: true))
   end
 
-  head = try Load.dense(c, "lm_head", backend, weights)
+  head = try Load.dense(c, "lm_head", backend, weights, vocab_split(config, backend))
   try Load.expect_dense("lm_head.weight", head, [config.vocab_size, config.hidden_size])
   ok(head)
+end
+
+## The axis a group of devices splits the head along: its vocabulary rows, when they split evenly (ml#587), so each
+## device reads only its part of the head on every step; none on one device.
+def vocab_split(config: Config, backend: Tensor.Backend) -> Optional[Int]
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(devices)) ->
+      return some(0) if config.vocab_size % devices.size == 0
+      none
+    _ -> none
+  end
 end
 
 ## An RMS norm of `{prefix}.weight`: `beta` is unused, so zeros stand in.
