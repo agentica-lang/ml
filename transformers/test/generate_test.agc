@@ -1087,9 +1087,9 @@ def test_xla_prompts_prefilled_together_into_slots_give_the_ids_of_each_alone() 
 
         try Test.error?(Generate.prefill_slots(g, first.slots, [Generate.SlotPrompt(slot: 1, ids: [3])]))
         # slots that hold caches never grow here: a prompt longer than their rows is refused, the slots kept
-        try Test.error?(
-          Generate.prefill_slots(g, first.slots, [Generate.SlotPrompt(slot: 2, ids: List.repeat(1, 16))]),
-        )
+        long = [Generate.SlotPrompt(slot: 2, ids: List.repeat(1, 16))]
+        try Test.assert(!Generate.prefill_ready?(g, first.slots, long), "slots too short for the prompt")
+        try Test.error?(Generate.prefill_slots(g, first.slots, long))
 
         later = try Generate.prefill_slots(g, first.slots, [Generate.SlotPrompt(slot: 2, ids: prompts[2])])
         got = [[first.ids[0]], [first.ids[1]], [later.ids[0]]]

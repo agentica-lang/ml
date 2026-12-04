@@ -400,7 +400,7 @@ end
 ## rows no step reads before the slot's own next step writes them. The ids are those `step` gives each prompt alone. A
 ## refusal before the step (a backend without slots, a slot that is not free or given twice, a prompt with no room for
 ## its answer, slots that hold caches with fewer rows than the prompts need: they never grow here) leaves `slots` with
-## the caller; once the step starts they are consumed, even when it fails.
+## the caller; from the building of its inputs on they are consumed, even when the step fails.
 def prefill_slots(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> Result[SlotStep]
   c = core(g)
   s = c.stepper
