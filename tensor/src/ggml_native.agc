@@ -81,8 +81,6 @@ extern module "ggml"
   ## True when `t` lives in host memory, made for the CPU backend (`device` -1): an output of a graph that runs on a
   ## Vulkan device and a CPU together may be one.
   def on_cpu(t: TensorHandle) -> Bool
-  ## Diagnostic string: ggml CPU features, backend device/registry, and `t` buffer/repack traits.
-  def cpu_diag(t: TensorHandle) -> String
   ## How many runs went through the scheduler (a graph on a device with a leaf in host memory, even every leaf), since
   ## the process started: a graph with every leaf in device memory never counts.
   def mixed_runs() -> Int

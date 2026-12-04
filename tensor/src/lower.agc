@@ -266,15 +266,6 @@ def cpu_threads() -> Result[Int]
   GgmlRaw.cpu_threads()
 end
 
-## Diagnostic info for ggml's CPU features, backend variant, and buffer/repack traits of `t`.
-def cpu_diag(t: Types.Tensor) -> Result[String]
-  _ = try Ggml.code_of(Types.Device.Cpu, "cpu_diag")
-  case t.handle
-    Types.Handle.Ggml(h) -> ok(GgmlRaw.cpu_diag(h))
-    _ -> error("cpu_diag requires a ggml tensor")
-  end
-end
-
 ## Every traced tensor `roots` reach, each node once, in id order. The walk
 ## does not enter a node of `env`; an input that is not there belongs to
 ## another trace.
