@@ -320,6 +320,7 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on:
   by_bits = product?(n.op) and on.by_bits
   # bf16 only: it keeps the range of F32, where an F16 input above 65504 would overflow
   return narrowed(n, names, first, Types.Dtype.BF16) if narrows?(n.op) and on.half_products and weight_bf16?(n)
+  return ok(out) if on.half_products and attends_half?(n)
 
   for i in 0...n.args.size
     x = n.args[i]
@@ -371,6 +372,21 @@ def narrowed(n: Types.Node, names: List[String], first: Int, half: Types.Dtype) 
   end
 
   ok(out)
+end
+
+# An attention of an `F32` query over a `BF16` cache, which `attention` reads as it is stored, with products in `BF16`
+# and an `F32` result: the cache is never widened (ml#587).
+def attends_half?(n: Types.Node) -> Bool
+  case n.op
+    Types.Op.Attention(_) -> half_cache?(n.args)
+    _ -> false
+  end
+end
+
+# The operands of an attention: an `F32` query, `BF16` keys and values, and an `F32` mask if any.
+def half_cache?(a: List[Types.Tensor]) -> Bool
+  half = a[0].dtype == Types.Dtype.F32 and a[1].dtype == Types.Dtype.BF16 and a[2].dtype == Types.Dtype.BF16
+  half and (a.size < 4 or a[3].dtype == Types.Dtype.F32)
 end
 
 # A product whose emitter takes half operands with an `F32` result (`narrowed`): a `batch_matmul` takes one dtype.
@@ -1343,8 +1359,10 @@ end
 # Attention over `[batch, heads, seq, width]` queries, keys and values (the keys and values may have fewer heads,
 # each serving a group of consecutive query heads): `softmax(q k^T scale + mask) v`, with the softmax over the
 # keys written as the maximum, `exp` and a sum, as `Reference.attention` does. A key of another dtype than the
-# query is converted. The query heads of a group are folded into its rows, `[batch, kv_heads, group * seq, width]`, so
-# both products read the keys and the values as they are, never repeated per query head (ml#556).
+# query is converted, except a `BF16` cache under an `F32` query (`half_cache?`), which both products read as it is
+# stored, the query and the softmax as two bf16 parts (`put_halves`). The query heads of a group are folded into its
+# rows, `[batch, kv_heads, group * seq, width]`, so both products read the keys and the values as they are, never
+# repeated per query head (ml#556).
 def attention(
   t: Types.Tensor,
   args: List[Types.Tensor],
@@ -1356,12 +1374,22 @@ def attention(
   kv_heads = args[1].shape[1]
   group = ShapeRules.gqa_group(q.shape[1], kv_heads)
   l = Lines(first: first, defs: [])
-  side = try attention_side(l, args[1], q, a[1])
-  keys = side.name
-  side = try attention_side(side.lines, args[2], q, a[2])
-  values = side.name
-  l = side.lines
-  folded = try ir_type(ShapeRules.gqa_folded_query(q.shape, kv_heads), q.dtype)
+  half = half_cache?(args)
+  keys = a[1]
+  values = a[2]
+  read = q.dtype
+  if half
+    read = Types.Dtype.BF16
+  else
+    side = try attention_side(l, args[1], q, a[1])
+    keys = side.name
+    side = try attention_side(side.lines, args[2], q, a[2])
+    values = side.name
+    l = side.lines
+  end
+
+  folded_shape = ShapeRules.gqa_folded_query(q.shape, kv_heads)
+  folded = try ir_type(folded_shape, q.dtype)
   query = a[0]
   if group > 1
     l = try put_ir(l, "stablehlo.reshape", [query], [try ir_type(q.shape, q.dtype)], folded)
@@ -1372,16 +1400,30 @@ def attention(
   shape = ShapeRules.gqa_scores_shape(q.shape, kv_heads, args[1].shape[2])
   batch = ShapeRules.gqa_batch_dims()
   scores = try ir_type(shape, q.dtype)
-  kt = try ir_type(args[1].shape, q.dtype)
-  vt = try ir_type(args[2].shape, q.dtype)
-  l = try put_ir(
-    l,
-    "stablehlo.dot_general",
-    [query, keys],
-    [folded, kt],
-    scores,
-    [dot_numbers(batch, batch, [3], [3])],
-  )
+  kt = try ir_type(args[1].shape, read)
+  vt = try ir_type(args[2].shape, read)
+  if half
+    l = try put_halves(l, query, folded_shape)
+    l = try put_ir(
+      l,
+      "stablehlo.dot_general",
+      [last(l), keys],
+      [try ir_type(stacked(folded_shape), read), kt],
+      try ir_type(stacked(shape), q.dtype),
+      [dot_numbers(batch, batch, [3], [3])],
+    )
+
+    l = try put_summed(l, last(l), shape)
+  else
+    l = try put_ir(
+      l,
+      "stablehlo.dot_general",
+      [query, keys],
+      [folded, kt],
+      scores,
+      [dot_numbers(batch, batch, [3], [3])],
+    )
+  end
 
   product = last(l)
   l = put(l, try splat(Types.Values.Float(scale), shape, q.dtype))
@@ -1415,20 +1457,68 @@ def attention(
 
   l = try softmax_last(l, last(l), shape, q.dtype)
   out = try ir_type(t.shape, t.dtype)
-  context = try ir_type(ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3]), t.dtype)
-  l = try put_ir(
-    l,
-    "stablehlo.dot_general",
-    [last(l), values],
-    [scores, vt],
-    context,
-    [dot_numbers(batch, batch, [3], [2])],
-  )
+  context_shape = ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3])
+  context = try ir_type(context_shape, t.dtype)
+  if half
+    l = try put_halves(l, last(l), shape)
+    l = try put_ir(
+      l,
+      "stablehlo.dot_general",
+      [last(l), values],
+      [try ir_type(stacked(shape), read), vt],
+      try ir_type(stacked(context_shape), t.dtype),
+      [dot_numbers(batch, batch, [3], [2])],
+    )
+
+    l = try put_summed(l, last(l), context_shape)
+  else
+    l = try put_ir(
+      l,
+      "stablehlo.dot_general",
+      [last(l), values],
+      [scores, vt],
+      context,
+      [dot_numbers(batch, batch, [3], [2])],
+    )
+  end
 
   return ok(l.defs) if group == 1
   l = try put_ir(l, "stablehlo.reshape", [last(l)], [context], out)
   ok(l.defs)
 end
+
+# The `F32` rows `x` (`[b, heads, rows, width]`) as two `BF16` parts stacked on the rows, `[b, heads, 2 rows, width]`:
+# `x` rounded to bf16, then what the rounding left out. A product of them in bf16 with an `F32` result, its two halves
+# summed back (`put_summed`), is within about 2^-16 of the product of `x` in `F32`, so an attention that reads its
+# cache in bf16 rounds neither its query nor its softmax (ml#587). The keys and values are read once.
+def put_halves(l: Lines, x: String, shape: List[Int]) -> Result[Lines]
+  wide = try ir_type(shape, Types.Dtype.F32)
+  narrow = try ir_type(shape, Types.Dtype.BF16)
+  l = try put_ir(l, "stablehlo.convert", [x], [wide], narrow)
+  high = last(l)
+  l = try put_ir(l, "stablehlo.convert", [high], [narrow], wide)
+  l = try put_binary(l, "subtract", x, last(l), wide)
+  l = try put_ir(l, "stablehlo.convert", [last(l)], [wide], narrow)
+  put_ir(
+    l,
+    "stablehlo.concatenate",
+    [high, last(l)],
+    [narrow, narrow],
+    try ir_type(stacked(shape), Types.Dtype.BF16),
+    concat_dim(2),
+  )
+end
+
+# The `F32` product `name` of `put_halves` rows, `shape` with its rows doubled, as `shape`: its two halves added.
+def put_summed(l: Lines, name: String, shape: List[Int]) -> Result[Lines]
+  both = try ir_type(stacked(shape), Types.Dtype.F32)
+  l = try put_slice(l, name, both, [0, 0, 0, 0], shape)
+  high = last(l)
+  l = try put_slice(l, name, both, [0, 0, shape[2], 0], stacked(shape))
+  put_binary(l, "add", high, last(l), try ir_type(shape, Types.Dtype.F32))
+end
+
+def stacked(shape: List[Int]) -> List[Int] = shape.set(2, 2 * shape[2])
 
 # `x` (the keys or the values) in the dtype of the query.
 def attention_side(l: Lines, x: Types.Tensor, q: Types.Tensor, name: String) -> Result[Side]

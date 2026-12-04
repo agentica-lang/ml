@@ -16,6 +16,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- On XLA an `attention` of an `F32` query over `BF16` keys and values reads them as stored, in bf16 products with an `F32` result over the query and the softmax split into two bf16 parts, so a decode step no longer widens its whole KV cache to `F32` (ml#587).
 - On XLA a sigmoid is written as `1 / (1 + exp(-x))`, the form jax-neuronx emits, so the bf16 programs of ml#562 compile on neuronx-cc 2.29 (ml#585).
 - `ShapeRules` gains the pure V-head permutation and fused-split helpers of `qwen4exp` GGUF checkpoints (`v_head_order`, `v_head_inverse`, `attn_qkv_gate_splits`, `ssm_qkv_splits`, `ssm_beta_alpha_splits`, `hc_down_inject_splits`, `splits_cover?`; ml#576).
 - Rank-3 quantized weights (`Q8_0`, `Q4_K`, `Q6_K`) stay as blocks on ggml in `Tensor.from_file`, `Load.weight` and `Tensor.expert_matmul` (`ggml_mul_mat_id`), without dequantizing to `F32` (ml#576).

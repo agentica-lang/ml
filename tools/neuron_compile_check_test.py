@@ -145,7 +145,6 @@ class Compiled(unittest.TestCase):
                   if not step["gathers_nothing"]}
         self.assertEqual(moving, {}, "all-gathers or moves in the post-SPMD module")
 
-    @known_failure(GATHERS)
     def test_a_step_keeps_its_half_cache_half(self):
         widened = {f"{pin} {name}": len(step["widened"]) for pin, name, step in self.steps() if step["widened"]}
         self.assertEqual(widened, {}, "bf16 caches made f32 whole")

@@ -18,6 +18,8 @@ import XlaDevice from "../src/xla_device"
 
 ## The relative step of bf16 (8 bits of mantissa): the gap of a product whose input is rounded to bf16.
 BF16_STEP = 0.00390625
+## A query or a softmax read as two bf16 parts (ml#587) keeps about 16 bits: 2^-16 on values near 1.
+HALVES = 0.0000152587890625
 ## The largest finite BF16.
 MAX = 3.3895313892515355e38
 
@@ -256,7 +258,8 @@ def attend(q: Tensor.Tensor, k: Tensor.Tensor, v: Tensor.Tensor) -> Result[List[
   ok([try Tensor.attention(q, k, v), try Tensor.attention(q, k, v, causal: true)])
 end
 
-## Grouped-query attention with BF16 keys and values and an `F32` query.
+## Grouped-query attention with BF16 keys and values and an `F32` query. XLA reads them as they are, in bf16 products
+## of the query and the softmax split into two bf16 parts (ml#587), and never widens them.
 def test_attention_reads_bf16_keys_and_values() -> Result[Void]
   for backend in try bf16_backends()
     try attention_parity(backend)
@@ -276,7 +279,11 @@ def attention_parity(backend: Tensor.Backend) -> Result[Void]
 
       got = try Trace.run(compiled, [q, k_half, v_half])
       q_ref = try Support.floats(Support.uniform(32, 13, 1.0), [1, 2, 2, 8], Support.REF)
-      Support.close(got, try attend(q_ref, k_wide, v_wide))
+      want = try attend(q_ref, k_wide, v_wide)
+      return Support.close(got, want) if backend != Support.xla() or !XlaDevice.half_products?()
+      text = try compiled.xla.map { |p| p.text }.to_result("the attention was not compiled on XLA")
+      try Test.assert(!text.include?("(tensor<1x1x3x8xbf16>) -> (tensor<1x1x3x8xf32>)"), "a cache widened to F32")
+      Support.close_within(got, want, HALVES)
     end
   end
 end
