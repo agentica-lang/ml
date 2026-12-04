@@ -189,6 +189,7 @@ end
 def slots?(g: Generator) -> Bool
   c = core(g)
   case c.stepper.backend
+    # as for `pairable`: no batch on XLA's Vulkan device
     Tensor.Backend.Xla(Tensor.Device.Vulkan(_)) -> false
     Tensor.Backend.Xla(_) -> c.stepper.states == 0
     _ -> false
@@ -220,24 +221,34 @@ end
 
 ## The prefilled `cache` of a sequence (`step` of its prompt) written into the free `slot` of `slots`, from
 ## `ShapeRules.slot_prefill_start`, in place, by a compiled plan of `g` (one per rows of the cache and room). The slots
-## grow first to the room the cache needs. Both `slots` and `cache` are consumed, even when this fails.
+## grow first to the room the cache needs. A refusal before the write (a backend without slots, a slot that is not
+## free, a cache that holds no prompt of this model) leaves both with the caller; once the write starts, both `slots`
+## and `cache` are consumed, even when it fails.
 def fill_slot(g: Generator, slots: Slots, slot: Int, cache: Cache) -> Result[Slots]
   c = core(g)
+  return error("fill_slot runs on XLA only, for a model without states: this #{c.stepper.backend}") if !slots?(g)
   if slot < 0 or slot >= slots.lengths.size or slots.lengths[slot] >= 0
-    finish(cache)
-    close_slots(slots)
     return error("fill_slot needs a free slot of 0...#{slots.lengths.size}, got #{slot}")
   end
 
+  layers = c.stepper.layers
+  if cache.length < 1 or cache.keys.size != layers or cache.values.size != layers or !cache.states.empty?
+    return error("fill_slot needs the cache of a prompt, prefilled with step")
+  end
+
+  if cache.length + cache.delta >= c.stepper.limit
+    return error("fill_slot needs a cache with room for one more token, got #{cache.length + cache.delta}")
+  end
+
   rows = KvDecoder.cache_rows(cache)
-  room = Padded.capacity(cache.length + cache.delta + 1, c.stepper.limit)
-  grown = slots_grown(c, slots, [room, rows].max.unwrap!)
+  room = [Padded.capacity(cache.length + cache.delta + 1, c.stepper.limit), rows].max.unwrap!
+  grown = slots_grown(c, slots, room)
   if not grown.ok?
     finish(cache)
     return error(grown.message)
   end
 
-  filled = slots_filled(c, grown.unwrap!, slot, cache)
+  filled = slots_filled(c, grown.unwrap!, slot, cache, room)
   finish(cache)
   next_slots = try filled
   ok(
@@ -253,17 +264,17 @@ end
 ## its `[slot, position]` with one scatter per tensor, in place, and attends over its own slot under the mask of its
 ## position, so it reads no row of another slot and no row past its own position. A live slot with no row in `rows`,
 ## and a free slot, write at their next position (0 for a free slot), which no step reads before a prompt or that
-## slot's own next step writes it again. The ids are those `step_batch` gives for the same rows. The `slots` given are
-## consumed, even when the step fails.
+## slot's own next step writes it again. A live slot whose sequence holds `max_position_embeddings` tokens has no row
+## left to write: release it first. The ids are those `step_batch` gives for the same rows. A refusal before the step
+## (a backend without slots, a bad row, a full slot) leaves `slots` with the caller; once the step starts they are
+## consumed, even when it fails.
 def step_slots(g: Generator, slots: Slots, rows: List[SlotRow]) -> Result[SlotStep]
   c = core(g)
   s = c.stepper
+  return error("step_slots runs on XLA only, for a model without states: this #{s.backend}") if !slots?(g)
   capacity = slots.lengths.size
   bad = slot_rows_error(s, slots, rows)
-  if bad.some?
-    close_slots(slots)
-    return error(bad.unwrap!)
-  end
+  return error(bad.unwrap!) if bad.some?
 
   highest = (0...capacity).select { |i| slots.lengths[i] >= 0 }.max.unwrap!
   width = ShapeRules.slot_width(highest, capacity)
@@ -754,6 +765,12 @@ def slot_rows_error(s: KvDecoder.Stepper[Qwen3.Qwen3], slots: Slots, rows: List[
     return some(bad.message) if not bad.ok?
   end
 
+  for i in 0...slots.positions.size
+    if slots.positions[i] >= s.limit
+      return some("step_slots: slot #{i} is full (#{s.limit} positions): release it first")
+    end
+  end
+
   none
 end
 
@@ -784,8 +801,8 @@ def slots_grown(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, room: Int) -> Resu
 end
 
 ## The keys and values of `cache` written into `slot` of `slots` from `ShapeRules.slot_prefill_start`, in place (the
-## slots of zeros of the room of the cache when they have no tensors yet). `slots` is consumed, `cache` is not.
-def slots_filled(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, slot: Int, cache: Cache) -> Result[Slots]
+## slots of zeros of `need` rows when they have no tensors yet). `slots` is consumed, `cache` is not.
+def slots_filled(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, slot: Int, cache: Cache, need: Int) -> Result[Slots]
   s = c.stepper
   capacity = slots.lengths.size
   start = ShapeRules.slot_prefill_start(slot).map { |v| Tensor.Values.Int(v) }
@@ -798,7 +815,7 @@ def slots_filled(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, slot: Int, cache:
   made = cache.keys + cache.values
   held = slots.keys + slots.values
   args = held + made + [starts.unwrap!]
-  room = [slot_room(slots), KvDecoder.cache_rows(cache)].max.unwrap!
+  room = [slot_room(slots), need].max.unwrap!
   dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
   split = KvDecoder.grouped?(s.backend)
   fresh = held.empty?

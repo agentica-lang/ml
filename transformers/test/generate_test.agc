@@ -1054,8 +1054,9 @@ def test_an_xla_batch_keeps_a_bf16_cache_past_its_capacity() -> Result[Void]
 end
 
 ## A batch over the slot cache on XLA (ml#557), in `BF16` and in `F32`, gives each sequence the greedy ids it gives
-## alone: past the first room (the slots grow), with a step that leaves a live slot out, and after a short prompt
-## reuses the slot of a longer sequence that ended, whose rows past the new prompt are stale. The decode program writes
+## alone: past the first room (the slots grow, on a fill and on a step), with a free slot inside the width, with a step
+## that leaves a live slot out, and after a short prompt reuses the slot of a longer sequence that ended, whose rows
+## past the new prompt are stale. The decode program writes
 ## every cache in place and concatenates none.
 def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Void]
   with_peer do |dir|
@@ -1064,7 +1065,7 @@ def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Voi
         m = try Qwen3.open("#{dir}/half_bf16", backend, dtype)
         g = try Generate.open(m)
         try Test.assert(Generate.slots?(g), "no slots on #{backend}")
-        prompts = [[1, 5, 2, 8, 8, 3, 1, 9, 4], [4, 4, 9], [2, 6]]
+        prompts = [[4, 4, 9], [1, 5, 2, 8, 8, 3, 1, 9, 4], [2, 6]]
         want: List[List[Int]] = []
         for p in prompts
           want = want.push(try Generate.generate(g, p, 20))
@@ -1075,14 +1076,23 @@ def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Voi
         owner = [0, 1]
         for i in 0...2
           first = try Generate.step(g, Generate.start(), prompts[i])
+          # the second prompt needs more room than the first gave: the slots grow
           slots = try Generate.fill_slot(g, slots, Generate.free_slot(slots), first.cache)
           got = got.set(i, [first.id])
         end
 
+        # refusals before the write leave the slots and the cache with the caller
+        try Test.error?(Generate.fill_slot(g, slots, 2, Generate.start()))
+        try Test.error?(Generate.step_slots(g, slots, [Generate.SlotRow(slot: 2, id: 1)]))
         for k in 0...19
           if k == 6
-            # the first sequence ends; the third prompt takes its slot, the lowest free one
+            # the first sequence ends: its slot is free, inside the width of the step of slot 1 alone
             slots = Generate.release_slot(slots, 0)
+            owner = [-1, 1]
+          end
+
+          if k == 7
+            # the third prompt takes the lowest free slot, over the stale rows of the first sequence
             try Test.eq(Generate.free_slot(slots), 0)
             first = try Generate.step(g, Generate.start(), prompts[2])
             slots = try Generate.fill_slot(g, slots, 0, first.cache)
@@ -1092,9 +1102,9 @@ def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Voi
 
           rows: List[Generate.SlotRow] = []
           for slot in 0...2
+            next if owner[slot] < 0
             # one step leaves slot 0 out: it writes nothing a later step reads
             next if k == 9 and slot == 0
-            next if got[owner[slot]].size >= 20
             rows = rows.push(Generate.SlotRow(slot: slot, id: got[owner[slot]].last))
           end
 
@@ -1107,8 +1117,8 @@ def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Voi
         end
 
         try Test.eq(got[1], want[1])
-        try Test.eq(got[0], want[0].take(got[0].size))
-        try Test.eq(got[2], want[2].take(got[2].size))
+        try Test.eq(got[0], want[0].take(7))
+        try Test.eq(got[2], want[2].take(12))
         try Test.assert(Generate.slot_room(slots) > 16, "the slots did not grow: #{Generate.slot_room(slots)}")
         try Test.assert((slots.keys + slots.values).all? { |t| Tensor.dtype(t) == dtype }, "the slots changed dtype")
         cache = Tensor.shape(slots.keys[0])

@@ -975,7 +975,9 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
 end
 
 # `slot_rows`: the rows `[n, kv, 1, d]` as updates `[n, kv, d]`, scattered at the `[slot, position]` pairs on the
-# axes `ShapeRules.slot_write_axes` of the cache, so that each pair writes one `[kv, d]` window of its own slot.
+# axes `ShapeRules.slot_write_axes` of the cache, so that each pair writes one `[kv, d]` window of its own slot. Each
+# column of the pairs is clamped into its axis first, as `set_rows` clamps its positions: an index outside the cache
+# faults a NeuronCore.
 def slot_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
   n = args[2].shape[0]
   axes = ShapeRules.slot_write_axes()
@@ -983,8 +985,23 @@ def slot_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first:
   updates_shape = [n] + window.map { |i| t.shape[i] }
   cache = try ir_type(t.shape, t.dtype)
   updates = try ir_type(updates_shape, t.dtype)
+  pairs = try ir_type(args[2].shape, args[2].dtype)
+  column = try ir_type([n, 1], args[2].dtype)
+  l = Lines(first: first, defs: [])
+  columns: List[String] = []
+  for c in 0...axes.size
+    l = try put_slice(l, a[2], pairs, [0, c], [n, c + 1])
+    name = last(l)
+    at = l.first + l.defs.size
+    safe = try clamped(name, [n, 1], args[2].dtype, t.shape[axes[c]], at)
+    l = l.with(defs: l.defs + safe)
+    columns = columns.push(last_index(safe, name, at))
+  end
+
+  l = try put_ir(l, "stablehlo.concatenate", columns, columns.map { |_| column }, pairs, concat_dim(1))
+  index = last(l)
   l = try put_ir(
-    Lines(first: first, defs: []),
+    l,
     "stablehlo.reshape",
     [a[1]],
     [try ir_type(args[1].shape, args[1].dtype)],
@@ -1008,15 +1025,7 @@ def slot_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first:
     IR.Attribute(key: "unique_indices", value: IR.Attr.Bool(true)),
   ]
 
-  l = try put_ir(
-    l,
-    "stablehlo.scatter",
-    [a[0], a[2], last(l)],
-    [cache, try ir_type(args[2].shape, args[2].dtype), updates],
-    cache,
-    attrs,
-    [ended.block],
-  )
+  l = try put_ir(l, "stablehlo.scatter", [a[0], index, last(l)], [cache, pairs, updates], cache, attrs, [ended.block])
 
   ok(l.defs)
 end

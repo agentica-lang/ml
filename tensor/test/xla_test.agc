@@ -253,6 +253,8 @@ def test_slot_writes_change_only_their_own_rows_in_place() -> Result[Void]
   )
 
   try Test.eq(f.xla.unwrap!.donated, [0])
+  # each column of the pairs is clamped into its axis, as a NeuronCore faults on an index outside the cache
+  try Test.eq(f.xla.unwrap!.text.split("stablehlo.clamp").size - 1, 2)
   got = try Support.values((try Trace.run(f, args))[0])
   try Test.assert(!Tensor.to_list(args[0]).ok?, "the cache was not consumed")
   want = old
