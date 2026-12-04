@@ -36,6 +36,10 @@ All packages are released together at one version, each on its own tag, `<packag
 - On Neuron's plugin each NeuronCore compiles its own programs again, from the start: the plugin compiles a portable program but cannot run it on core 1. `AGENTICA_ML_XLA_PORTABLE=1` tries portable programs anyway; our CPU plugin keeps one portable program for every device (ml#508).
 - On Neuron's plugin the compiles with the same flags run at once, up to half the CPUs (`AGENTICA_ML_XLA_COMPILES` sets how many); a compile with other flags waits until they end, where every compile used to wait for the one before (ml#521).
 
+### nn
+
+- `Padded.written(..., split:)` keeps the heads split through the cache write, and attention keeps its heads split on a group of XLA devices, so their counts must split evenly over it (ml#587).
+
 ### server
 
 - `--max-batch` goes up to 64 over the slot cache of XLA (10 otherwise, and a wider one is refused, not clamped), and with `--warm-context` on a slot cache the KV cache of the slots is checked against the device's free memory before the warm-up (ml#558).

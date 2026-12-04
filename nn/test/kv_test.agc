@@ -71,6 +71,24 @@ def test_written_places_rows_and_grows_the_cache() -> Result[Void]
   Test.eq(try S.floats_of(more), expected)
 end
 
+## `split` marks an axis kept split on a group of devices and changes no value elsewhere; the rows axis or an axis the
+## tensor does not have is refused.
+def test_written_with_a_split_axis_places_the_same_rows() -> Result[Void]
+  slots = Padded.Slots(positions: try positions([3, 0]), capacity: 4)
+  spread = try Padded.spread_of(slots, Tensor.Dtype.F32)
+  fresh = try S.f32([1.0, 2.0, 3.0, 4.0], [1, 2, 2])
+  try Test.eq(
+    try S.floats_of(try Padded.written(none, fresh, spread, 1, split: some(2))),
+    try S.floats_of(try Padded.written(none, fresh, spread, 1)),
+  )
+
+  for axis in [1, 3]
+    try Test.assert(!Padded.written(none, fresh, spread, 1, split: some(axis)).ok?, "split #{axis} was taken")
+  end
+
+  ok()
+end
+
 ## A position of `capacity` (the padding of a prompt) names no row: the row is dropped.
 def test_written_drops_a_row_at_the_capacity() -> Result[Void]
   slots = Padded.Slots(positions: try positions([4, 0]), capacity: 4)
