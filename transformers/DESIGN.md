@@ -9,8 +9,8 @@ Granite MoE (`granitemoe`) has its forward and generation (ml#274).
 LFM3 (`lfm3`) has its forward, its tokenizer, its chat template and generation (ml#275).
 Llama (`src/llama.agc`, `src/llama_gguf.agc`, `src/generate_llama.agc`) has its forward (safetensors and GGUF),
 its Llama 3.x chat template, and KV-cached generation (ml#303).
-Qwen4-Exp (`src/qwen4_exp.agc`, `src/generate_qwen4_exp.agc`, the text model of
-Qwen3.8-Flash-Next) has its forward and generation with a cache (ml#436).
+Qwen4-Exp (`src/qwen4_exp.agc`, `src/qwen4_gguf.agc`, `src/generate_qwen4_exp.agc`, the text model of
+Qwen3.8-Flash-Next and Qwen4 MoE, from safetensors or GGUF) has its forward and generation with a cache (ml#436, ml#576).
 
 ## Generation
 
@@ -1026,6 +1026,19 @@ error row per config field.
   reads them; the configs its `validate_architecture` refuses, and those this
   code does not run, are errors. The official config of Qwen3.8-Flash-Next
   (`test/fixtures/qwen38_flash_config.json`) reads.
+- `test/qwen4_gguf_test.agc` against `test/qwen4_gguf_golden.py` (`transformers` 5.26.0,
+  `Qwen4MoeForCausalLM`, converted to `F32` GGUF by upstream `llama.cpp` commit
+  `74e7f44` without MTP): a tiny random `qwen4_moe` checkpoint (4 layers, PLE on layer
+  2, QSA dropping keys, 2 streams, 4 experts, `linear_num_key_heads: 2`,
+  `linear_num_value_heads: 6`, `linear_key_head_dim: 16`, untied head) in
+  `test/fixtures/qwen4_gguf_f32.gguf`. `Qwen4Gguf.open` undoes the converter's fused
+  splits (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`) and V-head
+  permuting via `ShapeRules`, keeps norms as stored (`ssm_norm` plain, others with +1
+  from conversion), and takes `log(-ssm_a)` as `a_log`. Logits match safetensors
+  (`0.0` max abs diff) and Hugging Face on ggml CPU (`3.52e-6`) and XLA CPU (`1.32e-5`),
+  and on the reference (`8.92e-6` on the first 5 positions), and greedy decoding on
+  ggml matches Hugging Face; tied head, short PLE table validation, and metadata/shape
+  errors are tested.
 - `tools/generate_qwen35_check.agc` against Hugging Face's greedy `generate`
   (`test/qwen35_check_golden.py`, manual): 24 new ids for each of six prompts
   of `Qwen/Qwen3.5-0.8B` (5 to 375 tokens, the last one padded to 512 rows),
