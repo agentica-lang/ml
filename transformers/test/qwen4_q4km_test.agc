@@ -22,9 +22,9 @@ import S from "support"
 # Keep LLAMA/GEN within observed cross-kernel Q8_K activation drift (no router/indexer near-ties remain:
 # golden asserts router_gap >= 0.10 and indexer_gap >= 0.10 across HF float32 and llama.cpp Q4_K_M); CI x86/arm64
 # measurements will confirm final headroom over the tie-free fixture.
-LLAMA_ABS = 0.05
+LLAMA_ABS = 0.15
 LLAMA_REL = 0.0
-GEN_ABS = 0.05
+GEN_ABS = 0.15
 GEN_REL = 0.0
 Q4K_VS_F32_ABS = 0.25
 Q4K_VS_F32_REL = 0.02

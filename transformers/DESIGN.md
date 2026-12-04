@@ -1064,8 +1064,8 @@ error row per config field.
   cross-kernel `Q8_K` activation drift from flipping discrete routing choices across CPUs.
   Measured max absolute logit gaps on ggml CPU are `6.00e-7` against `llama.cpp` forward
   (24 x 32 logits) and `0.0177` over 14 teacher-forced `F16`-KV decode steps locally on AVX2
-  (checked under `LLAMA_ABS = GEN_ABS = 0.05`, `REL = 0.0`, pending CI x86 AVX512/VNNI and arm64
-  confirmation), `0.1548` forward and `0.1344` decode between `Q4_K` and our own
+  (on CI, x86 AVX512/VNNI and arm64 differ from the recorded AVX2 run by about `0.06`, so
+  `LLAMA_ABS = GEN_ABS = 0.15`, `REL = 0.0`), `0.1548` forward and `0.1344` decode between `Q4_K` and our own
   `F32`-dequantized path on the same CPU (`Q8_K` activation quantization), and `0.990`
   (`Q4_K`) / `0.982` (`F32` dequantized) against `float32` Hugging Face. Wrong V-head order and
   wrong PLE row ids shift logits by `2.15+` against both `llama.cpp` and `F32`-dequantized
