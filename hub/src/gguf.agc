@@ -3,7 +3,7 @@
 ##
 ## `open` reads the header and nothing else, and checks it whole: every length against the file, every tensor inside
 ## the data and clear of the others. A float tensor (F32, F16, BF16) is read from its byte range by the backend, as
-## for safetensors (`shard.agc`). Only the version 3 of the format and the `qwen3` architecture are read.
+## for safetensors (`shard.agc`). Only version 3 of the format and the `qwen3` and `qwen4exp` architectures are read.
 
 import Binary from "std/binary"
 import Shards from "shard"
@@ -119,15 +119,22 @@ def open(path: String) -> Result[Header]
   error("#{path}: unreachable")
 end
 
-## The file as a `Shard` that `Hub` reads tensors from, the names those of Hugging Face's checkpoint of the same
-## architecture. An architecture other than `qwen3` is an error that names it.
+## The file as a `Shard` that `Hub` reads tensors from: Hugging Face's tensor names for `qwen3`, or the GGUF names as
+## stored for `qwen4exp` (whose model loader splits and maps them). Another architecture is an error that names it.
 def shard(h: Header) -> Result[Shards.Shard]
   arch = try string(h, "general.architecture")
-  return error("#{h.path}: the architecture #{arch} has no tensor names here (only qwen3)") if arch != "qwen3"
+  if arch != "qwen3" and arch != "qwen4exp"
+    return error("#{h.path}: the architecture #{arch} has no tensor names here (only qwen3 and qwen4exp)")
+  end
+
   entries: Map[String, Shards.Entry] = {}
   origin: Map[String, String] = {}
   for e in h.tensors
-    name = hf_name(e.name)
+    name = e.name
+    if arch == "qwen3"
+      name = hf_name(e.name)
+    end
+
     return error("#{h.path}: the tensors #{origin[name]} and #{e.name} both become #{name}") if entries.key?(name)
     entries = entries.put(name, e.with(name: name))
     origin = origin.put(name, e.name)
@@ -221,6 +228,26 @@ def ints(h: Header, key: String) -> Result[List[Int]]
     case r.value
       Value.Int(n) -> out = out.push(n)
       _ -> return error("#{h.path}: #{key} has an item that is not an integer")
+    end
+
+    at = r.at
+  end
+
+  ok(out)
+end
+
+## The booleans of the array under `key`, read from the file now.
+def bools(h: Header, key: String) -> Result[List[Bool]]
+  items = try array_of(h, key)
+  return error("#{h.path}: #{key} is not an array of booleans") if items.kind != 7
+  b = try items_bytes(h, items)
+  out: List[Bool] = []
+  at = 0
+  for _ in 0...items.count
+    r = try flag(b, at, b.size)
+    case r.value
+      Value.Bool(v) -> out = out.push(v)
+      _ -> return error("#{h.path}: #{key} has an item that is not a boolean")
     end
 
     at = r.at

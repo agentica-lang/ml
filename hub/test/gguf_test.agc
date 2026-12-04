@@ -20,6 +20,16 @@ def test_every_tensor_reads_as_the_peer_wrote_it() -> Result[Void]
   end
 end
 
+def test_a_qwen4exp_gguf_opens_keeping_its_gguf_tensor_names() -> Result[Void]
+  S.with_fixtures("gguf") do |dir|
+    c = try Hub.open("#{dir}/qwen4exp.gguf")
+    try Test.eq(Hub.names(c), ["blk.0.attn_qkv_gate.weight", "token_embd.weight"])
+    t = try Hub.tensor(c, "blk.0.attn_qkv_gate.weight", S.REF)
+    try Test.eq(Tensor.shape(t), [2, 2])
+    Test.eq(try S.floats_of(t), [1.0, 2.0, 3.0, 4.0])
+  end
+end
+
 def test_the_key_values_read_as_the_peer_wrote_them() -> Result[Void]
   S.with_fixtures("gguf") do |dir|
     h = (try Hub.open("#{dir}/model.gguf")).gguf.unwrap!
@@ -49,9 +59,11 @@ def test_an_array_reads_from_the_file_when_asked() -> Result[Void]
     try Test.eq(try Gguf.strings(h, "t.arr_str"), ["a", "bc", ""])
     try Test.eq(try Gguf.ints(h, "t.arr_u32"), [1, 2, 3])
     try Test.eq(try Gguf.ints(h, "t.arr_i16"), [-2, 7])
+    try Test.eq(try Gguf.bools(h, "t.arr_bool"), [true, false, true])
     try Test.eq(try Gguf.ints(h, "t.arr_empty"), [])
     try S.expect_error(Gguf.strings(h, "t.arr_u32"), "not an array of strings")
     try S.expect_error(Gguf.ints(h, "t.arr_str"), "not an array of integers")
+    try S.expect_error(Gguf.bools(h, "t.arr_u32"), "not an array of booleans")
     try S.expect_error(Gguf.strings(h, "t.str"), "not an array")
     try S.expect_error(Gguf.ints(h, "t.missing"), "no key t.missing")
     big = (try Hub.open("#{dir}/big.gguf")).gguf.unwrap!
