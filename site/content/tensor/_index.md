@@ -185,16 +185,16 @@ On `Ggml`, `Trace.eval`, `eval_many`, `grad` and `value_and_grad` compile the wh
 `Trace.stablehlo(specs, f)` traces `f` once, over inputs of the shapes and dtypes of `specs`, and gives a `Module`: `text` is a StableHLO program that XLA (through PJRT) and IREE read, and `constants` are the tensors that `f` brought in with `Trace.constant`.
 
 - The program is one `@main` that takes the inputs, then the constants, and returns the tensors `f` answered. Shapes are static.
-- It covers the ops of an MLP forward and of a training step: `add`, `sub`, `mul`, `div`, `neg`, `exp`, `log`, `sqrt`, `tanh`, `relu`, `gelu_tanh_approx`, `matmul`, `transpose`, `reshape`, `broadcast_to`, `sum`, `mean`, `max`, `eq`, `lt`, `where`, `arange`, `slice`, `full`, `stop_grad`, `gather` and `adam_step` (as the ops it composes). Another op is an `error` that names it.
+- It covers the ops of inference and training (`tensor/DESIGN.md` §12). An unsupported op is an `error` that names it.
 - `Train.stablehlo(loss, params, batch, optimizer)` gives the step of `fit` as one program: the arguments are the parameters, the optimizer's moments, the inputs of the step (`Optim.step_inputs(state)`: SGD's learning rate as a rank-0 tensor, Adam's 7 numbers as a rank-1 tensor, AdamW's two such rows), then the batch; the results are the loss, the new parameters and the new moments. Feed the results back in, with the inputs of the next step, to train.
 - The repository checks the text against snapshots, and the reference backend against the outputs IREE gave for the same text (`make iree-goldens` makes them; IREE is not needed to run the tests).
 
 ## Dtypes and fp16
 
-- `Dtype` has `F32` (the dtype that ops compute in), `F16`, `F64`, `I8`, `I16`, `I32`, `I64`, `U8`, `Bool`, `Q8_0`, `Q4_K` and `Q6_K` (the quantized weights of ggml, from `from_file` only).
+- `Dtype` has `F32` (the dtype that ops compute in), `F16`, `BF16`, `F64`, `I8`, `I16`, `I32`, `I64`, `U8`, `Bool`, `Q8_0`, `Q4_K` and `Q6_K` (the quantized weights of ggml, from `from_file` only).
 - `Reference` computes `F16` and `F64` exactly, in doubles (64-bit floats).
 - ggml holds `F32` and `I32` as they are. `Bool`, `I8`, `I16` and `U8` are held as `F32`, which is exact for them. `F64` and `I64` are refused on ggml, and `F16` and the quantized dtypes are held only as a half or a quantized weight from `from_file`, except an `F16` cache (`to_dtype(x, F16)`, written by `set_rows`, read by `attention`, whole or as a `slice` of it, and widened by `to_dtype`). A slice that starts at the first element is read by flash attention where it is, with no copy.
-- XLA holds `F32`, `F16`, `F64`, `I32`, `I64`, `I16`, `I8`, `U8` and `Bool`. The quantized dtypes are refused, so there are no quantized weights on XLA. `from_file`, `from_bytes` and `from_list` make an `F16` weight, which a product or a lookup reads as `F32`: the values are rounded to F16 once, at load.
+- XLA holds `F32`, `F16`, `BF16`, `F64`, `I32`, `I64`, `I16`, `I8`, `U8` and `Bool`. The quantized dtypes are refused, so there are no quantized weights on XLA. `from_file`, `from_bytes` and `from_list` make `F16` and `BF16` weights (`F16` is widened on read; `BF16` products compute in bf16 and answer `F32`).
 - Vulkan products run in fp16 (16-bit floats) by default, which is faster for the products of a model (up to about 1.8 times on a large one, `benchmarks/README.md`). They are not exact against Hugging Face: the greedy ids of a model can differ. `Tensor.vulkan_fp16(false)` makes them run in exact `F32` for the whole process. Call it before any other ggml call (`available` of a Vulkan device included). A later change is an error. A `GGML_VK_DISABLE_F16` exported by the user, with no call, keeps `F32`. Gradients change by up to about 10 % at MLP sizes with fp16.
 
 ## Limits
