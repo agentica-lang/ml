@@ -191,15 +191,16 @@ def v_head_inverse(k_heads: Int, v_heads: Int) -> List[Int]
   out
 end
 
-## The key head index read by GGUF linear value head `v_index` in tiled order (`[v_heads / k_heads, k_heads]`):
-## `v_index % k_heads`, or `-1` on invalid inputs (`v_index < 0` or `k_heads < 1`).
+## Spec function (no production caller): the key head index read by GGUF linear value head `v_index` in tiled order
+## (`[v_heads / k_heads, k_heads]`): `v_index % k_heads`, or `-1` on invalid inputs (`v_index < 0` or `k_heads < 1`),
+## checked against `Delta.repeated(..., tiled: true)` and `v_head_inverse`.
 def tiled_key_head(v_index: Int, k_heads: Int) -> Int
   return -1 if v_index < 0 or k_heads < 1
   v_index % k_heads
 end
 
-## The key head indices read by GGUF linear value heads `0...v_heads` in tiled order (`[v_heads / k_heads, k_heads]`),
-## or `[]` for invalid inputs.
+## Spec function (no production caller): the key head indices read by GGUF linear value heads `0...v_heads` in tiled
+## order (`[v_heads / k_heads, k_heads]`), or `[]` for invalid inputs; checked against `Delta.repeated(..., tiled: true)`.
 def tiled_key_heads(k_heads: Int, v_heads: Int) -> List[Int]
   return [] if k_heads < 1 or v_heads < 1 or v_heads % k_heads != 0
   out: List[Int] = []

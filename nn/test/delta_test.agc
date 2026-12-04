@@ -403,3 +403,32 @@ def run_ggml_qkv_gate_and_tiled(c: Case, tiled: Bool) -> Result[Void]
 
   S.expect_close(try S.floats_of(out_cpu), c.out, ABS, REL, tag)
 end
+
+## The view-only `Delta.repeated(..., tiled: true)` repeats each head in the exact order given by
+## `ShapeRules.tiled_key_heads`, on both the reference backend and ggml CPU.
+def test_tiled_repeat_matches_shape_rules_tiled_key_heads() -> Result[Void]
+  backends = [S.REF]
+  if try S.ggml_present()
+    backends = backends + [S.CPU]
+  end
+
+  for pair in [[2, 2], [2, 3], [4, 2]]
+    k_heads = pair[0]
+    times = pair[1]
+    v_heads = k_heads * times
+    want = ShapeRules.tiled_key_heads(k_heads, v_heads).map { |k| k.to_f }
+    vals = (0...k_heads).map { |h| h.to_f }
+    for backend in backends
+      x = try S.f32(vals, [1, k_heads, 1], backend)
+      out = case backend
+        Tensor.Backend.Ggml(_) -> Trace.eval([x]) do |a| Delta.repeated(a[0], times, true) end
+        _ -> Delta.repeated(x, times, true)
+      end
+
+      try Test.eq(Tensor.shape(try out), [1, v_heads, 1])
+      try Test.eq(try S.floats_of(try out), want)
+    end
+  end
+
+  ok()
+end

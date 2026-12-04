@@ -4,7 +4,6 @@
 ## the length of the sequence.
 
 import Nn from "nn"
-import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 
 ## `qkv`, `z`, `b` and `a` are the projections of the input, stored `[outputs, inputs]` (`out_in`), with no bias.
@@ -230,6 +229,21 @@ def gated_delta_net(
   ok(DeltaOut(out: out, state: DeltaState(conv: mixed.state, recurrent: r.state)))
 end
 
+## `x` `[tokens, heads, width]` with each head repeated `times` times: grouped (`repeat_interleave`, Hugging Face) when
+## `tiled` is false, or view-only tiled (`[times, heads]`, whose head index spec is `ShapeRules.tiled_key_heads`) when
+## `tiled` is true.
+def repeated(x: Tensor.Tensor, times: Int, tiled: Bool) -> Result[Tensor.Tensor]
+  return ok(x) if times == 1
+  s = Tensor.shape(x)
+  if tiled
+    spread = try Tensor.broadcast_to(try Tensor.reshape(x, [s[0], 1, s[1], s[2]]), [s[0], times, s[1], s[2]])
+    return Tensor.reshape(spread, [s[0], times * s[1], s[2]])
+  end
+
+  spread = try Tensor.broadcast_to(try Tensor.reshape(x, [s[0], s[1], 1, s[2]]), [s[0], s[1], times, s[2]])
+  Tensor.reshape(spread, [s[0], s[1] * times, s[2]])
+end
+
 private
 
 def project_qkv_z(
@@ -252,30 +266,4 @@ end
 def if_real(live: Bool) -> Float
   return 1.0 if live
   0.0
-end
-
-## `x` `[tokens, heads, width]` with each head repeated `times` times: grouped (`repeat_interleave`, Hugging Face) when
-## `tiled` is false, or tiled (`ShapeRules.tiled_key_heads`, llama.cpp GGUF) when `tiled` is true.
-def repeated(x: Tensor.Tensor, times: Int, tiled: Bool) -> Result[Tensor.Tensor]
-  return ok(x) if times == 1
-  s = Tensor.shape(x)
-  if tiled
-    heads = s[1]
-    order = ShapeRules.tiled_key_heads(heads, times * heads)
-    return error("repeated needs positive heads and repeat count, got #{heads} and #{times}") if order.size == 0
-    cols: List[Tensor.Tensor] = []
-    for k in 0...heads
-      cols = cols.push(try Tensor.slice(x, [0, k, 0], [s[0], k + 1, s[2]]))
-    end
-
-    slices: List[Tensor.Tensor] = []
-    for k in order
-      slices = slices.push(cols[k])
-    end
-
-    return Tensor.concat(slices, 1)
-  end
-
-  spread = try Tensor.broadcast_to(try Tensor.reshape(x, [s[0], s[1], 1, s[2]]), [s[0], s[1], times, s[2]])
-  Tensor.reshape(spread, [s[0], s[1] * times, s[2]])
 end
