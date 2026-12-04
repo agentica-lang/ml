@@ -100,7 +100,7 @@ def test_a_head_split_by_the_vocabulary_answers_as_on_one_device() -> Result[Voi
           "head greedy true",
           "head batch true",
           "head slots true",
-          "head sampled true",
+          "head sampled true true",
           "head usable true true",
         ],
       )

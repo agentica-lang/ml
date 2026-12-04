@@ -228,7 +228,9 @@ def collective_results(module):
             statement = ""
             for later in lines[i + 1:]:
                 # a block label of the region (`^bb0(...)`) sits at the op's indent
-                if len(later) - len(later.lstrip()) <= indent and not later.lstrip().startswith("^"):
+                if not later.strip() or later.lstrip().startswith("^"):
+                    continue
+                if len(later) - len(later.lstrip()) <= indent:
                     statement = later if later.lstrip().startswith("}") else ""
                     break
         typed = re.search(r"\) -> \(?((?:tensor<[^>]*>(?:, )?)+)\)?", statement)
@@ -308,7 +310,7 @@ def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
     head_reduces = sum(1 for shapes in reduces if shapes is not None and head_reduce(shapes, hidden))
     layer_reduces = len(reduces) - head_reduces
     logits = sum(1 for op, shapes in results
-                 if op != "all_reduce" and shapes and any(vocab in shape for shape in shapes))
+                 if op == "all_gather" and shapes and any(vocab in shape for shape in shapes))
     caches = cache_shapes(text, parts)
     widened = widened_caches(module, caches)
     ours = widened_caches(text, cache_shapes(text, 1))

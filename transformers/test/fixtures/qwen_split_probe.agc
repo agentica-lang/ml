@@ -145,7 +145,7 @@ def vocab_head(dir: String, devices: List[Tensor.Device]) -> Result[List[String]
   out = out.push("head slots #{(try slotted(g2)).ids == (try slotted(g1)).ids}")
   sampling = some(Sample.Sampling(temperature: 0.8, top_k: 5, seed: 3))
   drawn = try Generate.generate(g1, [1, 5, 2], 7, [], sampling)
-  out = out.push("head sampled #{try Generate.generate(g2, [1, 5, 2], 7, [], sampling) == drawn}")
+  out = out.push("head sampled #{try Generate.generate(g2, [1, 5, 2], 7, [], sampling) == drawn} #{drawn != ids}")
   Generate.close(g1)
   Generate.close(g2)
   m1 = try Generate.open(one, 11)
