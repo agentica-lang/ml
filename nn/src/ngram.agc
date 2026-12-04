@@ -9,6 +9,7 @@
 ## `vocab_base - 1`, `ngram_heads` of them per PLE layer, the layers one after the other.
 
 import Emb from "embedding"
+import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 
 ## The largest of the fields `hashing` takes: far above any config of Qwen4-Exp, they bound the primes it searches.
@@ -138,7 +139,9 @@ def ngram_ids(n: NGram, h: Hashing, context: List[Int], ids: List[Int]) -> Resul
 
       first = (gram - 2) * n.heads_per_ngram
       for head in first...(first + n.heads_per_ngram)
-        row = row.push(mixed % h.sizes[head] + h.offsets[head])
+        id = ShapeRules.ple_row_id(mixed, h.sizes[head], h.offsets[head])
+        return error("ngram: invalid hash #{mixed} or head range [#{h.offsets[head]}, +#{h.sizes[head]})") if id < 0
+        row = row.push(id)
       end
     end
 

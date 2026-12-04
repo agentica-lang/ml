@@ -5,9 +5,10 @@ import Nn from "nn"
 import Tensor from "pkg/tensor/tensor"
 
 ## `router` is the `Dense` that scores the experts, `[experts, width]` with `out_in` (or `[width, experts]` without),
-## no bias. The experts are two stacked weights, one `[rows, columns]` matrix per expert as a checkpoint stores it:
-## `gate_up` `[experts, 2 * inner, width]` (the first `inner` rows are the gate, which `activation` turns, the last
-## `inner` the value it multiplies) and `down` `[experts, width, inner]`.
+## no bias. The experts are stacked weights, one `[rows, columns]` matrix per expert as a checkpoint stores it: either
+## fused `gate_up` `[experts, 2 * inner, width]` (`up: none`, the first `inner` rows are the gate and the last `inner`
+## the value) or separate `gate_up` (`[experts, inner, width]`, the gate) and `up` (`some([experts, inner, width])`, the
+## value), and `down` `[experts, width, inner]`.
 ## `normalize` makes the gates the softmax over the scores of the picked experts (Granite MoE); without it they are the
 ## picked entries of the softmax over all the experts, which do not add up to 1 (Qwen3 MoE with `norm_topk_prob` off).
 struct Moe
@@ -17,6 +18,7 @@ struct Moe
   top_k: Int
   activation: Nn.Activation
   normalize: Bool = true
+  up: Optional[Tensor.Tensor] = none
 end
 
 ## The block over `x` `[..., width]` (any number of leading axes, as `Nn.dense` takes them), the same shape back.
@@ -33,10 +35,8 @@ def moe(p: Moe, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   flat = try Tensor.reshape(x, [rows, width])
   routing = try route(p, flat)
   inner = Tensor.shape(p.down)[2]
-  both = try Tensor.expert_matmul(p.gate_up, try Tensor.reshape(flat, [rows, 1, width]), routing.ids)
-  gate = try Tensor.slice(both, [0, 0, 0], [rows, p.top_k, inner])
-  value = try Tensor.slice(both, [0, 0, inner], [rows, p.top_k, 2 * inner])
-  hidden = try Tensor.mul(try Nn.activate(p.activation, gate), value)
+  pair = try project_experts(p, try Tensor.reshape(flat, [rows, 1, width]), routing.ids, rows, inner)
+  hidden = try Tensor.mul(try Nn.activate(p.activation, pair[0]), pair[1])
   answers = try Tensor.expert_matmul(p.down, hidden, routing.ids)
   weighted = try Tensor.batch_matmul(try Tensor.reshape(routing.gates, [rows, 1, p.top_k]), answers)
   Tensor.reshape(weighted, shape)
@@ -49,6 +49,17 @@ private
 struct Routing
   ids: Tensor.Tensor
   gates: Tensor.Tensor
+end
+
+def project_experts(p: Moe, x: Tensor.Tensor, ids: Tensor.Tensor, rows: Int, inner: Int) -> Result[List[Tensor.Tensor]]
+  case p.up
+    some(u) -> ok([try Tensor.expert_matmul(p.gate_up, x, ids), try Tensor.expert_matmul(u, x, ids)])
+    none ->
+      both = try Tensor.expert_matmul(p.gate_up, x, ids)
+      gate = try Tensor.slice(both, [0, 0, 0], [rows, p.top_k, inner])
+      value = try Tensor.slice(both, [0, 0, inner], [rows, p.top_k, 2 * inner])
+      ok([gate, value])
+  end
 end
 
 ## The `Routing` of `x` `[tokens, width]`. The ids come from `Tensor.top_ids`: an expert that ties with the `top_k`th
@@ -87,12 +98,26 @@ def check(p: Moe) -> Result[Void]
     router = router.reverse
   end
 
-  return error("moe needs a gate_up of [experts, 2 * inner, width], got #{gate_up}") if gate_up.size != 3
-  return error("moe needs a down of [experts, width, inner], got #{down}") if down.size != 3
-  if down != [gate_up[0], gate_up[2], gate_up[1] / 2] or gate_up[1] % 2 != 0
-    return error(
-      "moe needs a down of #{[gate_up[0], gate_up[2], gate_up[1] / 2]} for a gate_up of #{gate_up}, got #{down}",
-    )
+  case p.up
+    some(u) ->
+      return error("moe needs gate of [experts, inner, width], got #{gate_up}") if gate_up.size != 3
+      return error("moe needs up of #{gate_up} to match gate, got #{Tensor.shape(u)}") if Tensor.shape(u) != gate_up
+
+      return error("moe needs a down of [experts, width, inner], got #{down}") if down.size != 3
+      if down != [gate_up[0], gate_up[2], gate_up[1]]
+        return error(
+          "moe needs a down of #{[gate_up[0], gate_up[2], gate_up[1]]} for a gate of #{gate_up}, got #{down}",
+        )
+      end
+
+    none ->
+      return error("moe needs a gate_up of [experts, 2 * inner, width], got #{gate_up}") if gate_up.size != 3
+      return error("moe needs a down of [experts, width, inner], got #{down}") if down.size != 3
+      if down != [gate_up[0], gate_up[2], gate_up[1] / 2] or gate_up[1] % 2 != 0
+        return error(
+          "moe needs a down of #{[gate_up[0], gate_up[2], gate_up[1] / 2]} for a gate_up of #{gate_up}, got #{down}",
+        )
+      end
   end
 
   if router != [gate_up[0], gate_up[2]]

@@ -200,8 +200,8 @@ def grams(
   end
 
   out: List[Tensor.Tensor] = []
-  for rows in all
-    made = NGram.ids_tensor(rows, backend)
+  for i in 0...ples.size
+    made = Qwen4Exp.ple_input(ples[i], all[i], backend)
     if not made.ok?
       Lift.close(out)
       return error(made.message)
@@ -328,7 +328,7 @@ def layer(
       end
 
       rest = rest.drop(1)
-      embedded = try NGram.embed(p.table, grams.unwrap!)
+      embedded = try Qwen4Exp.ple_embed(p, grams.unwrap!, Tensor.shape(x)[0])
       r = try Ple.ple(p.ple, x, embedded, state, inputs.ple_padding)
       x = try Tensor.add(x, r.out)
       states = states.push(r.state)
