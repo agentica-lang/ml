@@ -661,9 +661,9 @@ def serve(a: Args) -> Result[Void]
 end
 
 ## The slots of the sequences that ended, freed from the slot cache (`slotted?`). The tables of the sequences that ended,
-## released from the pool; with `Limits.reuse_prefixes` the full blocks of
-## their computed tokens are named first, so they stay in the pool, idle, for a prompt that starts with them. A release
-## that fails is a bug of the bookkeeping: the pool is lost.
+## released from the pool; with `Limits.reuse_prefixes` the full blocks of their computed tokens are named first, so
+## they stay in the pool, idle, for a prompt that starts with them. A release that fails is a bug of the bookkeeping:
+## the pool is lost.
 def reclaim(a: Args, st: State) -> State
   case st.slots
     some(q) ->
@@ -1149,8 +1149,9 @@ def prefill(a: Args, pool: Optional[Generate.Pool], slots: Optional[Generate.Slo
     some(q) ->
       # a prompt with no position left for its answer fails alone, before it takes a slot
       try Generate.check_ids(a.g, r.want.prompt.size, [0])
-      p = try Generate.step(a.g, r.cache, r.want.prompt)
       slot = Generate.free_slot(q)
+      return error("serving: no free slot for an admitted sequence (a bug of the bookkeeping)") if slot < 0
+      p = try Generate.step(a.g, r.cache, r.want.prompt)
       case Generate.fill_slot(a.g, q, slot, p.cache)
         ok(filled) ->
           return ok(

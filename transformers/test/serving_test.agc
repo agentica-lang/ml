@@ -211,9 +211,13 @@ def test_a_slotted_run_fails_cancels_and_stops_cleanly_on_xla() -> Result[Void]
       end
 
       try Serving.cancel(server, d_ch)
+      # both slots are free again: two prompts at once take them
       c_ch: Channel[Serving.Event] = Channel.new(32)
+      e_ch: Channel[Serving.Event] = Channel.new(32)
       try Serving.submit(server, [2, 6], 4, [], c_ch)
+      try Serving.submit(server, [1, 5, 2], 6, [], e_ch)
       try Test.eq(try collect(c_ch), want_c)
+      try Test.eq(try collect(e_ch), want_a)
       try Serving.stop(server)
       Generate.close(g)
       try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive after the stop, #{before} before")

@@ -97,10 +97,13 @@ sequences fit.
 On XLA a step's plan is one per batch width and KV room: a cache grows to
 the room it needs (powers of two from 8) before the step, every row of a batch grows to the batch's room, and a batch
 is padded to the next power of two up to `--max-batch` (and `--max-active`) with copies of a row whose answers are
-dropped; `/metrics` counts those steps in `padded_runs`. When `--max-active` is at most `--max-batch` (and without
-`--kv-blocks`), the rows decode over a slot cache instead (ml#557): one KV tensor per layer with a slot per active
+dropped; `/metrics` counts those steps in `padded_runs`. When `--max-active` is at most `--max-batch`, both are 2 or
+more, and there are no `--kv-blocks`, the rows decode over a slot cache instead (ml#557, on XLA but not its Vulkan
+device): one KV tensor per layer with a slot per active
 sequence, written in place, so a step copies no cache. A step runs the slots up to the highest one in use, padded to
-a power of two, and with `--warm-context` the slots hold the room of `N` tokens from the start.
+a power of two, and with `--warm-context` the slots hold the room of `N` tokens from the start; without it they grow
+as the sequences do, and on a server sealed without `--warm-context` a growth past the basic warm-up fails the rows of
+that step.
 `--warm-context N` compiles every plan of prompts and answers up to `N` tokens before the listener starts: the prefill
 of each room, the growth of each smaller room to it, and the decode step of each width at each room (over a slot
 cache: the write of each prompt into a slot, and the decode step of each width), each compile
