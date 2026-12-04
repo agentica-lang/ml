@@ -48,6 +48,8 @@ PARTITIONED = """module @canonical_module {
       %s = stablehlo.add %a, %b : tensor<f32>
       stablehlo.return %s : tensor<f32>
     }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>} : (tensor<2x32xf32>) -> tensor<2x32xf32>
+    %10 = stablehlo.subtract %3, %3 : tensor<2x4x16x128xf32>
+    %11 = stablehlo.subtract %3, %4 : tensor<2x4x16x128xf32>
     %3 = stablehlo.bitcast_convert %9 : (tensor<2x4x16x128xi32>) -> tensor<2x4x16x128xf32> loc(#loc7)
     %4 = stablehlo.convert %8 : (tensor<2x16x4x128xbf16>) -> tensor<2x16x4x128xf32>
     %5 = stablehlo.convert %7 : (tensor<2x4x1x128xbf16>) -> tensor<2x4x1x128xf32>
@@ -90,6 +92,9 @@ class Audit(unittest.TestCase):
         found = check.widened_caches(PARTITIONED, check.cache_shapes(EMITTED, 2))
         self.assertEqual([line.split(" =")[0] for line in found], ["%3", "%4"])
         self.assertEqual(len(check.widened_caches(EMITTED, check.cache_shapes(EMITTED, 1))), 1)
+
+    def test_a_value_less_itself_is_found_and_another_difference_is_not(self):
+        self.assertEqual(check.self_subtracts(PARTITIONED), ["%10 = stablehlo.subtract %3, %3 : tensor<2x4x16x128xf32>"])
 
     def test_the_verdicts_of_a_decode_step(self):
         got = check.audit("Decode", EMITTED, PARTITIONED, layers=1)
@@ -145,10 +150,13 @@ class Compiled(unittest.TestCase):
                   if not step["gathers_nothing"]}
         self.assertEqual(moving, {}, "all-gathers or moves in the post-SPMD module")
 
-    @known_failure(GATHERS)
     def test_a_step_keeps_its_half_cache_half(self):
         widened = {f"{pin} {name}": len(step["widened"]) for pin, name, step in self.steps() if step["widened"]}
         self.assertEqual(widened, {}, "bf16 caches made f32 whole")
+
+    def test_the_parts_of_a_split_value_are_not_folded_away(self):
+        folded = {f"{pin} {name}": step["self_subtracts"] for pin, name, step in self.steps() if step["self_subtracts"]}
+        self.assertEqual(folded, {}, "x - x: a split into bf16 parts whose rounding a pass folded away (ml#587)")
 
     def test_a_head_whole_on_every_part_is_a_warning(self):
         whole = [f"{pin} {name}: {len(step['replicated_head'])} x {step['replicated_head'][0]}"

@@ -20,6 +20,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- On XLA an `attention` of an `F32` query over `BF16` keys and values reads them as stored, in bf16 products with an `F32` result over the query and the softmax split into two bf16 parts, so a decode step no longer widens its whole KV cache to `F32` (ml#587).
 - `ShapeRules.ple_bad_head`, `ple_table_offset`, `ple_row_bytes`, `ple_row_offset` and `ple_row_id` return their invalid result, not a `RUNTIME-INTEGER-OVERFLOW` halt, for header values near `I64_MAX` (ml#593).
 - `ShapeRules` gains the pure lazy PLE table rules (`ple_table_offset`, `ple_row_bytes`, `ple_bad_head`, `ple_row_id`, `ple_row_ids_valid?`, plus spec/test oracle `ple_row_offset`) (ml#576).
 - `ShapeRules` retains spec-only helpers `v_head_order`, `v_head_inverse`, `tiled_key_head`, `tiled_key_heads`, `attn_qkv_gate_splits`, `ssm_qkv_splits`, and `splits_cover?` (no production callers: in-graph `tiled_v`/`qkv_gate` replaced `v_head_inverse` and `attn_qkv_gate_splits`, `tiled_key_head(s)` is checked against `Delta.repeated` in `nn/test/delta_test.agc`, and `ssm_qkv_splits` is unused by any path, including unmerged layouts), alongside production callers `ssm_beta_alpha_splits` and `hc_down_inject_splits` (ml#576).
