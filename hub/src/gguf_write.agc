@@ -21,8 +21,12 @@ enum Meta
   Text(String)
   ## An array of strings (a vocabulary, the merges).
   Texts(List[String])
+  ## An array of booleans.
+  Bools(List[Bool])
   ## An array of 32-bit signed integers (the types of the tokens).
   Ints(List[Int])
+  ## An array of 64-bit signed integers.
+  I64s(List[Int])
 end
 
 struct Field
@@ -209,10 +213,24 @@ def encoded(v: Meta) -> Result[List[Bytes]]
       end
 
       ok(parts)
+    Meta.Bools(list) ->
+      parts: List[Bytes] = [Binary.write_u32_le(9), Binary.write_u32_le(7), Binary.write_u64_le(list.size.to_uint64!)]
+      for b in list
+        parts = parts.push(Binary.write_u8(flag(b).to_uint8!))
+      end
+
+      ok(parts)
     Meta.Ints(list) ->
       parts: List[Bytes] = [Binary.write_u32_le(9), Binary.write_u32_le(5), Binary.write_u64_le(list.size.to_uint64!)]
       for n in list
         parts = parts.push(Binary.write_i32_le(try n.to_int32))
+      end
+
+      ok(parts)
+    Meta.I64s(list) ->
+      parts: List[Bytes] = [Binary.write_u32_le(9), Binary.write_u32_le(11), Binary.write_u64_le(list.size.to_uint64!)]
+      for n in list
+        parts = parts.push(Binary.write_i64_le(n))
       end
 
       ok(parts)

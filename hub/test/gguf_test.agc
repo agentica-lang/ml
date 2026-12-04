@@ -22,7 +22,14 @@ end
 
 def test_a_qwen4exp_gguf_opens_keeping_its_gguf_tensor_names() -> Result[Void]
   S.with_fixtures("gguf") do |dir|
-    c = try Hub.open("#{dir}/qwen4exp.gguf")
+    path = "#{dir}/qwen4exp.gguf"
+    try S.expect_error(Hub.open(path), "qwen4exp")
+    h = try Gguf.open(path)
+    try Test.assert(Gguf.has_tensor?(h, "blk.0.attn_qkv_gate.weight"), "expected blk.0.attn_qkv_gate.weight")
+    try Test.assert(not Gguf.has_tensor?(h, "missing"), "did not expect missing tensor")
+    _ = try Gguf.tensor_entry(h, "blk.0.attn_qkv_gate.weight")
+    try S.expect_error(Gguf.tensor_entry(h, "missing"), "no tensor missing")
+    c = Hub.gguf_checkpoint(h)
     try Test.eq(Hub.names(c), ["blk.0.attn_qkv_gate.weight", "token_embd.weight"])
     t = try Hub.tensor(c, "blk.0.attn_qkv_gate.weight", S.REF)
     try Test.eq(Tensor.shape(t), [2, 2])
