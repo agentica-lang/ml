@@ -11,17 +11,17 @@ All packages are released together at one version, each on its own tag, `<packag
 ### hub
 
 - `Gguf.bools` reads GGUF boolean arrays, `Gguf.tensor_entry`, `Gguf.has_tensor?` and `Gguf.has_any_bias?` inspect GGUF tensor entries, `Hub.gguf_checkpoint` opens a parsed header with raw GGUF tensor names, and `GgufWrite.Meta` adds `Bools` and `I64s` (ml#576).
-- `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (keeping quantized blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
+- `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (`Q4_K` keeps `Q4_K`, `Q6_K`, and `Q8_0` blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
 - `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
 
 ### nn
 
-- `Moe.Moe` gains `up: Optional[Tensor.Tensor] = none` for separate `gate` and `up` expert weights, and `Delta.GatedDeltaNet` gains `qkv_gate: Optional[Nn.Dense] = none` (fused `[qkv | z]` sliced in the graph) and `tiled_v: Bool = false` (V-head tiling in the graph) so quantized GGUF weights stay untouched (ml#576).
+- `Moe.Moe` gains `up: Optional[Tensor.Tensor] = none` for separate `gate` and `up` expert weights, and `Delta.GatedDeltaNet` gains `qkv_gate: Optional[Nn.Dense] = none` (fused `[qkv | z]` sliced in the graph) and `tiled_v: Bool = false` (calling `ShapeRules.tiled_key_heads` in the graph) so quantized GGUF weights stay untouched (ml#576).
 
 ### tensor
 
-- `ShapeRules` gains the pure lazy PLE table offset, row-size, row-id and head-range bounds rules (`ple_table_offset`, `ple_row_bytes`, `ple_row_offset`, `ple_head_ranges_valid?`, `ple_row_id`, `ple_row_ids_valid?`; ml#576).
-- `ShapeRules` gains the pure V-head permutation and fused-split helpers of `qwen4exp` GGUF checkpoints (`v_head_order`, `v_head_inverse`, `attn_qkv_gate_splits`, `ssm_qkv_splits`, `ssm_beta_alpha_splits`, `hc_down_inject_splits`, `splits_cover?`; ml#576).
+- `ShapeRules` gains the pure lazy PLE table rules (`ple_table_offset`, `ple_row_bytes`, `ple_bad_head`, `ple_row_id`, `ple_row_ids_valid?`, plus `ple_row_offset` as test oracle / spec of `Tensor.rows_from_file`) and `tiled_key_head`/`tiled_key_heads` (`ml#576`).
+- `ShapeRules` retains `v_head_order`, `v_head_inverse`, `attn_qkv_gate_splits`, and `ssm_qkv_splits` as spec functions (no production callers: in-graph `tiled_v`/`qkv_gate` replaced `v_head_inverse` and `attn_qkv_gate_splits`, and `ssm_qkv_splits` is unused by any path, including unmerged layouts), alongside production callers `ssm_beta_alpha_splits`, `hc_down_inject_splits`, and `splits_cover?` (ml#576).
 - Rank-3 quantized weights (`Q8_0`, `Q4_K`, `Q6_K`) stay as blocks on ggml in `Tensor.from_file`, `Load.weight` and `Tensor.expert_matmul` (`ggml_mul_mat_id`), without dequantizing to `F32` (ml#576).
 - `FloatFormat.Q5_0` and `Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)` read and dequantize Q5_0 blocks (32 values in 22 bytes) and selected rows of a file into an `F32` `[ids, width]` tensor via `pread` (ml#576).
 - `Xla.free_bytes(device)`: the free memory of an XLA device when its plugin tells it, none on our CPU plugin (ml#558).
