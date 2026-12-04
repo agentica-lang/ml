@@ -10,7 +10,8 @@
 ## the decode rate is then the tokens of all the rows; with `SLOTS=1` on XLA the rows decode over a slot cache
 ## (`Generate.step_slots`, ml#557) instead. `SAMPLE=1` (one row) samples each id (temperature 0.8, `top_p` 0.95): on XLA
 ## drawn in the graph (`Generate.step_draw`, ml#493), or on the host with `AGENTICA_ML_HOST_DRAW=1` (`step_top` and
-## `Sample.pick_top`). `WEIGHTS=f16` (or `bf16`) loads the big matrices as half weights
+## `Sample.pick_top`). `BEHIND=1` (one row, on XLA) starts each step before it reads the id of the one before, which
+## stays on the device as the next step's input (`Generate.step_held`, ml#493), greedy or with `SAMPLE=1`. `WEIGHTS=f16` (or `bf16`) loads the big matrices as half weights
 ## (off by default) and `VULKAN_FP16=0` makes Vulkan multiply in exact `float32` (fp16 is the default).
 ## `AGENTICA_ML_KV=host` keeps the KV cache in host memory (`Placement.Kv.Host`). `AGENTICA_ML_MAX_DEVICE_BYTES=n` puts
 ## on a Vulkan device the most blocks that fit `n` bytes of it (`Qwen3.layers_that_fit`, printed as `LAYERS`), and it
@@ -20,6 +21,7 @@ import Generate from "../src/generate"
 import Placement from "../src/placement"
 import Qwen3 from "../src/qwen3"
 import Sample from "../src/sample"
+import Stepping from "../src/stepping"
 import Load from "pkg/hub/load"
 import Lower from "pkg/tensor/lower"
 import Tensor from "pkg/tensor/tensor"
@@ -105,6 +107,7 @@ def batch_from_env() -> Result[Int]
 end
 
 def passes(g: Generate.Generator, prompt: List[Int], rows: Int) -> Result[List[Int]]
+  return behind(g, prompt) if rows == 1 and System.env("BEHIND").unwrap_or("") == "1"
   return sampled(g, prompt) if rows == 1 and System.env("SAMPLE").unwrap_or("") == "1"
   return pass(g, prompt) if rows == 1
   return slotted(g, prompt, rows) if System.env("SLOTS").unwrap_or("") == "1"
@@ -208,4 +211,39 @@ def sampled(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
   decoded = Time.monotonic_ms - started
   Generate.finish(cache)
   ok([fed, decoded])
+end
+
+## `pass` one step behind: each step is asked for before the id of the one before is read (`Generate.step_held`).
+def behind(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
+  s = Sample.Sampling(temperature: 0.8, top_p: 0.95, seed: 1)
+  sampled = System.env("SAMPLE").unwrap_or("") == "1"
+  mode = Stepping.Head.Pick
+  if sampled
+    mode = Stepping.Head.Draw(Sample.window(s, g.model.config.vocab_size))
+  end
+
+  state = Sample.start(s)
+  started = Time.monotonic_ms
+  # the prompt's id greedy and read, as `pass` and `sampled` take it
+  pending = try Generate.step_held(g, Generate.start(), prompt, none, Stepping.Head.Pick, [])
+  _ = try Tensor.to_list(pending.head)
+  fed = Time.monotonic_ms - started
+  started = Time.monotonic_ms
+  for _ in 0...NEW
+    next_one = try Generate.step_held(g, pending.cache, [], some(pending.head), mode, try inputs_of(sampled, s, state))
+    state = Sample.after(state)
+    _ = try Stepping.read_held(pending.head, g.model.config.vocab_size)
+    pending = next_one
+  end
+
+  _ = try Stepping.read_held(pending.head, g.model.config.vocab_size)
+  decoded = Time.monotonic_ms - started
+  Generate.finish(pending.cache)
+  ok([fed, decoded])
+end
+
+## The draw inputs of the step after `state` when `sampled`, else none.
+def inputs_of(sampled: Bool, s: Sample.Sampling, state: Int) -> Result[List[Float]]
+  return ok([]) if !sampled
+  ok(Sample.draw_inputs(s, Sample.after(state)))
 end

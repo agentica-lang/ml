@@ -51,6 +51,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- On XLA `generate` reads each id one step behind: the id stays on the device as the next step's input (`Generate.step_held`), a stop is found one step late and that step thrown away; `AGENTICA_ML_READ_BEHIND=0` waits for each id (ml#493).
 - `Qwen4Exp.open` reads Qwen4 MoE checkpoints (`qwen4_moe`, such as Qwen4-35B-A3B): the experts of a layer fused as `experts.gate_up_proj` and `experts.down_proj`, and the indexer defaults of its config (ml#576).
 - On XLA a sampled `generate` with at most 256 candidates draws the id in the step's graph (`KvDecoder.step_draw`): one id crosses to the host, not the top 256 logits; a seed gives the host's ids up to F32 rounding at the edge of two ids, and `AGENTICA_ML_HOST_DRAW=1` draws on the host (ml#493).
 - `Generate.MAX_BATCH` is 64 on XLA and `Generate.MAX_HOST_BATCH` (10) the batch of the other backends; `Generate.slot_bytes` is the KV size of a slot cache (ml#558).

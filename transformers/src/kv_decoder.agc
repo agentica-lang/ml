@@ -543,6 +543,65 @@ def step_draw[M](
   ok(Stepping.Picked(id: try found, cache: s.cache))
 end
 
+## A step of `mode` (`Head.Pick`, or `Head.Draw` with the inputs `draw`) whose id stays on the device (ml#493): the
+## prompt `ids`, or with `token` the head of the step before (its id as a float, the caller's), which no host read
+## waits for. The head it gives is read later (`Stepping.read_held`), so a step can start before the one before it is
+## read. On XLA, for a model without `Stepper.inputs` (which need the ids on the host).
+def step_held[M](
+  g: Core[M],
+  cache: Cache,
+  ids: List[Int],
+  token: Optional[Tensor.Tensor],
+  mode: Stepping.Head,
+  draw: List[Float],
+) -> Result[Stepping.Held[Cache]]
+  bad = held_problem(g, cache, ids, token, mode, draw)
+  if bad != ""
+    finish(cache)
+    return error("step_held: #{bad}")
+  end
+
+  fed = ids
+  if token.some?
+    fed = [0]
+  end
+
+  s = try advance(g, cache, fed, mode, false, draw, token, true)
+  ok(Stepping.Held(head: s.held.unwrap!, cache: s.cache))
+end
+
+## Whether the steps of `g` may leave their id on the device (`step_held`): on one XLA device (a group is not
+## tested), for a model without `Stepper.inputs`.
+def holds?[M](g: Core[M]) -> Bool
+  buckets?(g.stepper.backend) and !grouped?(g.stepper.backend) and g.stepper.inputs.none?
+end
+
+## Why `step_held` refuses its arguments, "" when it takes them: a `Head.Pick` with no draw inputs, or a `Head.Draw(k)`
+## of at most `Sample.MAX_CANDIDATES` with 3; a prompt from an empty cache, or a token after one with no ids.
+def held_problem[M](
+  g: Core[M],
+  cache: Cache,
+  ids: List[Int],
+  token: Optional[Tensor.Tensor],
+  mode: Stepping.Head,
+  draw: List[Float],
+) -> String
+  return "it needs one XLA device and a model without Stepper.inputs, got #{g.stepper.backend}" if !holds?(g)
+  most = [g.usable, Sample.MAX_CANDIDATES].min.unwrap!
+  fits = case mode
+    Stepping.Head.Pick -> draw.empty?
+    Stepping.Head.Draw(k) -> k >= 1 and k <= most and draw.size == 3
+    _ -> false
+  end
+
+  return "it takes a pick, or a draw of 1 to #{most} with 3 inputs" if !fits
+  if token.some? != (cache.length > 0) or token.some? == !ids.empty?
+    return "a prompt needs an empty cache and ids, a token a cache and no ids"
+  end
+
+  ""
+end
+
 ## Whether a step on `backend` draws a sampled id in its graph (`step_draw`): on XLA (`buckets?`), whose `top_ids` are
 ## in order.
 def draws?(backend: Tensor.Backend) -> Bool = buckets?(backend)
@@ -853,6 +912,8 @@ end
 struct Advanced
   head: List[Tensor.Values]
   cache: Cache
+  ## The head left on the device, not read (`advance` with `keep`): `head` is then empty.
+  held: Optional[Tensor.Tensor] = none
 end
 
 ## The inputs of a step beyond its ids: what the rope turns by when it is not the index (`rotary`), and the images to
@@ -926,6 +987,15 @@ def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
     draw = some(->(c: Cache, ids: List[Int], k: Int, inputs: List[Float]) { step_draw(g, c, ids, k, inputs) })
   end
 
+  held: Optional[Fn[Cache, List[Int], Optional[Tensor.Tensor], Stepping.Head, List[Float], Result[Stepping.Held[Cache]]]] = none
+  if holds?(g) and System.env("AGENTICA_ML_READ_BEHIND").unwrap_or("") != "0"
+    held = some(
+      ->(c: Cache, ids: List[Int], token: Optional[Tensor.Tensor], mode: Stepping.Head, inputs: List[Float]) {
+        step_held(g, c, ids, token, mode, inputs)
+      },
+    )
+  end
+
   Stepping.Decoder(
     usable: g.usable,
     limit: g.stepper.limit,
@@ -934,6 +1004,7 @@ def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
     top: ->(c: Cache, ids: List[Int], k: Int) { step_top(g, c, ids, k) },
     finish: ->(c: Cache) { finish(c) },
     draw: draw,
+    held: held,
   )
 end
 
@@ -944,6 +1015,8 @@ def advance[M](
   mode: Stepping.Head,
   allow_multi: Bool = false,
   draw: List[Float] = [],
+  token: Optional[Tensor.Tensor] = none,
+  keep: Bool = false,
 ) -> Result[Advanced]
   s = g.stepper
   bad = Stepping.check_ids(s.limit, s.vocab, cache.length, ids)
@@ -981,9 +1054,19 @@ def advance[M](
   end
 
   fed = made.unwrap!
+  # the id of the step before, on the device as its head left it (`[1]` floats), in place of the ids; the caller's
+  owned = fed
+  case token
+    some(t) ->
+      Lift.close([fed[0]])
+      owned = fed.drop(1)
+      fed = [t] + owned
+    none -> nil
+  end
+
   seen = rotation(s, cache, ids, width, backend)
   if not seen.ok?
-    Lift.close(fed)
+    Lift.close(owned)
     finish(cache)
     return error(seen.message)
   end
@@ -992,7 +1075,7 @@ def advance[M](
   if !draw.empty?
     inputs = Tensor.from_list(draw.map { |v| Tensor.Values.Float(v) }, [draw.size], Tensor.Dtype.F32, backend)
     if not inputs.ok?
-      Lift.close(fed + feed.own)
+      Lift.close(owned + feed.own)
       finish(cache)
       return error(inputs.message)
     end
@@ -1012,11 +1095,11 @@ def advance[M](
 
   outs = case backend
     Tensor.Backend.Ggml(_) -> compiled_step(g, cache, fed, feed, room, reach, mode, in_place)
-    Tensor.Backend.Xla(_) -> compiled_step(g, cache, fed, feed, room, reach, mode, in_place)
+    Tensor.Backend.Xla(_) -> compiled_step(g, cache, fed, feed, room, reach, mode, in_place, keep)
     _ -> eager_step(g, cache, fed, feed, room, mode)
   end
 
-  Lift.close(fed)
+  Lift.close(owned)
   Lift.close(feed.own)
   Lift.close(cache.states)
   # A step in place on ggml keeps the tensors of `cache` as the ones of the new cache. Any other step is done with
@@ -1038,7 +1121,7 @@ def advance[M](
     fed_ids = cache.fed + ids
   end
 
-  ok(Advanced(head: r.head, cache: r.cache.with(length: cache.length + n, delta: delta, fed: fed_ids)))
+  ok(Advanced(head: r.head, cache: r.cache.with(length: cache.length + n, delta: delta, fed: fed_ids), held: r.held))
 end
 
 ## The graph of one step as a compiled function of its inputs on `Ggml` or `Xla`; `in_place` writes the new row with
@@ -1056,9 +1139,12 @@ def compiled_step[M](
   reach: Int,
   mode: Stepping.Head,
   in_place: Bool,
+  keep: Bool = false,
 ) -> Result[Advanced]
   s = g.stepper
   args = fed + cache.keys + cache.values + cache.states + feed_args(feed)
+  # a step fed the head of the one before takes its id as a float on the device (`advance` with `token`)
+  carried = Tensor.dtype(fed[0]) == Tensor.Dtype.F32
   rows = cache_rows(cache)
   width = Tensor.shape(fed[0])[0]
   keys = Stepping.reaches(width, rows, room, reach, mode)
@@ -1067,6 +1153,10 @@ def compiled_step[M](
   tag = case s.backend
     Tensor.Backend.Xla(_) -> feed.tag + " #{phase}"
     _ -> feed.tag
+  end
+
+  if carried
+    tag = tag + " carried"
   end
 
   plan = try Stepping.planned(
@@ -1088,7 +1178,7 @@ def compiled_step[M](
         s.traced.call(g.model),
         Request(
           usable: g.usable,
-          xs: xs.take(split),
+          xs: try carried_ids(xs.take(split)),
           room: room,
           reach: reach,
           mode: asked,
@@ -1110,6 +1200,16 @@ def compiled_step[M](
 
   outs = try Stepping.run_plan(g.plans, plan, args)
   sized = counted(s, outs)
+  if sized.ok? and keep
+    kept_cache = hosted(s, outs.drop(1))
+    if not kept_cache.ok?
+      Lift.close([outs[0]])
+      return error(kept_cache.message)
+    end
+
+    return ok(Advanced(head: [], cache: cache_of(s, kept_cache.unwrap!), held: some(outs[0])))
+  end
+
   if not sized.ok?
     Lift.close(outs)
     return error(sized.message)
@@ -1127,6 +1227,12 @@ def compiled_step[M](
   fetched = Time.monotonic_ms - fetching
   Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(fetch_ms: c.fetch_ms + fetched) })
   ok(Advanced(head: head.unwrap!, cache: cache_of(s, kept)))
+end
+
+## `xs` with the ids of a step that took them as floats (the head of the step before) as `I32`.
+def carried_ids(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
+  return ok(xs) if Tensor.dtype(xs[0]) != Tensor.Dtype.F32
+  ok([try Tensor.to_dtype(xs[0], Tensor.Dtype.I32)] + xs.drop(1))
 end
 
 ## The keys and the values of `outs` (the cache of a step, then its states) in the memory that `Stepper.kv` says: a

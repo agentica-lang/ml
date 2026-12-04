@@ -148,6 +148,19 @@ def step_top(g: Generator, cache: Cache, ids: List[Int], k: Int) -> Result[Stepp
   KvDecoder.step_top(core(g), cache, ids, k)
 end
 
+## A step whose id stays on the device, read later (`KvDecoder.step_held`, ml#493): the prompt `ids`, or with
+## `token` the head of the step before; `mode` is `Head.Pick` or `Head.Draw(k)` with its `draw` inputs.
+def step_held(
+  g: Generator,
+  cache: Cache,
+  ids: List[Int],
+  token: Optional[Tensor.Tensor],
+  mode: Stepping.Head,
+  draw: List[Float],
+) -> Result[Stepping.Held[Cache]]
+  KvDecoder.step_held(core(g), cache, ids, token, mode, draw)
+end
+
 ## `step` with the id drawn in the graph from the `k` largest logits under the `inputs` of `Sample.draw_inputs`, on
 ## XLA (`KvDecoder.step_draw`, ml#493).
 def step_draw(
