@@ -1,8 +1,9 @@
 """Writes `test/fixtures/qwen4_gguf_q4km.gguf` and `test/fixtures/qwen4_gguf_q4km_golden.json`: a tiny random `qwen4_moe`
 model sized for real K-quant and Q5_0 blocks (`hidden_size = 256`, `moe_intermediate_size = 256`, 2 layers: 1 linear
-+ PLE on layer 1 with `row_dim = 64` in `Q5_0`, 1 indexed QSA, 2 key heads / 4 linear value heads so V-head reordering
-is asymmetric, 3 experts, 2 per token, shared expert width 32 with `Q8_0` fallback on down, untied head), converted to
-F32 GGUF by llama.cpp's converter at the pinned commit below and quantized to `Q4_K_M` by `llama-quantize`.
++ PLE on layer 0 (`ple_layer_ids=[1]`) with `row_dim = 64` in `Q5_0`, 1 indexed QSA, 2 key heads / 4 linear value heads
+so V-head reordering is asymmetric, 3 experts, 2 per token, shared expert width 32 with `Q8_0` fallback on down,
+untied head), converted to F32 GGUF by llama.cpp's converter at the pinned commit below and quantized to `Q4_K_M` by
+`llama-quantize`.
 
 The golden records:
 - Hugging Face `Qwen4MoeForCausalLM` (`float32`) forward logits and greedy decode;
@@ -219,24 +220,7 @@ def flat(t):
     return [round(x, 8) for x in t.detach().reshape(-1).tolist()]
 
 
-TIES = []
-
-
-def watched(topk):
-    def run(values, k, *args, **kwargs):
-        dim = kwargs.get("dim", args[0] if args else -1)
-        if k < values.shape[dim]:
-            top = torch.sort(values.detach().float(), dim=dim, descending=True).values
-            gap = top.narrow(dim, k - 1, 1) - top.narrow(dim, k, 1)
-            if bool((gap <= 1e-6).any()):
-                TIES.append(tuple(values.shape))
-        return topk(values, k, *args, **kwargs)
-
-    return run
-
-
 def seeded(seed):
-    TIES.clear()
     torch.manual_seed(seed)
     config = Qwen4MoeTextConfig(**SHAPE, rope_parameters=ROPE, attn_implementation="eager")
     model = Qwen4MoeForCausalLM(config).eval()
@@ -253,7 +237,7 @@ def seeded(seed):
         model.generation_config.eos_token_id = None
         made = model.generate(ids[:1], do_sample=False, max_new_tokens=NEW, output_scores=True,
                               return_dict_in_generate=True, pad_token_id=0)
-    return None if TIES else (model, logits, made)
+    return model, logits, made
 
 
 def write_minimal_tokenizer(folder: Path):

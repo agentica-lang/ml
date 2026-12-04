@@ -213,7 +213,10 @@ def test_qwen4_q4km_refuses_truncated_ple_table_at_open() -> Result[Void]
   shifted = h.with(tensors: h.tensors.map { |e| shift_ple_entry(e, file_bytes - h.base) })
 
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
-    try S.expect_error(Qwen4Gguf.load(Hub.gguf_checkpoint(shifted), backend, Tensor.Dtype.Q4_K), "needs")
+    try S.expect_error(
+      Qwen4Gguf.load(Hub.gguf_checkpoint(shifted), backend, Tensor.Dtype.Q4_K),
+      "per_layer_token_embd.weight needs",
+    )
   end
 
   ok()
