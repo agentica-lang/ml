@@ -40,6 +40,7 @@
 import Generate from "generate"
 import KvDecoder from "kv_decoder"
 import Paged from "pkg/nn/paged"
+import ShapeRules from "pkg/tensor/shape_rules"
 import Stepping from "stepping"
 
 ## How long the idle scheduler waits for a command before looking again. A command wakes the wait at once.
@@ -84,6 +85,10 @@ struct Limits
   kv_blocks: Int = 0
   kv_block_size: Int = 16
   reuse_prefixes: Bool = false
+  ## Where the decode steps run over a slot cache (`slotted?`, ml#557): the rows each slot holds from the first prompt
+  ## on, so that the slots never grow while the sequences fit (a warmed server sets the room of its `warm` tokens); 0
+  ## grows them as the sequences do.
+  slot_room: Int = 0
   ## One line per step on standard output (`step_line`): what ran, on which device, and where its time went.
   debug: Bool = false
 end
@@ -268,6 +273,7 @@ def start(
   end
 
   width = batch_width(g, limits)
+  slots_on = slotted?(g, limits)
   inbox: Channel[Command] = Channel.new(limits.max_pending + 1)
   metrics: Channel[Stats] = Channel.new(1)
   try metrics.send(Stats(), COMMAND_WAIT_MS)
@@ -288,6 +294,7 @@ def start(
           metrics: metrics,
           steps: steps,
           pool: pool,
+          slotted: slots_on,
           prepare: prepare,
           prepared: prepared,
         ),
@@ -447,6 +454,14 @@ def batch_width(g: Generate.Generator, limits: Limits) -> Int
   [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
 end
 
+## Whether a run of `g` under `limits` decodes over a slot cache (`Generate.step_slots`, ml#557) instead of a cache per
+## sequence: on a backend with slots (`Generate.slots?`, XLA), without a pool, when every active sequence has a slot
+## (`max_active` at most the batch width) and batches of two or more run. Its slots are `batch_width`.
+def slotted?(g: Generate.Generator, limits: Limits) -> Bool
+  width = batch_width(g, limits)
+  Generate.slots?(g) and limits.kv_blocks == 0 and width >= 2 and limits.max_active <= width
+end
+
 ## The widths of the batch graphs a run of `g` under `limits` takes where it pads (`Generate.buckets?`; `bucket` of
 ## each count of rows), the ones a warm-up compiles: `[1]` where it does not batch.
 def widths(g: Generate.Generator, limits: Limits) -> List[Int]
@@ -469,6 +484,8 @@ struct Args
   steps: Channel[List[Int]]
   ## The pool of `Limits.kv_blocks`, none for a cache per sequence.
   pool: Optional[Generate.Pool] = none
+  ## The decode steps run over a slot cache (`slotted?`).
+  slotted: Bool = false
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
   prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none
   prepared: Channel[String]
@@ -488,6 +505,8 @@ struct Live
   started_ms: Int
   ## When its last step ended (monotonic ms), 0 before its prompt ran.
   last_ms: Int = 0
+  ## Its slot of the slot cache (`slotted?`), -1 before its prompt ran or without one.
+  slot: Int = -1
 end
 
 ## A waiting request, its submission timestamp, and the monotonic millisecond deadline after which it expires.
@@ -510,6 +529,8 @@ struct State
   pool: Optional[Generate.Pool] = none
   ended: List[Ended] = []
   broken: Optional[String] = none
+  ## The slot cache of a run that is `slotted?`.
+  slots: Optional[Generate.Slots] = none
 end
 
 ## What one batch of a round leaves: the sequences after settling every row, how many of the batch ended, updated
@@ -521,6 +542,7 @@ struct Batched
   pool: Optional[Generate.Pool] = none
   ended: List[Ended] = []
   lost: Optional[String] = none
+  slots: Optional[Generate.Slots] = none
 end
 
 ## What settling one row of a step leaves: the sequences, where the scan goes on (`next` is the row itself when the
@@ -537,6 +559,8 @@ end
 struct Ended
   table: Paged.Table
   tokens: List[Int]
+  ## Its slot of the slot cache, -1 without one: `reclaim` frees it.
+  slot: Int = -1
 end
 
 ## What a step of some rows gives: the id after each row, its cache (empty over a pool) and its table (empty without
@@ -547,6 +571,12 @@ struct Moved
   tables: List[Paged.Table]
   pool: Optional[Generate.Pool]
   reused: Int = 0
+  ## Over a slot cache: the slots after the step, the slot of each row, and the width of the step's graph; `lost`
+  ## when a prompt ran but its write into the slots failed, which consumed them.
+  slots: Optional[Generate.Slots] = none
+  slot_of: List[Int] = []
+  width: Int = 0
+  lost: Optional[String] = none
 end
 
 def serve(a: Args) -> Result[Void]
@@ -578,7 +608,7 @@ def serve(a: Args) -> Result[Void]
     none -> nil
   end
 
-  st = State(active: [], pending: [], stopped: false, stats: Stats(), pool: pool)
+  st = State(active: [], pending: [], stopped: false, stats: Stats(), pool: pool, slots: try opened_slots(a))
   while true
     if not st.pending.empty?
       st = expire(st)
@@ -597,6 +627,11 @@ def serve(a: Args) -> Result[Void]
       publish_stats(a, st.stats)
       case st.pool
         some(p) -> KvDecoder.close_pool(p)
+        none -> nil
+      end
+
+      case st.slots
+        some(q) -> Generate.close_slots(q)
         none -> nil
       end
 
@@ -621,10 +656,24 @@ def serve(a: Args) -> Result[Void]
   ok()
 end
 
-## The tables of the sequences that ended, released from the pool; with `Limits.reuse_prefixes` the full blocks of
+## The slots of the sequences that ended, freed from the slot cache (`slotted?`). The tables of the sequences that ended,
+## released from the pool; with `Limits.reuse_prefixes` the full blocks of
 ## their computed tokens are named first, so they stay in the pool, idle, for a prompt that starts with them. A release
 ## that fails is a bug of the bookkeeping: the pool is lost.
 def reclaim(a: Args, st: State) -> State
+  case st.slots
+    some(q) ->
+      freed = q
+      for e in st.ended
+        if e.slot >= 0
+          freed = Generate.release_slot(freed, e.slot)
+        end
+      end
+
+      return st.with(slots: some(freed), ended: [])
+    none -> nil
+  end
+
   case st.pool
     none -> st.with(ended: [])
     some(p) ->
@@ -846,7 +895,7 @@ def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], s
         pending: pending,
         stopped: stopped,
         stats: stats.with(cancelled_requests: stats.cancelled_requests + 1),
-        ended: [Ended(table: active[i].table, tokens: active[i].want.prompt + active[i].ids)],
+        ended: [Ended(table: active[i].table, tokens: active[i].want.prompt + active[i].ids, slot: active[i].slot)],
       )
     end
   end
@@ -957,6 +1006,7 @@ def round(a: Args, st: State) -> State
   active = st.active
   stats = st.stats
   pool = st.pool
+  slots = st.slots
   ended = st.ended
   i = 0
   while i < active.size
@@ -968,8 +1018,14 @@ def round(a: Args, st: State) -> State
     r = active[i]
     before = counted_before(a)
     t0 = Time.monotonic_ms()
-    case prefill(a, pool, r)
+    case prefill(a, pool, slots, r)
       ok(p) ->
+        case p.lost
+          some(why) -> return lost(a, st.with(active: active, stats: stats, ended: ended), why)
+          none -> nil
+        end
+
+        slots = p.slots
         t1 = Time.monotonic_ms()
         prefill_ms = [t1 - t0, 0].max.unwrap!
         pool = p.pool
@@ -995,7 +1051,7 @@ def round(a: Args, st: State) -> State
         ended = ended + settled.ended
       error(e) ->
         if pool.some? and Generate.check_ids(a.g, 0, r.want.prompt).ok?
-          return lost(a, st.with(active: active, stats: stats, pool: pool, ended: ended), e.message)
+          return lost(a, st.with(active: active, stats: stats, pool: pool, ended: ended, slots: slots), e.message)
         end
 
         active = fail_row(r, e.message, i, active)
@@ -1024,20 +1080,28 @@ def round(a: Args, st: State) -> State
         indices = indices.push(base + k)
       end
 
-      batched = batch_rows(a, pool, active, indices, stats)
+      batched = batch_rows(a, pool, slots, active, indices, stats)
       active = batched.active
       stats = batched.stats
       pool = batched.pool
+      slots = batched.slots
       ended = ended + batched.ended
       case batched.lost
-        some(why) -> return lost(a, st.with(active: active, stats: stats, pool: pool, ended: ended), why)
+        some(why) -> return lost(a, st.with(active: active, stats: stats, pool: pool, ended: ended, slots: slots), why)
         none -> nil
       end
 
       base = base + take - batched.removed
     end
 
-    return st.with(active: active, cursor: st.cursor + a.batch_width, stats: stats, pool: pool, ended: ended)
+    return st.with(
+      active: active,
+      cursor: st.cursor + a.batch_width,
+      stats: stats,
+      pool: pool,
+      ended: ended,
+      slots: slots,
+    )
   end
 
   off = 0
@@ -1068,13 +1132,48 @@ def round(a: Args, st: State) -> State
     end
   end
 
-  st.with(active: active, stats: stats, pool: pool, ended: ended)
+  st.with(active: active, stats: stats, pool: pool, ended: ended, slots: slots)
 end
 
 ## The prompt of `r` run alone: `Generate.step` over its cache, or `step_paged` over its table of `pool`
 ## (`prefill_paged`, which takes the published blocks the prompt starts with, with `Limits.reuse_prefixes`). The ids
-## are checked first, so that over a pool an error of the step itself is one that lost the pool.
-def prefill(a: Args, pool: Optional[Generate.Pool], r: Live) -> Result[Moved]
+## are checked first, so that over a pool an error of the step itself is one that lost the pool. Over `slots` the cache
+## of the prompt goes into the lowest free slot (`Generate.fill_slot`); a write that fails lost the slots (`Moved.lost`).
+def prefill(a: Args, pool: Optional[Generate.Pool], slots: Optional[Generate.Slots], r: Live) -> Result[Moved]
+  case slots
+    some(q) ->
+      p = try Generate.step(a.g, r.cache, r.want.prompt)
+      slot = Generate.free_slot(q)
+      case Generate.fill_slot(a.g, q, slot, p.cache)
+        ok(filled) ->
+          return ok(
+            Moved(
+              ids: [p.id],
+              caches: [Generate.start()],
+              tables: [r.table],
+              pool: none,
+              slots: some(filled),
+              slot_of: [slot],
+              width: 1,
+            ),
+          )
+        error(e) ->
+          Generate.finish(p.cache)
+          Generate.close_slots(q)
+          return ok(
+            Moved(
+              ids: [],
+              caches: [],
+              tables: [],
+              pool: none,
+              lost: some("serving: the slots are lost: #{e.message}"),
+            ),
+          )
+      end
+
+    none -> nil
+  end
+
   case pool
     none ->
       p = try Generate.step(a.g, r.cache, r.want.prompt)
@@ -1090,12 +1189,25 @@ def prefill(a: Args, pool: Optional[Generate.Pool], r: Live) -> Result[Moved]
   end
 end
 
-## A step over the pool failed after it ran: the pool is dead, and so is every sequence of it. Every active sequence
-## fails with `why`, the pool is closed and a new one takes its place; when one cannot be opened the run ends
-## (`State.broken`).
+## A step over the pool or the slots failed after it ran: the pool (or the slot cache) is dead, and so is every
+## sequence of it. Every active sequence fails with `why`, the pool is closed and a new one takes its place (new empty
+## slots for the slots); when one cannot be opened the run ends (`State.broken`).
 def lost(a: Args, st: State, why: String) -> State
   for live in st.active
     _ = live.want.reply.send(Event.Failed(why), 0)
+  end
+
+  if a.slotted
+    case st.slots
+      some(q) -> Generate.close_slots(q)
+      none -> nil
+    end
+
+    failed = st.stats.with(failed_requests: st.stats.failed_requests + st.active.size)
+    return case opened_slots(a)
+      ok(q) -> st.with(active: [], stats: failed, slots: q, ended: [])
+      error(e) -> st.with(active: [], stats: failed, slots: none, ended: [], broken: some(e.message))
+    end
   end
 
   case st.pool
@@ -1111,6 +1223,12 @@ def lost(a: Args, st: State, why: String) -> State
   end
 end
 
+## The empty slot cache of a run that is `slotted?` (`batch_width` slots of `Limits.slot_room` rows), none otherwise.
+def opened_slots(a: Args) -> Result[Optional[Generate.Slots]]
+  return ok(none) if !a.slotted
+  ok(some(try Generate.open_slots(a.batch_width, a.limits.slot_room)))
+end
+
 ## Settles the row `r` at `i` with the pick `k` of the step `m`: a stop id ends the sequence without ever becoming a
 ## token, `max_new` ids end it after its last token, and a slow or gone consumer ends it without stalling the rest. A
 ## sequence that ends finishes its cache and gives its table back (`Settled.ended`).
@@ -1118,6 +1236,11 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
   id = m.ids[k]
   cache = m.caches[k]
   ids = r.ids.push(id)
+  slot = r.slot
+  if !m.slot_of.empty?
+    slot = m.slot_of[k]
+  end
+
   if r.want.stop.include?(id)
     Generate.finish(cache)
     sent = r.want.reply.send(Event.Done, 0)
@@ -1133,7 +1256,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
       next: i,
       removed: true,
       stats: next_stats,
-      ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids)],
+      ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids, slot: slot)],
     )
   end
 
@@ -1158,7 +1281,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
       next: i,
       removed: true,
       stats: next_stats,
-      ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids)],
+      ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids, slot: slot)],
     )
   end
 
@@ -1168,7 +1291,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
     return Settled(
       active: active.set(
         i,
-        r.with(cache: cache, table: m.tables[k], ids: ids, last: id, fed: true, last_ms: step_end_ms),
+        r.with(cache: cache, table: m.tables[k], ids: ids, last: id, fed: true, last_ms: step_end_ms, slot: slot),
       ),
       next: i + 1,
       removed: false,
@@ -1182,7 +1305,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
     next: i,
     removed: true,
     stats: stats.with(disconnected_requests: stats.disconnected_requests + 1),
-    ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids)],
+    ended: [Ended(table: m.tables[k], tokens: r.want.prompt + ids, slot: slot)],
   )
 end
 
@@ -1208,8 +1331,40 @@ end
 ## its own channel, so a slow or gone consumer ends only its row and its peers run on. A lone row is the old
 ## `Generate.step` (`step_paged` over a pool); two or more share one `Generate.step_batch` (`step_batch_paged`). A
 ## failing step consumed every cache it was given, so every row of it fails; over a pool it lost the pool
-## (`Batched.lost`), after a row whose id cannot follow its tokens failed alone.
-def batch_rows(a: Args, pool: Optional[Generate.Pool], active: List[Live], indices: List[Int], stats: Stats) -> Batched
+## (`Batched.lost`), after a row whose id cannot follow its tokens failed alone. Over `slots` the rows take one
+## `Generate.step_slots`, even alone, after such a row failed and freed its slot; a failing step lost the slots.
+def batch_rows(
+  a: Args,
+  pool: Optional[Generate.Pool],
+  slots: Optional[Generate.Slots],
+  active: List[Live],
+  indices: List[Int],
+  stats: Stats,
+) -> Batched
+  case slots
+    some(q) ->
+      freed = q
+      kept: List[Int] = []
+      dropped = active
+      off = 0
+      for idx in indices
+        r = dropped[idx - off]
+        case Generate.check_ids(a.g, freed.lengths[r.slot], [r.last])
+          ok(_) -> kept = kept.push(idx - off)
+          error(e) ->
+            dropped = fail_row(r, e.message, idx - off, dropped)
+            freed = Generate.release_slot(freed, r.slot)
+            off += 1
+        end
+      end
+
+      failed = stats.with(failed_requests: stats.failed_requests + off)
+      return Batched(active: dropped, removed: off, stats: failed, slots: some(freed)) if kept.empty?
+      b = stepped_rows(a, pool, some(freed), dropped, kept, failed)
+      return b.with(removed: b.removed + off)
+    none -> nil
+  end
+
   if pool.some?
     kept: List[Int] = []
     dropped = active
@@ -1228,24 +1383,25 @@ def batch_rows(a: Args, pool: Optional[Generate.Pool], active: List[Live], indic
 
     failed = stats.with(failed_requests: stats.failed_requests + off)
     return Batched(active: dropped, removed: off, stats: failed, pool: pool, ended: ended) if kept.empty?
-    b = stepped_rows(a, pool, dropped, kept, failed)
+    b = stepped_rows(a, pool, none, dropped, kept, failed)
     return b.with(removed: b.removed + off, ended: ended + b.ended)
   end
 
-  stepped_rows(a, pool, active, indices, stats)
+  stepped_rows(a, pool, none, active, indices, stats)
 end
 
 ## The decode step of the rows at `indices` (see `batch_rows`).
 def stepped_rows(
   a: Args,
   pool: Optional[Generate.Pool],
+  slots: Optional[Generate.Slots],
   active: List[Live],
   indices: List[Int],
   stats: Stats,
 ) -> Batched
   before = counted_before(a)
   t0 = Time.monotonic_ms()
-  case decode(a, pool, active, indices)
+  case decode(a, pool, slots, active, indices)
     ok(m) ->
       t1 = Time.monotonic_ms()
       decode_ms = [t1 - t0, 0].max.unwrap!
@@ -1257,7 +1413,7 @@ def stepped_rows(
       padded_runs = stats.padded_runs
       if indices.size >= 2
         pair_runs += 1
-        if pool.none? and graph_width(a, indices.size) > indices.size
+        if pool.none? and step_width(a, m, indices.size) > indices.size
           padded_runs += 1
         end
       end
@@ -1283,9 +1439,13 @@ def stepped_rows(
         end
       end
 
-      Batched(active: live, removed: off, stats: next_stats, pool: m.pool, ended: ended)
+      Batched(active: live, removed: off, stats: next_stats, pool: m.pool, ended: ended, slots: m.slots)
     error(e) ->
       return Batched(active: active, removed: 0, stats: stats, pool: pool, lost: some(e.message)) if pool.some?
+      if slots.some?
+        why = "serving: the slots are lost: #{e.message}"
+        return Batched(active: active, removed: 0, stats: stats, slots: slots, lost: some(why))
+      end
 
       dropped = active
       for k in 0...indices.size
@@ -1302,9 +1462,33 @@ def stepped_rows(
 end
 
 ## The step of the rows at `indices`: over their caches, `Generate.step` for one and `step_batch` for more; over
-## `pool`, `step_paged` for one and `step_batch_paged` for more.
-def decode(a: Args, pool: Optional[Generate.Pool], active: List[Live], indices: List[Int]) -> Result[Moved]
+## `pool`, `step_paged` for one and `step_batch_paged` for more; over `slots`, `step_slots` for any number.
+def decode(
+  a: Args,
+  pool: Optional[Generate.Pool],
+  slots: Optional[Generate.Slots],
+  active: List[Live],
+  indices: List[Int],
+) -> Result[Moved]
   rows = indices.map { |i| active[i] }
+  case slots
+    some(q) ->
+      highest = (0...q.lengths.size).select { |i| q.lengths[i] >= 0 }.max.unwrap_or(0)
+      b = try Generate.step_slots(a.g, q, rows.map { |r| Generate.SlotRow(slot: r.slot, id: r.last) })
+      return ok(
+        Moved(
+          ids: b.ids,
+          caches: rows.map { |_r| Generate.start() },
+          tables: rows.map { |r| r.table },
+          pool: none,
+          slots: some(b.slots),
+          slot_of: rows.map { |r| r.slot },
+          width: ShapeRules.slot_width(highest, q.lengths.size),
+        ),
+      )
+    none -> nil
+  end
+
   case pool
     none ->
       if rows.size == 1
@@ -1366,6 +1550,12 @@ def publish_stats(a: Args, stats: Stats) -> Void
   end
 end
 
+## The rows of the graph of the step `m` of `n` rows: its own width over slots, else `graph_width`.
+def step_width(a: Args, m: Moved, n: Int) -> Int
+  return m.width if m.width > 0
+  graph_width(a, n)
+end
+
 ## The rows of the graph that `n` rows of a contiguous-cache batch take: `bucket` where the backend pads its batches
 ## (`Generate.buckets?`), else `n`.
 def graph_width(a: Args, n: Int) -> Int
@@ -1388,7 +1578,12 @@ end
 ## tokens its blocks hold.
 def note(a: Args, kind: String, rows: List[Live], m: Moved, waited: Int, started: Int, ended: Int) -> StepNote
   room = m.caches.map { |c| KvDecoder.cache_rows(c) }
-  width = graph_width(a, rows.size)
+  width = step_width(a, m, rows.size)
+  case m.slots
+    some(q) -> room = rows.map { |_r| Generate.slot_room(q) }
+    none -> nil
+  end
+
   if m.pool.some?
     room = m.tables.map { |t| t.blocks.size * a.limits.kv_block_size }
     width = rows.size

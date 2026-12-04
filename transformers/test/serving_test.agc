@@ -163,7 +163,8 @@ end
 
 ## Padded batches (ml#477): three rows on a run of width 4 step in a graph of 4, and with prompts of 3, 6 and 14 ids each
 ## crosses a room while the others hold another, so rows grow to the room of the batch. Each row's ids are those of its
-## standalone greedy run: the padding rows and the grown rooms never change an answer.
+## standalone greedy run: the padding rows and the grown rooms never change an answer. Two more prompts wait for a row;
+## on XLA the rows run over a slot cache (ml#557), and they take the slots the first ones freed, over their stale rows.
 def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
   with_peer do |dir|
     backends = try S.ggml_backends() + try S.xla_backends()
@@ -465,19 +466,22 @@ end
 
 ## The three rows of `test_padded_batches_answer_as_the_rows_alone` on `backend`.
 def padded_rows(dir: String, backend: Tensor.Backend) -> Result[Void]
-  prompts = [[1, 5, 2], [4, 4, 9, 2, 7, 1], [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7]]
+  prompts = [[1, 5, 2], [4, 4, 9, 2, 7, 1], [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7], [2, 6], [7, 7, 1, 3, 2, 8, 6]]
+  # the second and the last end early: the last takes the row of the second, then the rest step without them
+  news = [6, 2, 6, 6, 2]
   want: List[List[Int]] = []
-  for p in prompts
-    want = want.push(try standalone(dir, p, 6, some(backend)))
+  for i in 0...prompts.size
+    want = want.push(try standalone(dir, prompts[i], news[i], some(backend)))
   end
 
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
-  server = try Serving.start(g, Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4))
+  limits = Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4)
+  server = try Serving.start(g, limits)
   replies: List[Channel[Serving.Event]] = []
-  for p in prompts
+  for i in 0...prompts.size
     reply: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, p, 6, [], reply)
+    try Serving.submit(server, prompts[i], news[i], [], reply)
     replies = replies.push(reply)
   end
 
@@ -489,6 +493,12 @@ def padded_rows(dir: String, backend: Tensor.Backend) -> Result[Void]
   try Serving.stop(server)
   stats = try Serving.stats(server)
   padded = Generate.buckets?(g)
+  keys = (try Generate.plan_texts(g)).keys
+  if Serving.slotted?(g, limits)
+    try Test.assert(keys.any? { |k| k.start_with?("slots ") }, "no slot step in #{keys}")
+    try Test.assert(!keys.any? { |k| k.start_with?("batch ") }, "a batch of caches ran: #{keys}")
+  end
+
   Generate.close(g)
   Qwen3.close_model(m)
   try Test.eq(got, want)

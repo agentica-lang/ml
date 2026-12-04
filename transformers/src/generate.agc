@@ -70,13 +70,14 @@ end
 
 ## The slot cache of a batch on XLA (ml#557): per layer one key and one value tensor `[slots, kv_heads, room,
 ## head_dim]` on the device, where slot `r` holds one sequence, and per slot the tokens it holds and the position of its
-## next token, `-1` for a free slot. The tensors are empty until the first prompt fills a slot. Each step consumes the
-## tensors and gives new ones over the same buffers (`step_slots`).
+## next token, `-1` for a free slot. The tensors are empty until the first prompt fills a slot, which makes them with at
+## least `reserve` rows. Each step consumes the tensors and gives new ones over the same buffers (`step_slots`).
 struct Slots
   keys: List[Tensor.Tensor]
   values: List[Tensor.Tensor]
   lengths: List[Int]
   positions: List[Int]
+  reserve: Int = 0
 end
 
 ## A row of a step over slots: the slot of a sequence and the id to feed after its tokens.
@@ -196,10 +197,12 @@ def slots?(g: Generator) -> Bool
   end
 end
 
-## `count` free slots (`1..MAX_BATCH`), with no tensors yet: the first `fill_slot` makes them.
-def open_slots(count: Int) -> Result[Slots]
+## `count` free slots (`1..MAX_BATCH`), with no tensors yet: the first `fill_slot` makes them, with at least `room`
+## rows, so that a run that knows its longest sequence never grows them (a warmed server, whose plans are one per room).
+def open_slots(count: Int, room: Int = 0) -> Result[Slots]
   return error("open_slots takes 1 to #{MAX_BATCH} slots, got #{count}") if count < 1 or count > MAX_BATCH
-  ok(Slots(keys: [], values: [], lengths: List.repeat(-1, count), positions: List.repeat(-1, count)))
+  empty = List.repeat(-1, count)
+  ok(Slots(keys: [], values: [], lengths: empty, positions: empty, reserve: [room, 0].max.unwrap!))
 end
 
 ## The rows each slot of `slots` holds, 0 before the first `fill_slot`.
@@ -241,7 +244,7 @@ def fill_slot(g: Generator, slots: Slots, slot: Int, cache: Cache) -> Result[Slo
   end
 
   rows = KvDecoder.cache_rows(cache)
-  room = [Padded.capacity(cache.length + cache.delta + 1, c.stepper.limit), rows].max.unwrap!
+  room = [Padded.capacity(cache.length + cache.delta + 1, c.stepper.limit), rows, slots.reserve].max.unwrap!
   grown = slots_grown(c, slots, room)
   if not grown.ok?
     finish(cache)

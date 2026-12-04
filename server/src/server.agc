@@ -39,11 +39,15 @@ struct Warmup
 end
 
 ## A plan of the warm-up: the prompt of `tokens`, the growth of a cache of `from` rows to `room`, or the decode step of
-## `width` rows whose prompts are `length` tokens (`decoded`) at the KV `room` it is logged with.
+## `width` rows whose prompts are `length` tokens (`decoded`) at the KV `room` it is logged with. Over a slot cache
+## (`Serving.slotted?`, ml#557) of `slots` slots of `room` rows: the writes of a prompt of `tokens` into the first slot
+## and into another (`SlotFill`), and the decode step of `width` slots (`SlotDecode`).
 enum WarmJob
   Prefill(Int)
   Grow(Int, Int)
   Decode(Int, Int, Int)
+  SlotFill(Int, Int, Int)
+  SlotDecode(Int, Int, Int)
 end
 
 ## Where the warm-ups of the replicas wait for each other (ml#521): `count` holds how many meets came so far, and the
@@ -171,11 +175,20 @@ def start(
     meeting = some(meeting_of(opened.size))
   end
 
+  # over a slot cache the slots hold the room of the `warm` tokens from the start, so that they never grow (ml#557)
+  run_limits = limits
+  if meeting.some?
+    run_limits = limits.with(slot_room: warm_rooms(warm, opened[0].model.config.max_position_embeddings).last)
+  end
+
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
-    prepare = ->(g: Generate.Generator) { warmed_into(o.with(generator: g), limits, warm, i, meeting, out, at_once) }
-    case Serving.start(o.generator, limits, prepare: some(prepare))
+    prepare = ->(g: Generate.Generator) {
+      warmed_into(o.with(generator: g), run_limits, warm, i, meeting, out, at_once)
+    }
+
+    case Serving.start(o.generator, run_limits, prepare: some(prepare))
       ok(serving) ->
         started = started.push(serving)
         outs = outs.push(out)
@@ -315,6 +328,14 @@ def warmed_into(
         end
 
         basic = Serving.widths(o.generator, limits).map { |w| WarmJob.Decode(w, 1, 8) }
+        if Serving.slotted?(o.generator, limits)
+          # the writes of the 1-token prompts first, which every decode job shares
+          slots = Serving.batch_width(o.generator, limits)
+          fill = WarmJob.SlotFill(1, slots, limits.slot_room)
+          try warmed_by(o.generator, "#{o.backend}", label(fill)) do run_job(o.generator, fill) end
+          basic = Serving.widths(o.generator, limits).map { |w| WarmJob.SlotDecode(w, slots, limits.slot_room) }
+        end
+
         precompiled(o, "#{o.backend}", basic, at_once)
       end
 
@@ -464,6 +485,21 @@ def warmup(generator: Generate.Generator, limits: Serving.Limits, reverse: Bool 
     return ok(Warmup(widths: widths, compiles: Generate.compiles(generator) - before))
   end
 
+  if Serving.slotted?(generator, limits)
+    order = targets
+    if reverse
+      order = targets.reverse
+    end
+
+    slots = try Generate.open_slots(Serving.batch_width(generator, limits), limits.slot_room)
+    for w in order
+      slots = try slot_decoded(generator, slots, w)
+    end
+
+    Generate.close_slots(slots)
+    return ok(Warmup(widths: order, compiles: Generate.compiles(generator) - before))
+  end
+
   caches: List[Generate.Cache] = []
   for _ in 0...max_width
     case Generate.step(generator, Generate.start(), [0])
@@ -540,11 +576,26 @@ def warm_grouped(
   decodes = widths.flat_map { |w2| rooms.map { |room| WarmJob.Decode(w2, [room / 2, 1].max.unwrap!, room) } }
   # the prompts of the decode steps too, so that the decode group's tasks find them compiled
   lengths = ([1] + rooms + rooms.map { |room| [room / 2, 1].max.unwrap! }).uniq
+  slotted = Serving.slotted?(g, limits)
+  if slotted
+    # over slots of the room of `warm` from the start: the writes of each prompt, and a step per width; a prompt one
+    # token short of a room has the cache of that room and leaves a row for the next token, and the 1-token prompt
+    # has the cache of the smallest room (one prompt per cache, as two jobs at once would compile it twice)
+    slots = Serving.batch_width(g, limits)
+    smallest = rooms.min.unwrap!
+    lengths = [1] + rooms.select { |room| room > smallest }.map { |room| room - 1 }
+    decodes = widths.map { |w2| WarmJob.SlotDecode(w2, slots, limits.slot_room) }
+  end
+
   prompts = warm_jobs(o, device, lengths.map { |n| WarmJob.Prefill(n) }, at_once)
   meet(meeting, i)
   grows: Result[Void] = ok()
   if prompts.ok?
     growths = rooms.flat_map { |room| rooms.select { |f| f < room }.map { |from| WarmJob.Grow(from, room) } }
+    if slotted
+      growths = lengths.map { |n| WarmJob.SlotFill(n, Serving.batch_width(g, limits), limits.slot_room) }
+    end
+
     grows = warm_jobs(o, device, growths, at_once)
   end
 
@@ -628,6 +679,56 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       Generate.finish(try Generate.grown(g, held.cache, room))
       ok()
     WarmJob.Decode(width, length, _) -> decoded(g, width, length)
+    WarmJob.SlotFill(tokens, slots, room) ->
+      q = try Generate.open_slots(slots, room)
+      for slot in 0...[2, slots].min.unwrap!
+        q = try filled_slot(g, q, slot, tokens)
+      end
+
+      Generate.close_slots(q)
+      ok()
+    WarmJob.SlotDecode(width, slots, room) ->
+      q = try Generate.open_slots(slots, room)
+      q = try slot_decoded(g, q, width)
+      Generate.close_slots(q)
+      ok()
+  end
+end
+
+## `slots` with a prompt of `tokens` zero ids in its free `slot`; consumed, even when this fails.
+def filled_slot(g: Generate.Generator, slots: Generate.Slots, slot: Int, tokens: Int) -> Result[Generate.Slots]
+  case Generate.step(g, Generate.start(), List.repeat(0, tokens))
+    ok(p) ->
+      filled = Generate.fill_slot(g, slots, slot, p.cache)
+      if not filled.ok?
+        Generate.finish(p.cache)
+        Generate.close_slots(slots)
+      end
+
+      filled
+    error(e) ->
+      Generate.close_slots(slots)
+      error(e.message)
+  end
+end
+
+## One decode step of the first `width` slots of `slots`, the slots past them freed first and the free ones of them
+## given a 1-token prompt, as a serving step of `width` rows; consumed, even when this fails.
+def slot_decoded(g: Generate.Generator, slots: Generate.Slots, width: Int) -> Result[Generate.Slots]
+  q = slots
+  for slot in 0...q.lengths.size
+    if slot >= width
+      q = Generate.release_slot(q, slot)
+    elsif q.lengths[slot] < 0
+      q = try filled_slot(g, q, slot, 1)
+    end
+  end
+
+  case Generate.step_slots(g, q, (0...width).map { |r| Generate.SlotRow(slot: r, id: 0) })
+    ok(b) -> ok(b.slots)
+    error(e) ->
+      Generate.close_slots(q)
+      error(e.message)
   end
 end
 
@@ -636,6 +737,8 @@ def label(job: WarmJob) -> String
     WarmJob.Prefill(tokens) -> "prefill tokens=#{tokens}"
     WarmJob.Grow(from, room) -> "grow #{from}->#{room}"
     WarmJob.Decode(width, _, room) -> "decode width=#{width} room=#{room}"
+    WarmJob.SlotFill(tokens, slots, room) -> "slot fill tokens=#{tokens} slots=#{slots} room=#{room}"
+    WarmJob.SlotDecode(width, slots, room) -> "slot decode width=#{width} slots=#{slots} room=#{room}"
   end
 end
 

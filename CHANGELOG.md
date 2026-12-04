@@ -30,6 +30,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- On XLA, when `--max-active` is at most `--max-batch`, the decode steps run over a slot cache written in place, so a step copies no KV cache; `--warm-context` warms the writes into the slots and the steps of each width (ml#557).
 - The default `--warm-jobs` counts 4 GiB of free memory a compile, not 20: a `neuronx-cc` of Qwen3-8B holds 2.5 to 2.7 GB, so an `inf2.8xlarge` runs 8 compiles at once for one replica, not 3 (ml#552).
 - `--log-level debug` prints, per warmed plan on XLA, its products that read weights in half or in F32 and the ops that widen or transpose a weight (ml#555).
 - `--split N` with `--backend xla` serves a replica per `N` XLA devices, its model split by heads over them (ml#250).
@@ -45,6 +46,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Serving` decodes over `Generate.Slots` on XLA when every active sequence has a slot (`Serving.slotted?`); `Limits.slot_room` and `Generate.open_slots(count, room)` set the rows the slots hold from the start (ml#557).
 - On XLA `Generate.step_slots` decodes a batch over one KV cache per layer, `[slots, kv_heads, room, head_dim]`, written in place: no cache is copied into a batch per step; `open_slots`, `fill_slot` (a prefilled cache into a slot), `free_slot` and `release_slot` manage it, and the ids are those of `step_batch` (ml#557).
 - **Breaking:** `KvDecoder.Request.half` (the dtype a step keeps its cache in, or none) replaces `Request.compiled`, and `Stepping.cached(t, half)` takes that dtype (ml#491).
 - On XLA a Qwen3 of `BF16` weights keeps its KV cache in `BF16`, half the memory and the reads of an `F32` cache: each new key and value is rounded once when written, and the attention widens the cache inside the program (`AGENTICA_ML_KV_F32=1` keeps `F32`; not yet checked against Hugging Face's ids on a NeuronCore, ml#491).

@@ -97,9 +97,13 @@ sequences fit.
 On XLA a step's plan is one per batch width and KV room: a cache grows to
 the room it needs (powers of two from 8) before the step, every row of a batch grows to the batch's room, and a batch
 is padded to the next power of two up to `--max-batch` (and `--max-active`) with copies of a row whose answers are
-dropped; `/metrics` counts those steps in `padded_runs`.
+dropped; `/metrics` counts those steps in `padded_runs`. When `--max-active` is at most `--max-batch` (and without
+`--kv-blocks`), the rows decode over a slot cache instead (ml#557): one KV tensor per layer with a slot per active
+sequence, written in place, so a step copies no cache. A step runs the slots up to the highest one in use, padded to
+a power of two, and with `--warm-context` the slots hold the room of `N` tokens from the start.
 `--warm-context N` compiles every plan of prompts and answers up to `N` tokens before the listener starts: the prefill
-of each room, the growth of each smaller room to it, and the decode step of each width at each room, each compile
+of each room, the growth of each smaller room to it, and the decode step of each width at each room (over a slot
+cache: the write of each prompt into a slot, and the decode step of each width), each compile
 logged as `warming DEVICE: ... compile_ms=...`. On Neuron, where a plan compiles for a minute or more the first time
 (the Neuron compile cache keeps it for the next start), serving without it compiles while requests wait. The flag
 works on XLA only (elsewhere it does nothing) and is refused with `--kv-blocks`, whose paged steps it does not cover.
