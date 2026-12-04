@@ -3,7 +3,7 @@
 ##
 ## `open` reads the header and nothing else, and checks it whole: every length against the file, every tensor inside
 ## the data and clear of the others. A float tensor (F32, F16, BF16) is read from its byte range by the backend, as
-## for safetensors (`shard.agc`). Only the version 3 of the format and the `qwen3` architecture are read.
+## for safetensors (`shard.agc`). Only version 3 of the format and the `qwen3` architecture are read.
 
 import Binary from "std/binary"
 import Shards from "shard"
@@ -119,11 +119,13 @@ def open(path: String) -> Result[Header]
   error("#{path}: unreachable")
 end
 
-## The file as a `Shard` that `Hub` reads tensors from, the names those of Hugging Face's checkpoint of the same
-## architecture. An architecture other than `qwen3` is an error that names it.
+## The file as a `Shard` that `Hub` reads tensors from, under Hugging Face's tensor names (`qwen3` only; another
+## architecture is an error that names it). Other GGUF architectures build a `Hub.Checkpoint` directly via
+## `Hub.gguf_checkpoint(h)`.
 def shard(h: Header) -> Result[Shards.Shard]
   arch = try string(h, "general.architecture")
   return error("#{h.path}: the architecture #{arch} has no tensor names here (only qwen3)") if arch != "qwen3"
+
   entries: Map[String, Shards.Entry] = {}
   origin: Map[String, String] = {}
   for e in h.tensors
@@ -229,8 +231,57 @@ def ints(h: Header, key: String) -> Result[List[Int]]
   ok(out)
 end
 
+## The booleans of the array under `key`, read from the file now.
+def bools(h: Header, key: String) -> Result[List[Bool]]
+  items = try array_of(h, key)
+  return error("#{h.path}: #{key} is not an array of booleans") if items.kind != 7
+  b = try items_bytes(h, items)
+  out: List[Bool] = []
+  at = 0
+  for _ in 0...items.count
+    r = try flag(b, at, b.size)
+    case r.value
+      Value.Bool(v) -> out = out.push(v)
+      _ -> return error("#{h.path}: #{key} has an item that is not a boolean")
+    end
+
+    at = r.at
+  end
+
+  ok(out)
+end
+
 ## Whether the file has a key-value `key`.
 def has?(h: Header, key: String) -> Bool = h.values.key?(key)
+
+## The entry of the tensor `name` in `h`, or an error naming `h.path` and `name`.
+def tensor_entry(h: Header, name: String) -> Result[Shards.Entry]
+  for e in h.tensors
+    return ok(e) if e.name == name
+  end
+
+  error("#{h.path}: no tensor #{name}")
+end
+
+## Whether `h` has a tensor named `name`.
+def has_tensor?(h: Header, name: String) -> Bool
+  for e in h.tensors
+    return true if e.name == name
+  end
+
+  false
+end
+
+## Whether any tensor in `h` ends with `.{suffix}` for a suffix in `suffixes`.
+def has_any_bias?(h: Header, suffixes: List[String]) -> Bool
+  for e in h.tensors
+    for suffix in suffixes
+      return true if e.name.end_with?(".#{suffix}")
+    end
+  end
+
+  false
+end
 
 private
 

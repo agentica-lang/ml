@@ -465,6 +465,7 @@ def gguf_file(out):
         ("t.i64", 11, -2**40), ("t.f64", 12, 0.1), ("t.str", 8, "h\u00e9llo"),
         ("t.arr_u32", 9, (4, [1, 2, 3])), ("t.arr_str", 9, (8, ["a", "bc", ""])), ("t.arr_empty", 9, (4, [])),
         ("t.arr_i16", 9, (3, [-2, 7])),
+        ("t.arr_bool", 9, (7, [True, False, True])),
         ("qwen3.rope.freq_base", 6, 1000000.0),
     ]
     f32 = [1.5, -2.25, 0.0, 3.0, 0.5, -0.125]
@@ -490,6 +491,12 @@ def gguf_file(out):
         tensors.append((name, dims, GGML_TYPES[dtype], raw))
         expected[names[name]] = decoded(tensor(dtype, shape, values))
     gguf(out / "model.gguf", kvs, tensors)
+    q4_raw, q4_dims = g_tensor("F32", [2, 2], [1.0, 2.0, 3.0, 4.0])
+    gguf(
+        out / "qwen4exp.gguf",
+        [("general.architecture", 8, "qwen4exp")],
+        [("token_embd.weight", q4_dims, 0, q4_raw), ("blk.0.attn_qkv_gate.weight", q4_dims, 0, q4_raw)],
+    )
     # one Q5_K block (256 values, 176 bytes) that is all of the data: the file opens, and reading the tensor is refused
     gguf(out / "q5k.gguf", [kvs[0]], [("blk.0.ffn_up.weight", [256, 1], GGML_TYPES["Q5_K"], bytes(176))])
     # big enough for `weights: F16`: a table, a BF16 matrix and an F32 one

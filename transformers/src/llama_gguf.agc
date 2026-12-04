@@ -8,7 +8,6 @@
 import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
-import Shards from "pkg/hub/shard"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Lift from "lift"
@@ -30,7 +29,7 @@ def read_config(h: Gguf.Header) -> Result[Llama.Config]
   arch = try Gguf.string(h, "general.architecture")
   return error("#{h.path}: general.architecture is #{arch}, not llama") if arch != "llama"
 
-  embd = try find_tensor(h, "token_embd.weight")
+  embd = try Gguf.tensor_entry(h, "token_embd.weight")
   return error("#{h.path}: token_embd.weight must have rank 2, got #{embd.shape}") if embd.shape.size != 2
 
   kv_heads = 0
@@ -84,9 +83,9 @@ def read_config(h: Gguf.Header) -> Result[Llama.Config]
     rms_norm_eps: try Gguf.float(h, "llama.attention.layer_norm_rms_epsilon"),
     rope_theta: rope_theta,
     hidden_act: "silu",
-    tie_word_embeddings: not has_tensor?(h, "output.weight"),
-    attention_bias: has_any_bias?(h, ["attn_q.bias", "attn_k.bias", "attn_v.bias", "attn_output.bias"]),
-    mlp_bias: has_any_bias?(h, ["ffn_gate.bias", "ffn_up.bias", "ffn_down.bias"]),
+    tie_word_embeddings: not Gguf.has_tensor?(h, "output.weight"),
+    attention_bias: Gguf.has_any_bias?(h, ["attn_q.bias", "attn_k.bias", "attn_v.bias", "attn_output.bias"]),
+    mlp_bias: Gguf.has_any_bias?(h, ["ffn_gate.bias", "ffn_up.bias", "ffn_down.bias"]),
   )
 
   config = try Llama.with_defaults(raw)
@@ -114,7 +113,7 @@ def load(
       return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
     end
 
-    c = checkpoint_of(h)
+    c = Hub.gguf_checkpoint(h)
     rope = try rope_of(c, config)
     width = config.hidden_size
     side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
@@ -167,45 +166,6 @@ private
 struct LinearSpec
   name: String
   shape: List[Int]
-end
-
-def checkpoint_of(h: Gguf.Header) -> Hub.Checkpoint
-  entries: Map[String, Shards.Entry] = {}
-  weight_map: Map[String, String] = {}
-  file = h.path.split("/").last
-  for e in h.tensors
-    entries = entries.put(e.name, e)
-    weight_map = weight_map.put(e.name, file)
-  end
-
-  shard = Shards.Shard(path: h.path, base: h.base, entries: entries, metadata: {})
-  Hub.Checkpoint(shards: {file: shard}, weight_map: weight_map, gguf: some(h))
-end
-
-def find_tensor(h: Gguf.Header, name: String) -> Result[Shards.Entry]
-  for e in h.tensors
-    return ok(e) if e.name == name
-  end
-
-  error("#{h.path}: no tensor #{name}")
-end
-
-def has_tensor?(h: Gguf.Header, name: String) -> Bool
-  for e in h.tensors
-    return true if e.name == name
-  end
-
-  false
-end
-
-def has_any_bias?(h: Gguf.Header, suffixes: List[String]) -> Bool
-  for e in h.tensors
-    for suffix in suffixes
-      return true if e.name.end_with?(".#{suffix}")
-    end
-  end
-
-  false
 end
 
 ## The rope of the file: adjacent pairs, and the frequencies `rope_theta^(-2i / head_dim)` divided by

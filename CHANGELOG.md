@@ -10,11 +10,13 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### hub
 
+- `Gguf.bools` reads GGUF boolean arrays, `Gguf.tensor_entry`, `Gguf.has_tensor?` and `Gguf.has_any_bias?` inspect GGUF tensor entries, `Hub.gguf_checkpoint` opens a parsed header with raw GGUF tensor names, and `GgufWrite.Meta` adds `Bools` and `I64s` (ml#576).
 - `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (keeping quantized blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
 - `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
 
 ### tensor
 
+- `ShapeRules` gains the pure V-head permutation and fused-split helpers of `qwen4exp` GGUF checkpoints (`v_head_order`, `v_head_inverse`, `attn_qkv_gate_splits`, `ssm_qkv_splits`, `ssm_beta_alpha_splits`, `hc_down_inject_splits`, `splits_cover?`; ml#576).
 - Rank-3 quantized weights (`Q8_0`, `Q4_K`, `Q6_K`) stay as blocks on ggml in `Tensor.from_file`, `Load.weight` and `Tensor.expert_matmul` (`ggml_mul_mat_id`), without dequantizing to `F32` (ml#576).
 - `FloatFormat.Q5_0` and `Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)` read and dequantize Q5_0 blocks (32 values in 22 bytes) and selected rows of a file into an `F32` `[ids, width]` tensor via `pread` (ml#576).
 - `Xla.free_bytes(device)`: the free memory of an XLA device when its plugin tells it, none on our CPU plugin (ml#558).
@@ -51,6 +53,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Qwen4Gguf.open` loads `qwen4exp` F32 GGUF checkpoints into `Qwen4Exp` (ml#576).
 - `Bpe.open_gguf` reads the `qwen4` pre-tokenizer (`PATTERN_MARKS`, `ignore_merges`, no NFC normalization), and `Chat.apply("qwen4_moe", ...)` formats its chat prompt with `reasoning_effort` (ml#576).
 - On XLA `generate` reads each id one step behind: the id stays on the device as the next step's input (`Generate.step_held`), a stop is found one step late and that step thrown away; `AGENTICA_ML_READ_BEHIND=0` waits for each id (ml#493).
 - `Qwen4Exp.open` reads Qwen4 MoE checkpoints (`qwen4_moe`, such as Qwen4-35B-A3B): the experts of a layer fused as `experts.gate_up_proj` and `experts.down_proj`, and the indexer defaults of its config (ml#576).

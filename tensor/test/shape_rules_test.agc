@@ -157,3 +157,79 @@ def test_a_reused_slot_never_shows_stale_rows() -> Result[Void]
 
   ok()
 end
+
+def test_the_qwen4_v_head_order_and_its_inverse_undo_each_other() -> Result[Void]
+  # [k_heads, v_heads]: equal heads, symmetric 2/4, asymmetric 2/6 and 16/32 (Qwen4-35B-A3B)
+  for pair in [[1, 1], [4, 4], [1, 3], [2, 4], [2, 6], [16, 32]]
+    k = pair[0]
+    v = pair[1]
+    order = ShapeRules.v_head_order(k, v)
+    inv = ShapeRules.v_head_inverse(k, v)
+    try Test.eq(order.size, v)
+    try Test.eq(inv.size, v)
+    for i in 0...v
+      try Test.assert(order[i] >= 0 and order[i] < v, "order in range")
+      try Test.assert(inv[i] >= 0 and inv[i] < v, "inverse in range")
+      try Test.eq(inv[order[i]], i)
+      try Test.eq(order[inv[i]], i)
+    end
+  end
+
+  # Concrete asymmetric case: k=2, v=6 (group=3)
+  try Test.eq(ShapeRules.v_head_order(2, 6), [0, 3, 1, 4, 2, 5])
+  try Test.eq(ShapeRules.v_head_inverse(2, 6), [0, 2, 4, 1, 3, 5])
+
+  # Bad inputs return [] without crashing
+  for bad in [[0, 4], [2, 0], [-1, 4], [3, 4]]
+    try Test.eq(ShapeRules.v_head_order(bad[0], bad[1]), [])
+    try Test.eq(ShapeRules.v_head_inverse(bad[0], bad[1]), [])
+  end
+
+  ok()
+end
+
+def test_the_qwen4_fused_splits_cover_their_fused_dims_with_no_gap_or_overlap() -> Result[Void]
+  qkv_gate = ShapeRules.attn_qkv_gate_splits([256, 16], 16, 2, 16, 6, 16)
+  try Test.eq(qkv_gate, [0, 160, 160, 96])
+  try Test.assert(ShapeRules.splits_cover?(qkv_gate, 256), "qkv_gate covers 256")
+
+  qkv = ShapeRules.ssm_qkv_splits([160, 16], 2, 16, 6, 16)
+  try Test.eq(qkv, [0, 64, 64, 96])
+  try Test.assert(ShapeRules.splits_cover?(qkv, 160), "ssm_qkv covers 160")
+
+  beta_alpha = ShapeRules.ssm_beta_alpha_splits([12, 16], 16, 6)
+  try Test.eq(beta_alpha, [0, 6, 6, 6])
+  try Test.assert(ShapeRules.splits_cover?(beta_alpha, 12), "ssm_beta_alpha covers 12")
+
+  hc = ShapeRules.hc_down_inject_splits([6, 32], 16, 4, 2)
+  try Test.eq(hc, [0, 4, 4, 2])
+  try Test.assert(ShapeRules.splits_cover?(hc, 6), "hc_down_inject covers 6")
+
+  # Real Qwen4-35B-A3B dims
+  try Test.assert(
+    ShapeRules.splits_cover?(ShapeRules.attn_qkv_gate_splits([12288, 2048], 2048, 16, 128, 32, 128), 12288),
+    "35B qkv_gate",
+  )
+
+  try Test.assert(
+    ShapeRules.splits_cover?(ShapeRules.ssm_beta_alpha_splits([64, 2048], 2048, 32), 64),
+    "35B ssm_beta_alpha",
+  )
+
+  try Test.assert(
+    ShapeRules.splits_cover?(ShapeRules.hc_down_inject_splits([260, 8192], 2048, 256, 4), 260),
+    "35B hc_down_inject",
+  )
+
+  # Bad inputs return [] without crashing, and splits_cover? rejects gaps/overlaps
+  try Test.eq(ShapeRules.attn_qkv_gate_splits([255, 16], 16, 2, 16, 6, 16), [])
+  try Test.eq(ShapeRules.attn_qkv_gate_splits([256, 15], 16, 2, 16, 6, 16), [])
+  try Test.eq(ShapeRules.attn_qkv_gate_splits([256], 16, 2, 16, 6, 16), [])
+  try Test.eq(ShapeRules.ssm_qkv_splits([161, 4], 2, 16, 6, 16), [])
+  try Test.eq(ShapeRules.ssm_beta_alpha_splits([12, 15], 16, 6), [])
+  try Test.eq(ShapeRules.hc_down_inject_splits([6, 32], 16, 4, 1), [])
+  try Test.assert(not ShapeRules.splits_cover?([0, 3, 4, 2], 6), "gap refused")
+  try Test.assert(not ShapeRules.splits_cover?([0, 4, 3, 3], 6), "overlap refused")
+  try Test.assert(not ShapeRules.splits_cover?([0, 0, 0, 6], 6), "empty split refused")
+  Test.assert(not ShapeRules.splits_cover?([], 6), "empty list refused")
+end

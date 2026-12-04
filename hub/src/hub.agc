@@ -40,13 +40,17 @@ end
 def open_gguf(path: String) -> Result[Checkpoint]
   header = try Gguf.open(path)
   shard = try Gguf.shard(header)
-  file = path.split("/").last
-  weight_map: Map[String, String] = {}
-  for name in shard.entries.keys
-    weight_map = weight_map.put(name, file)
+  ok(of_shard(path.split("/").last, shard, some(header)))
+end
+
+## The checkpoint of a parsed GGUF header `h`, keeping its GGUF tensor names as stored.
+def gguf_checkpoint(h: Gguf.Header) -> Checkpoint
+  entries: Map[String, Shards.Entry] = {}
+  for e in h.tensors
+    entries = entries.put(e.name, e)
   end
 
-  ok(Checkpoint(shards: {file: shard}, weight_map: weight_map, gguf: some(header)))
+  of_shard(h.path.split("/").last, Shards.Shard(path: h.path, base: h.base, entries: entries, metadata: {}), some(h))
 end
 
 def open_index(path: String) -> Result[Checkpoint]
@@ -131,6 +135,15 @@ def metadata(c: Checkpoint) -> Map[String, Map[String, String]]
 end
 
 private
+
+def of_shard(file: String, shard: Shards.Shard, gguf: Optional[Gguf.Header] = none) -> Checkpoint
+  weight_map: Map[String, String] = {}
+  for name in shard.entries.keys
+    weight_map = weight_map.put(name, file)
+  end
+
+  Checkpoint(shards: {file: shard}, weight_map: weight_map, gguf: gguf)
+end
 
 ## `r`, with `prefix: ` before its error.
 def within[T](prefix: String, r: Result[T]) -> Result[T]

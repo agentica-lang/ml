@@ -123,10 +123,13 @@ The test fixtures drop the `model.` part of the prefix
 
 ## GGUF
 
-`gguf.agc` reads version 3 files and the `qwen3` architecture only
-(another one is an error that names it). Little-endian files only, which is
-every file in use. `Hub.open` takes a file for GGUF by its `.gguf` extension,
-not by its magic. It is the same design as safetensors:
+`gguf.agc` reads version 3 files and `Hub.open` maps tensor names for the
+`qwen3` architecture only (another one in `Gguf.shard` is an error that names
+it; `Hub.gguf_checkpoint(h)` builds a `Hub.Checkpoint` keeping raw GGUF tensor
+names as stored for model-specific loaders such as `LlamaGguf` and `Qwen4Gguf`).
+Little-endian files only, which is every file in use. `Hub.open` takes a file
+for GGUF by its `.gguf` extension, not by its magic. It is the same design as
+safetensors:
 
 - **Checked whole at `open`**: the magic, the version, the counts against the
   size of the file, every string and array length, the alignment (a power of
@@ -137,18 +140,21 @@ not by its magic. It is the same design as safetensors:
   most 256 MiB); an array is skipped, not decoded, so a vocabulary of 150000
   strings costs a length read each, and is read only when asked for.
 - **One reader for both formats.** A GGUF becomes a `Shards.Shard` (`shard.agc`,
-  which safetensors fills too), with the names of Hugging Face's checkpoint
-  (`blk.N.attn_q.weight` is `model.layers.N.self_attn.q_proj.weight`; the
-  table is `BLOCK_NAMES` and `TOP_NAMES`) and the shape the other way round
+  which safetensors fills too), with the names of Hugging Face's checkpoint for
+  `qwen3` (`blk.N.attn_q.weight` is `model.layers.N.self_attn.q_proj.weight`; the
+  table is `BLOCK_NAMES` and `TOP_NAMES`) or raw GGUF names via
+  `Hub.gguf_checkpoint`, and the shape the other way round
   (GGUF lists the first dimension last). So `Hub.tensor`, `Load.*` and the
   half path (`weights: F16`) work on it unchanged: an F32, F16 or BF16 tensor
   is one `Tensor.from_file` of its byte range. No row permutation applies to
   Qwen3 (checked against the F32 file of llama.cpp's converter, value for
-  value); a Llama-style rope would need one.
-- **The config is the file's key-values** (`Qwen3.gguf_config`): the key-values
-  are typed (`Gguf.int`, `Gguf.float`, `Gguf.string`; `Gguf.strings` and
-  `Gguf.ints` read an array from the file, which `open` skipped), and
-  `Hub.Checkpoint.gguf` keeps the header. `rope.scaling.*` is refused.
+  value); a Llama-style rope or Qwen4-Exp V-head layout needs one.
+- **The config is the file's key-values** (`Qwen3.gguf_config`, `Qwen4Gguf.read_config`):
+  the key-values are typed (`Gguf.int`, `Gguf.float`, `Gguf.string`;
+  `Gguf.strings`, `Gguf.ints` and `Gguf.bools` read an array from the file,
+  which `open` skipped; `Gguf.tensor_entry`, `Gguf.has_tensor?` and
+  `Gguf.has_any_bias?` inspect tensor entries), and `Hub.Checkpoint.gguf` keeps
+  the header. `rope.scaling.*` is refused.
 - **A tied model's loaded copy holds its table twice.** llama.cpp writes
   `output.weight` for a tied model too (the file is as large as the
   safetensors one, which keeps `lm_head.weight` as well), and the loader then
