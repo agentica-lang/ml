@@ -217,6 +217,7 @@ def test_sigmoid_saturates_at_the_edges() -> Result[Void]
         ok([try Tensor.to_dtype(try Tensor.sigmoid(try Tensor.to_dtype(ts[0], dtype)), Tensor.Dtype.F32)])
       },
     )
+
     got = try Support.values((try Trace.run(compiled, [x]))[0])
     try Test.eq([got[0], got[2], got[3], got[4], got[5], got[7]], [1.0, 1.0, 0.0, 0.0, 1.0, 0.5])
     try Test.assert(got[6] != got[6], "sigmoid(NaN) = #{got[6]}")
