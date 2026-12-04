@@ -99,6 +99,32 @@ def test_xla_rejects_a_device_other_than_cpu() -> Result[Void]
   end
 end
 
+def test_fp8_types_constants_and_comparisons_emit_stablehlo() -> Result[Void]
+  dtype = Tensor.Dtype.F8E4M3FN
+  nan = Tensor.Values.Float(Float.from_bits(9221120237041090560))
+  m = try Trace.stablehlo(
+    [spec([1], dtype)],
+    ->(xs: List[Tensor.Tensor]) {
+      zeros = try Tensor.zeros([1], dtype, Tensor.Backend.Trace)
+      filled = try Tensor.full([1], nan, dtype, Tensor.Backend.Trace)
+      ok([try Tensor.lt(xs[0], zeros), filled])
+    },
+  )
+
+  try Test.assert(m.text.include?("%arg0: tensor<1xf8E4M3FN>"), m.text)
+  try Test.assert(m.text.include?("dense<0.0> : tensor<1xf8E4M3FN>"), m.text)
+  try Test.assert(m.text.include?("dense<0x7F> : tensor<1xf8E4M3FN>"), m.text)
+  try Test.assert(m.text.include?("comparison_type FLOAT"), m.text)
+  inf = Tensor.Values.Float(Float.from_bits(9218868437227405312))
+  r = Trace.stablehlo(
+    [spec([1], dtype)],
+    ->(_xs: List[Tensor.Tensor]) { ok([try Tensor.full([1], inf, dtype, Tensor.Backend.Trace)]) },
+  )
+
+  try Test.error?(r)
+  Test.assert(r.message.include?("F8E4M3FN has no infinity"), r.message)
+end
+
 ## A slice is `stablehlo.slice` with the start and end of each dimension.
 def test_a_slice_names_its_extents() -> Result[Void]
   m = try Trace.stablehlo(

@@ -60,40 +60,40 @@ end
 
 ## Creation: zeros of `shape` and `dtype` on `device`.
 def zeros(device: Types.Device, shape: List[Int], dtype: Types.Dtype) -> Result[Types.Tensor]
-  _ = try ready(device, "zeros")
+  _ = try ready(device, "zeros", dtype)
   filled("zeros", device, shape, dtype, 0.0)
 end
 
 ## Creation: ones of `shape` and `dtype` on `device`.
 def ones(device: Types.Device, shape: List[Int], dtype: Types.Dtype) -> Result[Types.Tensor]
-  _ = try ready(device, "ones")
+  _ = try ready(device, "ones", dtype)
   filled("ones", device, shape, dtype, 1.0)
 end
 
 ## Creation: `empty` is deterministic zeros, as in the reference: there is no
 ## uninitialized memory to expose over a boundary that fills every element.
 def empty(device: Types.Device, shape: List[Int], dtype: Types.Dtype) -> Result[Types.Tensor]
-  _ = try ready(device, "empty")
+  _ = try ready(device, "empty", dtype)
   filled("empty", device, shape, dtype, 0.0)
 end
 
 ## Creation: every element `value` (tagged for `dtype`).
 def full(device: Types.Device, shape: List[Int], value: Types.Values, dtype: Types.Dtype) -> Result[Types.Tensor]
-  _ = try ready(device, "full")
+  _ = try ready(device, "full", dtype)
   x = try TorchDtypes.value_to_float(value, dtype)
   filled("full", device, shape, dtype, x)
 end
 
 ## Creation: zeros of the shape and dtype of `t`; its values are not read.
 def like(device: Types.Device, t: Types.Tensor) -> Result[Types.Tensor]
-  _ = try ready(device, "like")
+  _ = try ready(device, "like", t.dtype)
   filled("like", device, t.shape, t.dtype, 0.0)
 end
 
 ## Creation: `start, start + step, ...` below `stop` (above for `step < 0`),
 ## integer dtypes only: positions are indices (`tensor/DESIGN.md` §5).
 def arange(device: Types.Device, start: Int, stop: Int, step: Int, dtype: Types.Dtype) -> Result[Types.Tensor]
-  _ = try ready(device, "arange")
+  _ = try ready(device, "arange", dtype)
   return error("arange needs an Int dtype, got #{TorchDtypes.name(dtype)}") if !TorchDtypes.is_int_dtype(dtype)
   return error("arange needs a nonzero step, got #{step}") if step == 0
   values: List[Float] = []
@@ -115,7 +115,7 @@ end
 
 ## Creation: the one `value` as a rank-0 tensor.
 def scalar_to_tensor(device: Types.Device, value: Types.Values, dtype: Types.Dtype) -> Result[Types.Tensor]
-  _ = try ready(device, "scalar_to_tensor")
+  _ = try ready(device, "scalar_to_tensor", dtype)
   x = try TorchDtypes.value_to_float(value, dtype)
   from_values("scalar_to_tensor", device, [], dtype, [x])
 end
@@ -134,7 +134,7 @@ def from_list(
   shape: List[Int],
   dtype: Types.Dtype,
 ) -> Result[Types.Tensor]
-  _ = try ready(device, "from_list")
+  _ = try ready(device, "from_list", dtype)
   n = try TorchShapes.volume(shape)
   return error("from_list needs #{n} values for #{shape}, got #{data.size}") if data.size != n
   values: List[Float] = []
@@ -156,7 +156,7 @@ def from_file(
   format: Types.FloatFormat,
   dtype: Types.Dtype = Types.Dtype.F32,
 ) -> Result[Types.Tensor]
-  _ = try ready(device, "from_file")
+  _ = try ready(device, "from_file", dtype)
   if FileRange.agentica_read?()
     n = try Types.volume(shape)
     return from_bytes(
@@ -180,7 +180,7 @@ def from_bytes(
   format: Types.FloatFormat,
   dtype: Types.Dtype = Types.Dtype.F32,
 ) -> Result[Types.Tensor]
-  _ = try ready(device, "from_bytes")
+  _ = try ready(device, "from_bytes", dtype)
   one(device, dtype, shape) do Raw.from_bytes(bytes, shape, Types.file_code(format), TorchDtypes.code(dtype)) end
 end
 
@@ -738,7 +738,7 @@ end
 ## `t` in `dtype`: float to int truncates towards zero, anything nonzero
 ## becomes `true`, an int width that cannot hold a value is an `error`.
 def to_dtype(device: Types.Device, t: Types.Tensor, dtype: Types.Dtype) -> Result[Types.Tensor]
-  _ = try ready(device, "to_dtype")
+  _ = try ready(device, "to_dtype", dtype)
   h = try handle_of(t)
   one(device, dtype, t.shape) do Raw.to_dtype(h, TorchDtypes.code(dtype)) end
 end
@@ -889,7 +889,9 @@ def handle_of(t: Types.Tensor) -> Result[Raw.TensorHandle]
 end
 
 ## The one device libtorch's CPU release serves, and the module it needs.
-def ready(device: Types.Device, op: String) -> Result[Bool]
+def ready(device: Types.Device, op: String, dtype: Types.Dtype = Types.Dtype.F32) -> Result[Bool]
+  return error("#{op}: the torch backend holds no #{TorchDtypes.name(dtype)} tensor") if dtype == Types.Dtype.F8E4M3FN
+
   case device
     Types.Device.Cpu -> usable(op)
     _ -> error("#{op}: the torch backend runs on Cpu only, got #{Types.device_name(device)}")

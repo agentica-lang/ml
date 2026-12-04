@@ -19,6 +19,7 @@ def is_float_dtype(dtype: Types.Dtype) -> Bool
     Types.Dtype.F32 -> true
     Types.Dtype.F16 -> true
     Types.Dtype.BF16 -> true
+    Types.Dtype.F8E4M3FN -> true
     Types.Dtype.F64 -> true
     _ -> false
   end
@@ -121,6 +122,7 @@ def float_to_value(x: Float, dtype: Types.Dtype) -> Result[Types.Values]
     Types.Dtype.F32 -> ok(Types.Values.Float(x))
     Types.Dtype.F16 -> ok(Types.Values.Float(x))
     Types.Dtype.BF16 -> ok(Types.Values.Float(x))
+    Types.Dtype.F8E4M3FN -> ok(Types.Values.Float(x))
     Types.Dtype.F64 -> ok(Types.Values.Float(x))
     Types.Dtype.Bool ->
       return ok(Types.Values.Bool(true)) if x == 1.0

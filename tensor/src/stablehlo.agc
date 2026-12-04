@@ -2103,6 +2103,7 @@ def nan(dtype: Types.Dtype) -> Result[String]
     Types.Dtype.F32 -> ok("0x7FC00000")
     Types.Dtype.F16 -> ok("0x7E00")
     Types.Dtype.BF16 -> ok("0x7FC0")
+    Types.Dtype.F8E4M3FN -> ok("0x7F")
     Types.Dtype.F64 -> ok("0x7FF8000000000000")
     _ -> error("#{Types.dtype_name(dtype)} has no NaN")
   end
