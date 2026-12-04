@@ -1,0 +1,76 @@
+## Writes the StableHLO of the steps of the Qwen3 in DIR with `bf16` weights, split by heads over the two host devices
+## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode, a
+## two-row decode over slots and the slot fills. Each plan gets `<plan key>.mlir`, its phase in `<plan key>.phase`
+## (`Prompt`, `Decode` or `Any`) and the flags of Neuron's compiler for that phase in `<plan key>.flags`. The text does
+## not depend on the device, so `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
+## `agentica tools/neuron_emit.agc DIR OUT`.
+
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
+import Tensor from "pkg/tensor/tensor"
+import Trace from "pkg/tensor/trace"
+import Xla from "pkg/tensor/xla"
+
+SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+
+def main() -> Void
+  args = System.args()
+  if args.size != 2
+    puts("usage: agentica tools/neuron_emit.agc DIR OUT")
+    System.exit(2)
+  end
+
+  case emit(args[0], args[1])
+    ok(keys) -> puts(keys.join("\n"))
+    error(e) ->
+      puts("neuron_emit: #{e.message}")
+      System.exit(1)
+  end
+end
+
+def emit(dir: String, out: String) -> Result[List[String]]
+  devices = Xla.devices()
+  return error("two XLA devices needed, got #{devices.size}: set AGENTICA_ML_XLA_CPU_DEVICES=2") if devices.size != 2
+  m = try Qwen3.open(dir, Tensor.Backend.Xla(Tensor.Device.Group(devices)), Tensor.Dtype.BF16)
+  g = try Generate.open(m)
+  _ = try Generate.generate(g, [1, 2, 3], 2)
+  slots = try Generate.open_slots(2)
+  ids: List[Int] = []
+  for prompt in [[1, 2], [3, 4, 5]]
+    first = try Generate.step(g, Generate.start(), prompt)
+    slots = try Generate.fill_slot(g, slots, Generate.free_slot(slots), first.cache)
+    ids = ids.push(first.id)
+  end
+
+  picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r]) })
+  Generate.close_slots(picked.slots)
+  texts = try Generate.plan_texts(g)
+  Generate.close(g)
+  Qwen3.close_model(m)
+  for key in texts.keys
+    try File.write_text(try Path.join([out, "#{file_name(key)}.mlir"]), texts[key])
+    phase = phase_of(key)
+    try File.write_text(try Path.join([out, "#{file_name(key)}.phase"]), "#{phase}".split(".").last)
+    try File.write_text(try Path.join([out, "#{file_name(key)}.flags"]), Xla.compiler_flags(phase))
+  end
+
+  ok(texts.keys.map { |k| file_name(k) }.sort)
+end
+
+## The phase of the plan `key`: the one its key names (`... Phase.Prompt`, `... Phase.Decode`), a decode for a step over
+## slots (`slots WIDTH ROOM CAPACITY`), else `Any` (a slot's fill or growth), as `Generate` compiles them.
+def phase_of(key: String) -> Trace.Phase
+  return Trace.Phase.Prompt if key.end_with?("Prompt")
+  return Trace.Phase.Decode if key.end_with?("Decode")
+  words = key.split(" ")
+  return Trace.Phase.Decode if words.size == 4 and words[0] == "slots" and words[1].to_i.ok?
+  Trace.Phase.Any
+end
+
+## A plan key as a file name: its letters, digits, `-` and `_`, every other character `_`.
+def file_name(key: String) -> String = key.split("").map { |c| safe(c) }.join("")
+
+def safe(c: String) -> String
+  return c if SAFE.include?(c)
+  "_"
+end

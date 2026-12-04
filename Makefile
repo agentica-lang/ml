@@ -1,4 +1,5 @@
 .PHONY: help site site-serve site-tools check-skills cchecker cchecker-update-baseline iree-venv iree-goldens
+.PHONY: neuron-compile-check
 
 help:
 	@echo "site       build the documentation site into site/public"
@@ -8,6 +9,7 @@ help:
 	@echo "cchecker-update-baseline   accept today's findings of cchecker"
 	@echo "iree-venv  make the venv with the pinned IREE compiler and runtime (.venv-iree/, local only)"
 	@echo "iree-goldens   regenerate the StableHLO snapshots and their IREE goldens of train/ (local only)"
+	@echo "neuron-compile-check   compile a reduced Qwen3-8B for inf2 with the pinned neuronx-cc, audit it (no device)"
 
 # The documentation site (Hugo): the look, the layouts and the highlighter come from the docs theme, the submodule
 # site/themes/docs-theme; the pages are the README.md and DESIGN.md files of the packages (mounted in site/hugo.toml),
@@ -74,3 +76,13 @@ iree-goldens: $(IREE_STAMP)
 # `output` block, run on the reference backend (tools/check-skills.sh). It needs the pinned `agentica` on PATH.
 check-skills:
 	sh tools/check-skills.sh
+
+# The Neuron compile check (ml#584, tools/neuron_compile_check.py): installs the pinned neuronx-cc, Neuron's PJRT plugin
+# and jax into NEURON_HOME (outside the repository), compiles the steps of a reduced Qwen3-8B split over two NeuronCores
+# on the CPU, audits what the plugin hands to the compiler, and runs the JAX peer of the ops rewritten for Neuron. It
+# needs `agentica` on PATH and the XLA CPU plugin (tensor/tools/install_xla.agc). About 2 GB of RAM per compile.
+NEURON_HOME ?= $(HOME)/.cache/agentica-ml/neuron
+
+neuron-compile-check:
+	python3 tools/neuron_compile_check.py setup --home $(NEURON_HOME)
+	NEURON_HOME=$(NEURON_HOME) NEURON_COMPILE_CHECK=1 python3 -m unittest -v tools/neuron_compile_check_test.py

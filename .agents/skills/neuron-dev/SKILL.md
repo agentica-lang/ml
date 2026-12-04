@@ -23,9 +23,12 @@ hardware only for what the list below names.
   read it before compiling.
 - Offline compile shows that a program compiles, and how long it takes. The
   engine binaries of the NEFF match the node's.
-- To get the HLO of a **new** program, the PJRT plugin must produce it
-  (`NEURON_EXTRACT_GRAPHS_ONLY=1`). Whether that works without a device is
-  not verified yet; say so, do not assume it.
+- **Compile a new program and audit it**: Neuron's PJRT plugin compiles
+  without a device, through a compile-only topology, and hands
+  `neuronx-cc` its post-SPMD module. `make neuron-compile-check` does it for
+  a reduced Qwen3-8B split over two cores, with every pinned `neuronx-cc`,
+  and audits the collectives, the KV cache widening and the replicated
+  head (`references/offline-compile.md`).
 
 ## Needs inf2 or trn
 
