@@ -1,13 +1,14 @@
 ## Writes the StableHLO of the steps of the Qwen3 in DIR with `bf16` weights, split by heads over the two host devices
-## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode, a
-## two-row decode over slots, the slot fills and two prompts prefilled into slots together. Each plan gets
-## `<plan key>.mlir`, its phase in `<plan key>.phase` (`Prompt`, `Decode` or `Any`) and the flags of Neuron's compiler
-## for that phase in `<plan key>.flags`. The text does not depend on the device, so `tools/neuron_compile_check.py`
-## compiles it for a NeuronCore. Run from `transformers/`:
+## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode,
+## the same two sampled, a two-row decode over slots, the slot fills and two prompts prefilled into slots together.
+## Each plan gets `<plan key>.mlir`, its phase in `<plan key>.phase` (`Prompt`, `Decode` or `Any`) and the flags of
+## Neuron's compiler for that phase in `<plan key>.flags`. The text does not depend on the device, so
+## `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
 ## `agentica tools/neuron_emit.agc DIR OUT`.
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
+import Sample from "../src/sample"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
@@ -35,6 +36,7 @@ def emit(dir: String, out: String) -> Result[List[String]]
   m = try Qwen3.open(dir, Tensor.Backend.Xla(Tensor.Device.Group(devices)), Tensor.Dtype.BF16)
   g = try Generate.open(m)
   _ = try Generate.generate(g, [1, 2, 3], 2)
+  _ = try Generate.generate(g, [1, 2, 3], 2, [], some(Sample.Sampling(temperature: 0.8, top_p: 0.9, seed: 1)))
   slots = try Generate.open_slots(2)
   ids: List[Int] = []
   for prompt in [[1, 2], [3, 4, 5]]
