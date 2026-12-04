@@ -1303,9 +1303,13 @@ def draw_cases(backend: Tensor.Backend, vocab: Int, rounds: Int) -> Result[Void]
   return ok() if backend == S.REF
 
   # a NaN among the largest logits, or nothing but masked ids, is an error, as on the host
-  for bad in [logits.set(5, MINUS_INF - MINUS_INF), logits.map { |_| MINUS_INF }]
+  cases = [logits.set(5, MINUS_INF - MINUS_INF), logits.map { |_| MINUS_INF }]
+  for c in 0...4
+    bad = cases[c % 2]
+    # with a top_p under 1 too, where nothing is kept
+    top_p = [1.0, 0.9][c / 2]
     y = try Tensor.from_list(bad.map { |v| Tensor.Values.Float(v) }, [vocab], Tensor.Dtype.F32, backend)
-    inputs = try Tensor.from_list([0.5, 1.0, 1.0].map { |v| Tensor.Values.Float(v) }, [3], Tensor.Dtype.F32, backend)
+    inputs = try Tensor.from_list([0.5, 1.0, top_p].map { |v| Tensor.Values.Float(v) }, [3], Tensor.Dtype.F32, backend)
     drawn = try Trace.eval(
       [y, inputs],
       ->(xs: List[Tensor.Tensor]) { Stepping.drawn(try Stepping.top_candidates(xs[0], vocab), vocab, xs[1]) },
@@ -1369,4 +1373,30 @@ def edge_margin(logits: List[Float], s: Sample.Sampling, state: Int) -> Result[F
   end
 
   ok(least)
+end
+
+## A draw over more than `Sample.MAX_CANDIDATES` ids (a large `top_k`) is the host's: the graph's sums are `[k, k]`.
+def test_a_wide_top_k_draws_on_the_host() -> Result[Void]
+  candidates = (0...300).to_a
+  d = Stepping.Decoder(
+    usable: 400,
+    limit: 32,
+    empty: 0,
+    pick: ->(c: Int, _ids: List[Int]) { ok(Stepping.Picked(id: 1, cache: c + 1)) },
+    top: ->(c: Int, _ids: List[Int], k: Int) {
+      ok(
+        Stepping.Candidates(
+          ids: candidates.take(k),
+          logits: candidates.take(k).map { |i| 0.0 - i.to_f },
+          cache: c + 1,
+        ),
+      )
+    },
+    finish: ->(_c: Int) { nil },
+    draw: some(->(_c: Int, _ids: List[Int], _k: Int, _inputs: List[Float]) { error("drew in the graph") }),
+  )
+
+  wide = try Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(top_k: 300, seed: 1)))
+  try Test.eq(wide.size, 3)
+  Test.error?(Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(seed: 1))))
 end

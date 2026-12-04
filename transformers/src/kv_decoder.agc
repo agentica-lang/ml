@@ -527,10 +527,10 @@ def step_draw[M](
   k: Int,
   inputs: List[Float],
 ) -> Result[Stepping.Picked[Cache]]
-  if !draws?(g.stepper.backend) or k < 1 or k > g.usable or inputs.size != 3
+  if !draws?(g.stepper.backend) or k < 1 or k > [g.usable, Sample.MAX_CANDIDATES].min.unwrap! or inputs.size != 3
     finish(cache)
     return error(
-      "step_draw needs XLA, k from 1 to #{g.usable} and 3 inputs, got #{g.stepper.backend}, #{k}, #{inputs}",
+      "step_draw needs XLA, k from 1 to #{[g.usable, Sample.MAX_CANDIDATES].min.unwrap!} and 3 inputs, got #{g.stepper.backend}, #{k}, #{inputs}",
     )
   end
 

@@ -195,10 +195,11 @@ def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Te
   index = try Tensor.arange(0, k, 1, Tensor.Dtype.I32, backend)
   rows = try Tensor.broadcast_to(try Tensor.reshape(index, [k, 1]), [k, k])
   cols = try Tensor.broadcast_to(try Tensor.reshape(index, [1, k]), [k, k])
-  before_of = try Tensor.to_dtype(try Tensor.lt(rows, cols), f32)
+  # row j, column i: whether weight i is before id j, and whether it is at or before it
+  before_of = try Tensor.to_dtype(try Tensor.lt(cols, rows), f32)
   upto = try Tensor.sub(
     try Tensor.full([k, k], Tensor.Values.Float(1.0), f32, backend),
-    try Tensor.to_dtype(try Tensor.lt(cols, rows), f32),
+    try Tensor.to_dtype(try Tensor.lt(rows, cols), f32),
   )
 
   before = try running(weights, before_of, k)
@@ -217,6 +218,13 @@ def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Te
   )
 
   chosen_at = try Tensor.where(try Tensor.lt(at, last), at, last)
+  # none kept (a NaN, nothing finite) leaves -1: the gather reads row 0 and the answer is -1 below
+  chosen_at = try Tensor.where(
+    try Tensor.lt(chosen_at, try Tensor.full([1], Tensor.Values.Float(0.0), f32, backend)),
+    try Tensor.full([1], Tensor.Values.Float(0.0), f32, backend),
+    chosen_at,
+  )
+
   id = try Tensor.gather(ids, try Tensor.to_dtype(chosen_at, Tensor.Dtype.I32))
   # a NaN among the candidates, or a largest one that is not finite (nothing but -inf), draws -1, which `chosen`
   # refuses, as the host refuses them
@@ -231,11 +239,12 @@ def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Te
   Tensor.where(try Tensor.eq(usable, zero), try Tensor.full([1], Tensor.Values.Float(-1.0), f32, backend), id)
 end
 
-## The sums of `weights` (`[k]`) by `triangle` (`[k, k]`): entry `j` is the sum of the weights `i` whose row `i` of
-## column `j` is one. A product and a sum, not a `matmul`, which `--auto-cast matmult` would take in bf16.
+## The sums of `weights` (`[k]`) by `triangle` (`[k, k]`): entry `j` is the sum of the weights `i` whose column `i` of
+## row `j` is one. A product and a sum along the last axis, not a `matmul`, which `--auto-cast matmult` would take in
+## bf16.
 def running(weights: Tensor.Tensor, triangle: Tensor.Tensor, k: Int) -> Result[Tensor.Tensor]
-  rows = try Tensor.broadcast_to(try Tensor.reshape(weights, [k, 1]), [k, k])
-  Tensor.sum(try Tensor.mul(rows, triangle), some([0]))
+  each = try Tensor.broadcast_to(try Tensor.reshape(weights, [1, k]), [k, k])
+  Tensor.sum(try Tensor.mul(each, triangle), some([1]))
 end
 
 ## The key of the step of `width` tokens over a cache of `rows` rows that leaves `room` and reads `reach` of them.
@@ -705,7 +714,7 @@ def chosen_next[C](
 ) -> Result[Drawn[C]]
   case sampling
     some(s) ->
-      if s.temperature > 0.0 and d.draw.some?
+      if s.temperature > 0.0 and d.draw.some? and Sample.window(s, d.usable) <= Sample.MAX_CANDIDATES
         next_state = Sample.after(state)
         p = try d.draw.unwrap!.call(cache, feed, Sample.window(s, d.usable), Sample.draw_inputs(s, next_state))
         return ok(Drawn(id: p.id, cache: p.cache, state: next_state))
