@@ -21,6 +21,7 @@ import Serving from "../src/serving"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
+import Xla from "pkg/tensor/xla"
 import XlaDevice from "pkg/tensor/xla_device"
 
 ## How far from the edge of two ids a draw lies for the graph's F32 draw to be the host's.
@@ -1399,4 +1400,83 @@ def test_a_wide_top_k_draws_on_the_host() -> Result[Void]
   wide = try Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(top_k: 300, seed: 1)))
   try Test.eq(wide.size, 3)
   Test.error?(Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(seed: 1))))
+end
+
+## On XLA `generate` reads each id one step behind (ml#493): the next step starts from the id still on the device. The
+## ids, greedy and drawn in the graph, are those of the loop that waits for each id, a stop id ends the answer where it
+## does there (the step after it is thrown away), and `max_new` starts no step past it.
+def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      prompt = [1, 5, 2]
+      s = Sample.Sampling(temperature: 0.8, top_p: 0.95, seed: 21)
+      greedy = try waited(g, prompt, 10, none)
+      drawn = try waited(g, prompt, 10, some(s))
+      try Test.eq(try Generate.generate(g, prompt, 10), greedy)
+      try Test.eq(try Generate.generate(g, prompt, 10, [], some(s)), drawn)
+      try Test.eq(try Generate.generate(g, prompt, 1), greedy.take(1))
+      # a stop id in the middle: the ids before it, as the waiting loop gives them, and the step after it closed
+      before = Xla.buffers()
+      try Test.eq(try Generate.generate(g, prompt, 10, [greedy[3]]), greedy.take(greedy.index(greedy[3]).unwrap!))
+      try Test.eq(try Generate.generate(g, prompt, 10, [drawn[4]], some(s)), drawn.take(drawn.index(drawn[4]).unwrap!))
+      try Test.eq(Xla.buffers(), before)
+      # a held step takes a pick, or a draw with its inputs, and a prompt or a token
+      try Test.error?(Generate.step_held(g, Generate.start(), prompt, none, Stepping.Head.Draw(5), []))
+      try Test.error?(Generate.step_held(g, Generate.start(), prompt, none, Stepping.Head.Top(3), []))
+      try Test.error?(Generate.step_held(g, Generate.start(), [], none, Stepping.Head.Pick, []))
+      try Test.eq(Xla.buffers(), before)
+      keys = (try Generate.plan_texts(g)).keys
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.assert(keys.any? { |key| key.include?(" carried") }, "no step took the id on the device: #{keys}")
+    end
+
+    ok()
+  end
+end
+
+## `max_new` ids after `prompt` by a loop that reads each id before the next step: greedy (`Generate.step`) or drawn in
+## the graph (`Generate.step_draw`) under `sampling`.
+def waited(
+  g: Generate.Generator,
+  prompt: List[Int],
+  max_new: Int,
+  sampling: Optional[Sample.Sampling],
+) -> Result[List[Int]]
+  cache = Generate.start()
+  feed = prompt
+  state = 0
+  case sampling
+    some(s) -> state = Sample.start(s)
+    none -> nil
+  end
+
+  out: List[Int] = []
+  for _ in 0...max_new
+    case sampling
+      some(s) ->
+        state = Sample.after(state)
+        p = try Generate.step_draw(
+          g,
+          cache,
+          feed,
+          Sample.window(s, g.model.config.vocab_size),
+          Sample.draw_inputs(s, state),
+        )
+
+        cache = p.cache
+        out = out.push(p.id)
+      none ->
+        p = try Generate.step(g, cache, feed)
+        cache = p.cache
+        out = out.push(p.id)
+    end
+
+    feed = [out.last]
+  end
+
+  Generate.finish(cache)
+  ok(out)
 end
