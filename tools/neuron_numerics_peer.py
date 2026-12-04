@@ -2,9 +2,10 @@
 `tensor/tools/neuron_numerics.agc` prints (what our XLA lowering answered), computes each with JAX's own op on the CPU,
 and prints every case that differs in NaN or infinity handling or exceeds its rounding error budget. A sigmoid runs
 in its dtype (`jax.nn.sigmoid`), within `ULPS` units of that dtype's last place. A product of an `F32` input by a half
-weight runs in `float32` (`jnp.matmul`). The BF16 weight case budgets the rounding of both FP32 dot products using
-2 * gamma_K * sum(abs(a_i * b_i)), where gamma_K = K*u/(1 - K*u) and u is FP32 unit roundoff. This allows different
-CPU reduction orders and FMA use. The F16 weight case uses the existing `ULPS` budget for the sum. A product whose
+weight runs in `float32` (`jnp.matmul`). Without FP32 overflow or underflow, the BF16 weight case budgets the
+rounding of both dot products using 2 * gamma_K * sum(abs(a_i * b_i)), where gamma_K = K*u/(1 - K*u), u is FP32 unit
+roundoff, and K*u < 1. This allows different CPU reduction orders and FMA use. Outputs that overflow to infinity
+must match the reference infinity's sign. The F16 weight case uses the existing `ULPS` budget for the sum. A product whose
 program widens its weight by no bits (`bits`) did not run the form a NeuronCore runs, and counts as differing.
 Exits 1 on any difference.
 
@@ -45,13 +46,16 @@ def reference(case):
         hi = jax.lax.Precision.HIGHEST
         want = jnp.matmul(xs[0], w, precision=hi)
         if dtype == jnp.bfloat16:
+            inner = xs[0].shape[-1]
+            unit_roundoff = float(np.finfo(np.float32).eps) / 2
+            ku = inner * unit_roundoff
+            if ku >= 1:
+                raise ValueError(f"BF16 matmul contracting dimension {inner} is too large for the FP32 error bound")
             activations = np.asarray(xs[0], np.float64)
             weights = np.asarray(w, np.float64)
             magnitude = np.abs(activations) @ np.where(
                 np.isfinite(weights), np.abs(weights), 0.0
             )
-            unit_roundoff = float(np.finfo(np.float32).eps) / 2
-            ku = activations.shape[-1] * unit_roundoff
             tolerance = (2 * ku / (1 - ku)) * magnitude
             return np.asarray(want).reshape(-1), tolerance.reshape(-1)
         scale = jnp.matmul(jnp.abs(xs[0]), jnp.where(jnp.isfinite(w), jnp.abs(w), 0.0), precision=hi)
