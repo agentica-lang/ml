@@ -14,6 +14,7 @@ import Tensor from "pkg/tensor/tensor"
 import Generate from "../src/generate_qwen4_exp"
 import Qwen4Exp from "../src/qwen4_exp"
 import Qwen4Gguf from "../src/qwen4_gguf"
+import Diag from "qwen4_q4km_diag"
 import S from "support"
 
 LLAMA_ABS = 0.0001
@@ -116,10 +117,11 @@ def test_qwen4_q4km_matches_llama_cpp_and_hugging_face_on_ggml() -> Result[Void]
   g = try golden()
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
     m = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.Q4_K)
+    diag_res = Diag.collect_and_warn(backend, m, Q4KM_PATH, GOLDEN_PATH, g.rows)
     out = Qwen4Exp.run(m, g.rows)
     if not out.ok?
       Qwen4Exp.close_model(m)
-      return error(out.message)
+      return fail_with_diag(out.message, diag_res)
     end
 
     floats = S.floats_of(out.unwrap!)
@@ -131,17 +133,39 @@ def test_qwen4_q4km_matches_llama_cpp_and_hugging_face_on_ggml() -> Result[Void]
 
     Qwen4Exp.close_model(m)
     vals = try floats
-    try S.expect_close(vals, g.llama_logits, LLAMA_ABS, LLAMA_REL, "q4km vs llama.cpp #{backend}")
-    try S.expect_close(vals, g.hf_logits, HF_ABS, HF_REL, "q4km vs hf #{backend}")
+    try fail_if_diag(
+      S.expect_close(vals, g.llama_logits, LLAMA_ABS, LLAMA_REL, "q4km vs llama.cpp #{backend}"),
+      diag_res,
+    )
+
+    try fail_if_diag(S.expect_close(vals, g.hf_logits, HF_ABS, HF_REL, "q4km vs hf #{backend}"), diag_res)
+
     want_last = (
       g.llama_logits.drop((SEQ - 1) * VOCAB).take(VOCAB) +
       g.llama_logits.drop((2 * SEQ - 1) * VOCAB).take(VOCAB)
     )
 
-    try S.expect_close(try last_floats, want_last, LLAMA_ABS, LLAMA_REL, "q4km last vs llama.cpp #{backend}")
+    try fail_if_diag(
+      S.expect_close(try last_floats, want_last, LLAMA_ABS, LLAMA_REL, "q4km last vs llama.cpp #{backend}"),
+      diag_res,
+    )
   end
 
   ok()
+end
+
+def fail_with_diag(msg: String, diag_res: Result[List[String]]) -> Result[Void]
+  diag_text = case diag_res
+    ok(lines) -> lines.join("\n")
+    error(e) -> "DIAG: collect_error=#{e.message}"
+  end
+
+  error("#{msg}\n#{diag_text}")
+end
+
+def fail_if_diag(check: Result[Void], diag_res: Result[List[String]]) -> Result[Void]
+  return ok() if check.ok?
+  fail_with_diag(check.message, diag_res)
 end
 
 def test_qwen4_q4km_greedy_decoding_matches_llama_cpp() -> Result[Void]
