@@ -10,6 +10,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### hub
 
+- `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (keeping quantized blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
 - `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
 
 ### tensor

@@ -131,8 +131,8 @@ def vulkan_fp16_from_env(default: Bool = false) -> Result[Void]
   end
 end
 
-## The weight `name` of `rank`, as `F32` or, when `rank` is 2 or 3 and `weights` asks for `Q8_0` or `Q4_K` and the file
-## stores it so, as its quantized blocks (`held_dtype`).
+## The weight `name` of `rank`, as `F32` or, when `rank` is 2 or 3 and `weights` is `Q8_0` or `Q4_K` and the file
+## stores it so, as its quantized blocks (`held_dtype`). `weights` must be `F32`, `Q8_0` or `Q4_K`.
 def weight(
   c: Hub.Checkpoint,
   name: String,
@@ -140,6 +140,10 @@ def weight(
   backend: Tensor.Backend,
   weights: Tensor.Dtype = Tensor.Dtype.F32,
 ) -> Result[Tensor.Tensor]
+  if weights != Tensor.Dtype.F32 and weights != Tensor.Dtype.Q8_0 and weights != Tensor.Dtype.Q4_K
+    return error("Load.weight takes weights: F32, Q8_0 or Q4_K, got #{weights}")
+  end
+
   matrix(c, name, rank, backend, weights)
 end
 

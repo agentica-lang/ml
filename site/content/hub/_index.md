@@ -46,7 +46,7 @@ Each `Load` function reads a layer by the prefix of its tensor names. It gives a
 - `Load.dense(c, prefix, backend, weights)` reads `{prefix}.weight` as `[out, in]` and keeps it so: the `Nn.Dense` has `out_in` set. It reads `{prefix}.bias` when the file has one.
 - `Load.layer_norm(c, prefix, eps, backend)` reads `{prefix}.weight` and `{prefix}.bias`, or `{prefix}.gamma` and `{prefix}.beta` when the checkpoint has no `{prefix}.weight` (the names `bert-base-uncased` keeps).
 - `Load.embedding(c, name, backend, weights)` reads one table by its full name.
-- `Load.weight(c, name, rank, backend, weights)` reads one weight tensor by its full name as `F32` (or, for rank 2 or 3 under `weights: Dtype.Q8_0` or `Dtype.Q4_K` when stored so, as its quantized blocks), and checks that it has `rank` dimensions.
+- `Load.weight(c, name, rank, backend, weights)` reads one weight tensor by its full name as `F32` (or, for rank 2 or 3 under `weights: Dtype.Q8_0` or `Dtype.Q4_K` when stored so, as its quantized blocks; `weights` must be `F32`, `Q8_0` or `Q4_K`), and checks that it has `rank` dimensions.
 - `Load.held_bytes(c, name, weights)` counts the bytes that the tensor `name` takes on a ggml device under `weights` (4 a value, 2 for a matrix kept `F16`, the blocks of `Q8_0`, `Q4_K` and `Q6_K`), from the shape and dtype of the file, without reading a value.
 - `Load.conv1d(c, prefix, stride, padding, backend)` reads a `[out, in, kernel]` weight and an optional bias.
 - `Load.encoder_block` and `Load.decoder_block` take the names of one block (`BlockNames` or `DecoderBlockNames`), the head count, the activation, `eps`, the backend and `weights` (as in `dense`).

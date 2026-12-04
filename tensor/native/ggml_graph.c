@@ -1002,7 +1002,7 @@ static an_term bad_list(an_env *env, int r, const char *text) { return r == -1 ?
 static const char *packed_misuse(int64_t op, int i, const struct gnode *x) {
   if (!ggml_is_quantized(x->t->type) && x->t->type != GGML_TYPE_F16 && x->t->type != GGML_TYPE_BF16) return NULL;
   if (op == OP_MATMUL && i == 1) return NULL;
-  if (op == OP_EXPERT_MATMUL && i == 0 && x->op == OP_LEAF) return NULL;
+  if (op == OP_EXPERT_MATMUL && i == 0 && x->op == OP_LEAF && ggml_is_quantized(x->t->type)) return NULL;
   if (x->t->type == GGML_TYPE_F16) {
     /* an F16 cache: written in place by set_rows, read by attention, widened by a cast */
     if (op == OP_SET_ROWS && i == 0 && x->op == OP_LEAF) return NULL;
@@ -1394,9 +1394,8 @@ an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_
       weights = operand(p, a);
       inputs = operand(p, b);
       if (inputs->type != GGML_TYPE_F32) return tg_error(env, "expert_matmul takes F32 inputs");
-      if (weights->type == GGML_TYPE_BF16) weights = ggml_cast(p->ctx, weights, GGML_TYPE_F32);
-      if (weights->type != GGML_TYPE_F32 && weights->type != GGML_TYPE_F16 && !ggml_is_quantized(weights->type)) {
-        return tg_error(env, "expert_matmul takes F32, F16 or quantized weights");
+      if (weights->type != GGML_TYPE_F32 && !ggml_is_quantized(weights->type)) {
+        return tg_error(env, "expert_matmul takes F32 or quantized weights");
       }
       /* the ids are F32 in this layer; an id outside the experts is counted by the guard and refused by `run` */
       ids = ggml_reshape_2d(p->ctx, row_ids(p, c, a->ne[2], OP_EXPERT_MATMUL, &n->guard), c->ne[0], c->ne[1]);

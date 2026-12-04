@@ -148,8 +148,8 @@ backend that computes runs a loop over the pairs, which reads the ids on the
 host (slow, and the reference is the oracle). An id outside the experts is an
 error: the reference finds it at the call, ggml counts it as it does for a
 `gather` and `run` refuses the answer. `x` is `F32`, and in a trace `weights` may also be a
-quantized (`Q8_0`, `Q4_K` or `Q6_K`, kept as blocks on ggml) or half (`F16`, `BF16`)
-weight. XLA has no lowering. It has no
+quantized (`Q8_0`, `Q4_K` or `Q6_K`) weight kept as blocks on ggml. XLA gathers
+the selected weights and runs a batched product. It has no
 gradient. On Vulkan it is checked with `vulkan_fp16(false)`. With fp16 on, Granite MoE 1B-A400M's logits (14 to 28 at the top) gap
 Hugging Face's by 0.34, and Qwen3-0.6B's (dense) by 0.028 (`transformers/DESIGN.md`). It is the router: fp16 flips
 the top-k of the experts in 1.0% of the pairs of a token and a layer (67 of 6552), and with the `F32` run's ids fed in

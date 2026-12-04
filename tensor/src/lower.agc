@@ -788,7 +788,7 @@ def half_operands(n: Types.Node) -> Result[Bool]
     if Types.is_packed_dtype(n.args[i].dtype)
       fits = case n.op
         Types.Op.Matmul -> i == 1 and (!Types.is_quantized_dtype(n.args[i].dtype) or try transposed(n.args[i]))
-        Types.Op.ExpertMatmul -> i == 0 and try leaf(n.args[i])
+        Types.Op.ExpertMatmul -> i == 0 and Types.is_quantized_dtype(n.args[i].dtype) and try leaf(n.args[i])
         Types.Op.Gather -> i == 0 and (!Types.is_quantized_dtype(n.args[i].dtype) or try leaf(n.args[i]))
         Types.Op.Transpose -> !Types.is_quantized_dtype(n.args[i].dtype) or try leaf(n.args[i])
         Types.Op.ToDtype ->

@@ -1182,7 +1182,7 @@ end
 ## - `x`: `[tokens, uses, inner]`, or `[tokens, 1, inner]` for one input that every use of the token shares.
 ## - `ids`: `I32 [tokens, uses]`, each in `0...experts` (an id outside is an `error`).
 ## - The answer is `[tokens, uses, rows]`.
-## `F32` inputs, and in a trace `weights` may also be a quantized (`Q8_0`, `Q4_K`, `Q6_K`) or half (`F16`, `BF16`) weight.
+## `F32` inputs, and in a trace `weights` may also be a quantized (`Q8_0`, `Q4_K`, `Q6_K`) weight.
 ## In a trace it is one node: `Ggml` runs `ggml_mul_mat_id` (CPU and Vulkan), and `XLA` gathers
 ## the selected weights and runs a batched product. The eager implementation loops over the pairs. No gradient.
 def expert_matmul(weights: Types.Tensor, x: Types.Tensor, ids: Types.Tensor) -> Result[Types.Tensor]
@@ -1200,12 +1200,15 @@ end
 def check_expert_matmul(weights: Types.Tensor, x: Types.Tensor, ids: Types.Tensor) -> Result[Void]
   _ = try same_backend(weights, x, "expert_matmul")
   _ = try same_backend(weights, ids, "expert_matmul")
-  _ = try weight_dtype(x, weights, "expert_matmul")
-  return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(x.dtype)}") if x.dtype != Types.Dtype.F32
-
-  if weights.backend != Types.Backend.Trace and weights.dtype != Types.Dtype.F32
+  if (
+    weights.dtype != Types.Dtype.F32 and
+    !(weights.backend == Types.Backend.Trace and Types.is_quantized_dtype(weights.dtype))
+  )
+    _ = try same_dtype(weights, x, "expert_matmul")
     return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(weights.dtype)}")
   end
+
+  return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(x.dtype)}") if x.dtype != Types.Dtype.F32
 
   if weights.shape.size != 3 or !all_positive(weights.shape)
     return error("expert_matmul needs weights of [experts, rows, inner], got #{weights.shape}")

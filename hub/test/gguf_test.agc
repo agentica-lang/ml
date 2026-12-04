@@ -354,7 +354,8 @@ def test_weights_option_keeps_rank_3_quantized_blocks_and_counts_held_bytes() ->
     try Test.eq(Tensor.dtype(try Load.weight(c, up, 3, backend, Tensor.Dtype.Q4_K)), Tensor.Dtype.F32)
     try Test.eq(Tensor.dtype(try Load.weight(c, gate, 3, backend, Tensor.Dtype.Q8_0)), Tensor.Dtype.F32)
     try Test.eq(Tensor.dtype(try Load.weight(c, gate, 3, backend)), Tensor.Dtype.F32)
-    try Test.eq(Tensor.dtype(try Load.weight(c, gate, 3, backend, Tensor.Dtype.F16)), Tensor.Dtype.F32)
+    try S.expect_error(Load.weight(c, gate, 3, backend, Tensor.Dtype.F16), "F32, Q8_0 or Q4_K")
+    try S.expect_error(Load.weight(c, gate, 3, backend, Tensor.Dtype.BF16), "F32, Q8_0 or Q4_K")
   end
 
   try S.expect_error(Load.weight(c, gate, 3, S.REF, Tensor.Dtype.Q4_K), "needs the ggml backend")
