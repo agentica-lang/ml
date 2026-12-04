@@ -157,7 +157,7 @@ struct Qwen4Exp
   device: Tensor.Backend
 end
 
-## Tensor names for loading an `Indexed` attention block (`indexed`).
+## Loader tensor-name helper shared with `Qwen4Gguf` for `Indexed` attention blocks.
 struct IndexedNames
   q: String
   k: String
@@ -170,7 +170,7 @@ struct IndexedNames
   add_one: Bool
 end
 
-## Tensor names for loading an `Experts` block (`experts`).
+## Loader tensor-name helper shared with `Qwen4Gguf` for `Experts` blocks.
 struct ExpertsNames
   router: String
   up_shexp: String
@@ -178,7 +178,7 @@ struct ExpertsNames
   gate_shexp: String
 end
 
-## Tensor names for loading a `PleLayer` block (`ple_of`).
+## Loader tensor-name helper shared with `Qwen4Gguf` for `PleLayer` blocks.
 struct PleNames
   key: String
   value: String
@@ -298,7 +298,7 @@ def load(c: Hub.Checkpoint, config: Text, backend: Tensor.Backend) -> Result[Qwe
     tied = config.tie_word_embeddings.unwrap_or(not Hub.has?(c, "lm_head.weight"))
     table = "#{PREFIX}embed_tokens.weight"
     tokens = try Load.embedding(c, table, backend)
-    try expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
+    try build_expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
     ples = ple_ids(config)
     layers: List[Layer] = []
     for i in 0...config.num_hidden_layers
@@ -306,7 +306,7 @@ def load(c: Hub.Checkpoint, config: Text, backend: Tensor.Backend) -> Result[Qwe
       layers = layers.push(try layer(c, "#{PREFIX}layers.#{i}.", i, at, config, backend))
     end
 
-    head = try load_head(c, "lm_head", tokens, tied, config, backend)
+    head = try build_head(c, "lm_head", tokens, tied, config, backend)
 
     ok(
       Qwen4Exp(
@@ -396,14 +396,14 @@ def traced(m: Qwen4Exp) -> Qwen4Exp
   )
 end
 
-## Checks that `t` has shape `want`, or returns an error naming `name`.
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
+## Loader helper shared with `Qwen4Gguf` to check that `t` has shape `want`.
+def build_expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
   return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
   ok()
 end
 
-## Extracts the elements of a host float tensor as a list.
-def values_of(t: Tensor.Tensor) -> Result[List[Float]]
+## Loader helper shared with `Qwen4Gguf` to extract floats from a host tensor.
+def build_values_of(t: Tensor.Tensor) -> Result[List[Float]]
   out: List[Float] = []
   for v in try Tensor.to_list(t)
     case v
@@ -415,22 +415,22 @@ def values_of(t: Tensor.Tensor) -> Result[List[Float]]
   ok(out)
 end
 
-## Loads `{name}` on `backend` checking its shape is `want`.
-def load_weight(c: Hub.Checkpoint, name: String, want: List[Int], backend: Tensor.Backend) -> Result[Tensor.Tensor]
+## Loader helper shared with `Qwen4Gguf` to load `{name}` checking its shape is `want`.
+def build_weight(c: Hub.Checkpoint, name: String, want: List[Int], backend: Tensor.Backend) -> Result[Tensor.Tensor]
   t = try Load.weight(c, name, want.size, backend)
-  try expect_shape(name, t, want)
+  try build_expect_shape(name, t, want)
   ok(t)
 end
 
-## `Load.dense` of `{prefix}` with its weight checked to be `want`.
-def load_dense(c: Hub.Checkpoint, prefix: String, want: List[Int], backend: Tensor.Backend) -> Result[Nn.Dense]
+## Loader helper shared with `Qwen4Gguf` to load `{prefix}` checking its weight shape is `want`.
+def build_dense(c: Hub.Checkpoint, prefix: String, want: List[Int], backend: Tensor.Backend) -> Result[Nn.Dense]
   d = try Load.dense(c, prefix, backend)
-  try expect_shape("#{prefix}.weight", d.w, want)
+  try build_expect_shape("#{prefix}.weight", d.w, want)
   ok(d)
 end
 
-## An RMS norm loaded from `{name}` (`[size]`), adding 1.0 when `add_one` is true, grouped by `group` when given.
-def load_rms(
+## Loader helper shared with `Qwen4Gguf` to load an RMS norm (`add_one` adds 1.0 when true).
+def build_rms(
   c: Hub.Checkpoint,
   name: String,
   size: Int,
@@ -445,12 +445,12 @@ def load_rms(
     return ok(Nn.LayerNorm(gamma: gamma, beta: zeros, eps: eps, rms: true, group: group))
   end
 
-  gamma = try load_weight(c, name, [size], backend)
+  gamma = try build_weight(c, name, [size], backend)
   ok(Nn.LayerNorm(gamma: gamma, beta: zeros, eps: eps, rms: true, group: group))
 end
 
-## Loads the LM head under `{prefix}`, or reuses `tokens.table` when `tied`.
-def load_head(
+## Loader helper shared with `Qwen4Gguf` to load the tied or untied LM head.
+def build_head(
   c: Hub.Checkpoint,
   prefix: String,
   tokens: Nn.Embedding,
@@ -459,11 +459,11 @@ def load_head(
   backend: Tensor.Backend,
 ) -> Result[Nn.Dense]
   return ok(Nn.Dense(w: tokens.table, b: none, out_in: true)) if tied
-  load_dense(c, prefix, [config.vocab_size, config.hidden_size], backend)
+  build_dense(c, prefix, [config.vocab_size, config.hidden_size], backend)
 end
 
-## Builds the shared `Nn.Rope` of `config`.
-def rope_of(config: Text) -> Result[Nn.Rope]
+## Loader helper shared with `Qwen4Gguf` to construct the shared `Nn.Rope`.
+def build_rope(config: Text) -> Result[Nn.Rope]
   ok(
     Nn.Rope(
       base: config.rope_parameters.rope_theta,
@@ -473,13 +473,19 @@ def rope_of(config: Text) -> Result[Nn.Rope]
   )
 end
 
-## Builds a `Hyper.Hyper` stream mixer from already-loaded projections and norm.
-def hyper(norm: Nn.LayerNorm, down: Nn.Dense, up: Nn.Dense, inject: Optional[Nn.Dense], config: Text) -> Hyper.Hyper
+## Loader helper shared with `Qwen4Gguf` to assemble a `Hyper.Hyper` stream mixer.
+def build_hyper(
+  norm: Nn.LayerNorm,
+  down: Nn.Dense,
+  up: Nn.Dense,
+  inject: Optional[Nn.Dense],
+  config: Text,
+) -> Hyper.Hyper
   Hyper.Hyper(norm: norm, down: down, up: up, inject: inject, streams: config.hc_count)
 end
 
-## Loads an unsplit `Hyper.Hyper` under the given tensor names.
-def load_hyper(
+## Loader helper shared with `Qwen4Gguf` to load an unsplit `Hyper.Hyper` mixer.
+def build_load_hyper(
   c: Hub.Checkpoint,
   norm_name: String,
   down_prefix: String,
@@ -491,20 +497,20 @@ def load_hyper(
 ) -> Result[Hyper.Hyper]
   width = config.hidden_size
   stream = config.hc_count * width
-  norm = try load_rms(c, norm_name, stream, config.rms_norm_eps, backend, some(width), add_one)
-  down = try load_dense(c, down_prefix, [config.hc_lowrank, stream], backend)
-  up = try load_dense(c, up_prefix, [stream, config.hc_lowrank], backend)
+  norm = try build_rms(c, norm_name, stream, config.rms_norm_eps, backend, some(width), add_one)
+  down = try build_dense(c, down_prefix, [config.hc_lowrank, stream], backend)
+  up = try build_dense(c, up_prefix, [stream, config.hc_lowrank], backend)
   injected: Optional[Nn.Dense] = none
   case inject_prefix
-    some(name) -> injected = some(try load_dense(c, name, [config.hc_count, stream], backend))
+    some(name) -> injected = some(try build_dense(c, name, [config.hc_count, stream], backend))
     none -> nil
   end
 
-  ok(hyper(norm, down, up, injected, config))
+  ok(build_hyper(norm, down, up, injected, config))
 end
 
-## Builds `Delta.GatedDeltaNet` from already-loaded projections and parameters.
-def delta(
+## Loader helper shared with `Qwen4Gguf` to assemble `Delta.GatedDeltaNet`.
+def build_delta(
   qkv: Nn.Dense,
   z: Nn.Dense,
   b: Nn.Dense,
@@ -535,12 +541,12 @@ def delta(
   )
 end
 
-## Loads an `Indexed` layer under prefix `p` using `names` and prebuilt `index_proj`.
-def indexed(
+## Loader helper shared with `Qwen4Gguf` to build an `Indexed` attention block in checkpoint order.
+def build_indexed(
   c: Hub.Checkpoint,
   p: String,
   names: IndexedNames,
-  index_proj: Nn.Dense,
+  load_index: Fn[Tensor.Backend, Result[Nn.Dense]],
   config: Text,
   backend: Tensor.Backend,
 ) -> Result[Indexed]
@@ -548,27 +554,27 @@ def indexed(
   heads = config.num_attention_heads
   kv = config.num_key_value_heads * config.head_dim
   eps = config.rms_norm_eps
-  rope = try rope_of(config)
+  rope = try build_rope(config)
   index_heads = config.indexer_n_heads.unwrap!
   index_width = config.indexer_head_dim.unwrap!
   ok(
     Indexed(
       attention: Nn.Attention(
-        query: try load_dense(c, "#{p}#{names.q}", [2 * heads * config.head_dim, width], backend),
-        key: try load_dense(c, "#{p}#{names.k}", [kv, width], backend),
-        value: try load_dense(c, "#{p}#{names.v}", [kv, width], backend),
-        output: try load_dense(c, "#{p}#{names.o}", [width, heads * config.head_dim], backend),
+        query: try build_dense(c, "#{p}#{names.q}", [2 * heads * config.head_dim, width], backend),
+        key: try build_dense(c, "#{p}#{names.k}", [kv, width], backend),
+        value: try build_dense(c, "#{p}#{names.v}", [kv, width], backend),
+        output: try build_dense(c, "#{p}#{names.o}", [width, heads * config.head_dim], backend),
         heads: heads,
         kv_heads: some(config.num_key_value_heads),
         rope: some(rope),
-        query_norm: some(try load_rms(c, "#{p}#{names.q_norm}", config.head_dim, eps, backend, none, names.add_one)),
-        key_norm: some(try load_rms(c, "#{p}#{names.k_norm}", config.head_dim, eps, backend, none, names.add_one)),
+        query_norm: some(try build_rms(c, "#{p}#{names.q_norm}", config.head_dim, eps, backend, none, names.add_one)),
+        key_norm: some(try build_rms(c, "#{p}#{names.k_norm}", config.head_dim, eps, backend, none, names.add_one)),
         gate: true,
       ),
       qsa: Qsa.Qsa(
-        index: index_proj,
-        query_norm: try load_rms(c, "#{p}#{names.idx_q_norm}", index_width, eps, backend, none, names.add_one),
-        key_norm: try load_rms(c, "#{p}#{names.idx_k_norm}", index_width, eps, backend, none, names.add_one),
+        index: try load_index.call(backend),
+        query_norm: try build_rms(c, "#{p}#{names.idx_q_norm}", index_width, eps, backend, none, names.add_one),
+        key_norm: try build_rms(c, "#{p}#{names.idx_k_norm}", index_width, eps, backend, none, names.add_one),
         rope: rope,
         heads: index_heads,
         width: index_width,
@@ -579,50 +585,54 @@ def indexed(
   )
 end
 
-## Loads an `Experts` block under prefix `p` using `names` and preloaded `shared_gate`, `gate_up`, `down`.
-def experts(
+## Loader helper shared with `Qwen4Gguf` to build an `Experts` block in checkpoint order.
+def build_experts(
   c: Hub.Checkpoint,
   p: String,
   names: ExpertsNames,
-  shared_gate: Nn.Dense,
-  gate_up: Tensor.Tensor,
-  down: Tensor.Tensor,
+  load_shared_gate: Fn[Tensor.Backend, Result[Nn.Dense]],
+  load_exps: Fn[Tensor.Backend, Result[List[Tensor.Tensor]]],
   config: Text,
   backend: Tensor.Backend,
 ) -> Result[Experts]
   width = config.hidden_size
   count = config.num_experts
   shared = config.shared_expert_intermediate_size
+  router = try build_dense(c, "#{p}#{names.router}", [count, width], backend)
+  shared_mlp = Nn.Mlp(
+    up: try build_dense(c, "#{p}#{names.up_shexp}", [shared, width], backend),
+    down: try build_dense(c, "#{p}#{names.down_shexp}", [width, shared], backend),
+    activation: Nn.Activation.Silu,
+    gate: some(try build_dense(c, "#{p}#{names.gate_shexp}", [shared, width], backend)),
+  )
+
+  shared_gate = try load_shared_gate.call(backend)
+  tensors = try load_exps.call(backend)
   ok(
     Experts(
       moe: Moe.Moe(
-        router: try load_dense(c, "#{p}#{names.router}", [count, width], backend),
-        gate_up: gate_up,
-        down: down,
+        router: router,
+        gate_up: tensors[0],
+        down: tensors[1],
         top_k: config.num_experts_per_tok,
         activation: Nn.Activation.Silu,
         normalize: config.norm_topk_prob,
       ),
-      shared: Nn.Mlp(
-        up: try load_dense(c, "#{p}#{names.up_shexp}", [shared, width], backend),
-        down: try load_dense(c, "#{p}#{names.down_shexp}", [width, shared], backend),
-        activation: Nn.Activation.Silu,
-        gate: some(try load_dense(c, "#{p}#{names.gate_shexp}", [shared, width], backend)),
-      ),
+      shared: shared_mlp,
       shared_gate: shared_gate,
     ),
   )
 end
 
-## Loads a `PleLayer` under prefix `p` using `names`, preloaded n-gram `table`, and preloaded `conv`.
-def ple_of(
+## Loader helper shared with `Qwen4Gguf` to build a `PleLayer` block in checkpoint order.
+def build_ple_of(
   c: Hub.Checkpoint,
   p: String,
   names: PleNames,
   ngram: NGram.NGram,
   hashing: NGram.Hashing,
   table: Nn.Embedding,
-  conv: Tensor.Tensor,
+  load_conv: Fn[Tensor.Backend, Result[Tensor.Tensor]],
   config: Text,
   backend: Tensor.Backend,
 ) -> Result[PleLayer]
@@ -636,12 +646,12 @@ def ple_of(
       hashing: hashing,
       table: table,
       ple: Ple.Ple(
-        key: try load_dense(c, "#{p}#{names.key}", [stream, embed], backend),
-        value: try load_dense(c, "#{p}#{names.value}", [width, embed], backend),
-        key_norm: try load_rms(c, "#{p}#{names.key_norm}", stream, eps, backend, some(width), names.add_one),
-        query_norm: try load_rms(c, "#{p}#{names.query_norm}", stream, eps, backend, some(width), names.add_one),
-        conv_norm: try load_rms(c, "#{p}#{names.conv_norm}", stream, eps, backend, some(width), names.add_one),
-        conv: conv,
+        key: try build_dense(c, "#{p}#{names.key}", [stream, embed], backend),
+        value: try build_dense(c, "#{p}#{names.value}", [width, embed], backend),
+        key_norm: try build_rms(c, "#{p}#{names.key_norm}", stream, eps, backend, some(width), names.add_one),
+        query_norm: try build_rms(c, "#{p}#{names.query_norm}", stream, eps, backend, some(width), names.add_one),
+        conv_norm: try build_rms(c, "#{p}#{names.conv_norm}", stream, eps, backend, some(width), names.add_one),
+        conv: try load_conv.call(backend),
         dilation: config.ngram_size,
         streams: config.hc_count,
       ),
@@ -784,12 +794,14 @@ def check_ple(config: Text) -> Result[Void]
   ok()
 end
 
+## The values of the weight `name` of `shape`, read on the host.
 def host(c: Hub.Checkpoint, name: String, shape: List[Int]) -> Result[List[Float]]
   t = try Load.weight(c, name, shape.size, Tensor.Backend.Reference)
-  try expect_shape(name, t, shape)
-  values_of(t)
+  try build_expect_shape(name, t, shape)
+  build_values_of(t)
 end
 
+## A depthwise convolution stored `[channels, 1, taps]`, as `[channels, taps]`.
 def depthwise(
   c: Hub.Checkpoint,
   name: String,
@@ -806,7 +818,7 @@ def sf_hyper(c: Hub.Checkpoint, p: String, config: Text, inject: Bool, backend: 
     inject_name = some("#{p}block_inject_weight")
   end
 
-  load_hyper(
+  build_load_hyper(
     c,
     "#{p}hc_norm.weight",
     "#{p}input_mix_weight_down",
@@ -857,11 +869,11 @@ def sf_delta(c: Hub.Checkpoint, a: String, config: Text, backend: Tensor.Backend
   channels = 2 * keys + values
   heads = config.linear_num_value_heads
   ok(
-    delta(
-      try load_dense(c, "#{a}in_proj_qkv", [channels, width], backend),
-      try load_dense(c, "#{a}in_proj_z", [values, width], backend),
-      try load_dense(c, "#{a}in_proj_b", [heads, width], backend),
-      try load_dense(c, "#{a}in_proj_a", [heads, width], backend),
+    build_delta(
+      try build_dense(c, "#{a}in_proj_qkv", [channels, width], backend),
+      try build_dense(c, "#{a}in_proj_z", [values, width], backend),
+      try build_dense(c, "#{a}in_proj_b", [heads, width], backend),
+      try build_dense(c, "#{a}in_proj_a", [heads, width], backend),
       try depthwise(c, "#{a}conv1d.weight", channels, config.linear_conv_kernel_dim, backend),
       try Tensor.floats(try host(c, "#{a}dt_bias", [heads]), [heads], backend),
       try Tensor.floats(try host(c, "#{a}A_log", [heads]), [heads], backend),
@@ -870,7 +882,7 @@ def sf_delta(c: Hub.Checkpoint, a: String, config: Text, backend: Tensor.Backend
         [config.linear_value_head_dim],
         backend,
       ),
-      try load_dense(c, "#{a}out_proj", [width, values], backend),
+      try build_dense(c, "#{a}out_proj", [width, values], backend),
       config,
     ),
   )
@@ -879,13 +891,6 @@ end
 def sf_indexed(c: Hub.Checkpoint, a: String, config: Text, backend: Tensor.Backend) -> Result[Indexed]
   index_heads = config.indexer_n_heads.unwrap!
   index_width = config.indexer_head_dim.unwrap!
-  index_proj = try load_dense(
-    c,
-    "#{a}indexer.index_qk_proj",
-    [(index_heads + 1) * index_width, config.hidden_size],
-    backend,
-  )
-
   names = IndexedNames(
     q: "q_proj",
     k: "k_proj",
@@ -898,14 +903,16 @@ def sf_indexed(c: Hub.Checkpoint, a: String, config: Text, backend: Tensor.Backe
     add_one: true,
   )
 
-  indexed(c, a, names, index_proj, config, backend)
+  load_index = ->(b: Tensor.Backend) {
+    build_dense(c, "#{a}indexer.index_qk_proj", [(index_heads + 1) * index_width, config.hidden_size], b)
+  }
+
+  build_indexed(c, a, names, load_index, config, backend)
 end
 
 ## The experts under `p` (`...mlp.`): one `gate_proj`, `up_proj` and `down_proj` per expert, stacked as `Moe` takes them.
 def sf_experts(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.Backend) -> Result[Experts]
   width = config.hidden_size
-  shared_gate = try load_dense(c, "#{p}shared_expert_gate", [1, width], backend)
-  tensors = try expert_weights(c, p, config, backend)
   names = ExpertsNames(
     router: "gate",
     up_shexp: "shared_expert.up_proj",
@@ -913,7 +920,9 @@ def sf_experts(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.Backe
     gate_shexp: "shared_expert.gate_proj",
   )
 
-  experts(c, p, names, shared_gate, tensors[0], tensors[1], config, backend)
+  load_shared = ->(b: Tensor.Backend) { build_dense(c, "#{p}shared_expert_gate", [1, width], b) }
+  load_exps = ->(b: Tensor.Backend) { expert_weights(c, p, config, b) }
+  build_experts(c, p, names, load_shared, load_exps, config, backend)
 end
 
 ## The weights of the experts under `p` (`...mlp.`) as `Moe` takes them, `[gate_up, down]`: the fused
@@ -924,8 +933,8 @@ def expert_weights(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.B
   count = config.num_experts
   fused = "#{p}experts.gate_up_proj"
   if Hub.has?(c, fused)
-    gate_up = try load_weight(c, fused, [count, 2 * inner, width], backend)
-    down = try load_weight(c, "#{p}experts.down_proj", [count, width, inner], backend)
+    gate_up = try build_weight(c, fused, [count, 2 * inner, width], backend)
+    down = try build_weight(c, "#{p}experts.down_proj", [count, width, inner], backend)
     return ok([gate_up, down])
   end
 
@@ -968,7 +977,7 @@ def sf_ple(c: Hub.Checkpoint, p: String, index: Int, config: Text, backend: Tens
     shard = try Load.weight(c, name, 2, Tensor.Backend.Reference)
     return error("#{name}: needs #{column} columns, got #{Tensor.shape(shard)}") if Tensor.shape(shard)[1] != column
 
-    rows = rows + try values_of(shard)
+    rows = rows + try build_values_of(shard)
   end
 
   if rows.size != h.rows * column
@@ -976,7 +985,6 @@ def sf_ple(c: Hub.Checkpoint, p: String, index: Int, config: Text, backend: Tens
   end
 
   table = Nn.Embedding(table: try Tensor.floats(rows, [h.rows, column], backend))
-  conv = try depthwise(c, "#{p}conv1d.weight", stream, config.ple_conv_kernel_size, backend)
   names = PleNames(
     key: "key_proj",
     value: "value_proj",
@@ -986,7 +994,8 @@ def sf_ple(c: Hub.Checkpoint, p: String, index: Int, config: Text, backend: Tens
     add_one: true,
   )
 
-  ple_of(c, p, names, n, h, table, conv, config, backend)
+  load_conv = ->(b: Tensor.Backend) { depthwise(c, "#{p}conv1d.weight", stream, config.ple_conv_kernel_size, b) }
+  build_ple_of(c, p, names, n, h, table, load_conv, config, backend)
 end
 
 ## One sequence: the stream `[seq, hc_count * width]` through a layer, with the n-gram ids of its PLE.

@@ -156,7 +156,7 @@ def load(c: Hub.Checkpoint, backend: Tensor.Backend) -> Result[Qwen4Exp.Qwen4Exp
     h = try c.gguf.to_result("the checkpoint is not a GGUF file")
     config = try read_config(h)
     tokens = try Load.embedding(c, "token_embd.weight", backend)
-    try Qwen4Exp.expect_shape("token_embd.weight", tokens.table, [config.vocab_size, config.hidden_size])
+    try Qwen4Exp.build_expect_shape("token_embd.weight", tokens.table, [config.vocab_size, config.hidden_size])
     ples = config.ple_layer_ids.unwrap_or([]).uniq.sort
     return error("#{h.path}: GGUF holds at most 1 PLE layer, got #{ples.size}") if ples.size > 1
 
@@ -178,7 +178,7 @@ def load(c: Hub.Checkpoint, backend: Tensor.Backend) -> Result[Qwen4Exp.Qwen4Exp
         layers: layers,
         mixer: try load_hyper(c, "", "output_hc_", config, false, backend),
         tied: tied,
-        head: try Qwen4Exp.load_head(c, "output", tokens, tied, config, backend),
+        head: try Qwen4Exp.build_head(c, "output", tokens, tied, config, backend),
         device: backend,
       ),
     )
@@ -561,7 +561,7 @@ def load_hyper(
   lowrank = config.hc_lowrank
   merged_name = "#{p}#{prefix}down_inject.weight"
   if inject and Hub.has?(c, merged_name)
-    norm = try Qwen4Exp.load_rms(
+    norm = try Qwen4Exp.build_rms(
       c,
       "#{p}#{prefix}norm.weight",
       stream,
@@ -571,7 +571,7 @@ def load_hyper(
       false,
     )
 
-    up = try Qwen4Exp.load_dense(c, "#{p}#{prefix}up", [stream, lowrank], backend)
+    up = try Qwen4Exp.build_dense(c, "#{p}#{prefix}up", [stream, lowrank], backend)
     raw = try Load.weight(c, merged_name, 2, backend)
     splits = ShapeRules.hc_down_inject_splits(Tensor.shape(raw), width, lowrank, config.hc_count)
     if splits.empty?
@@ -583,7 +583,7 @@ def load_hyper(
     pair = try parts
     down = Nn.Dense(w: pair[0], b: none, out_in: true)
     injected = some(Nn.Dense(w: pair[1], b: none, out_in: true))
-    return ok(Qwen4Exp.hyper(norm, down, up, injected, config))
+    return ok(Qwen4Exp.build_hyper(norm, down, up, injected, config))
   end
 
   inject_prefix: Optional[String] = none
@@ -591,7 +591,7 @@ def load_hyper(
     inject_prefix = some("#{p}#{prefix}inject")
   end
 
-  Qwen4Exp.load_hyper(
+  Qwen4Exp.build_load_hyper(
     c,
     "#{p}#{prefix}norm.weight",
     "#{p}#{prefix}down",
@@ -666,8 +666,8 @@ def load_qkv_raw(
   end
 
   ok([
-    try Qwen4Exp.load_weight(c, "#{p}attn_qkv.weight", [channels, width], backend),
-    try Qwen4Exp.load_weight(c, "#{p}attn_gate.weight", [values, width], backend),
+    try Qwen4Exp.build_weight(c, "#{p}attn_qkv.weight", [channels, width], backend),
+    try Qwen4Exp.build_weight(c, "#{p}attn_gate.weight", [values, width], backend),
   ])
 end
 
@@ -693,8 +693,8 @@ def load_beta_alpha(
     pair = try parts
   else
     pair = [
-      try Qwen4Exp.load_weight(c, "#{p}ssm_beta.weight", [v_heads, width], backend),
-      try Qwen4Exp.load_weight(c, "#{p}ssm_alpha.weight", [v_heads, width], backend),
+      try Qwen4Exp.build_weight(c, "#{p}ssm_beta.weight", [v_heads, width], backend),
+      try Qwen4Exp.build_weight(c, "#{p}ssm_alpha.weight", [v_heads, width], backend),
     ]
   end
 
@@ -719,7 +719,7 @@ def load_ssm_a_log(
   inv: List[Int],
   backend: Tensor.Backend,
 ) -> Result[Tensor.Tensor]
-  raw = try Qwen4Exp.values_of(try Qwen4Exp.load_weight(c, name, [v_heads], Tensor.Backend.Reference))
+  raw = try Qwen4Exp.build_values_of(try Qwen4Exp.build_weight(c, name, [v_heads], Tensor.Backend.Reference))
   out: List[Float] = []
   for h in 0...v_heads
     x = raw[inv[h]]
@@ -754,8 +754,8 @@ def load_delta(
   qkv_gate = try load_qkv_gate(c, p, config, inv, backend)
   ba = try load_beta_alpha(c, p, config, inv, backend)
   conv = try load_conv2d(c, "#{p}ssm_conv1d.weight", channels, config.linear_conv_kernel_dim, backend)
-  dt_bias = try Qwen4Exp.load_weight(c, "#{p}ssm_dt.bias", [v_heads], backend)
-  out_w = try Qwen4Exp.load_weight(c, "#{p}ssm_out.weight", [width, values], backend)
+  dt_bias = try Qwen4Exp.build_weight(c, "#{p}ssm_dt.bias", [v_heads], backend)
+  out_w = try Qwen4Exp.build_weight(c, "#{p}ssm_out.weight", [width, values], backend)
 
   if reorder
     conv_splits = ShapeRules.ssm_qkv_splits(Tensor.shape(conv), k_heads, k_dim, v_heads, v_dim)
@@ -773,9 +773,9 @@ def load_delta(
   end
 
   a_log = try load_ssm_a_log(c, "#{p}ssm_a", v_heads, inv, backend)
-  norm = try Qwen4Exp.load_weight(c, "#{p}ssm_norm.weight", [v_dim], backend)
+  norm = try Qwen4Exp.build_weight(c, "#{p}ssm_norm.weight", [v_dim], backend)
   ok(
-    Qwen4Exp.delta(
+    Qwen4Exp.build_delta(
       qkv_gate.qkv,
       qkv_gate.z,
       ba[0],
@@ -799,12 +799,23 @@ def load_indexed(
   width = config.hidden_size
   index_heads = config.indexer_n_heads.unwrap!
   index_width = config.indexer_head_dim.unwrap!
-  iq = try Qwen4Exp.load_weight(c, "#{p}indexer.q_proj.weight", [index_heads * index_width, width], backend)
-  ik = try Qwen4Exp.load_weight(c, "#{p}indexer.k_proj.weight", [index_width, width], backend)
+  load_index = ->(b: Tensor.Backend) { load_indexer_qk(c, p, index_heads, index_width, width, b) }
+  Qwen4Exp.build_indexed(c, p, GGUF_INDEXED, load_index, config, backend)
+end
+
+def load_indexer_qk(
+  c: Hub.Checkpoint,
+  p: String,
+  index_heads: Int,
+  index_width: Int,
+  width: Int,
+  backend: Tensor.Backend,
+) -> Result[Nn.Dense]
+  iq = try Qwen4Exp.build_weight(c, "#{p}indexer.q_proj.weight", [index_heads * index_width, width], backend)
+  ik = try Qwen4Exp.build_weight(c, "#{p}indexer.k_proj.weight", [index_width, width], backend)
   iqk_res = eval_many_once([iq, ik], ->(xs: List[Tensor.Tensor]) { ok([try Tensor.concat(xs, 0)]) })
   Lift.close([iq, ik])
-  index_proj = Nn.Dense(w: (try iqk_res)[0], b: none, out_in: true)
-  Qwen4Exp.indexed(c, p, GGUF_INDEXED, index_proj, config, backend)
+  ok(Nn.Dense(w: (try iqk_res)[0], b: none, out_in: true))
 end
 
 def load_experts(
@@ -816,21 +827,39 @@ def load_experts(
   width = config.hidden_size
   count = config.num_experts
   inner = config.moe_intermediate_size
-  shared_gate = try load_shared_gate(c, "#{p}ffn_gate_inp_shexp.weight", width, backend)
-  gate_up: Tensor.Tensor = shared_gate.w
-  gate_up_name = "#{p}ffn_gate_up_exps.weight"
-  if Hub.has?(c, gate_up_name)
-    gate_up = try Qwen4Exp.load_weight(c, gate_up_name, [count, 2 * inner, width], backend)
-  else
-    ge = try Qwen4Exp.load_weight(c, "#{p}ffn_gate_exps.weight", [count, inner, width], backend)
-    ue = try Qwen4Exp.load_weight(c, "#{p}ffn_up_exps.weight", [count, inner, width], backend)
-    fused = eval_many_once([ge, ue], ->(xs: List[Tensor.Tensor]) { ok([try Tensor.concat(xs, 1)]) })
-    Lift.close([ge, ue])
-    gate_up = (try fused)[0]
-  end
+  load_shared = ->(b: Tensor.Backend) { load_shared_gate(c, "#{p}ffn_gate_inp_shexp.weight", width, b) }
+  load_exps = ->(b: Tensor.Backend) { load_expert_weights(c, p, count, inner, width, b) }
+  Qwen4Exp.build_experts(c, p, GGUF_EXPERTS, load_shared, load_exps, config, backend)
+end
 
-  down = try Qwen4Exp.load_weight(c, "#{p}ffn_down_exps.weight", [count, width, inner], backend)
-  Qwen4Exp.experts(c, p, GGUF_EXPERTS, shared_gate, gate_up, down, config, backend)
+def load_expert_weights(
+  c: Hub.Checkpoint,
+  p: String,
+  count: Int,
+  inner: Int,
+  width: Int,
+  backend: Tensor.Backend,
+) -> Result[List[Tensor.Tensor]]
+  gate_up = try load_experts_gate_up(c, p, count, inner, width, backend)
+  down = try Qwen4Exp.build_weight(c, "#{p}ffn_down_exps.weight", [count, width, inner], backend)
+  ok([gate_up, down])
+end
+
+def load_experts_gate_up(
+  c: Hub.Checkpoint,
+  p: String,
+  count: Int,
+  inner: Int,
+  width: Int,
+  backend: Tensor.Backend,
+) -> Result[Tensor.Tensor]
+  fused_name = "#{p}ffn_gate_up_exps.weight"
+  return Qwen4Exp.build_weight(c, fused_name, [count, 2 * inner, width], backend) if Hub.has?(c, fused_name)
+  ge = try Qwen4Exp.build_weight(c, "#{p}ffn_gate_exps.weight", [count, inner, width], backend)
+  ue = try Qwen4Exp.build_weight(c, "#{p}ffn_up_exps.weight", [count, inner, width], backend)
+  fused = eval_many_once([ge, ue], ->(xs: List[Tensor.Tensor]) { ok([try Tensor.concat(xs, 1)]) })
+  Lift.close([ge, ue])
+  ok((try fused)[0])
 end
 
 def load_shared_gate(c: Hub.Checkpoint, name: String, width: Int, backend: Tensor.Backend) -> Result[Nn.Dense]
@@ -860,8 +889,23 @@ def load_layer(
   if is_ple
     shared = ple_data.unwrap!
     stream = config.hc_count * config.hidden_size
-    conv = try load_conv2d(c, "#{p}ple_conv1d.weight", stream, config.ple_conv_kernel_size, backend)
-    ple = some(try Qwen4Exp.ple_of(c, p, GGUF_PLE, shared.ngram, shared.hashing, shared.table, conv, config, backend))
+    load_conv = ->(b: Tensor.Backend) {
+      load_conv2d(c, "#{p}ple_conv1d.weight", stream, config.ple_conv_kernel_size, b)
+    }
+
+    ple = some(
+      try Qwen4Exp.build_ple_of(
+        c,
+        p,
+        GGUF_PLE,
+        shared.ngram,
+        shared.hashing,
+        shared.table,
+        load_conv,
+        config,
+        backend,
+      ),
+    )
   end
 
   linear = config.layer_types[i] == "linear_attention"
