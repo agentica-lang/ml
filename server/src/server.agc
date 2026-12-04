@@ -891,6 +891,13 @@ end
 ## a fixed room, or on a device whose plugin does not tell its memory (our CPU plugin), is not checked: `at_once`.
 def kv_fits(o: Opened, limits: Serving.Limits, at_once: Int) -> Result[Int]
   return ok(at_once) if !Serving.slotted?(o.generator, limits)
+  slots = Serving.batch_width(o.generator, limits)
+  if limits.slot_room < 1
+    puts("kv slots #{o.backend}: slots=#{slots} grow from the first prompt: not checked")
+    IO.flush()
+    return ok(at_once)
+  end
+
   free: Optional[Int] = none
   parts = 1
   case o.backend
@@ -904,13 +911,6 @@ def kv_fits(o: Opened, limits: Serving.Limits, at_once: Int) -> Result[Int]
     _ -> return ok(at_once)
   end
 
-  slots = Serving.batch_width(o.generator, limits)
-  if limits.slot_room < 1
-    puts("kv slots #{o.backend}: slots=#{slots} grow from the first prompt: not checked")
-    IO.flush()
-    return ok(at_once)
-  end
-
   need = Generate.slot_bytes(o.generator, slots, limits.slot_room)
   told = free.map { |f| "#{f}" }.unwrap_or("unknown")
   puts("kv slots #{o.backend}: slots=#{slots} room=#{limits.slot_room} bytes=#{need} free=#{told}")
@@ -921,7 +921,8 @@ def kv_fits(o: Opened, limits: Serving.Limits, at_once: Int) -> Result[Int]
 end
 
 ## How many caches of `need` bytes split over `parts` devices fit in `free` bytes of each, at most `at_once`: `at_once`
-## when `free` is not known, and an error when not one fits.
+## when `free` is not known, and an error when not one fits. It keeps no margin for the programs and their
+## activations, which a device that is nearly full may still lack.
 def slot_caches(need: Int, parts: Int, free: Optional[Int], at_once: Int) -> Result[Int]
   each = (need + parts - 1) / parts
   return ok(at_once) if free.none?

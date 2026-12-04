@@ -247,7 +247,7 @@ def test_start_refuses_limits_it_cannot_run() -> Result[Void]
   # The boundaries a run takes reach loading, so the error is the missing folder, not a limit.
   good = [
     Serving.Limits(max_pending: Serving.MAX_PENDING),
-    Serving.Limits(max_active: Generate.MAX_BATCH + 1, max_batch: Generate.MAX_BATCH),
+    Serving.Limits(max_active: Generate.MAX_HOST_BATCH + 1, max_batch: Generate.MAX_HOST_BATCH),
     Serving.Limits(max_queue_wait_ms: 1),
     Serving.Limits(max_queue_wait_ms: Serving.MAX_QUEUE_WAIT_MS),
   ]

@@ -143,8 +143,9 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   naming that fails is logged and the table is released unnamed.
 - `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
   and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
-  The width used is clamped to `Generate.batch_width` of the backend (64 on XLA; 10 on the other real execution
-  backends: reference, ggml CPU/Vulkan, libtorch CPU) and to the active rows, so `max_batch` over `max_active` still starts and
+  `Serving.check_width` refuses a `max_batch` over `Generate.batch_width` of the backend (64 on XLA; 10 on the other
+  real execution backends: reference, ggml CPU/Vulkan, libtorch CPU), and over 10 when the run is not over slots; the
+  width used is clamped to the active rows, so `max_batch` over `max_active` still starts and
   `max_batch: 1` is the explicit singleton. A cursor turns the batches so active rows wider than the width all
   advance; a lone row and an inevitable remainder of one take `Generate.step`. On XLA, when every active row has a
   slot (`Serving.slotted?`: `max_active` at most the width, no pool), the decode steps run over a slot cache instead

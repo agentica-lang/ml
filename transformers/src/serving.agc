@@ -496,7 +496,8 @@ private
 struct Args
   g: Generate.Generator
   limits: Limits
-  ## `Limits.max_batch` clamped to `Generate.batch_limit` of the backend and at least 1 for a real execution backend.
+  ## `Limits.max_batch` clamped to the active rows (`batch_width`): at most `Generate.batch_limit`, which
+  ## `check_width` keeps.
   batch_width: Int
   inbox: Channel[Command]
   metrics: Channel[Stats]

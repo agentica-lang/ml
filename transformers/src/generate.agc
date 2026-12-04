@@ -420,8 +420,8 @@ def buckets?(g: Generator) -> Bool = KvDecoder.buckets?(core(g).stepper.backend)
 ## On a ggml device or `Xla` the step is one compiled graph, kept in the plans of `g` like any other step; on the
 ## reference backend or libtorch the same forward runs eagerly in an arena, vectorized over the rows and not promised as
 ## one kernel. The caches the step takes are dead afterwards, even when the step fails, as with `step`, and each cache
-## it gives is the tensors of that row alone. `rows` is at most `batch_limit(g)`: `MAX_BATCH` on every real execution
-## backend, so the caller's `Limits.max_batch` is what decides a served run. A wider batch, token budgets, chunked
+## it gives is the tensors of that row alone. `rows` is at most `batch_limit(g)` (`batch_width`), and a served run
+## keeps a batch of caches to `MAX_HOST_BATCH` on XLA too (`Serving.check_width`). A wider batch, token budgets, chunked
 ## prefill and batching on another device are not here (a paged cache is `step_batch_paged`), and a prompt, a row that
 ## decodes alone and the pick of one row stay in `step`. A generator whose backend does not execute a model (`Trace`)
 ## refuses the step before any cache is read, so that refusal leaves every cache to its caller; every other error, of a

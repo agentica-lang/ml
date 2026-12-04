@@ -1497,8 +1497,11 @@ an_term xla_free_bytes(an_env *env, int64_t device) {
   err = a->PJRT_Device_MemoryStats(&m);
   if (err != NULL) {
     PJRT_Error_GetCode_Args c = {.struct_size = PJRT_Error_GetCode_Args_STRUCT_SIZE, .error = err};
-    if (a->PJRT_Error_GetCode(&c) == NULL && c.code == PJRT_Error_Code_UNIMPLEMENTED) {
-      char ignored[8];
+    PJRT_Error *coded = a->PJRT_Error_GetCode(&c);
+    char ignored[8];
+    if (coded != NULL) {
+      message_of(a, coded, ignored, sizeof ignored);
+    } else if (c.code == PJRT_Error_Code_UNIMPLEMENTED) {
       message_of(a, err, ignored, sizeof ignored);
       return xla_result_Int_ok(env, -1);
     }
