@@ -135,6 +135,8 @@ an_term xla_list_Buffer_end(an_env *env, xla_list_Buffer_builder *b);
 
 an_term xla_result_list_Buffer_ok(an_env *env, an_term value);
 
+an_term xla_result_Int_ok(an_env *env, int64_t value);
+
 /* The machine this module was built for: `x86_64`, `aarch64` or `other`. It loads no plugin. */
 an_term xla_arch(an_env *env);
 
@@ -197,7 +199,7 @@ an_term xla_arg(an_env *env, struct xla_Call_state *c, struct xla_Buffer_state *
 an_term xla_execute(an_env *env, struct xla_Call_state *c);
 
 /* The free bytes of `device`, its memory limit less what is in use, or -1 when the plugin does not tell its limit
-   (our CPU plugin) or there is no such device. */
+   (our CPU plugin, or `UNIMPLEMENTED`) or there is no such device; another failure of the plugin is an error. */
 an_term xla_free_bytes(an_env *env, int64_t device);
 
 /* How many buffers are alive in the process, for a test. */
@@ -416,6 +418,10 @@ an_term xla_result_list_Buffer_ok(an_env *env, an_term value) {
   return an_ok(env, value);
 }
 
+an_term xla_result_Int_ok(an_env *env, int64_t value) {
+  return an_ok(env, an_int(env, value));
+}
+
 static an_term xla_native_arch(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   (void)argv;
@@ -622,7 +628,7 @@ static const an_function xla_native_functions[] = {
   {"call", "(Program) -> Call", xla_native_call, AN_SHORT},
   {"arg", "(Call, Buffer) -> Result[Void]", xla_native_arg, AN_SHORT},
   {"execute", "(Call) -> Result[List[Buffer]]", xla_native_execute, AN_DIRTY},
-  {"free_bytes", "(Int) -> Int", xla_native_free_bytes, AN_SHORT},
+  {"free_bytes", "(Int) -> Result[Int]", xla_native_free_bytes, AN_SHORT},
   {"buffers", "() -> Int", xla_native_buffers, AN_SHORT},
   {"compiles", "() -> Int", xla_native_compiles, AN_SHORT},
   {"compile_peak", "() -> Int", xla_native_compile_peak, AN_SHORT},

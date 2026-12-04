@@ -1434,3 +1434,14 @@ def standalone(dir: String, content: String, max_new: Int) -> Result[String]
   Qwen3.close_model(m)
   ok(text)
 end
+
+## The slot caches a warm-up holds at once (ml#558): all `at_once` when the free memory is not known, as many as fit
+## when it is, a cache split over a group counted per device, and an error when not one fits.
+def test_slot_caches_fit_the_free_memory() -> Result[Void]
+  try Test.eq(try Server.slot_caches(100, 1, none, 8), 8)
+  try Test.eq(try Server.slot_caches(100, 1, some(350), 8), 3)
+  try Test.eq(try Server.slot_caches(100, 1, some(350), 2), 2)
+  try Test.eq(try Server.slot_caches(300, 2, some(150), 8), 1)
+  try Test.error?(Server.slot_caches(300, 1, some(150), 8))
+  Test.error?(Server.slot_caches(301, 2, some(150), 8))
+end

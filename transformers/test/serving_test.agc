@@ -197,6 +197,9 @@ def test_twelve_rows_share_a_graph_of_sixteen_slots_on_xla() -> Result[Void]
       limits = Serving.Limits(max_active: 16, max_batch: 16, max_pending: 16)
       try Test.assert(Serving.slotted?(g, limits), "no slots on #{backend}")
       try Test.eq(Serving.widths(g, limits), [1, 2, 4, 8, 16])
+      # without a slot for every active sequence a batch of caches runs: no wider than on the other backends
+      try Test.error?(Serving.start(g, Serving.Limits(max_active: 17, max_batch: 16)))
+      try Test.error?(Serving.start(g, Serving.Limits(max_active: 16, max_batch: 16, kv_blocks: 64)))
       server = try Serving.start(g, limits)
       replies: List[Channel[Serving.Event]] = []
       for p in prompts

@@ -327,6 +327,7 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
     )
 
     try Test.error?(Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 0)))
+    try Test.error?(Serving.start(g, Serving.Limits(max_active: 11, max_pending: 4, max_batch: 11)))
     try Test.error?(Serving.start(g, Serving.Limits(max_active: 2, max_pending: Serving.MAX_PENDING + 1)))
     old = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1))
     try Serving.stop(old)

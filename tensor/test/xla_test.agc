@@ -481,6 +481,7 @@ def test_the_free_bytes_of_a_device_are_its_limit_or_none() -> Result[Void]
   free = try Xla.free_bytes(Tensor.xla_device())
   case Tensor.xla_device()
     Tensor.Device.Cpu -> Test.eq(free, none)
-    _ -> Test.assert(free.some? and free.unwrap! > 0, "no free bytes on #{Tensor.xla_device()}: #{free}")
+    # a plugin may not tell its limit
+    _ -> Test.assert(free.none? or free.unwrap! > 0, "no free bytes on #{Tensor.xla_device()}: #{free}")
   end
 end

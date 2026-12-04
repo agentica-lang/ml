@@ -182,11 +182,14 @@ def start(
     run_limits = limits.with(slot_room: warm_rooms(warm, opened[0].model.config.max_position_embeddings).last)
   end
 
+  # the warm-up's tasks each hold slots of their own: no more of them at once than the device holds (ml#558)
+  slot_at_once = at_once
   for o in opened
-    fits = kv_fits(o, run_limits)
-    if not fits.ok?
-      close_opened(opened)
-      return error(fits.message)
+    case kv_fits(o, run_limits, at_once)
+      ok(n) -> slot_at_once = [slot_at_once, n].min.unwrap!
+      error(e) ->
+        close_opened(opened)
+        return error(e.message)
     end
   end
 
@@ -194,7 +197,7 @@ def start(
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
     prepare = ->(g: Generate.Generator) {
-      warmed_into(o.with(generator: g), run_limits, warm, i, meeting, out, at_once)
+      warmed_into(o.with(generator: g), run_limits, warm, i, meeting, out, at_once, slot_at_once)
     }
 
     case Serving.start(o.generator, run_limits, prepare: some(prepare))
@@ -324,11 +327,12 @@ def warmed_into(
   meeting: Optional[Meeting],
   out: Channel[Warmup],
   at_once: Int = 1,
+  slot_at_once: Int = 1,
 ) -> Result[Void]
   began = Time.monotonic_ms
   before = Generate.counters(o.generator)
   w = case meeting
-    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once)
+    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once, slot_at_once)
     none ->
       # the paged steps of `--kv-blocks` are other plans than these
       if limits.kv_blocks == 0 and at_once > 1 and Generate.buckets?(o.generator)
@@ -571,6 +575,7 @@ def warm_grouped(
   i: Int,
   meeting: Meeting,
   at_once: Int = 1,
+  slot_at_once: Int = 1,
 ) -> Result[Warmup]
   g = o.generator
   device = "#{o.backend}"
@@ -586,6 +591,12 @@ def warm_grouped(
   # the prompts of the decode steps too, so that the decode group's tasks find them compiled
   lengths = ([1] + rooms + rooms.map { |room| [room / 2, 1].max.unwrap! }).uniq
   slotted = Serving.slotted?(g, limits)
+  # the jobs of the growths and the decodes, each with slots of its own over slots
+  fill_at_once = at_once
+  if slotted
+    fill_at_once = slot_at_once
+  end
+
   if slotted
     # over slots of the room of `warm` from the start: the writes of each prompt, and a step per width; a prompt one
     # token short of a room has the cache of that room and leaves a row for the next token, and the 1-token prompt
@@ -605,14 +616,14 @@ def warm_grouped(
       growths = lengths.map { |n| WarmJob.SlotFill(n, Serving.batch_width(g, limits), limits.slot_room) }
     end
 
-    grows = warm_jobs(o, device, growths, at_once)
+    grows = warm_jobs(o, device, growths, fill_at_once)
   end
 
   meet(meeting, i)
   try prompts
   try grows
   # the steps of `warmup` are the decode steps at room 8, which `decodes` holds (`warm_rooms` starts there)
-  precompiled(o, device, decodes, at_once)
+  precompiled(o, device, decodes, fill_at_once)
   w = try warmup(g, limits, i % 2 == 1)
   for job in decodes
     try warmed_by(g, device, label(job)) do run_job(g, job) end
@@ -874,34 +885,54 @@ def abandon(m: Meeting) -> Void
   end
 end
 
-## An error when the slot cache of a run of `o` under `limits` (`Serving.slotted?`, with the room of `--warm-context`)
-## needs more bytes than its XLA device has free, before anything warms (ml#558); its size is logged as
-## `kv slots DEVICE: ...`. A device whose plugin does not tell its memory (our CPU plugin) is not checked.
-def kv_fits(o: Opened, limits: Serving.Limits) -> Result[Void]
-  return ok() if !Serving.slotted?(o.generator, limits) or limits.slot_room < 1
+## How many slot caches of a run of `o` under `limits` (`Serving.slotted?`, with the room of `--warm-context`) the
+## warm-up may hold at once, at most `at_once`: as many as the free memory of its XLA device holds, and an error when
+## not one fits, before anything warms (ml#558). Its size is logged as `kv slots DEVICE: ...`. A run without slots of
+## a fixed room, or on a device whose plugin does not tell its memory (our CPU plugin), is not checked: `at_once`.
+def kv_fits(o: Opened, limits: Serving.Limits, at_once: Int) -> Result[Int]
+  return ok(at_once) if !Serving.slotted?(o.generator, limits)
   free: Optional[Int] = none
+  parts = 1
   case o.backend
-    Tensor.Backend.Xla(d) -> free = try Xla.free_bytes(d)
-    _ -> return ok()
+    Tensor.Backend.Xla(d) ->
+      free = try Xla.free_bytes(d)
+      case d
+        Tensor.Device.Group(ds) -> parts = ds.size
+        _ -> nil
+      end
+
+    _ -> return ok(at_once)
   end
 
   slots = Serving.batch_width(o.generator, limits)
+  if limits.slot_room < 1
+    puts("kv slots #{o.backend}: slots=#{slots} grow from the first prompt: not checked")
+    IO.flush()
+    return ok(at_once)
+  end
+
   need = Generate.slot_bytes(o.generator, slots, limits.slot_room)
   told = free.map { |f| "#{f}" }.unwrap_or("unknown")
   puts("kv slots #{o.backend}: slots=#{slots} room=#{limits.slot_room} bytes=#{need} free=#{told}")
   IO.flush()
-  case free
-    some(f) ->
-      if need > f
-        return error(
-          "#{o.backend}: #{slots} slots of #{limits.slot_room} rows need #{need} bytes of KV cache, the device has #{f} free: lower --max-batch or --warm-context",
-        )
-      end
+  fits = slot_caches(need, parts, free, at_once)
+  return error("#{o.backend}: #{fits.message}") if !fits.ok?
+  fits
+end
 
-    none -> nil
+## How many caches of `need` bytes split over `parts` devices fit in `free` bytes of each, at most `at_once`: `at_once`
+## when `free` is not known, and an error when not one fits.
+def slot_caches(need: Int, parts: Int, free: Optional[Int], at_once: Int) -> Result[Int]
+  each = (need + parts - 1) / parts
+  return ok(at_once) if free.none?
+  f = free.unwrap!
+  if each > f
+    return error(
+      "#{parts} part(s) of #{each} bytes of KV cache, the device has #{f} free: lower --max-batch or --warm-context",
+    )
   end
 
-  ok()
+  ok([at_once, f / [each, 1].max.unwrap!].min.unwrap!)
 end
 
 ## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.
