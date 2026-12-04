@@ -2,9 +2,10 @@
 # tiny `qwen4_moe` checkpoint, `test/qwen4_q4km_golden.py`): quantized rank-2/rank-3 weights (`Q4_K`, `Q6_K`, `Q8_0`)
 # stay as blocks on ggml, `per_layer_token_embd.weight` (`Q5_0`) stays file-backed via `Tensor.rows_from_file`,
 # `Qwen4Exp.run` and teacher-forced `Generate` match `llama.cpp` within cross-kernel quantized drift and our own
-# `F32`-dequantized path tightly on the same CPU, Hugging Face within quantization tolerance, wrong V-head order and
-# wrong PLE row ids fail both bounds, short files are refused at open, and unrequested PLE table rows do not affect
-# outputs. Run from `transformers/`.
+# `F32`-dequantized path tightly on the same CPU (catching quantized-path-only bugs, whereas shared `Delta`/`NGram`
+# bugs move both paths), Hugging Face within quantization tolerance, wrong V-head order and wrong PLE row ids fail
+# both bounds, short files are refused at open, and unrequested PLE table rows do not affect outputs. Run from
+# `transformers/`.
 
 import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
