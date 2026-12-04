@@ -62,7 +62,8 @@ Nn.encoder_stack(p, x, mask?, causal?) / decoder_stack(p, x, memory)
                                    the blocks in order, then final_norm
 
 Moe (`pkg/nn/moe`, the mixture of experts of Granite MoE):
-struct Moe          { router: Dense ([experts, width], out_in), gate_up: [experts, 2 * inner, width],
+struct Moe          { router: Dense ([experts, width], out_in), gate_up: [experts, 2 * inner, width] or [experts, inner, width] with `up`,
+                      up: Optional[[experts, inner, width]] = none,
                       down: [experts, width, inner], top_k: Int, activation: Activation, normalize: Bool = true }
 Moe.moe(p, x)                      x [..., width] -> the same shape: the gated MLPs of the picked experts, added by their gates
 
@@ -72,8 +73,9 @@ ShortConv.short_conv(p, x, state, padding?)  x [tokens, width] -> ShortOut { out
                                    b, c and x the three parts of input(x); state [taps - 1, width] as Delta's conv state
 ShortConv.short_start(p, backend)  the zero state of a layer
 
-Delta (`pkg/nn/delta`, the linear attention of Qwen3.5):
+Delta (`pkg/nn/delta`, the linear attention of Qwen3.5 / Qwen4-Exp):
 Delta.gated_delta_net(p, x, state, padding?)  x [tokens, width] after a DeltaState -> DeltaOut { out, state }
+                                   optional `qkv_gate` holds fused `[qkv | z]` (sliced in F32 after matmul); `tiled_v` tiles K/Q in graph
 Delta.causal_conv1d(x, weight, state)  depthwise over time, the past only -> Convolved { out, state }
 Delta.gated_rms_norm(x, z, weight, eps, sigmoid?)  weight * rms_norm(x) * silu(z), or * sigmoid(z)
 Delta.delta_start(p, backend)      the zero DeltaState of a layer
@@ -125,10 +127,9 @@ A compiled decode step has one shape for the prompts of a capacity, so a prompt 
 + tokens]`, one-hot) picks the convolution's state rows that end at the last real token, a product with a 0/1 matrix
 (exact). `test/delta_test.agc` checks the answers and both states against the same prompt unpadded.
 
-`Moe.moe` is the sparse block of Granite MoE (and Qwen3 MoE): the router `Dense` scores the experts, `Tensor.top_ids` picks
-`top_k` of them per token, and each pick is a gated MLP whose two projections are one stacked weight a checkpoint stores
-(`gate_up` holds the gate and then the value of each expert; Granite's `input_linear` is that, and Qwen3 MoE's separate
-projections are concatenated when loaded). The gates are the softmax over the picked scores (`normalize`, Granite), or
+`Moe.moe` is the sparse block of Granite MoE (and Qwen3/Qwen4 MoE): the router `Dense` scores the experts, `Tensor.top_ids` picks
+`top_k` of them per token, and each pick is a gated MLP whose projections are either one stacked weight
+(`gate_up` holding gate then up) or two separate tensors (`gate_up` with `up: some(...)`) so quantized rank-3 GGUF expert weights run two `Tensor.expert_matmul` ops without concatenating blocks. The gates are the softmax over the picked scores (`normalize`, Granite), or
 the picked entries of the softmax over all the experts. They are found with a mask of the ids against the expert
 numbers, not a gather of integers, because ggml has no integer sum. The ids come back in no order on ggml, so
 the routing is not compared node by node; `test/moe_test.agc` compares the answers with Hugging Face's blocks (one token,

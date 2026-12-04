@@ -1041,6 +1041,24 @@ error row per config field.
   decoding on ggml CPU matching Hugging Face's ids; tied vs untied head parity,
   unmerged layout with fused experts, MTP metadata (`block_count = layers + 1`),
   Hadamard refusal, PLE constant validation, and metadata/shape errors are tested.
+- `test/qwen4_q4km_test.agc` against `test/qwen4_q4km_golden.py` (`transformers` 5.26.0,
+  `Qwen4MoeForCausalLM`, converted and quantized to `Q4_K_M` by upstream `llama.cpp`
+  commit `74e7f44` without MTP, with `per_layer_token_embd.weight` in `Q5_0`,
+  `attn_qkv_gate.weight` in `Q4_K`, and `hc_`/`ssm_beta_alpha`/`ple_conv1d` in `F32`):
+  a `hidden_size = 256` tiny checkpoint (`test/fixtures/qwen4_gguf_q4km.gguf`, `3,443,680` bytes,
+  4 layers, PLE on layer 2 with `row_dim = 64`, 2 key / 4 value linear heads, 4 experts,
+  2 per token, untied `Q6_K` head). `Qwen4Gguf.open(..., Tensor.Dtype.Q4_K)` keeps
+  `Q4_K`/`Q6_K` rank-2 and rank-3 weights quantized on ggml via split `Moe.up`,
+  merged `Delta.GatedDeltaNet.qkv_gate`, and in-graph `tiled_v`, and keeps
+  `per_layer_token_embd.weight` file-backed (`PleTable.Lazy`) via `Tensor.rows_from_file`
+  and `ShapeRules.ple_*` in both `Qwen4Exp.run` and `Generate` (reading `4` rows / `176`
+  bytes per token out of `240` rows / `10,560` bytes; verified never read whole by
+  poisoning all unrequested rows). Measured max absolute logit gaps on ggml CPU are
+  `5.99e-7` against `llama.cpp` forward (24 x 32 logits), `2.68e-7` at decode step 0
+  against `llama.cpp` (`F32` prefill), `5.84e-6` over decode steps 1..5 against
+  `llama.cpp` (`F16` KV cache) with all 14 greedy ids identical, `1.742` (`Q4_K`) and
+  `1.680` (`F32` dequantized path) against `float32` Hugging Face. Non-ggml backends
+  refuse `weights: Q4_K`.
 - `tools/generate_qwen35_check.agc` against Hugging Face's greedy `generate`
   (`test/qwen35_check_golden.py`, manual): 24 new ids for each of six prompts
   of `Qwen/Qwen3.5-0.8B` (5 to 375 tokens, the last one padded to 512 rows),

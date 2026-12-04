@@ -14,8 +14,13 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (keeping quantized blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
 - `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
 
+### nn
+
+- `Moe.Moe` gains `up: Optional[Tensor.Tensor] = none` for separate `gate` and `up` expert weights, and `Delta.GatedDeltaNet` gains `qkv_gate: Optional[Nn.Dense] = none` (fused `[qkv | z]` sliced in the graph) and `tiled_v: Bool = false` (V-head tiling in the graph) so quantized GGUF weights stay untouched (ml#576).
+
 ### tensor
 
+- `ShapeRules` gains the pure lazy PLE table offset, row-size, row-id and head-range bounds rules (`ple_table_offset`, `ple_row_bytes`, `ple_row_offset`, `ple_head_ranges_valid?`, `ple_row_id`, `ple_row_ids_valid?`; ml#576).
 - `ShapeRules` gains the pure V-head permutation and fused-split helpers of `qwen4exp` GGUF checkpoints (`v_head_order`, `v_head_inverse`, `attn_qkv_gate_splits`, `ssm_qkv_splits`, `ssm_beta_alpha_splits`, `hc_down_inject_splits`, `splits_cover?`; ml#576).
 - Rank-3 quantized weights (`Q8_0`, `Q4_K`, `Q6_K`) stay as blocks on ggml in `Tensor.from_file`, `Load.weight` and `Tensor.expert_matmul` (`ggml_mul_mat_id`), without dequantizing to `F32` (ml#576).
 - `FloatFormat.Q5_0` and `Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)` read and dequantize Q5_0 blocks (32 values in 22 bytes) and selected rows of a file into an `F32` `[ids, width]` tensor via `pread` (ml#576).
@@ -53,6 +58,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Qwen4Gguf.open(path, backend, weights:)` accepts `F32`, `Q8_0`, and `Q4_K` on ggml, keeping rank-2 and rank-3 weights quantized (`Q4_K`, `Q6_K`, `Q8_0`, split MoE `up`, merged `attn_qkv_gate`, and in-graph V-head tiling via `tiled_v`), and reads `per_layer_token_embd.weight` lazily per token via `Tensor.rows_from_file` (`Q5_0` or `F32`) in both `Qwen4Exp.run` and `Generate` without loading the full table (ml#576).
 - `Qwen4Gguf.open` loads `qwen4exp` F32 GGUF checkpoints into `Qwen4Exp` (ml#576).
 - `Bpe.open_gguf` reads the `qwen4` pre-tokenizer (`PATTERN_MARKS`, `ignore_merges`, no NFC normalization), and `Chat.apply("qwen4_moe", ...)` formats its chat prompt with `reasoning_effort` (ml#576).
 - On XLA `generate` reads each id one step behind: the id stays on the device as the next step's input (`Generate.step_held`), a stop is found one step late and that step thrown away; `AGENTICA_ML_READ_BEHIND=0` waits for each id (ml#493).

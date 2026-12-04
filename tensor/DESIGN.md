@@ -279,6 +279,7 @@ Tensor.backend(t) -> Backend                      # no native call
   the bytes in Agentica (`File.seek` and `File.read_bytes`, `src/file_range.agc`)
   and decodes them there, which is slow on a large file. ggml takes it through
   one host copy on Vulkan.
+- `rows_from_file` reads only requested rows (`offset + row_id * row_bytes`, `row_bytes` bytes each) for lazy tables such as Qwen4-Exp's `Q5_0` PLE table (`per_layer_token_embd.weight`); its file offset, stride, head-range, and row-id bounds (`ple_table_offset`, `ple_row_bytes`, `ple_row_offset`, `ple_head_ranges_valid?`, `ple_row_id`, `ple_row_ids_valid?`) live in `ShapeRules` (`src/shape_rules.agc`).
 - The ggml CPU backend runs one thread per physical core (`native/ggml.c`),
   not per hardware thread: ggml's threads spin while they wait, so a second
   thread on a core only adds stalls when the machine is busy. `TENSOR_THREADS=n`
