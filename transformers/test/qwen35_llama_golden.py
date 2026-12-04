@@ -2,13 +2,20 @@
 `tools/llama_golden.c`:
 
 1. Tiny random-weight fixture (committed for CI):
-   `~/.cache/ml-qwen4/v522/bin/python -I test/qwen35_llama_golden.py > test/fixtures/qwen35_llama_golden.json`
+   `python3 -I test/qwen35_llama_golden.py > test/fixtures/qwen35_llama_golden.json`
 
 2. Real checkpoint check (manual, e.g. Qwen3.5-0.8B under `CAP=4G`):
-   `~/.cache/ml-qwen4/v522/bin/python -I test/qwen35_llama_golden.py --model MODEL_DIR --ids 760,6511,314,9338,369 > /tmp/qwen35_08b_llama.json`
+   `python3 -I test/qwen35_llama_golden.py --model MODEL_DIR --ids 760,6511,314,9338,369 > /tmp/qwen35_08b_llama.json`
 
-Requires a checkout and build of `llama.cpp` at `LLAMA_CPP_COMMIT` in
-`LLAMA_CPP_DIR` (defaults to `~/.cache/ml-qwen4/llama.cpp`).
+Requires a Python with numpy (plus torch and safetensors for HF -> GGUF
+conversion) and a CPU-only CMake Release build of `llama.cpp` at
+`LLAMA_CPP_COMMIT` in `LLAMA_CPP_DIR` (defaults to `~/.cache/ml-qwen4/llama.cpp`):
+
+    cmake -S "$LLAMA_CPP_DIR" -B "$LLAMA_CPP_DIR/build" \\
+        -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF \\
+        -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF \\
+        -DGGML_NATIVE=OFF -DGGML_VULKAN=OFF -DLLAMA_CURL=OFF
+    cmake --build "$LLAMA_CPP_DIR/build" --target llama -j2
 """
 
 import argparse
@@ -22,6 +29,19 @@ from pathlib import Path
 import numpy as np
 
 LLAMA_CPP_COMMIT = "74e7f44650e264c311e777cd894e24f9847dc050"
+LLAMA_CPP_BUILD = {
+    "backend": "cpu",
+    "cmake_build_type": "Release",
+    "flags": [
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DLLAMA_BUILD_TESTS=OFF",
+        "-DLLAMA_BUILD_EXAMPLES=OFF",
+        "-DLLAMA_BUILD_SERVER=OFF",
+        "-DGGML_NATIVE=OFF",
+        "-DGGML_VULKAN=OFF",
+        "-DLLAMA_CURL=OFF",
+    ],
+}
 LLAMA_CPP_DIR = Path(os.environ.get("LLAMA_CPP_DIR", str(Path.home() / ".cache/ml-qwen4/llama.cpp")))
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -245,6 +265,7 @@ def build_tiny_fixture() -> dict:
 
     return {
         "llama_cpp_commit": LLAMA_CPP_COMMIT,
+        "llama_cpp_build": LLAMA_CPP_BUILD,
         "config": json.dumps(doc),
         "weights": {k: [float(x) for x in v.reshape(-1)] for k, v in official_weights.items()},
         "shapes": {k: list(v.shape) for k, v in official_weights.items()},
@@ -261,7 +282,11 @@ def eval_real_model(model_dir: Path, ids: list[int], out_type: str = "f32") -> d
         llama_bin = tmp_dir / "llama_golden"
         build_llama_golden(llama_bin)
         llama_out = run_llama_golden(llama_bin, gguf_path, [ids])
-    return {"llama_cpp_commit": LLAMA_CPP_COMMIT, "cases": llama_out["cases"]}
+    return {
+        "llama_cpp_commit": LLAMA_CPP_COMMIT,
+        "llama_cpp_build": LLAMA_CPP_BUILD,
+        "cases": llama_out["cases"],
+    }
 
 
 def main():

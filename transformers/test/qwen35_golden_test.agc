@@ -46,8 +46,15 @@ struct LlamaCase
   top1: Int
 end
 
+struct LlamaBuild
+  backend: String
+  cmake_build_type: String
+  flags: List[String]
+end
+
 struct LlamaGolden
   llama_cpp_commit: String
+  llama_cpp_build: LlamaBuild
   config: String
   weights: Map[String, List[Float]]
   shapes: Map[String, List[Int]]
@@ -80,6 +87,8 @@ end
 def test_llama_cpp_pinned_golden_logits_and_top1() -> Result[Void]
   g = try llama_golden()
   try Test.eq(g.llama_cpp_commit, LLAMA_PIN)
+  try Test.eq(g.llama_cpp_build.backend, "cpu")
+  try Test.eq(g.llama_cpp_build.cmake_build_type, "Release")
   with_model(g.config, g.weights, g.shapes, "llama") do |dir|
     try check_llama_forward(dir, g.with(cases: g.cases.take(1)), S.REF, LLAMA_MAX, LLAMA_MEAN)
     for backend in try S.ggml_backends_for_delta(LLAMA_DELTA_WIDTH)
@@ -126,7 +135,10 @@ end
 
 def test_real_qwen35_checkpoint_opt_in() -> Result[Void]
   model_env = System.env("QWEN35_MODEL")
+  golden_env = System.env("QWEN35_GOLDEN")
   if not model_env.ok? or try model_env == ""
+    return error("QWEN35_GOLDEN is set without QWEN35_MODEL") if golden_env.ok? and try golden_env != ""
+
     puts("qwen35_golden_test: skipped, QWEN35_MODEL not set")
     return ok()
   end
@@ -154,7 +166,6 @@ def test_real_qwen35_checkpoint_opt_in() -> Result[Void]
   Qwen3_5.close_model(m)
   try Test.eq(s.logits.size, vocab)
   top1 = argmax(s.logits)
-  golden_env = System.env("QWEN35_GOLDEN")
   if golden_env.ok? and try golden_env != ""
     want = try JSON.decode(try Source.read_text(try golden_env), RealGolden)
     c = want.cases[0]
