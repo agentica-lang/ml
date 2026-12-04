@@ -1022,7 +1022,7 @@ def slot_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first:
   attrs = [
     IR.Attribute(key: "scatter_dimension_numbers", value: IR.Attr.DialectAttr("stablehlo", "scatter", dims)),
     IR.Attribute(key: "indices_are_sorted", value: IR.Attr.Bool(false)),
-    IR.Attribute(key: "unique_indices", value: IR.Attr.Bool(true)),
+    IR.Attribute(key: "unique_indices", value: IR.Attr.Bool(false)),
   ]
 
   l = try put_ir(l, "stablehlo.scatter", [a[0], index, last(l)], [cache, pairs, updates], cache, attrs, [ended.block])

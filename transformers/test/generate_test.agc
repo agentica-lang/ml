@@ -1083,6 +1083,10 @@ def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Voi
 
         # refusals before the write leave the slots and the cache with the caller
         try Test.error?(Generate.fill_slot(g, slots, 2, Generate.start()))
+        spare = try Generate.step(g, Generate.start(), prompts[2])
+        try Test.error?(Generate.fill_slot(g, slots, 1, spare.cache))
+        slots = try Generate.fill_slot(g, slots, 3, spare.cache)
+        slots = Generate.release_slot(slots, 3)
         try Test.error?(Generate.step_slots(g, slots, [Generate.SlotRow(slot: 2, id: 1)]))
         for k in 0...19
           if k == 6
