@@ -79,21 +79,43 @@ def short_conv(p: ShortConv.ShortConv) -> ShortConv.ShortConv
 end
 
 def delta(p: Delta.GatedDeltaNet) -> Delta.GatedDeltaNet
-  p.with(
-    qkv: dense(p.qkv),
-    z: dense(p.z),
-    b: dense(p.b),
-    a: dense(p.a),
-    conv: Trace.constant(p.conv),
-    dt_bias: Trace.constant(p.dt_bias),
-    a_log: Trace.constant(p.a_log),
-    norm: Trace.constant(p.norm),
-    output: dense(p.output),
-  )
+  case p.qkv_gate
+    some(qg) ->
+      lifted = dense(qg)
+      p.with(
+        qkv: lifted,
+        z: lifted,
+        qkv_gate: some(lifted),
+        b: dense(p.b),
+        a: dense(p.a),
+        conv: Trace.constant(p.conv),
+        dt_bias: Trace.constant(p.dt_bias),
+        a_log: Trace.constant(p.a_log),
+        norm: Trace.constant(p.norm),
+        output: dense(p.output),
+      )
+    none ->
+      p.with(
+        qkv: dense(p.qkv),
+        z: dense(p.z),
+        b: dense(p.b),
+        a: dense(p.a),
+        conv: Trace.constant(p.conv),
+        dt_bias: Trace.constant(p.dt_bias),
+        a_log: Trace.constant(p.a_log),
+        norm: Trace.constant(p.norm),
+        output: dense(p.output),
+      )
+  end
 end
 
 def moe(p: Moe.Moe) -> Moe.Moe
-  p.with(router: dense(p.router), gate_up: Trace.constant(p.gate_up), down: Trace.constant(p.down))
+  p.with(
+    router: dense(p.router),
+    gate_up: Trace.constant(p.gate_up),
+    down: Trace.constant(p.down),
+    up: p.up.map { |u| Trace.constant(u) },
+  )
 end
 
 def block(b: Nn.EncoderBlock) -> Nn.EncoderBlock
@@ -154,14 +176,25 @@ end
 
 def delta_parts(p: Delta.GatedDeltaNet) -> List[Tensor.Tensor]
   out = [p.conv, p.dt_bias, p.a_log, p.norm]
-  for d in [p.qkv, p.z, p.b, p.a, p.output]
+  denses = case p.qkv_gate
+    some(qg) -> [qg, p.b, p.a, p.output]
+    none -> [p.qkv, p.z, p.b, p.a, p.output]
+  end
+
+  for d in denses
     out = out + dense_parts(d)
   end
 
   out
 end
 
-def moe_parts(p: Moe.Moe) -> List[Tensor.Tensor] = dense_parts(p.router) + [p.gate_up, p.down]
+def moe_parts(p: Moe.Moe) -> List[Tensor.Tensor]
+  out = dense_parts(p.router) + [p.gate_up, p.down]
+  case p.up
+    some(u) -> out.push(u)
+    none -> out
+  end
+end
 
 def block_parts(b: Nn.EncoderBlock) -> List[Tensor.Tensor]
   attention_parts(b.attention) + mlp_parts(b.mlp) + norm_parts(b.norm1) + norm_parts(b.norm2)

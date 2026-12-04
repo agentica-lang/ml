@@ -1031,16 +1031,47 @@ error row per config field.
   `74e7f44` without MTP): a tiny random `qwen4_moe` checkpoint (4 layers, PLE on layer
   2, QSA dropping keys, 2 streams, 4 experts, `linear_num_key_heads: 2`,
   `linear_num_value_heads: 6`, `linear_key_head_dim: 16`, untied head) in
-  `test/fixtures/qwen4_gguf_f32.gguf`. `Qwen4Gguf.open` undoes the converter's fused
-  splits (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`) and V-head
-  permuting via `ShapeRules`, keeps norms as stored (`ssm_norm` plain, others with +1
-  from conversion), and takes `log(-ssm_a)` as `a_log`. On this tiny checkpoint we
-  measured max absolute logit differences of `0.0` against safetensors on ggml CPU
-  and XLA CPU, and against Hugging Face (`float32`) of `3.52e-6` on ggml CPU, `1.32e-5`
-  on XLA CPU, and `8.92e-6` on the reference over the first 5 positions, with greedy
-  decoding on ggml CPU matching Hugging Face's ids; tied vs untied head parity,
-  unmerged layout with fused experts, MTP metadata (`block_count = layers + 1`),
-  Hadamard refusal, PLE constant validation, and metadata/shape errors are tested.
+  `test/fixtures/qwen4_gguf_f32.gguf`. `Qwen4Gguf.open` splits `ssm_beta_alpha` and
+  `hc_*_down_inject` via `ShapeRules`, keeps `attn_qkv_gate` merged and tiles linear
+  key/query heads in-graph (`qkv_gate`, `tiled_v`), keeps norms as stored (`ssm_norm`
+  plain, others with +1 from conversion), and takes `log(-ssm_a)` as `a_log`. On this
+  tiny checkpoint we measured max absolute logit differences on ggml CPU of `6.91e-6`
+  against safetensors and `8.39e-6` against Hugging Face (`float32`), on XLA CPU of
+  `4.47e-6` against safetensors and `1.77e-5` against Hugging Face, and within `1e-4`
+  against Hugging Face on the reference over the first 5 positions, with greedy decoding
+  on ggml CPU matching Hugging Face's ids; tied vs untied head parity, unmerged layout
+  with fused experts, MTP metadata (`block_count = layers + 1`), Hadamard refusal, PLE
+  constant validation, and metadata/shape errors are tested.
+- `test/qwen4_q4km_test.agc` against `test/qwen4_q4km_golden.py` (`transformers` 5.26.0,
+  `Qwen4MoeForCausalLM`, converted and quantized to `Q4_K_M` by upstream `llama.cpp`
+  commit `74e7f44` without MTP, with `per_layer_token_embd.weight` in `Q5_0`,
+  `attn_qkv_gate.weight` in `Q4_K`, `ffn_down_shexp`/`attn_output` in `Q8_0`, and
+  `hc_`/`ssm_beta_alpha`/`ple_conv1d` in `F32`): a `hidden_size = 256` tiny checkpoint
+  (`test/fixtures/qwen4_gguf_q4km.gguf`, `1,305,856` bytes, 2 layers: 1 linear + PLE
+  on layer 0 (`ple_layer_ids=[1]`) with `row_dim = 64` and 1 indexed QSA, 2 key / 4 value linear heads,
+  3 experts, 2 per token, shared expert width 32, untied `Q6_K` head).
+  `Qwen4Gguf.open(..., Tensor.Dtype.Q4_K)` keeps `Q4_K`/`Q6_K`/`Q8_0` rank-2 and rank-3
+  weights quantized on ggml via split `Moe.up`, merged `Delta.GatedDeltaNet.qkv_gate`,
+  and in-graph `tiled_v`, checks the PLE table byte bounds at open (`lazy_ple_table`),
+  and keeps `per_layer_token_embd.weight` file-backed (`PleTable.Lazy`) via
+  `Tensor.rows_from_file` and `ShapeRules.ple_*` in both `Qwen4Exp.run` and `Generate`
+  (reading `4` rows / `176` bytes per token out of `240` rows / `10,560` bytes;
+  poisoning all unrequested rows shows they do not affect `run` or `Generate` outputs).
+  `test/qwen4_q4km_golden.py` searches seeds and prompts jointly across Hugging Face `float32`
+  and `llama.cpp` `Q4_K_M` until every MoE router `top_k` and QSA indexer `top_k` across the
+  2x12 forward prompt, greedy decode, and 14 teacher-forced decode steps has gap >= `0.10`
+  (current seed `7`: `min_router_gap = 0.1308`, `min_indexer_gap = 0.1010`), preventing
+  cross-kernel `Q8_K` activation drift from flipping discrete routing choices across CPUs.
+  Measured max absolute logit gaps on ggml CPU are `6.00e-7` against `llama.cpp` forward
+  (24 x 32 logits) and `0.0177` over 14 teacher-forced `F16`-KV decode steps locally on AVX2
+  (on CI, x86 AVX512/VNNI and arm64 differ from the recorded AVX2 run by about `0.06`, so
+  `LLAMA_ABS = GEN_ABS = 0.15`, `REL = 0.0`), `0.1548` forward and `0.1344` decode between `Q4_K` and our own
+  `F32`-dequantized path on the same CPU (`Q8_K` activation quantization), and `0.990`
+  (`Q4_K`) / `0.982` (`F32` dequantized) against `float32` Hugging Face. Wrong V-head order and
+  wrong PLE row ids shift logits by `2.15+` against both `llama.cpp` and `F32`-dequantized
+  outputs; the `F32`-dequantized bound catches quantized-path-only bugs (`Q4_K`/`Q6_K`/`Q8_0`
+  loading and matmul) while shared-code bugs (`Delta`, `NGram`) move both paths equally. Non-ggml
+  backends refuse `weights: Q4_K`.
 - `tools/generate_qwen35_check.agc` against Hugging Face's greedy `generate`
   (`test/qwen35_check_golden.py`, manual): 24 new ids for each of six prompts
   of `Qwen/Qwen3.5-0.8B` (5 to 375 tokens, the last one padded to 512 rows),

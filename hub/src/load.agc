@@ -17,9 +17,9 @@
 ## With `weights: Q8_0` a rank-2 or rank-3 weight that the file stores as Q8_0 (a GGUF file) is kept as its blocks on the ggml
 ## backend, about a quarter of the memory of `F32` (`tensor/DESIGN.md` §7); everything else stays `F32` (a Q8_0
 ## tensor of any other rank is dequantized, and a tensor that is not Q8_0 in its file is not quantized). With
-## `weights: Q4_K` the same holds for the rank-2 or rank-3 weights that the file stores as Q4_K or Q6_K (a Q4_K_M file mixes the
-## two: each tensor keeps the bit width it has). Without either a quantized tensor is dequantized to `F32` at load,
-## on every backend.
+## `weights: Q4_K` the same holds for the rank-2 or rank-3 weights that the file stores as Q4_K, Q6_K, or Q8_0 (a Q4_K_M
+## file mixes those three: each tensor keeps the bit width it has). Without either a quantized tensor is dequantized to
+## `F32` at load, on every backend.
 
 import Hub from "hub"
 import Nn from "pkg/nn/nn"
@@ -148,7 +148,7 @@ def weight(
 end
 
 ## A dense layer: `{prefix}.weight` `[out, in]` (`F16` under `weights: F16` when big enough, `Q8_0` under `weights: Q8_0`
-## or `Q4_K`/`Q6_K` under `weights: Q4_K` when the file stores it so) and an optional bias. `split` splits
+## or `Q4_K`/`Q6_K`/`Q8_0` under `weights: Q4_K` when the file stores it so) and an optional bias. `split` splits
 ## the weight along that axis over a group of XLA devices (`Hub.tensor`), and the bias with it when the split is by rows.
 def dense(
   c: Hub.Checkpoint,
@@ -195,8 +195,8 @@ def layer_norm(c: Hub.Checkpoint, prefix: String, eps: Float, backend: Tensor.Ba
   ok(Nn.LayerNorm(gamma: gamma, beta: beta, eps: eps))
 end
 
-## An embedding table, `F16` under `weights: F16` when big enough (`Q8_0` under `weights: Q8_0`, `Q4_K` or `Q6_K` under
-## `weights: Q4_K`, when the file stores it so): the tokens of a model with its tied head, not a
+## An embedding table, `F16` under `weights: F16` when big enough (`Q8_0` under `weights: Q8_0`, `Q4_K`, `Q6_K` or `Q8_0`
+## under `weights: Q4_K`, when the file stores it so): the tokens of a model with its tied head, not a
 ## positional table, which `Nn.positional` slices.
 def embedding(
   c: Hub.Checkpoint,
@@ -287,7 +287,7 @@ private
 
 ## The weight `name` of `rank`: `F32`, or `F16` or `BF16` when `weights` asks for it, it is a float file of rank 2 and it has
 ## `HALF_MIN_ELEMENTS` or more (an F64 file stays `F32`), or `Q8_0` when `weights` asks for it, the file stores it as
-## Q8_0 and `rank` is 2 or 3, or the Q4_K or Q6_K of the file when `weights` is Q4_K (the same conditions).
+## Q8_0 and `rank` is 2 or 3, or the Q4_K, Q6_K or Q8_0 of the file when `weights` is Q4_K (the same conditions).
 def matrix(
   c: Hub.Checkpoint,
   name: String,
@@ -357,9 +357,9 @@ def bias(
 end
 
 ## The dtype a tensor that the file stores as `stored` is kept in under `weights` Q8_0 or Q4_K: its own quantized type
-## when `weights` asks for that type (Q4_K asks for Q6_K too), else `F32`.
+## when `weights` asks for that type (`Q4_K` keeps `Q4_K`, `Q6_K`, and `Q8_0`), else `F32`.
 def kept(weights: Tensor.Dtype, stored: String) -> Tensor.Dtype
-  return Tensor.Dtype.Q8_0 if weights == Tensor.Dtype.Q8_0 and stored == "Q8_0"
+  return Tensor.Dtype.Q8_0 if (weights == Tensor.Dtype.Q8_0 or weights == Tensor.Dtype.Q4_K) and stored == "Q8_0"
 
   return Tensor.Dtype.Q4_K if weights == Tensor.Dtype.Q4_K and stored == "Q4_K"
 
