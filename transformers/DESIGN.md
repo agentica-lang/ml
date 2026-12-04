@@ -1224,5 +1224,8 @@ uniform share, so one id crosses to the host. The uniform number, one over the
 temperature and `top_p` are a `[3]` input of the step (`Sample.draw_inputs`), so
 the program is one per K, and the seed's stream stays on the host. The graph
 sums in F32 and the host in F64: a draw within about 1e-4 of the edge of two ids
-may take the other one, so a seed gives the host's ids up to that rounding.
-`AGENTICA_ML_HOST_DRAW=1` draws on the host instead.
+may take the other one, so a seed gives the host's ids up to that rounding
+(shown on the XLA CPU plugin; on a NeuronCore, whose `exp` is approximate, the
+node A/B with `bench_qwen` `SAMPLE=1` measures it). A window over
+`Sample.MAX_CANDIDATES` (a larger `top_k`) draws on the host: the sums are `[K,
+K]`. `AGENTICA_ML_HOST_DRAW=1` draws on the host instead.
