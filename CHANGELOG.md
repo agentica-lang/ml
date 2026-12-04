@@ -42,7 +42,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
-- With `--warm-context` over XLA slots the warm-up also compiles the prompts prefilled together (`slot prefill` jobs), so a sealed run never refuses them (ml#587).
+- With `--warm-context` over XLA slots the warm-up also compiles the prompts prefilled together (`slot prefill` jobs), so a sealed run never refuses them (ml#587). `/metrics` gains `prefill_batches`, the graphs that ran prompts together.
 - `--max-batch` goes up to 64 over the slot cache of XLA (10 otherwise, and a wider one is refused, not clamped), and with `--warm-context` on a slot cache the KV cache of the slots is checked against the device's free memory before the warm-up (ml#558).
 - On XLA, when `--max-active` is at most `--max-batch` (both 2 or more, no `--kv-blocks`), the decode steps run over a slot cache written in place, so a step copies no KV cache; `--warm-context` warms the writes into the slots and the steps of each width (ml#557).
 - The default `--warm-jobs` counts 4 GiB of free memory a compile, not 20: a `neuronx-cc` of Qwen3-8B holds 2.5 to 2.7 GB, so an `inf2.8xlarge` runs 8 compiles at once for one replica, not 3 (ml#552).
