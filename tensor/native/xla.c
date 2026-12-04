@@ -771,9 +771,9 @@ static double load(const void *bytes, int dtype, int64_t i) {
   }
 }
 
-/* A new buffer resource on the device of index `device` from the host `bytes`. */
-static bool put_buffer(an_env *env, const void *bytes, int dtype, const int64_t *dims, size_t rank, int64_t device,
-                       an_term *term, an_term *failure) {
+/* A new buffer on the device of index `device` from the host `bytes`. */
+static bool upload_buffer(an_env *env, const void *bytes, int dtype, const int64_t *dims, size_t rank, int64_t device,
+                          struct buffer **out, an_term *failure) {
   const PJRT_Api *a = loaded();
   struct buffer *b;
   PJRT_Error *err;
@@ -803,14 +803,16 @@ static bool put_buffer(an_env *env, const void *bytes, int dtype, const int64_t 
     *failure = failed(env, "out of memory");
     return false;
   }
-  xla_Buffer_new(env, term)->buffer = b;
+  *out = b;
   return true;
 }
 
 static an_term put(an_env *env, const void *bytes, int dtype, const int64_t *dims, size_t rank, int64_t device) {
   an_term term, failure;
+  struct buffer *buffer;
 
-  if (!put_buffer(env, bytes, dtype, dims, rank, device, &term, &failure)) return failure;
+  if (!upload_buffer(env, bytes, dtype, dims, rank, device, &buffer, &failure)) return failure;
+  xla_Buffer_new(env, &term)->buffer = buffer;
   return xla_result_Buffer_ok(env, term);
 }
 
@@ -930,6 +932,7 @@ an_term xla_load_fp8(an_env *env, ng_str path, int64_t offset, xla_list_Int shap
   size_t rank;
   uint8_t *packed;
   float *values, *scales;
+  struct buffer *weight_buf, *scale_buf;
   char why[FF_PATH_MAX + 160];
   an_term failure, weight, scale;
   xla_list_Buffer_builder out;
@@ -950,7 +953,7 @@ an_term xla_load_fp8(an_env *env, ng_str path, int64_t offset, xla_list_Int shap
 
   rows = part[0];
   width = dims[1];
-  values = host(rows * width, DT_F32);
+  values = calloc((size_t)(rows * width), sizeof *values);
   packed = host(elements, DT_F8E4M3FN);
   scales = host(rows, DT_F32);
   if (values == NULL || packed == NULL || scales == NULL) {
@@ -981,9 +984,9 @@ an_term xla_load_fp8(an_env *env, ng_str path, int64_t offset, xla_list_Int shap
   }
   dims[0] = part[1];
   dims[1] = rows;
-  if (!put_buffer(env, packed, DT_F8E4M3FN, dims, 2, device, &weight, &failure)) goto done;
-  if (!put_buffer(env, scales, DT_F32, &rows, 1, device, &scale, &failure)) {
-    xla_Buffer_free(xla_Buffer_get(env, weight));
+  if (!upload_buffer(env, packed, DT_F8E4M3FN, dims, 2, device, &weight_buf, &failure)) goto done;
+  if (!upload_buffer(env, scales, DT_F32, &rows, 1, device, &scale_buf, &failure)) {
+    buffer_release(weight_buf);
     goto done;
   }
   uploaded = true;
@@ -993,6 +996,8 @@ done:
   free(packed);
   free(values);
   if (!uploaded) return failure;
+  xla_Buffer_new(env, &weight)->buffer = weight_buf;
+  xla_Buffer_new(env, &scale)->buffer = scale_buf;
   xla_list_Buffer_begin(env, &out, 2);
   xla_list_Buffer_push(env, &out, weight);
   xla_list_Buffer_push(env, &out, scale);

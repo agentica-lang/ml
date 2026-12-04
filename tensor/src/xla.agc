@@ -218,6 +218,10 @@ def from_list(
       )
     end
 
+    if dtype == Types.Dtype.F8E4M3FN and x.abs > 448.0
+      return error("from_list: the value #{x} at element #{values.size} is outside what F8E4M3FN holds (up to 448)")
+    end
+
     values = values.push(x)
   end
 
