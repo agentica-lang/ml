@@ -21,6 +21,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import time
@@ -31,6 +32,7 @@ DEFAULT_REPO = "mradermacher/Qwen4-35B-A3B-GGUF"
 DEFAULT_REVISION = "8e19802d97506ad6d0a77a45d4692db8407562a6"
 DEFAULT_FILENAME = "Qwen4-35B-A3B.Q4_K_M.gguf"
 EXPECTED_FILE_SIZE = 36_078_192_384
+EXPECTED_SHA256 = "e1ed213edc5c227a70eaa7feba30e8612296d53d54774a5715d6d8039c7c686d"
 DEFAULT_BLOCK_COUNT = 4
 DEFAULT_OUT_DIR = Path.home() / ".cache" / "agentica-ml" / "qwen4-slice"
 DEFAULT_OUT_NAME = "Qwen4-35B-A3B-Q4_K_M-4layers.gguf"
@@ -43,6 +45,11 @@ DEFAULT_DECODE_IDS = [303, 799, 11316, 13, 760, 6511, 314, 9338]
 GGUF_MAGIC = b"GGUF"
 GGUF_VERSION = 3
 DEFAULT_ALIGNMENT = 32
+MAX_ALIGNMENT = 1 << 20
+MAX_KV_COUNT = 4096
+MAX_TENSOR_COUNT = 16_384
+MAX_STRING_ARRAY_COUNT = 1_048_576
+MAX_ARRAY_COUNT = 2_097_152
 FIRST_HEADER_READ = 16 * 1024 * 1024
 MAX_HEADER_READ = 256 * 1024 * 1024
 FETCH_CHUNK_BYTES = 16 * 1024 * 1024
@@ -129,24 +136,40 @@ BIG_WEIGHT_SUFFIXES = (
     "ple_value.weight",
 )
 
-# Small weights loaded without `weights` in transformers/src/qwen4_gguf.agc.
+# Small weights loaded without `weights` (as F32) in transformers/src/qwen4_gguf.agc.
 SMALL_F32_LOAD_SUFFIXES = (
     "output_hc_down.weight",
     "output_hc_up.weight",
+    "output_hc_norm.weight",
     "hc_attn_down_inject.weight",
     "hc_attn_up.weight",
     "hc_attn_down.weight",
     "hc_attn_inject.weight",
+    "hc_attn_norm.weight",
     "hc_ffn_down_inject.weight",
     "hc_ffn_up.weight",
     "hc_ffn_down.weight",
     "hc_ffn_inject.weight",
+    "hc_ffn_norm.weight",
     "ssm_beta_alpha.weight",
     "ssm_beta.weight",
     "ssm_alpha.weight",
+    "ssm_conv1d.weight",
+    "ssm_dt.bias",
+    "ssm_a",
+    "ssm_norm.weight",
     "indexer.q_proj.weight",
     "indexer.k_proj.weight",
+    "indexer.q_norm.weight",
+    "indexer.k_norm.weight",
+    "attn_q_norm.weight",
+    "attn_k_norm.weight",
+    "ffn_gate_inp.weight",
+    "ffn_gate_inp_shexp.weight",
     "ple_conv1d.weight",
+    "ple_norm_key.weight",
+    "ple_norm_query.weight",
+    "ple_norm_conv.weight",
 )
 
 PER_LAYER_ARRAY_KEYS = (
@@ -160,7 +183,6 @@ class SliceError(RuntimeError):
     """Raised on invalid GGUF headers, HTTP failures, or dequantization guards."""
 
 
-@dataclass(frozen=True, slots=True)
 class HeaderTruncatedError(Exception):
     """Raised internally when the initial header buffer ends inside the header."""
 
@@ -263,9 +285,14 @@ def _read_u64(buf: bytes, off: int) -> tuple[int, int]:
 
 def _read_str(buf: bytes, off: int) -> tuple[str, int]:
     n, off = _read_u64(buf, off)
+    if n > MAX_STRING_ARRAY_COUNT:
+        raise SliceError(f"GGUF string length {n} exceeds limit {MAX_STRING_ARRAY_COUNT}")
     if off + n > len(buf):
         raise HeaderTruncatedError()
-    return buf[off : off + n].decode("utf-8"), off + n
+    try:
+        return buf[off : off + n].decode("utf-8"), off + n
+    except UnicodeDecodeError as exc:
+        raise SliceError(f"invalid UTF-8 string in GGUF header: {exc}") from exc
 
 
 def _parse_kv_value(buf: bytes, off: int, kind: int) -> tuple[bytes, object, int | None, int | None, int]:
@@ -286,6 +313,10 @@ def _parse_kv_value(buf: bytes, off: int, kind: int) -> tuple[bytes, object, int
         arr_kind, off = _read_u32(buf, off)
         arr_count, off = _read_u64(buf, off)
         if arr_kind == KV_STRING:
+            if arr_count > MAX_STRING_ARRAY_COUNT:
+                raise SliceError(
+                    f"GGUF string array count {arr_count} exceeds limit {MAX_STRING_ARRAY_COUNT}"
+                )
             items: list[str] = []
             for _ in range(arr_count):
                 item, off = _read_str(buf, off)
@@ -293,6 +324,8 @@ def _parse_kv_value(buf: bytes, off: int, kind: int) -> tuple[bytes, object, int
             return buf[start:off], items, arr_kind, arr_count, off
         if arr_kind not in SCALAR_FORMATS:
             raise SliceError(f"unsupported GGUF array element kind {arr_kind}")
+        if arr_count > MAX_ARRAY_COUNT:
+            raise SliceError(f"GGUF scalar array count {arr_count} exceeds limit {MAX_ARRAY_COUNT}")
         fmt, width = SCALAR_FORMATS[arr_kind]
         total = arr_count * width
         if off + total > len(buf):
@@ -318,6 +351,10 @@ def parse_header(buf: bytes) -> GGUFHeader:
         raise SliceError(f"not a GGUF file: magic={magic!r}")
     if version != GGUF_VERSION:
         raise SliceError(f"unsupported GGUF version {version} (expected 3)")
+    if tensor_count > MAX_TENSOR_COUNT:
+        raise SliceError(f"GGUF tensor_count {tensor_count} exceeds limit {MAX_TENSOR_COUNT}")
+    if kv_count > MAX_KV_COUNT:
+        raise SliceError(f"GGUF kv_count {kv_count} exceeds limit {MAX_KV_COUNT}")
 
     off = 24
     kvs: list[KVEntry] = []
@@ -332,8 +369,8 @@ def parse_header(buf: bytes) -> GGUFHeader:
                 raise SliceError("general.alignment is not an integer")
             alignment = parsed
 
-    if alignment < 1 or (alignment & (alignment - 1)) != 0:
-        raise SliceError(f"invalid general.alignment {alignment}")
+    if alignment < 1 or alignment > MAX_ALIGNMENT or (alignment & (alignment - 1)) != 0:
+        raise SliceError(f"invalid general.alignment {alignment} (must be power of 2 in 1..{MAX_ALIGNMENT})")
 
     tensors: list[TensorEntry] = []
     for _ in range(tensor_count):
@@ -350,6 +387,78 @@ def parse_header(buf: bytes) -> GGUFHeader:
         tensors.append(TensorEntry(name=name, dims=dims, type_id=type_id, offset=offset))
 
     return GGUFHeader(kvs=kvs, tensors=tensors, alignment=alignment, header_end=off)
+
+
+def validate_header(
+    header: GGUFHeader,
+    total_size: int | None,
+    ple_rows: Sequence[int],
+    block_count: int | None = None,
+) -> None:
+    """Validate remote GGUF header bounds, alignment, tensor layout, and PLE row ranges."""
+    if len(header.kvs) > MAX_KV_COUNT:
+        raise SliceError(f"GGUF kv_count {len(header.kvs)} exceeds limit {MAX_KV_COUNT}")
+    if len(header.tensors) > MAX_TENSOR_COUNT:
+        raise SliceError(f"GGUF tensor_count {len(header.tensors)} exceeds limit {MAX_TENSOR_COUNT}")
+    for kv in header.kvs:
+        if kv.kind == KV_ARRAY and kv.array_count is not None:
+            limit = MAX_STRING_ARRAY_COUNT if kv.array_kind == KV_STRING else MAX_ARRAY_COUNT
+            if kv.array_count > limit:
+                raise SliceError(f"{kv.key} array count {kv.array_count} exceeds limit {limit}")
+
+    if header.alignment < 1 or header.alignment > MAX_ALIGNMENT or (header.alignment & (header.alignment - 1)) != 0:
+        raise SliceError(
+            f"invalid general.alignment {header.alignment} (must be power of 2 in 1..{MAX_ALIGNMENT})"
+        )
+
+    kvs = header.kv_map()
+    if block_count is not None:
+        bc_kv = kvs.get("qwen4exp.block_count")
+        if bc_kv is None or not isinstance(bc_kv.parsed, int) or isinstance(bc_kv.parsed, bool):
+            raise SliceError("missing integer qwen4exp.block_count metadata key")
+        orig_blocks = bc_kv.parsed
+        if block_count < 1 or block_count > orig_blocks:
+            raise SliceError(f"--block-count {block_count} out of range 1..{orig_blocks}")
+
+    orig_base = header.data_offset
+    if total_size is not None and orig_base > total_size:
+        raise SliceError(f"GGUF data_offset {orig_base} exceeds file size {total_size}")
+
+    intervals: list[tuple[int, int, str]] = []
+    ple_tensor: TensorEntry | None = None
+    for t in header.tensors:
+        if any(d <= 0 for d in t.dims):
+            raise SliceError(f"tensor {t.name} has non-positive dims {t.dims}")
+        n_bytes = t.n_bytes
+        if t.offset % header.alignment != 0:
+            raise SliceError(f"tensor {t.name} offset {t.offset} is not aligned to {header.alignment}")
+        end = t.offset + n_bytes
+        if total_size is not None and end > total_size - orig_base:
+            raise SliceError(
+                f"tensor {t.name} exceeds file EOF: offset {t.offset} + {n_bytes} > {total_size - orig_base}"
+            )
+        intervals.append((t.offset, end, t.name))
+        if t.name == "per_layer_token_embd.weight":
+            ple_tensor = t
+
+    intervals.sort()
+    for i in range(1, len(intervals)):
+        prev_s, prev_e, prev_name = intervals[i - 1]
+        cur_s, cur_e, cur_name = intervals[i]
+        if cur_s < prev_e:
+            raise SliceError(
+                f"overlapping tensors in GGUF header: {prev_name} [{prev_s}, {prev_e}) "
+                f"and {cur_name} [{cur_s}, {cur_e})"
+            )
+
+    if ple_rows and ple_tensor is not None:
+        rb = ple_tensor.row_bytes
+        ple_bytes = ple_tensor.n_bytes
+        for r in ple_rows:
+            if r < 0 or r * rb + rb > ple_bytes:
+                raise SliceError(
+                    f"PLE row {r} out of bounds (row_bytes={rb}, tensor n_bytes={ple_bytes})"
+                )
 
 
 def rewrite_header(
@@ -370,6 +479,10 @@ def rewrite_header(
             continue
         if kv.key in PER_LAYER_ARRAY_KEYS and kv.kind == KV_ARRAY:
             assert kv.array_kind is not None and kv.array_count is not None
+            if kv.array_kind not in SCALAR_FORMATS:
+                raise SliceError(
+                    f"{kv.key} has non-scalar array element kind {kv.array_kind}"
+                )
             if kv.array_count < block_count:
                 raise SliceError(f"{kv.key} has {kv.array_count} items, need >= {block_count}")
             _, elem_width = SCALAR_FORMATS[kv.array_kind]
@@ -414,7 +527,7 @@ def rewrite_header(
 def should_keep_tensor(name: str, block_count: int) -> bool:
     """Return True if ``name`` belongs to the embeddings, head, PLE table, or blocks 0..block_count-1."""
     if not name.startswith("blk."):
-        return True
+        return not name.startswith("nextn.")
     parts = name.split(".", 2)
     if len(parts) < 3:
         return False
@@ -427,16 +540,20 @@ def should_keep_tensor(name: str, block_count: int) -> bool:
     return "nextn" not in parts[2]
 
 
+def _matches_suffix(name: str, suffixes: Sequence[str]) -> bool:
+    return any(name == s or name.endswith(f".{s}") for s in suffixes)
+
+
 def check_no_big_f32_dequant(
     kept_tensors: Sequence[TensorEntry],
     weights_mode: str,
 ) -> list[dict[str, object]]:
     """Refuse if ml would dequantize a big weight to F32; return small F32-loaded tensors.
 
-    Enforces Decision B1: ``weights_mode`` must be ``q4_k``, every big weight on a
-    ``weights``-aware path must be stored in a format ``Load.kept`` keeps quantized
-    (``Q4_K``, ``Q6_K``, ``Q8_0``) or already ``F32``, and ``per_layer_token_embd.weight``
-    must use a format supported lazily by ``qwen4_gguf.agc``.
+    Enforces Decision B1 synced with ``transformers/src/qwen4_gguf.agc``: ``weights_mode``
+    must be ``q4_k``, every big weight on a ``weights``-aware path must be stored in a
+    format ``Load.kept`` keeps quantized (``Q4_K``, ``Q6_K``, ``Q8_0``) or already ``F32``,
+    and ``per_layer_token_embd.weight`` must use a lazy format supported by ``qwen4_gguf.agc``.
     """
     if weights_mode != "q4_k":
         raise SliceError(
@@ -453,28 +570,29 @@ def check_no_big_f32_dequant(
                 )
             continue
 
-        if t.name.endswith(BIG_WEIGHT_SUFFIXES):
+        if _matches_suffix(t.name, BIG_WEIGHT_SUFFIXES):
             if tname not in KEPT_QUANT_TYPES and tname != "F32":
                 raise SliceError(
                     f"refusing to start: {t.name} is {tname} and would be dequantized to F32 on the ml side"
                 )
             continue
 
-        if t.name.endswith(SMALL_F32_LOAD_SUFFIXES) and tname != "F32":
-            small_f32.append(
-                {
-                    "name": t.name,
-                    "stored_type": tname,
-                    "shape": list(reversed(t.dims)),
-                    "f32_bytes": t.n_elements * 4,
-                }
-            )
+        if _matches_suffix(t.name, SMALL_F32_LOAD_SUFFIXES):
+            if tname != "F32":
+                small_f32.append(
+                    {
+                        "name": t.name,
+                        "stored_type": tname,
+                        "shape": list(reversed(t.dims)),
+                        "f32_bytes": t.n_elements * 4,
+                    }
+                )
             continue
 
-        # Any unexpected quantized weight on a non-small path must also refuse.
-        if tname not in FLOAT_TYPES and tname not in KEPT_QUANT_TYPES:
+        # Any unexpected non-F32 tensor outside known small/big paths would dequantize to F32.
+        if tname != "F32":
             raise SliceError(
-                f"refusing to start: {t.name} has type {tname} and would be dequantized to F32"
+                f"refusing to start: {t.name} has type {tname} on an unlisted path and would be dequantized to F32"
             )
 
     return small_f32
@@ -530,9 +648,15 @@ def compute_ple_row_ids(header: GGUFHeader, token_sequences: Sequence[Sequence[i
 class RangeSource:
     """Byte-range reader over an HTTP URL (keep-alive after redirect) or local file."""
 
-    def __init__(self, source: str, expected_size: int | None = None) -> None:
+    def __init__(
+        self,
+        source: str,
+        expected_size: int | None = None,
+        expected_sha256: str | None = None,
+    ) -> None:
         self.source = source
         self.expected_size = expected_size
+        self.expected_sha256 = expected_sha256
         self.bytes_fetched = 0
         self.requests = 0
         self._local_path: Path | None = None
@@ -542,6 +666,7 @@ class RangeSource:
         self._path_query: str = ""
         self._scheme: str = ""
         self.total_size: int | None = None
+        self.linked_etag: str | None = None
 
         if not source.startswith(("http://", "https://")):
             self._local_path = Path(source)
@@ -556,14 +681,41 @@ class RangeSource:
             self._conn.close()
             self._conn = None
 
+    def _check_linked_etag(self, headers: http.client.HTTPMessage) -> None:
+        etag = headers.get("X-Linked-Etag")
+        if etag is None:
+            return
+        norm = etag.strip()
+        if norm.startswith("W/"):
+            norm = norm[2:].strip()
+        norm = norm.strip('"').lower()
+        self.linked_etag = norm
+        if self.expected_sha256 is not None and norm != self.expected_sha256.lower():
+            raise SliceError(
+                f"remote X-Linked-Etag {norm!r} != expected {self.expected_sha256.lower()!r}"
+            )
+
     def _resolve_redirect(self) -> None:
+        source_ref = self
+
         class _NoRangeRedirect(urllib.request.HTTPRedirectHandler):
-            pass
+            def redirect_request(  # type: ignore[override]
+                self,
+                req: urllib.request.Request,
+                fp: object,
+                code: int,
+                msg: str,
+                headers: http.client.HTTPMessage,
+                newurl: str,
+            ) -> urllib.request.Request | None:
+                source_ref._check_linked_etag(headers)
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
 
         opener = urllib.request.build_opener(_NoRangeRedirect)
         req = urllib.request.Request(self.source, method="HEAD")
         with opener.open(req, timeout=30) as resp:
             self._resolved_url = resp.url
+            self._check_linked_etag(resp.headers)
             cl = resp.headers.get("Content-Length")
             if cl is not None:
                 self.total_size = int(cl)
@@ -617,6 +769,7 @@ class RangeSource:
                     headers={"Range": f"bytes={start}-{end}", "Connection": "keep-alive"},
                 )
                 resp = self._conn.getresponse()
+                self._check_linked_etag(resp.headers)
                 if resp.status in (301, 302, 303, 307, 308):
                     loc = resp.headers.get("Location")
                     resp.close()
@@ -632,19 +785,58 @@ class RangeSource:
                     if attempt + 1 < MAX_RETRIES:
                         time.sleep(min(2.0 ** attempt * 0.5, 4.0))
                     continue
-                if resp.status not in (200, 206):
+                if resp.status == 200:
+                    if start != 0:
+                        resp.close()
+                        raise SliceError(
+                            f"HTTP 200 for range {start}-{end}: server ignored Range header"
+                        )
+                    cl = resp.headers.get("Content-Length")
+                    if cl is not None and int(cl) != length:
+                        resp.close()
+                        raise SliceError(
+                            f"HTTP 200 Content-Length {cl} != requested length {length} at start=0"
+                        )
+                    if self.total_size is not None and self.total_size != length:
+                        resp.close()
+                        raise SliceError(
+                            f"HTTP 200 at start=0 for partial read {length} of {self.total_size}-byte resource"
+                        )
+                elif resp.status == 206:
+                    cr = resp.headers.get("Content-Range", "").strip()
+                    m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", cr)
+                    if m is None:
+                        resp.close()
+                        raise SliceError(
+                            f"malformed Content-Range {cr!r} for range {start}-{end}"
+                        )
+                    cr_start, cr_end, cr_total = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                    if cr_start != start or cr_end != end or cr_total <= cr_end:
+                        resp.close()
+                        raise SliceError(
+                            f"Content-Range {cr!r} does not match requested bytes {start}-{end}"
+                        )
+                    if self.expected_size is not None and cr_total != self.expected_size:
+                        resp.close()
+                        raise SliceError(
+                            f"remote size {cr_total} != expected {self.expected_size}"
+                        )
+                    if self.total_size is not None and cr_total != self.total_size:
+                        resp.close()
+                        raise SliceError(
+                            f"remote Content-Range total {cr_total} != total_size {self.total_size}"
+                        )
+                    self.total_size = cr_total
+                    cl = resp.headers.get("Content-Length")
+                    if cl is not None and int(cl) != length:
+                        resp.close()
+                        raise SliceError(
+                            f"HTTP 206 Content-Length {cl} != requested length {length}"
+                        )
+                else:
                     resp.close()
                     raise SliceError(f"HTTP {resp.status} for range {start}-{end}")
-                if resp.status == 206:
-                    cr = resp.headers.get("Content-Range", "")
-                    if "/" in cr:
-                        total = int(cr.rsplit("/", 1)[1])
-                        self.total_size = total
-                        if self.expected_size is not None and total != self.expected_size:
-                            resp.close()
-                            raise SliceError(
-                                f"remote size {total} != expected {self.expected_size}"
-                            )
+
                 parts: list[bytes] = []
                 got = 0
                 deadline = time.monotonic() + 90.0
@@ -658,16 +850,14 @@ class RangeSource:
                     got += len(piece)
                 body = b"".join(parts)
                 if len(body) != length:
-                    raise SliceError(
+                    raise TimeoutError(
                         f"short range read {start}-{end}: got {len(body)} bytes, expected {length}"
                     )
                 self.bytes_fetched += len(body)
                 self.requests += 1
                 return body
-            except (http.client.HTTPException, OSError, TimeoutError, SliceError) as exc:
+            except (http.client.HTTPException, OSError, TimeoutError) as exc:
                 last_err = exc
-                if isinstance(exc, SliceError) and "!= expected" in str(exc):
-                    raise
                 self.close()
                 self._resolved_url = None
                 if attempt + 1 < MAX_RETRIES:
@@ -715,6 +905,7 @@ def slice_gguf(
     out_path: Path,
     *,
     expected_size: int | None,
+    expected_sha256: str | None = None,
     block_count: int,
     prompt_ids: Sequence[int],
     extra_decode_ids: Sequence[int],
@@ -726,19 +917,20 @@ def slice_gguf(
         raise SliceError(
             f"refusing to run with WEIGHTS={weights_mode}: big weights would be dequantized to F32 (require q4_k)"
         )
-    src = RangeSource(source_url, expected_size=expected_size)
+    src = RangeSource(source_url, expected_size=expected_size, expected_sha256=expected_sha256)
     try:
         header, _ = fetch_header(src)
+        sequences: list[Sequence[int]] = [prompt_ids]
+        if extra_decode_ids:
+            sequences.append(list(prompt_ids) + list(extra_decode_ids))
+        ple_rows = compute_ple_row_ids(header, sequences)
+        validate_header(header, src.total_size, ple_rows, block_count=block_count)
+
         kept = [t for t in header.tensors if should_keep_tensor(t.name, block_count)]
         small_f32 = check_no_big_f32_dequant(kept, weights_mode)
 
         orig_base = header.data_offset
         new_header_bytes, new_base = rewrite_header(header, block_count, kept)
-
-        sequences: list[Sequence[int]] = [prompt_ids]
-        if extra_decode_ids:
-            sequences.append(list(prompt_ids) + list(extra_decode_ids))
-        ple_rows = compute_ple_row_ids(header, sequences)
 
         kept_tensor_bytes = 0
         ple_tensor_bytes = 0
@@ -818,6 +1010,7 @@ def slice_gguf(
         prior_bytes = src.bytes_fetched
         prior_reqs = src.requests
         mode = "wb"
+        prompt_ids_list = list(prompt_ids)
         if tmp_path.is_file() and ckpt_path.is_file():
             try:
                 ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
@@ -825,6 +1018,8 @@ def slice_gguf(
                     ckpt.get("source") == source_url
                     and ckpt.get("apparent_bytes") == apparent_bytes
                     and ckpt.get("total_chunks") == len(chunks)
+                    and ckpt.get("prompt_ids") == prompt_ids_list
+                    and ckpt.get("ple_rows") == ple_rows
                 ):
                     done_chunks = int(ckpt["done_chunks"])
                     prior_bytes = int(ckpt["bytes_fetched"])
@@ -856,12 +1051,16 @@ def slice_gguf(
                 f.write(data)
                 fetched_payload += c_len
                 if idx + 1 == len(chunks) or (idx + 1) % 25 == 0 or c_len >= FETCH_CHUNK_BYTES:
+                    f.flush()
+                    os.fsync(f.fileno())
                     ckpt_path.write_text(
                         json.dumps(
                             {
                                 "source": source_url,
                                 "apparent_bytes": apparent_bytes,
                                 "total_chunks": len(chunks),
+                                "prompt_ids": prompt_ids_list,
+                                "ple_rows": ple_rows,
                                 "done_chunks": idx + 1,
                                 "bytes_fetched": src.bytes_fetched,
                                 "requests": src.requests,
@@ -920,6 +1119,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Expected source file byte size (0 to skip check)",
     )
     parser.add_argument(
+        "--expected-sha256",
+        default=EXPECTED_SHA256,
+        help="Expected X-Linked-Etag SHA-256 hex digest when offered by server (empty to skip)",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=DEFAULT_OUT_DIR / DEFAULT_OUT_NAME,
@@ -945,8 +1149,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     expected = args.expected_size if args.expected_size > 0 else None
-    if args.source != default_source_url() and args.expected_size == EXPECTED_FILE_SIZE:
-        expected = None
+    expected_sha256: str | None = args.expected_sha256.strip() or None
+    if args.source != default_source_url():
+        if args.expected_size == EXPECTED_FILE_SIZE:
+            expected = None
+        if args.expected_sha256 == EXPECTED_SHA256:
+            expected_sha256 = None
 
     repo_root = Path(__file__).resolve().parents[2]
     if not args.check_only and args.out.resolve().is_relative_to(repo_root):
@@ -961,6 +1169,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.source,
             args.out,
             expected_size=expected,
+            expected_sha256=expected_sha256,
             block_count=args.block_count,
             prompt_ids=prompt_ids,
             extra_decode_ids=extra_decode_ids,

@@ -1,8 +1,13 @@
 """NumPy 4-layer peer for a sliced Qwen4-Exp / Qwen4-MoE GGUF using gguf-py dequantization.
 
-Streams and dequantizes tensors per layer (and only the selected MoE experts,
-prompt token embeddings, hashed PLE rows, and chunked LM head rows) so the peer
-runs comfortably inside a 4 GB memory cap.
+Note on independence: this script checks the quantized path (``gguf-py`` Q4_K / Q6_K / Q8_0 / Q5_0
+dequantization) and the GGUF/lazy-PLE loader, NOT the Qwen4 architecture independently (its PLE
+n-gram hashing mirrors ``nn/src/ngram.agc``). Pinned ``llama.cpp`` (``74e7f446`` via
+``tools/llama_golden.c``) is the independent reference implementation.
+
+Streams and dequantizes tensors per layer (and only the selected MoE experts, prompt token
+embeddings, hashed PLE rows, and chunked LM head rows) so the peer runs comfortably inside a
+4 GB memory cap. Use ``--out-bin`` to write ``numpy_peer_last.bin`` for ``test/qwen4_slice_test.agc``.
 """
 
 from __future__ import annotations
@@ -601,7 +606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--last-only", action="store_true", help="Compute logits for the last token only")
     parser.add_argument("--out-json", type=Path, default=None, help="Optional path to write logits/metadata JSON")
-    parser.add_argument("--out-bin", type=Path, default=None, help="Optional path to write raw float32 logits")
+    parser.add_argument("--out-bin", type=Path, default=None, help="Optional path to write last-position raw float32 logits")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     prompt_ids = [int(x) for x in args.prompt_ids.replace(",", " ").split()]
@@ -613,7 +618,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.out_bin is not None:
         args.out_bin.parent.mkdir(parents=True, exist_ok=True)
-        np.ascontiguousarray(logits, dtype="<f4").tofile(args.out_bin)
+        np.ascontiguousarray(last_logits, dtype="<f4").tofile(args.out_bin)
 
     if args.out_json is not None:
         args.out_json.parent.mkdir(parents=True, exist_ok=True)

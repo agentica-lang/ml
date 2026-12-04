@@ -1,8 +1,9 @@
 ## Tier-2 check for a 4-layer sparse Q4_K_M Qwen4 GGUF (`tools/gguf_slice.py`) against the NumPy 4-layer peer
-## (`tools/qwen4_slice_peer.py`). Refuses to start if `WEIGHTS != q4_k` or any big weight on the `weights`-aware paths
-## would be dequantized to `F32`, lists the small tensors (`hc_*`, `ssm_beta_alpha`, `indexer`, `ple_conv1d`) that load
-## as `F32`, verifies lazy PLE loading, compares logits over the full vocabulary, and reports load/prefill/decode speed
-## and peak RSS (`VmHWM`).
+## (`tools/qwen4_slice_peer.py`) and pinned `llama.cpp` (`tools/llama_golden.c`). Refuses to start if
+## `WEIGHTS != q4_k` or any big weight on the `weights`-aware paths would be dequantized to `F32`, lists the small
+## tensors that load as `F32`, verifies lazy PLE loading, asserts top-1 agreement and logit bounds over the full
+## vocabulary (`<= 0.15` vs NumPy peer, `<= 0.35` vs `llama.cpp`), and reports tok/s and peak RSS (`VmHWM`).
+## Note: the `--prompt-ids` in `PEER_JSON` (or `DEFAULT_PROMPT`) must match the slice's hashed PLE rows.
 ##
 ## Run from `transformers/` under `CAP=4G`:
 ##   WEIGHTS=q4_k agentica tools/qwen4_slice_check.agc [GGUF_PATH [PEER_BIN [PEER_JSON [LLAMA_BIN]]]]
@@ -20,6 +21,8 @@ DEFAULT_PROMPT = [814, 20139, 3069, 279, 12515, 369, 6105, 303, 799, 11316, 13]
 DEFAULT_DECODE = [303, 799, 11316, 13, 760, 6511, 314, 9338]
 KEPT_QUANTS = ["Q4_K", "Q6_K", "Q8_0"]
 LAZY_PLE_FORMATS = ["F32", "F16", "BF16", "Q8_0", "Q5_0", "Q4_K", "Q6_K"]
+PEER_ABS_BOUND = 0.15
+LLAMA_ABS_BOUND = 0.35
 
 BIG_WEIGHT_SUFFIXES = [
   "token_embd.weight",
@@ -46,20 +49,36 @@ BIG_WEIGHT_SUFFIXES = [
 SMALL_F32_SUFFIXES = [
   "output_hc_down.weight",
   "output_hc_up.weight",
+  "output_hc_norm.weight",
   "hc_attn_down_inject.weight",
   "hc_attn_up.weight",
   "hc_attn_down.weight",
   "hc_attn_inject.weight",
+  "hc_attn_norm.weight",
   "hc_ffn_down_inject.weight",
   "hc_ffn_up.weight",
   "hc_ffn_down.weight",
   "hc_ffn_inject.weight",
+  "hc_ffn_norm.weight",
   "ssm_beta_alpha.weight",
   "ssm_beta.weight",
   "ssm_alpha.weight",
+  "ssm_conv1d.weight",
+  "ssm_dt.bias",
+  "ssm_a",
+  "ssm_norm.weight",
   "indexer.q_proj.weight",
   "indexer.k_proj.weight",
+  "indexer.q_norm.weight",
+  "indexer.k_norm.weight",
+  "attn_q_norm.weight",
+  "attn_k_norm.weight",
+  "ffn_gate_inp.weight",
+  "ffn_gate_inp_shexp.weight",
   "ple_conv1d.weight",
+  "ple_norm_key.weight",
+  "ple_norm_query.weight",
+  "ple_norm_conv.weight",
 ]
 
 struct PeerMeta
@@ -159,7 +178,7 @@ def run_check(
 
   case peer_bin
     some(bin_path) ->
-      cmp = compare_with_peer("numpy peer", ml_logits, ml_top5, bin_path, peer_json)
+      cmp = compare_with_peer("numpy peer", ml_logits, ml_top5, bin_path, peer_json, PEER_ABS_BOUND)
       if not cmp.ok?
         Qwen4Exp.close_model(m)
         return cmp
@@ -170,7 +189,7 @@ def run_check(
 
   case llama_bin
     some(lbin_path) ->
-      lcmp = compare_with_peer("llama.cpp", ml_logits, ml_top5, lbin_path, none)
+      lcmp = compare_with_peer("llama.cpp", ml_logits, ml_top5, lbin_path, none, LLAMA_ABS_BOUND)
       if not lcmp.ok?
         Qwen4Exp.close_model(m)
         return lcmp
@@ -212,15 +231,20 @@ def preflight_check(h: Gguf.Header) -> Result[Void]
       next
     end
 
-    if matches_suffix?(e.name, SMALL_F32_SUFFIXES) and e.dtype != "F32"
-      f32_bytes = volume(e.shape) * 4
-      small_f32_bytes += f32_bytes
-      small_lines = small_lines.push("  #{e.name}: #{e.dtype} -> F32 (#{f32_bytes} bytes, shape=#{e.shape})")
+    if matches_suffix?(e.name, SMALL_F32_SUFFIXES)
+      if e.dtype != "F32"
+        f32_bytes = volume(e.shape) * 4
+        small_f32_bytes += f32_bytes
+        small_lines = small_lines.push("  #{e.name}: #{e.dtype} -> F32 (#{f32_bytes} bytes, shape=#{e.shape})")
+      end
+
       next
     end
 
-    if e.dtype != "F32" and e.dtype != "F16" and e.dtype != "BF16" and not KEPT_QUANTS.include?(e.dtype)
-      return error("refusing to start: #{e.name} (#{e.dtype}) would be dequantized to F32 on ml side")
+    if e.dtype != "F32"
+      return error(
+        "refusing to start: #{e.name} (#{e.dtype}) is on an unlisted path and would be dequantized to F32 on ml side",
+      )
     end
   end
 
@@ -268,6 +292,7 @@ def compare_with_peer(
   ml_top5: List[Int],
   bin_path: String,
   peer_json: Optional[String],
+  max_abs_bound: Float,
 ) -> Result[Void]
   vocab = ml_logits.size
   peer_t = try Tensor.from_file(bin_path, 0, [vocab], Tensor.FloatFormat.F32, Tensor.Backend.Reference)
@@ -281,8 +306,10 @@ def compare_with_peer(
   )
 
   puts("#{label} top5 ids=#{peer_top5} logits=#{peer_top5.map { |i| peer_logits[i] }}")
-  if ml_top5[0] != peer_top5[0]
-    puts("warning: top-1 mismatch ml=#{ml_top5[0]} vs #{label}=#{peer_top5[0]}")
+  return error("top-1 mismatch ml=#{ml_top5[0]} vs #{label}=#{peer_top5[0]}") if ml_top5[0] != peer_top5[0]
+
+  if stats.max_abs > max_abs_bound
+    return error("#{label} max_abs_diff=#{stats.max_abs} exceeds bound #{max_abs_bound}")
   end
 
   case peer_json

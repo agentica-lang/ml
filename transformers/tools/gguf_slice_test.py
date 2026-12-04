@@ -1,9 +1,10 @@
-"""Unit tests for ``gguf_slice.py`` and ``qwen4_slice_peer.py`` on local tiny GGUF fixtures."""
+"""Unit tests for ``gguf_slice.py`` (HTTP Range slicing, header validation, PLE hashing, guards)."""
 
 from __future__ import annotations
 
 from functools import partial
 import http.server
+import json
 from pathlib import Path
 import socketserver
 import struct
@@ -14,6 +15,9 @@ import unittest
 
 TOOLS_DIR = Path(__file__).resolve().parent
 FIXTURES_DIR = TOOLS_DIR.parent / "test" / "fixtures"
+REPO_ROOT = TOOLS_DIR.parent.parent
+NGRAM_GOLDEN_PATH = REPO_ROOT / "nn" / "test" / "fixtures" / "ngram_golden.json"
+LLAMA_SLICE_GOLDEN_PATH = FIXTURES_DIR / "qwen4_slice_llama_golden.json"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
@@ -24,6 +28,9 @@ class _RangeHandler(http.server.SimpleHTTPRequestHandler):
     """Minimal HTTP/1.1 handler supporting HEAD and single byte-range GETs."""
 
     protocol_version = "HTTP/1.1"
+    linked_etag: str | None = None
+    ignore_range: bool = False
+    bad_content_range: bool = False
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return
@@ -35,18 +42,24 @@ class _RangeHandler(http.server.SimpleHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Length", str(path.stat().st_size))
+        if self.linked_etag is not None:
+            self.send_header("X-Linked-Etag", f'"{self.linked_etag}"')
         self.end_headers()
 
     def do_GET(self) -> None:
-        range_hdr = self.headers.get("Range")
-        if not range_hdr:
-            super().do_GET()
-            return
         path = Path(self.translate_path(self.path))
         if not path.is_file():
             self.send_error(404)
             return
         size = path.stat().st_size
+        range_hdr = self.headers.get("Range")
+        if self.ignore_range or not range_hdr:
+            data = path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         _, spec = range_hdr.split("=", 1)
         start_s, end_s = spec.split("-", 1)
         start = int(start_s)
@@ -58,9 +71,15 @@ class _RangeHandler(http.server.SimpleHTTPRequestHandler):
             data = f.read(length)
         self.send_response(206)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        self.end_headers()
-        self.wfile.write(data)
+        if self.bad_content_range:
+            self.send_header("Content-Range", f"bytes {start + 1}-{end}/{size}")
+        else:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 class GGUFSliceTest(unittest.TestCase):
@@ -157,6 +176,188 @@ class GGUFSliceTest(unittest.TestCase):
         self.assertEqual(parsed["qwen4exp.block_count"].parsed, 4)
         self.assertNotIn("qwen4exp.nextn_predict_layers", parsed)
         self.assertEqual(parsed["qwen4exp.attention.compress_ratios"].parsed, [0, 0, 0, 4])
+
+    def test_http_stub_rejects_ignored_range_200_and_bad_content_range(self) -> None:
+        class _IgnoreRangeHandler(_RangeHandler):
+            ignore_range = True
+
+        class _BadRangeHandler(_RangeHandler):
+            bad_content_range = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            blob = tmp_dir / "blob.bin"
+            blob.write_bytes(b"0123456789abcdef")
+
+            with socketserver.TCPServer(("127.0.0.1", 0), partial(_IgnoreRangeHandler, directory=tmp)) as httpd:
+                port = httpd.server_address[1]
+                t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                t.start()
+                try:
+                    src = gguf_slice.RangeSource(f"http://127.0.0.1:{port}/blob.bin", expected_size=16)
+                    with self.assertRaises(gguf_slice.SliceError) as ctx:
+                        src.read_range(4, 4)
+                    self.assertIn("ignored Range", str(ctx.exception))
+                    src.close()
+
+                    src0 = gguf_slice.RangeSource(f"http://127.0.0.1:{port}/blob.bin", expected_size=16)
+                    with self.assertRaises(gguf_slice.SliceError):
+                        src0.read_range(0, 4)
+                    src0.close()
+                finally:
+                    httpd.shutdown()
+
+            with socketserver.TCPServer(("127.0.0.1", 0), partial(_BadRangeHandler, directory=tmp)) as httpd:
+                port = httpd.server_address[1]
+                t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                t.start()
+                try:
+                    src = gguf_slice.RangeSource(f"http://127.0.0.1:{port}/blob.bin", expected_size=16)
+                    with self.assertRaises(gguf_slice.SliceError) as ctx:
+                        src.read_range(0, 4)
+                    self.assertIn("Content-Range", str(ctx.exception))
+                    src.close()
+                finally:
+                    httpd.shutdown()
+
+    def test_head_linked_etag_sha256_checked(self) -> None:
+        class _EtagHandler(_RangeHandler):
+            linked_etag = "ab" * 32
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "blob.bin").write_bytes(b"abcd")
+            with socketserver.TCPServer(("127.0.0.1", 0), partial(_EtagHandler, directory=tmp)) as httpd:
+                port = httpd.server_address[1]
+                t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                t.start()
+                try:
+                    bad = gguf_slice.RangeSource(
+                        f"http://127.0.0.1:{port}/blob.bin",
+                        expected_size=4,
+                        expected_sha256="cd" * 32,
+                    )
+                    with self.assertRaises(gguf_slice.SliceError) as ctx:
+                        bad.read_range(0, 4)
+                    self.assertIn("X-Linked-Etag", str(ctx.exception))
+                    bad.close()
+
+                    good = gguf_slice.RangeSource(
+                        f"http://127.0.0.1:{port}/blob.bin",
+                        expected_size=4,
+                        expected_sha256="AB" * 32,
+                    )
+                    self.assertEqual(good.read_range(0, 4), b"abcd")
+                    good.close()
+                finally:
+                    httpd.shutdown()
+
+    def test_validate_header_rejects_huge_alignment_eof_overlap_ple_and_block_count(self) -> None:
+        base_kv = gguf_slice.KVEntry("qwen4exp.block_count", gguf_slice.KV_U32, struct.pack("<I", 4), 4)
+        good_tensors = [
+            gguf_slice.TensorEntry("token_embd.weight", (256, 2), 12, 0),
+            gguf_slice.TensorEntry("per_layer_token_embd.weight", (32, 4), 6, 288),
+        ]
+
+        # Alignment > 1 MiB.
+        huge_align = gguf_slice.GGUFHeader(kvs=[base_kv], tensors=good_tensors, alignment=2 * 1024 * 1024, header_end=64)
+        with self.assertRaises(gguf_slice.SliceError) as ctx:
+            gguf_slice.validate_header(huge_align, 10_000_000, [0, 1], block_count=2)
+        self.assertIn("general.alignment", str(ctx.exception))
+
+        # Offset + n_bytes past EOF.
+        normal = gguf_slice.GGUFHeader(kvs=[base_kv], tensors=good_tensors, alignment=32, header_end=64)
+        with self.assertRaises(gguf_slice.SliceError) as ctx:
+            gguf_slice.validate_header(normal, 64 + 288 + 80, [0], block_count=2)
+        self.assertIn("exceeds file EOF", str(ctx.exception))
+
+        # Overlapping tensors.
+        overlap_tensors = [
+            gguf_slice.TensorEntry("a.weight", (256, 2), 12, 0),
+            gguf_slice.TensorEntry("b.weight", (256, 1), 12, 128),
+        ]
+        overlap_hdr = gguf_slice.GGUFHeader(kvs=[base_kv], tensors=overlap_tensors, alignment=32, header_end=64)
+        with self.assertRaises(gguf_slice.SliceError) as ctx:
+            gguf_slice.validate_header(overlap_hdr, 4096, [], block_count=2)
+        self.assertIn("overlapping", str(ctx.exception))
+
+        # Out-of-bounds PLE row.
+        with self.assertRaises(gguf_slice.SliceError) as ctx:
+            gguf_slice.validate_header(normal, 4096, [4], block_count=2)
+        self.assertIn("PLE row", str(ctx.exception))
+
+        # Block count out of range (0 or > orig_blocks).
+        for bad_bc in (0, 5):
+            with self.assertRaises(gguf_slice.SliceError) as ctx:
+                gguf_slice.validate_header(normal, 4096, [0, 3], block_count=bad_bc)
+            self.assertIn("--block-count", str(ctx.exception))
+
+    def test_header_errors_utf8_counts_string_array_nextn_and_suffix_boundary(self) -> None:
+        # Invalid UTF-8 raises SliceError, not UnicodeDecodeError.
+        bad_key = b"\xff\xfe"
+        bad_utf8 = struct.pack("<4sIQQQ", gguf_slice.GGUF_MAGIC, gguf_slice.GGUF_VERSION, 0, 1, len(bad_key)) + bad_key
+        with self.assertRaises(gguf_slice.SliceError) as ctx:
+            gguf_slice.parse_header(bad_utf8 + b"\x00" * 32)
+        self.assertIn("UTF-8", str(ctx.exception))
+
+        # Excessive kv_count / tensor_count.
+        too_many_kv = struct.pack("<4sIQQ", gguf_slice.GGUF_MAGIC, gguf_slice.GGUF_VERSION, 0, 99999) + b"\x00" * 16
+        with self.assertRaises(gguf_slice.SliceError):
+            gguf_slice.parse_header(too_many_kv)
+
+        # String array under PER_LAYER_ARRAY_KEYS raises SliceError, not KeyError.
+        kvs = [
+            gguf_slice.KVEntry("qwen4exp.block_count", gguf_slice.KV_U32, struct.pack("<I", 4), 4),
+            gguf_slice.KVEntry(
+                "qwen4exp.attention.recurrent_layers",
+                gguf_slice.KV_ARRAY,
+                b"",
+                ["a", "b"],
+                array_kind=gguf_slice.KV_STRING,
+                array_count=2,
+            ),
+        ]
+        bad_arr_hdr = gguf_slice.GGUFHeader(kvs=kvs, tensors=[], alignment=32, header_end=64)
+        with self.assertRaises(gguf_slice.SliceError):
+            gguf_slice.rewrite_header(bad_arr_hdr, 1, [])
+
+        # Top-level nextn.* dropped.
+        self.assertFalse(gguf_slice.should_keep_tensor("nextn.eh_proj.weight", 4))
+        self.assertFalse(gguf_slice.should_keep_tensor("blk.0.nextn.foo", 4))
+        self.assertTrue(gguf_slice.should_keep_tensor("token_embd.weight", 4))
+
+        # Suffix boundary check: bad_token_embd.weight must not match token_embd.weight.
+        unlisted_quant = gguf_slice.TensorEntry("bad_token_embd.weight", (256, 1), 12, 0)  # Q4_K
+        with self.assertRaises(gguf_slice.SliceError) as ctx:
+            gguf_slice.check_no_big_f32_dequant([unlisted_quant], "q4_k")
+        self.assertIn("unlisted", str(ctx.exception))
+
+    def test_ple_row_ids_match_ngram_golden_and_llama_cpp(self) -> None:
+        golden = json.loads(NGRAM_GOLDEN_PATH.read_text(encoding="utf-8"))
+        for case in golden["cases"]:
+            cfg = case["config"]
+            kvs = [
+                gguf_slice.KVEntry("qwen4exp.ple.layers", gguf_slice.KV_U32, b"", 1),
+                gguf_slice.KVEntry("qwen4exp.ple.ngram_size", gguf_slice.KV_U32, b"", cfg["ngram_size"]),
+                gguf_slice.KVEntry("qwen4exp.ple.heads_per_ngram", gguf_slice.KV_U32, b"", cfg["heads_per_ngram"]),
+                gguf_slice.KVEntry("qwen4exp.ple.eos_token_id", gguf_slice.KV_U32, b"", cfg["eos"]),
+                gguf_slice.KVEntry("qwen4exp.ple.layer_multipliers", gguf_slice.KV_ARRAY, b"", case["multipliers"]),
+                gguf_slice.KVEntry("qwen4exp.ple.head_offsets", gguf_slice.KV_ARRAY, b"", case["offsets"]),
+                gguf_slice.KVEntry("qwen4exp.ple.head_vocab_sizes", gguf_slice.KV_ARRAY, b"", case["sizes"]),
+            ]
+            hdr = gguf_slice.GGUFHeader(kvs=kvs, tensors=[], alignment=32, header_end=64)
+            for run in case["runs"]:
+                expected = sorted({0, *(row for pos_ids in run["ids_of"] for row in pos_ids)})
+                got = gguf_slice.compute_ple_row_ids(hdr, [run["ids"]])
+                self.assertEqual(got, expected)
+
+        if LLAMA_SLICE_GOLDEN_PATH.is_file():
+            llama_golden = json.loads(LLAMA_SLICE_GOLDEN_PATH.read_text(encoding="utf-8"))
+            tiny = llama_golden["tiny_q4km"]
+            tiny_hdr = gguf_slice.parse_header((FIXTURES_DIR / "qwen4_gguf_q4km.gguf").read_bytes())
+            self.assertEqual(
+                gguf_slice.compute_ple_row_ids(tiny_hdr, [tiny["prompt_ids"]]),
+                sorted({0, *tiny["ple_ids"]}),
+            )
 
 
 if __name__ == "__main__":
