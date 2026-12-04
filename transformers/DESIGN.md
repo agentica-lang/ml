@@ -1034,11 +1034,13 @@ error row per config field.
   `test/fixtures/qwen4_gguf_f32.gguf`. `Qwen4Gguf.open` undoes the converter's fused
   splits (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`) and V-head
   permuting via `ShapeRules`, keeps norms as stored (`ssm_norm` plain, others with +1
-  from conversion), and takes `log(-ssm_a)` as `a_log`. Logits match safetensors
-  (`0.0` max abs diff) and Hugging Face on ggml CPU (`3.52e-6`) and XLA CPU (`1.32e-5`),
-  and on the reference (`8.92e-6` on the first 5 positions), and greedy decoding on
-  ggml matches Hugging Face; tied head, short PLE table validation, and metadata/shape
-  errors are tested.
+  from conversion), and takes `log(-ssm_a)` as `a_log`. On this tiny checkpoint we
+  measured max absolute logit differences of `0.0` against safetensors on ggml CPU
+  and XLA CPU, and against Hugging Face (`float32`) of `3.52e-6` on ggml CPU, `1.32e-5`
+  on XLA CPU, and `8.92e-6` on the reference over the first 5 positions, with greedy
+  decoding on ggml CPU matching Hugging Face's ids; tied vs untied head parity,
+  unmerged layout with fused experts, MTP metadata (`block_count = layers + 1`),
+  Hadamard refusal, PLE constant validation, and metadata/shape errors are tested.
 - `tools/generate_qwen35_check.agc` against Hugging Face's greedy `generate`
   (`test/qwen35_check_golden.py`, manual): 24 new ids for each of six prompts
   of `Qwen/Qwen3.5-0.8B` (5 to 375 tokens, the last one padded to 512 rows),
