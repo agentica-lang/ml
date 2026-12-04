@@ -19,5 +19,5 @@ hash = "sha256:fe2c24d565d80375887b791bbf8d89968f1af128e086b3881989ae629166d301"
 name = "tensor"
 git = "https://github.com/agentica-lang/ml"
 subdir = "tensor"
-tag = "tensor-0.8.0"
+tag = "tensor-0.9.0"
 workspace = true
