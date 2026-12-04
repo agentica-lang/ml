@@ -747,7 +747,9 @@ end
 
 ## `generate` with each step started before the id of the one before is read (ml#493): the id stays on the device as
 ## the next step's input, and the host reads it while that step is already asked for. A stop id is found one step
-## late: the step after it is thrown away. No step is started past `max_new`.
+## late: the step after it is thrown away. No step is started past `max_new`. Its steps take the id as a float on the
+## device, plans of their own (`carried`): a generator whose plans were warmed by single steps and sealed compiles
+## none of them (`NOT_WARMED`).
 def generate_behind[C](
   d: Decoder[C],
   held: Fn[C, List[Int], Optional[Tensor.Tensor], Head, List[Float], Result[Held[C]]],
@@ -778,7 +780,9 @@ def generate_behind[C](
           cache = h.cache
           state = inputs.state
         error(e) ->
-          Lift.close([pending.head])
+          # a stop at the id before ends the answer as the waiting loop would, before this step
+          before = read_held(pending.head, d.usable)
+          return ok(out) if before.ok? and stop.include?(before.unwrap!)
           return error(e.message)
       end
     end

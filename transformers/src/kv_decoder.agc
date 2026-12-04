@@ -555,9 +555,10 @@ def step_held[M](
   mode: Stepping.Head,
   draw: List[Float],
 ) -> Result[Stepping.Held[Cache]]
-  if !holds?(g)
+  bad = held_problem(g, cache, ids, token, mode, draw)
+  if bad != ""
     finish(cache)
-    return error("step_held needs XLA and a model without Stepper.inputs, got #{g.stepper.backend}")
+    return error("step_held: #{bad}")
   end
 
   fed = ids
@@ -569,8 +570,37 @@ def step_held[M](
   ok(Stepping.Held(head: s.held.unwrap!, cache: s.cache))
 end
 
-## Whether the steps of `g` may leave their id on the device (`step_held`).
-def holds?[M](g: Core[M]) -> Bool = buckets?(g.stepper.backend) and g.stepper.inputs.none?
+## Whether the steps of `g` may leave their id on the device (`step_held`): on one XLA device (a group is not
+## tested), for a model without `Stepper.inputs`.
+def holds?[M](g: Core[M]) -> Bool
+  buckets?(g.stepper.backend) and !grouped?(g.stepper.backend) and g.stepper.inputs.none?
+end
+
+## Why `step_held` refuses its arguments, "" when it takes them: a `Head.Pick` with no draw inputs, or a `Head.Draw(k)`
+## of at most `Sample.MAX_CANDIDATES` with 3; a prompt from an empty cache, or a token after one with no ids.
+def held_problem[M](
+  g: Core[M],
+  cache: Cache,
+  ids: List[Int],
+  token: Optional[Tensor.Tensor],
+  mode: Stepping.Head,
+  draw: List[Float],
+) -> String
+  return "it needs one XLA device and a model without Stepper.inputs, got #{g.stepper.backend}" if !holds?(g)
+  most = [g.usable, Sample.MAX_CANDIDATES].min.unwrap!
+  fits = case mode
+    Stepping.Head.Pick -> draw.empty?
+    Stepping.Head.Draw(k) -> k >= 1 and k <= most and draw.size == 3
+    _ -> false
+  end
+
+  return "it takes a pick, or a draw of 1 to #{most} with 3 inputs" if !fits
+  if token.some? != (cache.length > 0) or token.some? == !ids.empty?
+    return "a prompt needs an empty cache and ids, a token a cache and no ids"
+  end
+
+  ""
+end
 
 ## Whether a step on `backend` draws a sampled id in its graph (`step_draw`): on XLA (`buckets?`), whose `top_ids` are
 ## in order.
@@ -1036,7 +1066,7 @@ def advance[M](
 
   seen = rotation(s, cache, ids, width, backend)
   if not seen.ok?
-    Lift.close(fed)
+    Lift.close(owned)
     finish(cache)
     return error(seen.message)
   end
@@ -1045,7 +1075,7 @@ def advance[M](
   if !draw.empty?
     inputs = Tensor.from_list(draw.map { |v| Tensor.Values.Float(v) }, [draw.size], Tensor.Dtype.F32, backend)
     if not inputs.ok?
-      Lift.close(fed + feed.own)
+      Lift.close(owned + feed.own)
       finish(cache)
       return error(inputs.message)
     end
@@ -1171,8 +1201,13 @@ def compiled_step[M](
   outs = try Stepping.run_plan(g.plans, plan, args)
   sized = counted(s, outs)
   if sized.ok? and keep
-    kept_cache = try hosted(s, outs.drop(1))
-    return ok(Advanced(head: [], cache: cache_of(s, kept_cache), held: some(outs[0])))
+    kept_cache = hosted(s, outs.drop(1))
+    if not kept_cache.ok?
+      Lift.close([outs[0]])
+      return error(kept_cache.message)
+    end
+
+    return ok(Advanced(head: [], cache: cache_of(s, kept_cache.unwrap!), held: some(outs[0])))
   end
 
   if not sized.ok?

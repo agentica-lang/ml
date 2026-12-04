@@ -224,9 +224,10 @@ def behind(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
 
   state = Sample.start(s)
   started = Time.monotonic_ms
-  pending = try Generate.step_held(g, Generate.start(), prompt, none, mode, try inputs_of(sampled, s, state))
+  # the prompt's id greedy and read, as `pass` and `sampled` take it
+  pending = try Generate.step_held(g, Generate.start(), prompt, none, Stepping.Head.Pick, [])
+  _ = try Tensor.to_list(pending.head)
   fed = Time.monotonic_ms - started
-  state = Sample.after(state)
   started = Time.monotonic_ms
   for _ in 0...NEW
     next_one = try Generate.step_held(g, pending.cache, [], some(pending.head), mode, try inputs_of(sampled, s, state))

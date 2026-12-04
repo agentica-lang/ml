@@ -1422,6 +1422,11 @@ def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> 
       try Test.eq(try Generate.generate(g, prompt, 10, [greedy[3]]), greedy.take(greedy.index(greedy[3]).unwrap!))
       try Test.eq(try Generate.generate(g, prompt, 10, [drawn[4]], some(s)), drawn.take(drawn.index(drawn[4]).unwrap!))
       try Test.eq(Xla.buffers(), before)
+      # a held step takes a pick, or a draw with its inputs, and a prompt or a token
+      try Test.error?(Generate.step_held(g, Generate.start(), prompt, none, Stepping.Head.Draw(5), []))
+      try Test.error?(Generate.step_held(g, Generate.start(), prompt, none, Stepping.Head.Top(3), []))
+      try Test.error?(Generate.step_held(g, Generate.start(), [], none, Stepping.Head.Pick, []))
+      try Test.eq(Xla.buffers(), before)
       keys = (try Generate.plan_texts(g)).keys
       Generate.close(g)
       Qwen3.close_model(m)
