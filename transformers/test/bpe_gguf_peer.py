@@ -43,7 +43,7 @@ def gguf(path, tokens, types, merges, model="gpt2", pre="qwen2", omit=(), text=(
     path.write_bytes(head + b"\0" * (-len(head) % 32))
 
 
-def write(out, source):
+def tokens_of(source):
     j = json.loads(Path(source).read_text())
     vocab = {i: t for t, i in j["model"]["vocab"].items()}
     added = {a["id"]: a for a in j["added_tokens"]}
@@ -56,9 +56,23 @@ def write(out, source):
         else:
             tokens.append(added[i]["content"])
             types.append(CONTROL if added[i]["special"] else USER_DEFINED)
-    first = min(added)
     merges = [m if isinstance(m, str) else " ".join(m) for m in j["model"]["merges"]]
+    return tokens, types, merges, min(added), top
+
+
+def write(out, source):
+    tokens, types, merges, first, top = tokens_of(source)
     gguf(out / "bpe.gguf", tokens + ["[PAD%d]" % top, "[PAD%d]" % (top + 1)], types + [UNUSED, UNUSED], merges)
+    qwen4_source = Path(source).with_name("bpe_qwen4.json")
+    if qwen4_source.is_file():
+        q_tokens, q_types, q_merges, _, q_top = tokens_of(qwen4_source)
+        gguf(
+            out / "qwen4.gguf",
+            q_tokens + ["[PAD%d]" % q_top],
+            q_types + [UNUSED],
+            q_merges,
+            pre="qwen4",
+        )
     # an unused id between the normal tokens and the added ones: the added tokens move up by one
     gguf(out / "unused_middle.gguf", tokens[:first] + ["[PAD]"] + tokens[first:], types[:first] + [UNUSED] + types[first:],
          merges)

@@ -31,12 +31,19 @@ writes `bpe_gpt2.json` and `bpe_gpt2_golden.json`: the same tiny tokenizer with 
 post-processor, and the ids of the strings below plus those of `GPT2_TEXTS` and 60 random ones (`tokenizers` 0.23.3, as
 above).
 
+    python -I test/tokenizer_golden.py qwen4 test/fixtures
+
+writes `bpe_qwen4.json` and `bpe_qwen4_golden.json`: the same tiny tokenizer with the split of Qwen4 (`QWEN35_SPLIT`),
+no normalizer, `ignore_merges` on, merges written as `"a b"` lines and its last merges cut off, and the ids of the
+strings below plus those of `QWEN4_TEXTS`, `MARK_TEXTS` and 40 random ones (`tokenizers` 0.23.3, as above).
+
     python -I test/tokenizer_golden.py golden wordpiece TOKENIZER_JSON [N] > OUT.json
     python -I test/tokenizer_golden.py golden bpe TOKENIZER_JSON [N] > OUT.json
     python -I test/tokenizer_golden.py golden bpe_groups TOKENIZER_JSON [N] > OUT.json
     python -I test/tokenizer_golden.py golden bpe_gpt2 TOKENIZER_JSON [N] > OUT.json
+    python -I test/tokenizer_golden.py golden bpe_qwen4 TOKENIZER_JSON [N] > OUT.json
 
-writes the golden of a real tokenizer (`bert-base-uncased`, `Qwen3-0.6B`, `LFM3-1.7B` with `bpe_groups`, which adds `GROUP_TEXTS`, and `SmolVLM-256M-Instruct` with `bpe_gpt2`, which adds `GPT2_TEXTS`; both check the version of `tokenizers` and the sha256 of the file),
+writes the golden of a real tokenizer (`bert-base-uncased`, `Qwen3-0.6B`, `LFM3-1.7B` with `bpe_groups`, which adds `GROUP_TEXTS`, `SmolVLM-256M-Instruct` with `bpe_gpt2`, which adds `GPT2_TEXTS`, and `Qwen4-35B-A3B` with `bpe_qwen4`, which adds `QWEN4_TEXTS`; the pinned ones check the version of `tokenizers` and the sha256 of the file),
 which `tools/tokenizer_check.agc` compares; it is not committed. `N` adds that
 many random strings (seeded) of the pieces in `FUZZ`.
 """
@@ -132,6 +139,24 @@ GROUP_TEXTS = [
 
 # The `tokenizer.json` of `HuggingFaceTB/SmolVLM-256M-Instruct`, as it is in the cache of the tests.
 SMOLVLM_TOKENIZER_SHA256 = "5ece781dc8d2b2f3e2f289ca0ae50b17cfc27dd27bfe7971bb8241e0b964331a"
+
+# The `tokenizer-compat/tokenizer.json` of `Qwen/Qwen4-35B-A3B`.
+QWEN4_TOKENIZER_SHA256 = "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+
+# Strings for Qwen4 (`PATTERN_MARKS`, no normalizer, `ignore_merges`): single-digit splitting, contractions, long runs
+# of spaces, marks, decomposed vs NFC accents, Spanish, CJK, emoji, code with tabs and newlines, and Qwen4 tags.
+QWEN4_TEXTS = [
+    "1", "12", "123", "1234", "1234567890", "a12345b", " 12345", "2026-12-04", "٣٤٥٦٧", "２０２４年",
+    "they're", "I'VE", "she'D", "won't", "'t'd", "It's 'S",
+    "    ", "        ", "a    b", "a        b", "leading     trailing   ", "     \n   ",
+    "e\u0301 é", "a\u0301b", "e\u0301\u0903 x", "हिन्दी भाषा", "عَرَبِيّ",
+    "El corazón Español: áéíóúüñ ¿¡Pingüino!?",
+    "你好世界，欢迎使用 Qwen4 分词器！",
+    "🚀🔥👩‍👩‍👧‍👦 café ☕",
+    "for i in range(10):\n\tprint(i)\n",
+    "<tool_call>\n<function=search>\n<parameter=query>\nhello\n</parameter>\n</function>\n</tool_call>",
+    "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n",
+]
 
 # Strings where the split of the SmolLM2 pre-tokenizer decides the cut: a digit is its own piece and takes no space
 # (`Digits` cuts before the GPT-2 regex runs), contractions are lower case only, a space leads one letter run or one
@@ -242,9 +267,9 @@ def make_wordpiece(directory):
     tok.save(f"{directory}/wordpiece.json")
 
 
-def make_bpe(directory, name="bpe", split=QWEN_SPLIT, groups=False, gpt2=False):
+def make_bpe(directory, name="bpe", split=QWEN_SPLIT, groups=False, gpt2=False, qwen4=False):
     tok = Tokenizer(models.BPE())
-    if not groups and not gpt2:
+    if not groups and not gpt2 and not qwen4:
         tok.normalizer = normalizers.NFC()
     if gpt2:
         tok.pre_tokenizer = pre_tokenizers.Sequence(
@@ -266,7 +291,7 @@ def make_bpe(directory, name="bpe", split=QWEN_SPLIT, groups=False, gpt2=False):
     trainer = trainers.BpeTrainer(
         vocab_size=420, initial_alphabet=pre_tokenizers.ByteLevel.alphabet(), show_progress=False
     )
-    extra = GROUP_TEXTS if groups else GPT2_TEXTS if gpt2 else []
+    extra = GROUP_TEXTS if groups else GPT2_TEXTS if gpt2 else QWEN4_TEXTS + MARK_TEXTS if qwen4 else []
     corpus = [t for t in BPE_TEXTS + extra if "<" not in t] * 3 + [
         "the quick brown fox jumps over the lazy dog, and the dog does not mind the fox at all.",
         "hello world, hello there, hello again; the world says hello to everyone in the world.",
@@ -279,11 +304,15 @@ def make_bpe(directory, name="bpe", split=QWEN_SPLIT, groups=False, gpt2=False):
     )
     tok.add_tokens([AddedToken("<think>", special=False, normalized=False)])
     tok.save(f"{directory}/{name}.json")
-    if groups:
+    if groups or qwen4:
         with open(f"{directory}/{name}.json", encoding="utf-8") as f:
             written = json.load(f)
         written["model"]["ignore_merges"] = True
         del written["model"]["merges"][-40:]
+        if qwen4:
+            written["model"]["merges"] = [
+                " ".join(pair) if isinstance(pair, list) else pair for pair in written["model"]["merges"]
+            ]
         with open(f"{directory}/{name}.json", "w", encoding="utf-8") as f:
             json.dump(written, f, ensure_ascii=False, indent=2)
     if name != "bpe":
@@ -364,6 +393,20 @@ def main():
         with open(f"{directory}/bpe_gpt2_golden.json", "w", encoding="utf-8") as f:
             json.dump(golden("bpe", f"{directory}/bpe_gpt2.json", 60, GPT2_TEXTS), f, ensure_ascii=False, indent=None)
             f.write("\n")
+    elif sys.argv[1] == "qwen4":
+        import tokenizers
+
+        assert tokenizers.__version__ == "0.23.3", tokenizers.__version__
+        directory = sys.argv[2]
+        make_bpe(directory, "bpe_qwen4", QWEN35_SPLIT, qwen4=True)
+        with open(f"{directory}/bpe_qwen4_golden.json", "w", encoding="utf-8") as f:
+            json.dump(
+                golden("bpe", f"{directory}/bpe_qwen4.json", 40, QWEN4_TEXTS + MARK_TEXTS),
+                f,
+                ensure_ascii=False,
+                indent=None,
+            )
+            f.write("\n")
     elif sys.argv[1] == "fixtures":
         directory = sys.argv[2]
         make_wordpiece(directory)
@@ -373,8 +416,12 @@ def main():
                 json.dump(golden(kind, f"{directory}/{kind}.json"), f, ensure_ascii=False, indent=None)
                 f.write("\n")
     else:
-        kind = "bpe" if sys.argv[2] in ("bpe_groups", "bpe_gpt2") else sys.argv[2]
-        pinned = {"bpe_groups": LFM3_TOKENIZER_SHA256, "bpe_gpt2": SMOLVLM_TOKENIZER_SHA256}
+        kind = "bpe" if sys.argv[2] in ("bpe_groups", "bpe_gpt2", "bpe_qwen4") else sys.argv[2]
+        pinned = {
+            "bpe_groups": LFM3_TOKENIZER_SHA256,
+            "bpe_gpt2": SMOLVLM_TOKENIZER_SHA256,
+            "bpe_qwen4": QWEN4_TOKENIZER_SHA256,
+        }
         if sys.argv[2] in pinned:
             import hashlib
 
@@ -385,7 +432,7 @@ def main():
             with open(sys.argv[3], "rb") as f:
                 if hashlib.sha256(f.read()).hexdigest() != pinned[sys.argv[2]]:
                     raise SystemExit("the file is not the tokenizer.json at the pinned revision")
-        extra = {"bpe_groups": GROUP_TEXTS, "bpe_gpt2": GPT2_TEXTS}.get(sys.argv[2], [])
+        extra = {"bpe_groups": GROUP_TEXTS, "bpe_gpt2": GPT2_TEXTS, "bpe_qwen4": QWEN4_TEXTS}.get(sys.argv[2], [])
         count = int(sys.argv[4]) if len(sys.argv) > 4 else 0
         json.dump(golden(kind, sys.argv[3], count, extra), sys.stdout, ensure_ascii=False)
         sys.stdout.write("\n")

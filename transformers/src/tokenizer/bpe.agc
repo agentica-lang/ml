@@ -2,7 +2,8 @@
 ## normalizer and the GPT-4 style split (apostrophe endings, one digit at a
 ## time, a run of letters with one lead character, punctuation, new lines,
 ## white space), which `Qwen/Qwen3-0.6B` ships, or the one of `Qwen/Qwen3.5-0.8B`, where a mark counts as a
-## letter (`PATTERN_MARKS`), or the one of `LiquidAI/LFM3-1.7B`, which has no normalizer, cuts digits in groups of up to
+## letter (`PATTERN_MARKS`), or the one of `Qwen/Qwen4-35B-A3B` (`PATTERN_MARKS`, no normalizer, `ignore_merges`), or the
+## one of `LiquidAI/LFM3-1.7B`, which has no normalizer, cuts digits in groups of up to
 ## three (`PATTERN_GROUPS`) and takes a whole piece that is in the vocabulary without merging it (`ignore_merges`), or
 ## the one of `HuggingFaceTB/SmolLM2` and SmolVLM, which has no normalizer, isolates each digit (`Digits`) and then splits
 ## with the GPT-2 regular expression of ByteLevel (`gpt2`).
@@ -123,17 +124,20 @@ end
 ## The tokenizer in the GGUF at `path`: `from_gguf` of its header.
 def open_gguf(path: String) -> Result[ByteLevelBpe] = from_gguf(try Gguf.open(path))
 
-## The tokenizer that llama.cpp writes into a GGUF of Qwen (`tokenizer.ggml.model` gpt2, `pre` qwen2): the tokens in the
-## order of their ids, their types and the merges as `left right` strings. A normal token (type 1) is a piece, a
-## control (3) or user defined (4) token is an added token, and an unused one (5, the padding of the vocabulary) is no
-## token. The NFC normalization is on, as in Qwen's `tokenizer.json`: the file does not say, and llama.cpp does not
-## normalize. A control token is special: llama.cpp calls some tokens control that `tokenizer.json` does not mark so
+## The tokenizer that llama.cpp writes into a GGUF of Qwen (`tokenizer.ggml.model` gpt2, `pre` `qwen2` or `qwen4`):
+## the tokens in the order of their ids, their types and the merges as `left right` strings. A normal token (type 1) is
+## a piece, a control (3) or user defined (4) token is an added token, and an unused one (5, the padding of the
+## vocabulary) is no token. For `qwen2`, NFC normalization is on, as in Qwen's `tokenizer.json` (the file does not say,
+## and llama.cpp does not normalize). For `qwen4`, marks count as letters (`PATTERN_MARKS`), `ignore_merges` is on and
+## NFC normalization is off, matching llama.cpp's `qwen4` pre-tokenizer and `Qwen/Qwen4-35B-A3B`'s `tokenizer.json`.
+## A control token is special: llama.cpp calls some tokens control that `tokenizer.json` does not mark so
 ## (`<|fim_prefix|>`), so `decode` leaves those out where the JSON's tokenizer keeps them.
 def from_gguf(h: Gguf.Header) -> Result[ByteLevelBpe]
   model = try Gguf.string(h, "tokenizer.ggml.model")
   return error("#{h.path}: the tokenizer model is #{model}, not gpt2") if model != "gpt2"
   pre = try Gguf.string(h, "tokenizer.ggml.pre")
-  return error("#{h.path}: the pre-tokenizer is #{pre}, not qwen2") if pre != "qwen2"
+  return error("#{h.path}: the pre-tokenizer is #{pre}, not qwen2 or qwen4") if pre != "qwen2" and pre != "qwen4"
+
   tokens = try Gguf.strings(h, "tokenizer.ggml.tokens")
   kinds = try Gguf.ints(h, "tokenizer.ggml.token_type")
   merges = try Gguf.strings(h, "tokenizer.ggml.merges")
@@ -171,7 +175,18 @@ def from_gguf(h: Gguf.Header) -> Result[ByteLevelBpe]
     ranks = ranks.put(merges[i], i)
   end
 
-  ok(ByteLevelBpe(vocab: vocab, pieces: pieces, ranks: ranks, added: added, nfc: true))
+  qwen4 = pre == "qwen4"
+  ok(
+    ByteLevelBpe(
+      vocab: vocab,
+      pieces: pieces,
+      ranks: ranks,
+      added: added,
+      nfc: not qwen4,
+      marks: qwen4,
+      ignore_merges: qwen4,
+    ),
+  )
 end
 
 ## The ids of `text`, as `tokenizer.encode` gives them (no tokens are added

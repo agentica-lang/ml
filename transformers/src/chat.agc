@@ -1,6 +1,6 @@
-## The chat template of the Qwen2.5, Qwen3 and Qwen3.5 instruct models and of LFM3 (ChatML), as text: what Hugging
-## Face's `apply_chat_template` makes of the same messages (`test/chat_golden.py`; with tools for LFM3 only).
-## The text goes through the tokenizer, which knows `<|im_start|>` and `<|im_end|>`.
+## The chat template of the Qwen2.5, Qwen3, Qwen3.5 and Qwen4 MoE instruct models and of LFM3 (ChatML), as text:
+## what Hugging Face's `apply_chat_template` makes of the same messages (`test/chat_golden.py`; with tools for LFM3
+## only). The text goes through the tokenizer, which knows `<|im_start|>` and `<|im_end|>`.
 
 import Unicode from "tokenizer/unicode"
 import Pyjson from "pyjson"
@@ -39,13 +39,17 @@ struct Reply
   content: String
 end
 
-## The prompt of `messages` for the model family of `model_type` (`qwen2`, `qwen3`, `qwen3_5`, `lfm3`, `idefics3` or
-## `llama`, the `model_type` of its `config.json`). With `add_generation_prompt` it ends with the opening of the
-## assistant's turn.
-## `enable_thinking` (Qwen3 and Qwen3.5) decides whether that turn opens with `<think>` (`some(true)`) or with an
-## empty think block, so the model answers without thinking (`some(false)`). Left at `none` it is what Hugging Face's
-## template does when it is not told: thinking for `qwen3`, no thinking for `qwen3_5` (whose template thinks only
-## when the option is exactly true).
+## The prompt of `messages` for the model family of `model_type` (`qwen2`, `qwen3`, `qwen3_5`, `qwen4_moe`, `lfm3`,
+## `idefics3` or `llama`, the `model_type` of its `config.json`). With `add_generation_prompt` it ends with the opening
+## of the assistant's turn.
+## `enable_thinking` (Qwen3, Qwen3.5 and Qwen4 MoE) decides whether that turn opens with `<think>` (`some(true)`) or with
+## an empty think block, so the model answers without thinking (`some(false)`). Left at `none` it is what Hugging Face's
+## template does when it is not told: thinking for `qwen3` and `qwen4_moe`, no thinking for `qwen3_5` (whose template
+## thinks only when the option is exactly true).
+## `reasoning_effort` (`qwen4_moe` only: `"xhigh"`, `"high"`, `"low"` or `"off"`, defaulting to `"high"`) sets the
+## leading `"Reasoning effort is set to <effort>."` system turn and controls whether the generation prompt closes
+## `<think>` (`"off"`). `enable_thinking: some(false)` sets effort to `"off"`, and conflicting combinations with
+## `reasoning_effort` are errors.
 ##
 ## `qwen2` puts "You are Qwen, created by Alibaba Cloud. You are a helpful assistant." as the system turn when the first
 ## message is not one, and writes every message as it is (a `<think>` in one is text). `qwen3` puts none, and reads an
@@ -57,6 +61,11 @@ end
 ## the last user message (empty or not) and none in the earlier ones, and ends the prompt with `<think>\n` under
 ## `some(true)` or with the empty think block otherwise. It is an error to have no user message (a tool answer is not
 ## one). An image is `IMAGE` in the `content` of a user or an assistant message, not of the system one.
+##
+## `qwen4_moe` (`Qwen/Qwen4-35B-A3B`) always opens with a system turn `"Reasoning effort is set to <effort>."`, keeps
+## `system` and `user` contents verbatim (an image is `IMAGE`), trims every `assistant` message with `strip` and writes
+## `<think></think>` before its content, and ends with `<|im_start|>assistant\n<think>` (or `<think></think>` when
+## effort is `"off"`) when `add_generation_prompt` is true.
 ##
 ## `lfm3` (`LiquidAI/LFM3-1.7B`) starts with `<|startoftext|>`, takes `tools` (each a function as the template reads it:
 ## `{"name": ..., "description": ..., "parameters": ...}`, or that under a `function` key) into the system turn, writes
@@ -79,8 +88,9 @@ end
 ## Formats plain text matching Hugging Face `apply_chat_template` without stripping control tokens from `content`.
 ##
 ## Errors: no messages, a role other than the three, a `tool` role (except for `lfm3`), `enable_thinking:
-## some(false)` for `qwen2`, `idefics3` and `llama`, tools, `preserve_thinking`, reasoning, calls or a `tool_call_id`
-## for a template other than `lfm3`'s.
+## some(false)` for `qwen2`, `idefics3` and `llama`, `reasoning_effort` for a template other than `qwen4_moe` or with
+## an unknown or conflicting value, tools, `preserve_thinking`, reasoning, calls or a `tool_call_id` for a template
+## other than `lfm3`'s.
 def apply(
   model_type: String,
   messages: List[Message],
@@ -88,12 +98,19 @@ def apply(
   enable_thinking: Optional[Bool] = none,
   tools: List[Map[String, JSON.Value]] = [],
   preserve_thinking: Bool = false,
+  reasoning_effort: Optional[String] = none,
 ) -> Result[String]
-  if not ["qwen2", "qwen3", "qwen3_5", "lfm3", "idefics3", "llama"].include?(model_type)
-    return error("no chat template for model_type #{model_type}, only qwen2, qwen3, qwen3_5, lfm3, idefics3 and llama")
+  if not ["qwen2", "qwen3", "qwen3_5", "qwen4_moe", "lfm3", "idefics3", "llama"].include?(model_type)
+    return error(
+      "no chat template for model_type #{model_type}, only qwen2, qwen3, qwen3_5, qwen4_moe, lfm3, idefics3 and llama",
+    )
   end
 
   return error("a conversation needs at least one message") if messages.empty?
+  if reasoning_effort.some? and model_type != "qwen4_moe"
+    return error("reasoning_effort is an option of qwen4_moe, not of #{model_type}")
+  end
+
   if model_type == "lfm3"
     return lfm3(messages, tools, add_generation_prompt, enable_thinking.unwrap_or(true), preserve_thinking)
   end
@@ -103,7 +120,7 @@ def apply(
   end
 
   if (model_type == "qwen2" or model_type == "idefics3" or model_type == "llama") and enable_thinking == some(false)
-    return error("enable_thinking is an option of qwen3 and qwen3_5, not of #{model_type}")
+    return error("enable_thinking is an option of qwen3, qwen3_5 and qwen4_moe, not of #{model_type}")
   end
 
   thinking = enable_thinking.unwrap_or(model_type != "qwen3_5")
@@ -117,6 +134,7 @@ def apply(
   end
 
   return qwen35(messages, add_generation_prompt, thinking) if model_type == "qwen3_5"
+  return qwen4_moe(messages, add_generation_prompt, enable_thinking, reasoning_effort) if model_type == "qwen4_moe"
   return idefics3(messages, add_generation_prompt) if model_type == "idefics3"
   return llama(messages, add_generation_prompt) if model_type == "llama"
 
@@ -233,6 +251,58 @@ def qwen35(messages: List[Message], add_generation_prompt: Bool, thinking: Bool)
   end
 
   ok(text)
+end
+
+def qwen4_moe(
+  messages: List[Message],
+  add_generation_prompt: Bool,
+  enable_thinking: Optional[Bool],
+  reasoning_effort: Optional[String],
+) -> Result[String]
+  effort = try qwen4_effort(enable_thinking, reasoning_effort)
+  text = turn("system", "Reasoning effort is set to #{effort}.")
+  for m in messages
+    if m.role == "assistant"
+      text = text + "<|im_start|>assistant\n<think></think>#{strip(m.content)}<|im_end|>\n"
+    else
+      text = text + turn(m.role, m.content)
+    end
+  end
+
+  if add_generation_prompt
+    text = text + "<|im_start|>assistant\n<think>"
+    if effort == "off"
+      text = text + "</think>"
+    end
+  end
+
+  ok(text)
+end
+
+def qwen4_effort(enable_thinking: Optional[Bool], reasoning_effort: Optional[String]) -> Result[String]
+  if reasoning_effort.some? and not ["xhigh", "high", "low", "off"].include?(reasoning_effort.unwrap!)
+    return error("unexpected reasoning_effort #{reasoning_effort.unwrap!}, expected xhigh, high, low or off")
+  end
+
+  case enable_thinking
+    none -> ok(reasoning_effort.unwrap_or("high"))
+    some(thinking) ->
+      if thinking
+        if reasoning_effort == some("off")
+          return error("conflicting thinking settings: enable_thinking=true with reasoning_effort=off")
+        end
+
+        ok(reasoning_effort.unwrap_or("high"))
+      else
+        if reasoning_effort.some? and reasoning_effort != some("off")
+          return error(
+            "conflicting thinking settings: enable_thinking=false with reasoning_effort=#{reasoning_effort.unwrap!}",
+          )
+        end
+
+        ok("off")
+      end
+  end
 end
 
 ## Python's `str.strip()`, which jinja's `|trim` calls: White_Space and U+001C to U+001F off both ends.
