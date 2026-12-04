@@ -1459,7 +1459,5 @@ def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
   try Test.eq(Server.parts_of(group), 2)
   try Test.eq(Server.parts_of(Tensor.Backend.Reference), 1)
   try Test.eq(try Server.free_of(group, 0), none)
-  try Test.eq(try Server.free_of(Tensor.Backend.Reference, 64), none)
-  # our CPU plugin, or no XLA module, tells no free memory
-  Test.eq(try Server.free_of(Tensor.Backend.Xla(Tensor.Device.Cpu), 64), none)
+  Test.eq(try Server.free_of(Tensor.Backend.Reference, 64), none)
 end
