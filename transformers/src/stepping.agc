@@ -323,6 +323,17 @@ def planned(
   ok(compiled)
 end
 
+## Whether a step of the plan `key` would run now rather than be refused (`NOT_WARMED`): the plans are free and hold
+## it, or are not sealed so it compiles.
+def ready?(plans: Channel[Plans], key: String) -> Bool
+  case take_plans(plans, PLANS_LOOKUP_MS)
+    some(p) ->
+      _ = plans.send(p, 0)
+      !p.sealed or p.graphs.has_key?(key)
+    none -> false
+  end
+end
+
 ## `Trace.run` of `plan` over `args`, counted in `plans`.
 def run_plan(plans: Channel[Plans], plan: Trace.Compiled, args: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   started = Time.monotonic_ms

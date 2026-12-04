@@ -182,7 +182,8 @@ def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
 end
 
 ## Twelve sequences over the slots of XLA in one graph of 16 rows (ml#558, past the 10 of the other backends): each
-## answers its standalone ids, and the slot steps of the run were 16 wide.
+## answers its standalone ids, the slot steps of the run were 16 wide, and prompts that wait together run in one graph
+## (`Generate.prefill_slots`, ml#587).
 def test_twelve_rows_share_a_graph_of_sixteen_slots_on_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
@@ -201,14 +202,17 @@ def test_twelve_rows_share_a_graph_of_sixteen_slots_on_xla() -> Result[Void]
       try Test.error?(Serving.start(g, Serving.Limits(max_active: 17, max_batch: 16)))
       try Test.error?(Serving.start(g, Serving.Limits(max_active: 16, max_batch: 16, kv_blocks: 64)))
       server = try Serving.start(g, limits)
+      # the first prompt runs alone into slots that hold no cache yet, and the others wait together after it
+      first: Channel[Serving.Event] = Channel.new(32)
+      try Serving.submit(server, prompts[0], 3, [], first)
+      got = [try collect(first)]
       replies: List[Channel[Serving.Event]] = []
-      for p in prompts
+      for p in prompts.drop(1)
         reply: Channel[Serving.Event] = Channel.new(32)
         try Serving.submit(server, p, 3, [], reply)
         replies = replies.push(reply)
       end
 
-      got: List[List[Int]] = []
       for reply in replies
         got = got.push(try collect(reply))
       end
@@ -219,6 +223,7 @@ def test_twelve_rows_share_a_graph_of_sixteen_slots_on_xla() -> Result[Void]
       Qwen3.close_model(m)
       try Test.eq(got, want)
       try Test.assert(keys.any? { |k| k.start_with?("slots 16 ") }, "no step of 16 slots in #{keys}")
+      try Test.assert(keys.any? { |k| k.start_with?("slots prefill ") }, "no prompts prefilled together in #{keys}")
     end
 
     ok()

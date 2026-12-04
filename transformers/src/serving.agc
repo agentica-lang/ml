@@ -63,6 +63,9 @@ MAX_PENDING = 1_048_575
 ## How many of the last step times the p50 and p95 of `Stats` come from.
 STEP_WINDOW = 256
 
+## The most tokens one graph of prompts prefilled together holds, padding included (`prefill_widths`).
+PREFILL_BATCH_TOKENS = 1024
+
 ## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, at most
 ## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default), and a queued request
 ## waits at most `max_queue_wait_ms` ms before admission (`DEFAULT_MAX_QUEUE_WAIT_MS` by default). The width actually
@@ -144,12 +147,14 @@ end
 ## - `disconnected_requests`: active requests dropped because sending to `reply` failed.
 ## - `expired_requests`: queued requests dropped after reaching `max_queue_wait_ms`.
 ## - `rejected_requests`: requests refused immediately with `saturated`.
-## - `prefill_requests`: completed prefill steps.
+## - `prefill_requests`: requests whose prompt ran, alone or with others (`prefill_batches`).
+## - `prefill_batches`: graphs that ran the prompts of two or more requests together (`Generate.prefill_slots`).
 ## - `decode_steps`: completed decode steps (singleton or batched).
 ## - `first_token_requests`: requests that emitted at least one non-stop token.
 ## - `generated_tokens`: non-stop tokens delivered to `reply` across prefill and decode steps.
 ## - `total_queue_wait_ms`: cumulative monotonic milliseconds from `submit` to admission across `admitted_requests`.
-## - `total_prefill_ms`: cumulative monotonic milliseconds spent in successful prefill `Generate.step` calls.
+## - `total_prefill_ms`: cumulative monotonic milliseconds spent in successful prefills (`Generate.step`,
+##   `prefill_slots`).
 ## - `total_decode_ms`: cumulative monotonic milliseconds spent in successful decode `Generate.step` / `step_batch` calls.
 ## - `total_ttft_ms`: cumulative monotonic milliseconds from `submit` to first non-stop token delivery.
 ## - `prefilled_tokens`: prompt tokens computed by prefill steps (the padding of a prompt is not counted).
@@ -176,6 +181,7 @@ struct Stats
   expired_requests: Int = 0
   rejected_requests: Int = 0
   prefill_requests: Int = 0
+  prefill_batches: Int = 0
   decode_steps: Int = 0
   first_token_requests: Int = 0
   generated_tokens: Int = 0
@@ -480,6 +486,16 @@ end
 def slotted?(g: Generate.Generator, limits: Limits) -> Bool
   width = batch_width(g, limits)
   Generate.slots?(g) and limits.kv_blocks == 0 and width >= 2 and limits.max_active <= width
+end
+
+## The counts of prompts of up to `tokens` ids that a slotted run prefills in one graph (`Generate.prefill_slots`,
+## ml#587): the `widths` of 2 or more whose prompts, padded to their span (`Generate.prompt_span`), hold at most
+## `PREFILL_BATCH_TOKENS` tokens, so that a graph of prompts stays the size of one long prompt; none for a run that is
+## not `slotted?`. The scheduler and the server's warm-up both read it.
+def prefill_widths(g: Generate.Generator, limits: Limits, tokens: Int) -> List[Int]
+  return [] if !slotted?(g, limits)
+  span = Generate.prompt_span(g, tokens)
+  widths(g, limits).select { |w| w >= 2 and w * span <= PREFILL_BATCH_TOKENS }
 end
 
 ## The widths of the batch graphs a run of `g` under `limits` takes where it pads (`Generate.buckets?`; `bucket` of
@@ -1015,7 +1031,8 @@ def admit(a: Args, st: State) -> State
   st.with(active: active, pending: pending, stats: stats)
 end
 
-## One step of every active sequence, in order: each prompt first, alone through `Generate.step`, then one decode step
+## One step of every active sequence, in order: each prompt first (together over slots, `prefilled_together`, else
+## alone through `Generate.step`), then one decode step
 ## per batch: where the backend batches (`Generate.pairs`), every decode-ready row shares a graph through
 ## `Generate.step_batch`, up to `Args.batch_width` rows in each batch (the one step of a batch of two or more is counted
 ## in `Stats.pair_runs`; a lone row and an inevitable remainder of one take `Generate.step`, as before). The batches start at
@@ -1028,6 +1045,8 @@ end
 ## A failing step already consumed its cache, so there is nothing to finish; a failing batch step consumed every cache
 ## of the batch, so every sequence of it ends.
 def round(a: Args, st: State) -> State
+  st = prefilled_together(a, st)
+  return st if st.broken.some?
   active = st.active
   stats = st.stats
   pool = st.pool
@@ -1158,6 +1177,88 @@ def round(a: Args, st: State) -> State
   end
 
   st.with(active: active, stats: stats, pool: pool, ended: ended, slots: slots)
+end
+
+## Over slots, the prompts of two or more rows that have not run yet go into free slots in one graph
+## (`Generate.prefill_slots`, ml#587): the first of them in the order of `active`, as many as there are free slots and
+## the widest count `prefill_widths` allows (so one long prompt among the first stops the short ones behind it from
+## joining); each is counted as a prefill, and the graph in `prefill_batches`. The others run alone after, and so do
+## all of them when the graph's plan would be refused (`Generate.prefill_ready?`). A prompt that `Generate.check_ids`
+## refuses is left to `prefill`, which fails it alone, and so is every prompt while the slots hold no cache yet. A step
+## that fails lost the slots (`lost`).
+def prefilled_together(a: Args, st: State) -> State
+  return st if st.slots.none?
+  q = st.slots.unwrap!
+  # the slots hold no cache before the first prompt, which runs alone: one plan per count, not two
+  return st if q.keys.empty?
+
+  free = (0...q.lengths.size).select { |k| q.lengths[k] < 0 }
+  waiting: List[Int] = []
+  for k in 0...st.active.size
+    r = st.active[k]
+    next if r.fed or waiting.size >= free.size
+    next if !Generate.check_ids(a.g, 0, r.want.prompt).ok? or !Generate.check_ids(a.g, r.want.prompt.size, [0]).ok?
+    waiting = waiting.push(k)
+  end
+
+  # the widest count of the first waiting prompts that one graph holds
+  rows: List[Int] = []
+  for w in (2..waiting.size).to_a.reverse
+    longest = waiting.take(w).map { |k| st.active[k].want.prompt.size }.max.unwrap!
+    if prefill_widths(a.g, a.limits, longest).include?(w)
+      rows = waiting.take(w)
+      break
+    end
+  end
+
+  return st if rows.empty?
+  prompts = (0...rows.size).map { |j| Generate.SlotPrompt(slot: free[j], ids: st.active[rows[j]].want.prompt) }
+  return st if !Generate.prefill_ready?(a.g, q, prompts)
+  before = counted_before(a)
+  t0 = Time.monotonic_ms()
+  done = Generate.prefill_slots(a.g, q, prompts)
+  return lost(a, st.with(slots: none), "serving: the slots are lost: #{done.message}") if not done.ok?
+  step = done.unwrap!
+
+  t1 = Time.monotonic_ms()
+  stats = st.stats
+  tokens = rows.map { |k| st.active[k].want.prompt.size }.sum
+  stats = stats.with(
+    prefill_requests: stats.prefill_requests + rows.size,
+    prefill_batches: stats.prefill_batches + 1,
+    total_prefill_ms: stats.total_prefill_ms + [t1 - t0, 0].max.unwrap!,
+    prefilled_tokens: stats.prefilled_tokens + tokens,
+  )
+
+  moved = Moved(
+    ids: step.ids,
+    caches: rows.map { |_| Generate.start() },
+    tables: rows.map { |k| st.active[k].table },
+    pool: none,
+    slots: some(step.slots),
+    slot_of: prompts.map { |p| p.slot },
+    width: rows.size,
+  )
+
+  live = rows.map { |k| st.active[k] }
+  number = stats.prefill_requests + stats.decode_steps
+  waited = 0
+  if live[0].want.submitted_ms >= 0
+    waited = t0 - live[0].want.submitted_ms
+  end
+
+  noted(a, t1 - t0, -> { note(a, "prefill", live, moved, waited, t0, t1) }, before, number)
+  active = st.active
+  ended = st.ended
+  # from the last row back, so a row that ends does not move the rows still to settle
+  for j in (0...rows.size).to_a.reverse
+    settled = settle_row(live[j], moved, j, rows[j], active, stats, t1)
+    active = settled.active
+    stats = settled.stats
+    ended = ended + settled.ended
+  end
+
+  st.with(active: active, stats: stats, slots: some(step.slots), ended: ended)
 end
 
 ## The prompt of `r` run alone: `Generate.step` over its cache, or `step_paged` over its table of `pool`

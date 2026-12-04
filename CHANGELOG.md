@@ -51,6 +51,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- With `--warm-context` over XLA slots the warm-up also compiles the prompts prefilled together (`slot prefill` jobs), so a sealed run never refuses them (ml#587). `/metrics` gains `prefill_batches`, the graphs that ran prompts together.
 - `--max-batch` goes up to 64 over the slot cache of XLA (10 otherwise, and a wider one is refused, not clamped), and with `--warm-context` on a slot cache the KV cache of the slots is checked against the device's free memory before the warm-up (ml#558).
 - On XLA, when `--max-active` is at most `--max-batch` (both 2 or more, no `--kv-blocks`), the decode steps run over a slot cache written in place, so a step copies no KV cache; `--warm-context` warms the writes into the slots and the steps of each width (ml#557).
 - The default `--warm-jobs` counts 4 GiB of free memory a compile, not 20: a `neuronx-cc` of Qwen3-8B holds 2.5 to 2.7 GB, so an `inf2.8xlarge` runs 8 compiles at once for one replica, not 3 (ml#552).
@@ -69,6 +70,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### transformers
 
 - **Breaking:** `weights(m)` of `Qwen3`, `Llama`, `Bert` and `DistilBert` answers a `Result`, an error for a model whose 16-bit weights are held `[in, out]` on XLA, so a square weight is never given in the wrong layout (ml#587).
+- `Generate.prefill_slots(g, slots, prompts)` runs several prompts in one graph on XLA, straight into their free slots, and the serving scheduler uses it for prompts that wait together (up to `Serving.PREFILL_BATCH_TOKENS` tokens a graph) instead of one prompt per step (ml#587).
 - `Qwen4Gguf` returns an error, not an overflow halt, for a PLE table whose offset or size passes `I64_MAX` (ml#593).
 - `Qwen4Gguf.open(path, backend, weights:)` accepts `F32`, `Q8_0`, and `Q4_K` on ggml, keeping rank-2 and rank-3 weights quantized (`Q4_K`, `Q6_K`, `Q8_0`, split MoE `up`, merged `attn_qkv_gate`, and in-graph V-head tiling via `tiled_v`), and reads `per_layer_token_embd.weight` lazily per token via `Tensor.rows_from_file` (`Q5_0` or `F32`) in both `Qwen4Exp.run` and `Generate` without loading the full table (ml#576).
 - `Qwen4Gguf.open` loads `qwen4exp` F32 GGUF checkpoints into `Qwen4Exp` (ml#576).

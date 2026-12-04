@@ -1,9 +1,9 @@
 ## Runs the tiny Qwen3 of `test/qwen_peer.py` (the folder of the first argument) on the first device of the XLA plugin
 ## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
-## the greedy ids with the cache, after a rollback, in a batch of two rows and over slots (ml#557), the weights that do not lie on the
-## axis of the Megatron split, the same for a Qwen2 with biases and two key heads, a model whose heads cannot split, and
-## a weight split along each axis, or whole on each device, laid `[in, out]` (`Trace.in_out`): its transpose, split
-## along the other axis or whole.
+## the greedy ids with the cache, after a rollback, in a batch of two rows, over slots (ml#557) and prefilled together
+## into slots (ml#587), the weights that do not lie on the axis of the Megatron split, the same for a Qwen2 with
+## biases and two key heads, a model whose heads cannot split, and a weight split along each axis, or whole on each
+## device, laid `[in, out]` (`Trace.in_out`): its transpose, split along the other axis or whole.
 
 import Generate from "../../src/generate"
 import Qwen3 from "../../src/qwen3"
@@ -42,6 +42,8 @@ def checks(dir: String) -> Result[List[String]]
   out = out.push("batch #{pair.ids == (try paired(g1)).ids} #{pair.lie}")
   slots = try slotted(g2)
   out = out.push("slots #{slots.ids == (try slotted(g1)).ids} #{slots.lie}")
+  together = try prefilled(g2)
+  out = out.push("prefill #{together.ids == (try prefilled(g1)).ids} #{together.lie}")
   Generate.close(g1)
   Generate.close(g2)
   Qwen3.close_model(one)
@@ -78,6 +80,27 @@ def slotted(g: Generate.Generator) -> Result[Paired]
   end
 
   for _ in 0...10
+    picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r].last) })
+    slots = picked.slots
+    ids = [ids[0].push(picked.ids[0]), ids[1].push(picked.ids[1])]
+  end
+
+  lie = Xla.split_of(slots.keys[0]).map { |s| s.axis.unwrap_or(-1) }
+  Generate.close_slots(slots)
+  ok(Paired(ids: ids, lie: lie))
+end
+
+## Two prompts prefilled together into slots 0 and 1 (`Generate.prefill_slots`), into fresh slots and again into the
+## same slots once they hold caches and are free (the graph serving runs), then three steps of both over the slots:
+## the ids of each row, and the axis the slots' keys lie split along over a group (none on one device).
+def prefilled(g: Generate.Generator) -> Result[Paired]
+  prompts = [Generate.SlotPrompt(slot: 0, ids: [1, 5, 2]), Generate.SlotPrompt(slot: 1, ids: [4, 4, 9, 2, 7, 1])]
+  fresh = try Generate.prefill_slots(g, try Generate.open_slots(2), prompts)
+  first = try Generate.prefill_slots(g, Generate.release_slot(Generate.release_slot(fresh.slots, 0), 1), prompts)
+  return error("prefill into used slots: #{first.ids}, into fresh ones: #{fresh.ids}") if first.ids != fresh.ids
+  slots = first.slots
+  ids = first.ids.map { |id| [id] }
+  for _ in 0...3
     picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r].last) })
     slots = picked.slots
     ids = [ids[0].push(picked.ids[0]), ids[1].push(picked.ids[1])]
