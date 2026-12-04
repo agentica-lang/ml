@@ -25,6 +25,7 @@ import re
 import struct
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -50,6 +51,8 @@ MAX_KV_COUNT = 4096
 MAX_TENSOR_COUNT = 16_384
 MAX_STRING_ARRAY_COUNT = 1_048_576
 MAX_ARRAY_COUNT = 2_097_152
+MAX_PLE_NGRAM_SIZE = 64
+MAX_PLE_HEADS_PER_NGRAM = 1024
 FIRST_HEADER_READ = 16 * 1024 * 1024
 MAX_HEADER_READ = 256 * 1024 * 1024
 FETCH_CHUNK_BYTES = 16 * 1024 * 1024
@@ -613,20 +616,64 @@ def _shifted_right(history: Sequence[int], shift: int, eos: int) -> list[int]:
     return out
 
 
+def _kv_int(kvs: dict[str, KVEntry], key: str) -> int:
+    entry = kvs.get(key)
+    if entry is None or not isinstance(entry.parsed, int) or isinstance(entry.parsed, bool):
+        raise SliceError(f"missing or non-integer GGUF metadata key {key}")
+    return entry.parsed
+
+
+def _kv_int_list(kvs: dict[str, KVEntry], key: str) -> list[int]:
+    entry = kvs.get(key)
+    if entry is None or not isinstance(entry.parsed, list):
+        raise SliceError(f"missing or non-array GGUF metadata key {key}")
+    out: list[int] = []
+    for v in entry.parsed:
+        if not isinstance(v, int) or isinstance(v, bool):
+            raise SliceError(f"GGUF array {key} contains non-integer element")
+        out.append(v)
+    return out
+
+
 def compute_ple_row_ids(header: GGUFHeader, token_sequences: Sequence[Sequence[int]]) -> list[int]:
     """Compute sorted unique PLE table row ids (including row 0) needed for ``token_sequences``.
 
-    Matches ``nn/src/ngram.agc`` (`NGram.ngram_ids`) and ``ShapeRules.ple_row_id``.
+    Validates PLE metadata bounds before hashing and matches ``nn/src/ngram.agc``
+    (``NGram.ngram_ids``) and ``ShapeRules.ple_row_id``.
     """
     kvs = header.kv_map()
     if "qwen4exp.ple.layers" not in kvs:
         return []
-    ngram_size = int(kvs["qwen4exp.ple.ngram_size"].parsed)  # type: ignore[arg-type]
-    heads_per_ngram = int(kvs["qwen4exp.ple.heads_per_ngram"].parsed)  # type: ignore[arg-type]
-    eos = int(kvs["qwen4exp.ple.eos_token_id"].parsed)  # type: ignore[arg-type]
-    multipliers: list[int] = list(kvs["qwen4exp.ple.layer_multipliers"].parsed)  # type: ignore[arg-type]
-    offsets: list[int] = list(kvs["qwen4exp.ple.head_offsets"].parsed)  # type: ignore[arg-type]
-    sizes: list[int] = list(kvs["qwen4exp.ple.head_vocab_sizes"].parsed)  # type: ignore[arg-type]
+    ngram_size = _kv_int(kvs, "qwen4exp.ple.ngram_size")
+    if ngram_size < 2 or ngram_size > MAX_PLE_NGRAM_SIZE:
+        raise SliceError(
+            f"qwen4exp.ple.ngram_size={ngram_size} out of bounds (expected 2..{MAX_PLE_NGRAM_SIZE})"
+        )
+    heads_per_ngram = _kv_int(kvs, "qwen4exp.ple.heads_per_ngram")
+    if heads_per_ngram < 1 or heads_per_ngram > MAX_PLE_HEADS_PER_NGRAM:
+        raise SliceError(
+            f"qwen4exp.ple.heads_per_ngram={heads_per_ngram} out of bounds "
+            f"(expected 1..{MAX_PLE_HEADS_PER_NGRAM})"
+        )
+    eos = _kv_int(kvs, "qwen4exp.ple.eos_token_id")
+    multipliers = _kv_int_list(kvs, "qwen4exp.ple.layer_multipliers")
+    offsets = _kv_int_list(kvs, "qwen4exp.ple.head_offsets")
+    sizes = _kv_int_list(kvs, "qwen4exp.ple.head_vocab_sizes")
+
+    if len(multipliers) < ngram_size:
+        raise SliceError(
+            f"qwen4exp.ple.layer_multipliers has {len(multipliers)} items, need >= {ngram_size}"
+        )
+    needed_heads = (ngram_size - 1) * heads_per_ngram
+    if len(offsets) < needed_heads or len(sizes) < needed_heads:
+        raise SliceError(
+            f"PLE head tables too small ({len(offsets)} offsets, {len(sizes)} sizes; need {needed_heads})"
+        )
+    for h in range(needed_heads):
+        if sizes[h] <= 0 or offsets[h] < 0:
+            raise SliceError(
+                f"invalid PLE head {h}: offset={offsets[h]}, size={sizes[h]} (expected offset>=0, size>0)"
+            )
 
     row_ids = {0}
     context = [eos] * (ngram_size - 1)
@@ -712,17 +759,39 @@ class RangeSource:
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
 
         opener = urllib.request.build_opener(_NoRangeRedirect)
-        req = urllib.request.Request(self.source, method="HEAD")
-        with opener.open(req, timeout=30) as resp:
-            self._resolved_url = resp.url
-            self._check_linked_etag(resp.headers)
-            cl = resp.headers.get("Content-Length")
-            if cl is not None:
-                self.total_size = int(cl)
-                if self.expected_size is not None and self.total_size != self.expected_size:
-                    raise SliceError(
-                        f"remote size {self.total_size} != expected {self.expected_size}"
-                    )
+        last_err: Exception | None = None
+        for attempt in range(MAX_RETRIES):
+            req = urllib.request.Request(self.source, method="HEAD")
+            try:
+                with opener.open(req, timeout=30) as resp:
+                    self._resolved_url = resp.url
+                    self._check_linked_etag(resp.headers)
+                    cl = resp.headers.get("Content-Length")
+                    if cl is not None:
+                        self.total_size = int(cl)
+                        if self.expected_size is not None and self.total_size != self.expected_size:
+                            raise SliceError(
+                                f"remote size {self.total_size} != expected {self.expected_size}"
+                            )
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (429,) or 500 <= exc.code < 600:
+                    last_err = exc
+                    if attempt + 1 < MAX_RETRIES:
+                        time.sleep(min(2.0 ** attempt * 0.25, 4.0))
+                    continue
+                raise SliceError(f"HEAD failed with HTTP {exc.code}: {exc.reason}") from exc
+            except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
+                last_err = exc
+                if attempt + 1 < MAX_RETRIES:
+                    time.sleep(min(2.0 ** attempt * 0.25, 4.0))
+        else:
+            raise SliceError(f"HEAD failed after {MAX_RETRIES} attempts: {last_err}")
+
+        if self.expected_sha256 is not None and self.linked_etag is None:
+            raise SliceError(
+                f"server did not provide X-Linked-Etag for expected SHA-256 {self.expected_sha256}"
+            )
         self._open_conn()
 
     def _open_conn(self) -> None:
@@ -777,13 +846,14 @@ class RangeSource:
                         self._resolved_url = urllib.parse.urljoin(self._resolved_url or self.source, loc)
                         self._open_conn()
                         continue
-                if resp.status in (401, 403):
+                if resp.status in (401, 403, 429) or 500 <= resp.status < 600:
                     resp.close()
                     self.close()
-                    self._resolved_url = None
+                    if resp.status in (401, 403):
+                        self._resolved_url = None
                     last_err = SliceError(f"HTTP {resp.status} for range {start}-{end}")
                     if attempt + 1 < MAX_RETRIES:
-                        time.sleep(min(2.0 ** attempt * 0.5, 4.0))
+                        time.sleep(min(2.0 ** attempt * 0.25, 4.0))
                     continue
                 if resp.status == 200:
                     if start != 0:

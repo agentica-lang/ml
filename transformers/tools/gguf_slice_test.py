@@ -31,6 +31,7 @@ class _RangeHandler(http.server.SimpleHTTPRequestHandler):
     linked_etag: str | None = None
     ignore_range: bool = False
     bad_content_range: bool = False
+    fail_503_once: list[int] | None = None
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return
@@ -47,6 +48,12 @@ class _RangeHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
+        if self.fail_503_once is not None and self.fail_503_once[0] > 0:
+            self.fail_503_once[0] -= 1
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         path = Path(self.translate_path(self.path))
         if not path.is_file():
             self.send_error(404)
@@ -251,6 +258,44 @@ class GGUFSliceTest(unittest.TestCase):
                 finally:
                     httpd.shutdown()
 
+            class _NoEtagHandler(_RangeHandler):
+                linked_etag = None
+
+            with socketserver.TCPServer(("127.0.0.1", 0), partial(_NoEtagHandler, directory=tmp)) as httpd:
+                port = httpd.server_address[1]
+                t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                t.start()
+                try:
+                    missing = gguf_slice.RangeSource(
+                        f"http://127.0.0.1:{port}/blob.bin",
+                        expected_size=4,
+                        expected_sha256="ab" * 32,
+                    )
+                    with self.assertRaises(gguf_slice.SliceError) as ctx:
+                        missing.read_range(0, 4)
+                    self.assertIn("X-Linked-Etag", str(ctx.exception))
+                    missing.close()
+                finally:
+                    httpd.shutdown()
+
+    def test_retries_503_once_then_succeeds(self) -> None:
+        class _Once503Handler(_RangeHandler):
+            fail_503_once = [1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "blob.bin").write_bytes(b"01234567")
+            with socketserver.TCPServer(("127.0.0.1", 0), partial(_Once503Handler, directory=tmp)) as httpd:
+                port = httpd.server_address[1]
+                t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                t.start()
+                try:
+                    src = gguf_slice.RangeSource(f"http://127.0.0.1:{port}/blob.bin", expected_size=8)
+                    self.assertEqual(src.read_range(2, 4), b"2345")
+                    self.assertEqual(src.requests, 1)
+                    src.close()
+                finally:
+                    httpd.shutdown()
+
     def test_validate_header_rejects_huge_alignment_eof_overlap_ple_and_block_count(self) -> None:
         base_kv = gguf_slice.KVEntry("qwen4exp.block_count", gguf_slice.KV_U32, struct.pack("<I", 4), 4)
         good_tensors = [
@@ -350,14 +395,59 @@ class GGUFSliceTest(unittest.TestCase):
                 got = gguf_slice.compute_ple_row_ids(hdr, [run["ids"]])
                 self.assertEqual(got, expected)
 
-        if LLAMA_SLICE_GOLDEN_PATH.is_file():
-            llama_golden = json.loads(LLAMA_SLICE_GOLDEN_PATH.read_text(encoding="utf-8"))
-            tiny = llama_golden["tiny_q4km"]
-            tiny_hdr = gguf_slice.parse_header((FIXTURES_DIR / "qwen4_gguf_q4km.gguf").read_bytes())
-            self.assertEqual(
-                gguf_slice.compute_ple_row_ids(tiny_hdr, [tiny["prompt_ids"]]),
-                sorted({0, *tiny["ple_ids"]}),
+        self.assertTrue(LLAMA_SLICE_GOLDEN_PATH.is_file(), f"missing {LLAMA_SLICE_GOLDEN_PATH}")
+        llama_golden = json.loads(LLAMA_SLICE_GOLDEN_PATH.read_text(encoding="utf-8"))
+        tiny = llama_golden["tiny_q4km"]
+        tiny_hdr = gguf_slice.parse_header((FIXTURES_DIR / "qwen4_gguf_q4km.gguf").read_bytes())
+        self.assertEqual(
+            gguf_slice.compute_ple_row_ids(tiny_hdr, [tiny["prompt_ids"]]),
+            sorted({0, *tiny["ple_ids"]}),
+        )
+
+    def test_compute_ple_row_ids_validates_bounds_and_maps_errors_to_slice_error(self) -> None:
+        def make_hdr(
+            ngram: int = 3,
+            heads: int = 1,
+            offsets: list[int] | None = None,
+            sizes: list[int] | None = None,
+            mults: list[int] | None = None,
+        ) -> gguf_slice.GGUFHeader:
+            return gguf_slice.GGUFHeader(
+                kvs=[
+                    gguf_slice.KVEntry("qwen4exp.ple.layers", gguf_slice.KV_U32, b"", 1),
+                    gguf_slice.KVEntry("qwen4exp.ple.ngram_size", gguf_slice.KV_U32, b"", ngram),
+                    gguf_slice.KVEntry("qwen4exp.ple.heads_per_ngram", gguf_slice.KV_U32, b"", heads),
+                    gguf_slice.KVEntry("qwen4exp.ple.eos_token_id", gguf_slice.KV_U32, b"", 0),
+                    gguf_slice.KVEntry("qwen4exp.ple.layer_multipliers", gguf_slice.KV_ARRAY, b"", mults if mults is not None else [3, 5, 7]),
+                    gguf_slice.KVEntry("qwen4exp.ple.head_offsets", gguf_slice.KV_ARRAY, b"", offsets if offsets is not None else [0, 10]),
+                    gguf_slice.KVEntry("qwen4exp.ple.head_vocab_sizes", gguf_slice.KV_ARRAY, b"", sizes if sizes is not None else [10, 10]),
+                ],
+                tensors=[],
+                alignment=32,
+                header_end=64,
             )
+
+        for bad in (
+            make_hdr(ngram=0),
+            make_hdr(ngram=1),
+            make_hdr(ngram=100),
+            make_hdr(heads=0),
+            make_hdr(heads=-1),
+            make_hdr(sizes=[10, 0]),
+            make_hdr(offsets=[0]),
+            make_hdr(mults=[3, 5]),
+        ):
+            with self.assertRaises(gguf_slice.SliceError):
+                gguf_slice.compute_ple_row_ids(bad, [[1, 2]])
+
+        missing_kv = gguf_slice.GGUFHeader(
+            kvs=[gguf_slice.KVEntry("qwen4exp.ple.layers", gguf_slice.KV_U32, b"", 1)],
+            tensors=[],
+            alignment=32,
+            header_end=64,
+        )
+        with self.assertRaises(gguf_slice.SliceError):
+            gguf_slice.compute_ple_row_ids(missing_kv, [[1, 2]])
 
 
 if __name__ == "__main__":

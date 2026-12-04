@@ -1,12 +1,14 @@
 ## Tier-2 check for a 4-layer sparse Q4_K_M Qwen4 GGUF (`tools/gguf_slice.py`) against the NumPy 4-layer peer
 ## (`tools/qwen4_slice_peer.py`) and pinned `llama.cpp` (`tools/llama_golden.c`). Refuses to start if
-## `WEIGHTS != q4_k` or any big weight on the `weights`-aware paths would be dequantized to `F32`, lists the small
-## tensors that load as `F32`, verifies lazy PLE loading, asserts top-1 agreement and logit bounds over the full
-## vocabulary (`<= 0.15` vs NumPy peer, `<= 0.35` vs `llama.cpp`), and reports tok/s and peak RSS (`VmHWM`).
+## `WEIGHTS != q4_k` or any big weight on the `weights`-aware paths would be dequantized to `F32`, requires at least one
+## reference binary (`PEER_BIN` or `LLAMA_BIN`), lists the small tensors that load as `F32`, verifies lazy PLE
+## loading, checks that golden `slice_4layer.ple_ids` are a subset of the slicer's kept PLE rows, asserts top-1
+## agreement and logit bounds (`<= 0.15` max / `<= 0.03` mean vs NumPy peer; `<= 0.35` max / `<= 0.1` mean vs
+## `llama.cpp`), and reports tok/s and peak RSS (`VmHWM`).
 ## Note: the `--prompt-ids` in `PEER_JSON` (or `DEFAULT_PROMPT`) must match the slice's hashed PLE rows.
 ##
 ## Run from `transformers/` under `CAP=4G`:
-##   WEIGHTS=q4_k agentica tools/qwen4_slice_check.agc [GGUF_PATH [PEER_BIN [PEER_JSON [LLAMA_BIN]]]]
+##   WEIGHTS=q4_k agentica tools/qwen4_slice_check.agc GGUF_PATH [PEER_BIN [PEER_JSON [LLAMA_BIN]]]
 
 import Gguf from "pkg/hub/gguf"
 import Load from "pkg/hub/load"
@@ -22,7 +24,9 @@ DEFAULT_DECODE = [303, 799, 11316, 13, 760, 6511, 314, 9338]
 KEPT_QUANTS = ["Q4_K", "Q6_K", "Q8_0"]
 LAZY_PLE_FORMATS = ["F32", "F16", "BF16", "Q8_0", "Q5_0", "Q4_K", "Q6_K"]
 PEER_ABS_BOUND = 0.15
+PEER_MEAN_BOUND = 0.03
 LLAMA_ABS_BOUND = 0.35
+LLAMA_MEAN_BOUND = 0.1
 
 BIG_WEIGHT_SUFFIXES = [
   "token_embd.weight",
@@ -87,6 +91,19 @@ struct PeerMeta
   top5_last_logits: List[Float]
 end
 
+struct SliceManifest
+  kept_ple_rows: List[Int]
+end
+
+struct Slice4LayerGolden
+  prompt_ids: List[Int]
+  ple_ids: List[Int]
+end
+
+struct LlamaSliceGolden
+  slice_4layer: Slice4LayerGolden
+end
+
 struct DiffStats
   max_abs: Float
   max_rel: Float
@@ -139,9 +156,14 @@ def run_check(
     return error("refusing to start: WEIGHTS=#{weights} would dequantize big weights to F32 (set WEIGHTS=q4_k)")
   end
 
+  if not peer_bin.some? and not llama_bin.some?
+    return error("require at least one reference binary (PEER_BIN or LLAMA_BIN)")
+  end
+
   h = try Gguf.open(gguf_path)
   try preflight_check(h)
   prompt_ids = try resolve_prompt(peer_json)
+  try check_ple_subset(gguf_path, prompt_ids)
 
   t_load = Time.monotonic_ms
   m = try Qwen4Gguf.open(gguf_path, Tensor.Backend.Ggml(Tensor.Device.Cpu), weights)
@@ -178,7 +200,7 @@ def run_check(
 
   case peer_bin
     some(bin_path) ->
-      cmp = compare_with_peer("numpy peer", ml_logits, ml_top5, bin_path, peer_json, PEER_ABS_BOUND)
+      cmp = compare_with_peer("numpy peer", ml_logits, ml_top5, bin_path, peer_json, PEER_ABS_BOUND, PEER_MEAN_BOUND)
       if not cmp.ok?
         Qwen4Exp.close_model(m)
         return cmp
@@ -189,7 +211,7 @@ def run_check(
 
   case llama_bin
     some(lbin_path) ->
-      lcmp = compare_with_peer("llama.cpp", ml_logits, ml_top5, lbin_path, none, LLAMA_ABS_BOUND)
+      lcmp = compare_with_peer("llama.cpp", ml_logits, ml_top5, lbin_path, none, LLAMA_ABS_BOUND, LLAMA_MEAN_BOUND)
       if not lcmp.ok?
         Qwen4Exp.close_model(m)
         return lcmp
@@ -293,6 +315,7 @@ def compare_with_peer(
   bin_path: String,
   peer_json: Optional[String],
   max_abs_bound: Float,
+  mean_abs_bound: Float,
 ) -> Result[Void]
   vocab = ml_logits.size
   peer_t = try Tensor.from_file(bin_path, 0, [vocab], Tensor.FloatFormat.F32, Tensor.Backend.Reference)
@@ -312,6 +335,10 @@ def compare_with_peer(
     return error("#{label} max_abs_diff=#{stats.max_abs} exceeds bound #{max_abs_bound}")
   end
 
+  if stats.mean_abs > mean_abs_bound
+    return error("#{label} mean_abs_diff=#{stats.mean_abs} exceeds bound #{mean_abs_bound}")
+  end
+
   case peer_json
     some(jpath) ->
       meta = try JSON.decode(try Source.read_text(jpath), PeerMeta)
@@ -322,6 +349,28 @@ def compare_with_peer(
     none -> nil
   end
 
+  ok()
+end
+
+def check_ple_subset(gguf_path: String, prompt_ids: List[Int]) -> Result[Void]
+  golden_path = "test/fixtures/qwen4_slice_llama_golden.json"
+  golden = try JSON.decode(try Source.read_text(golden_path), LlamaSliceGolden)
+  return ok() if golden.slice_4layer.prompt_ids != prompt_ids
+
+  parts = gguf_path.split("/")
+  manifest_path = "slice_manifest.json"
+  if parts.size > 1
+    manifest_path = "#{parts.take(parts.size - 1).join("/")}/slice_manifest.json"
+  end
+
+  manifest = try JSON.decode(try Source.read_text(manifest_path), SliceManifest)
+  for pid in golden.slice_4layer.ple_ids
+    if not manifest.kept_ple_rows.include?(pid)
+      return error("golden slice_4layer.ple_ids entry #{pid} is absent from #{manifest_path} kept_ple_rows")
+    end
+  end
+
+  puts("PLE golden check: all #{golden.slice_4layer.ple_ids.size} llama.cpp ple_ids are kept in #{manifest_path}")
   ok()
 end
 

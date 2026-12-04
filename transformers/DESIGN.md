@@ -1073,28 +1073,30 @@ error row per config field.
   loading and matmul) while shared-code bugs (`Delta`, `NGram`) move both paths equally. Non-ggml
   backends refuse `weights: Q4_K`.
 - `test/qwen4_slice_test.agc` and `tools/qwen4_slice_check.agc` against `tools/qwen4_slice_peer.py` and `tools/llama_golden.c`
-  (manual tier-2, under `CAP=4G`; `test/qwen4_slice_test.agc` is gated on `QWEN4_SLICE=1` plus both
-  `~/.cache/agentica-ml/qwen4-slice/Qwen4-35B-A3B-Q4_K_M-4layers.gguf` and `numpy_peer_last.bin` — missing either
-  skips explicitly with a message, so CI never downloads it): `tools/gguf_slice.py` (stdlib-only HTTP Range fetcher
-  verifying `Content-Range`, strict `200`/`206`, `X-Linked-Etag` SHA-256, header bounds, and non-overlapping tensors)
-  slices the pinned `mradermacher/Qwen4-35B-A3B-GGUF` `Qwen4-35B-A3B.Q4_K_M.gguf` (commit `8e19802d`,
+  (manual tier-2, under `CAP=4G`; `test/qwen4_slice_test.agc` skips when `QWEN4_SLICE != 1` so CI never downloads it,
+  and fails when `QWEN4_SLICE=1` with missing `~/.cache/agentica-ml/qwen4-slice/Qwen4-35B-A3B-Q4_K_M-4layers.gguf` or
+  `numpy_peer_last.bin`): `tools/gguf_slice.py` (stdlib-only HTTP Range fetcher verifying `Content-Range`, strict
+  `200`/`206`, `429`/`5xx` retries, required `X-Linked-Etag` SHA-256, header & PLE parameter bounds, and non-overlapping
+  tensors) slices the pinned `mradermacher/Qwen4-35B-A3B-GGUF` `Qwen4-35B-A3B.Q4_K_M.gguf` (commit `8e19802d`,
   `36,078,192,384` bytes, switched from `ggml-org` which moved to a 3-shard split with an `IQ4_NL` PLE table
   unsupported by `ml`) to `block_count: 4` with no `nextn` keys or `nextn.*` tensors, fetching `2,956,153,880` bytes
   (`2,951,421,952` bytes on disk, `17,030,623,200` apparent bytes, `265` lazy `Q5_0` PLE rows across the fixed prompt
   plus decode IDs). Both `gguf_slice.py` and `qwen4_slice_check.agc` enforce the same `qwen4_gguf.agc`-synced refusal
   rules: `WEIGHTS=q4_k` is required and every big weight stays quantized (`Q4_K`/`Q6_K`/`Q8_0`) with the PLE table
   lazy, listing the `24` small `hc_*`/`ssm_beta_alpha`/`indexer`/`ple_conv1d` tensors that load as `F32`
-  (`158,990,336` bytes total). The slicer's PLE n-gram row IDs are checked against both `nn/test/fixtures/ngram_golden.json`
-  and `llama.cpp`'s own `cb_eval` (`tools/llama_golden.c --ple-ids`, fixture in
+  (`158,990,336` bytes total); `qwen4_slice_check.agc` also requires at least one reference binary (`PEER_BIN` or
+  `LLAMA_BIN`) and checks that `test/fixtures/qwen4_slice_llama_golden.json` `slice_4layer.ple_ids` (`176` ids) are a
+  subset of `slice_manifest.json` `kept_ple_rows`. The slicer's PLE n-gram row IDs are checked against both
+  `nn/test/fixtures/ngram_golden.json` and `llama.cpp`'s own `cb_eval` (`tools/llama_golden.c --ple-ids`, fixture in
   `test/fixtures/qwen4_slice_llama_golden.json`). The NumPy 4-layer peer (`gguf-py` dequantization) shares
   `nn/src/ngram.agc`'s hashing conventions and is therefore not an independent architectural oracle — it verifies the
   quantized path and loader, while pinned `llama.cpp` (`74e7f446`, built from `tools/llama_golden.c`) is the
   independent reference. Comparisons cover only the final-position logits over all `248,320` vocabulary entries (not
-  per-layer hidden states). On the real 11-token prompt on ggml CPU under `CAP=4G`, `ml` (`VmHWM` `3,482,608` KiB,
-  load `13.14` s, `run` prefill `64.33` tok/s, `Generate` prefill `38.46` tok/s, decode `7.37` tok/s) matches the NumPy
+  per-layer hidden states). On the real 11-token prompt on ggml CPU under `CAP=4G`, `ml` (`VmHWM` `3,492,296` KiB,
+  load `4.93` s, `run` prefill `34.70` tok/s, `Generate` prefill `21.28` tok/s, decode `4.81` tok/s) matches the NumPy
   peer (`--last-only --out-bin`, `39.55` s, peak RSS `2,247.5` MiB) within `0.0522` max abs diff (`0.00820` mean,
-  identical top-5 ids, bound `0.15`) and pinned `llama.cpp` (`74e7f446`, `3.86` s, peak RSS `3,278,232` KiB) within
-  `0.2812` max abs diff (`0.0435` mean, identical top-2 ids, asserted top-1 agreement and bound `0.35`).
+  top-1 agreement, bounds `0.15` max / `0.03` mean) and pinned `llama.cpp` (`74e7f446`, `3.86` s, peak RSS `3,278,232`
+  KiB) within `0.2812` max abs diff (`0.0435` mean, top-1 agreement, bounds `0.35` max / `0.1` mean).
 - `tools/generate_qwen35_check.agc` against Hugging Face's greedy `generate`
   (`test/qwen35_check_golden.py`, manual): 24 new ids for each of six prompts
   of `Qwen/Qwen3.5-0.8B` (5 to 375 tokens, the last one padded to 512 rows),

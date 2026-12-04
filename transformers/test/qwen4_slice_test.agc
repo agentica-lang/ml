@@ -1,9 +1,9 @@
 ## Tier-2 manual test on the 4-layer sparse Q4_K_M slice of `mradermacher/Qwen4-35B-A3B-GGUF`
 ## (`tools/gguf_slice.py`). The sliced file (`Qwen4-35B-A3B-Q4_K_M-4layers.gguf`) and the NumPy peer's
-## last-position logits (`numpy_peer_last.bin`, produced by `python3 tools/qwen4_slice_peer.py --out-bin ...`) live under
-## `~/.cache/agentica-ml/qwen4-slice/` (never in the repository), and `--prompt-ids` must match `PROMPT_IDS` here so
-## all hashed PLE rows exist in the sparse table. Both `QWEN4_SLICE=1` and those files must be present; otherwise the
-## test skips explicitly. Run from `transformers/` under `CAP=4G`:
+## last-position logits (`numpy_peer_last.bin`, produced by `python3 tools/qwen4_slice_peer.py --last-only --out-bin ...`)
+## live under `~/.cache/agentica-ml/qwen4-slice/` (never in the repository), and `--prompt-ids` must match `PROMPT_IDS`
+## here so all hashed PLE rows exist in the sparse table. Skips when `QWEN4_SLICE != 1`; when `QWEN4_SLICE=1`, missing
+## slice or peer files fail the test. Run from `transformers/` under `CAP=4G`:
 ##   QWEN4_SLICE=1 TENSOR_REQUIRE_GGML=1 agentica test --max-steps unlimited --test-timeout-ms 300000 test/qwen4_slice_test.agc
 
 import Gguf from "pkg/hub/gguf"
@@ -14,6 +14,7 @@ import Qwen4Gguf from "../src/qwen4_gguf"
 
 PROMPT_IDS = [814, 20139, 3069, 279, 12515, 369, 6105, 303, 799, 11316, 13]
 PEER_ABS = 0.15
+PEER_MEAN = 0.03
 
 def test_qwen4_tier2_4layer_slice_matches_numpy_peer() -> Result[Void]
   if System.env("QWEN4_SLICE").unwrap_or("") != "1"
@@ -25,14 +26,14 @@ def test_qwen4_tier2_4layer_slice_matches_numpy_peer() -> Result[Void]
   dir = "#{home}/.cache/agentica-ml/qwen4-slice"
   slice_path = "#{dir}/Qwen4-35B-A3B-Q4_K_M-4layers.gguf"
   if not Path.real(slice_path).ok?
-    puts("qwen4_slice_test: skipped, #{slice_path} is absent")
-    return ok()
+    return error("qwen4_slice_test: QWEN4_SLICE=1 but #{slice_path} is absent (generate with tools/gguf_slice.py)")
   end
 
   peer_bin = "#{dir}/numpy_peer_last.bin"
   if not Path.real(peer_bin).ok?
-    puts("qwen4_slice_test: skipped, #{peer_bin} is absent (generate with tools/qwen4_slice_peer.py --out-bin)")
-    return ok()
+    return error(
+      "qwen4_slice_test: QWEN4_SLICE=1 but #{peer_bin} is absent (generate with tools/qwen4_slice_peer.py --last-only --out-bin)",
+    )
   end
 
   h = try Gguf.open(slice_path)
@@ -71,17 +72,24 @@ def test_qwen4_tier2_4layer_slice_matches_numpy_peer() -> Result[Void]
   peer_t = try Tensor.from_file(peer_bin, 0, [cfg.vocab_size], Tensor.FloatFormat.F32, Tensor.Backend.Reference)
   peer_vals = try floats_of(peer_t)
   worst = 0.0
+  total_gap = 0.0
   for i in 0...ml_vals.size
     gap = (ml_vals[i] - peer_vals[i]).abs
     return error("logit #{i}: ml=#{ml_vals[i]}, peer=#{peer_vals[i]}, gap=#{gap} > #{PEER_ABS}") if gap > PEER_ABS
 
+    total_gap += gap
     if gap > worst
       worst = gap
     end
   end
 
+  mean_gap = total_gap / ml_vals.size.to_f
+  return error("mean_abs_diff=#{mean_gap} exceeds bound #{PEER_MEAN}") if mean_gap > PEER_MEAN
+
   try Test.eq(argmax(ml_vals), argmax(peer_vals))
-  puts("qwen4_slice_test: matched numpy peer across #{ml_vals.size} logits, max_abs_diff=#{worst}")
+  puts(
+    "qwen4_slice_test: matched numpy peer across #{ml_vals.size} logits, max_abs_diff=#{worst}, mean_abs_diff=#{mean_gap}",
+  )
 
   ok()
 end
