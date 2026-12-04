@@ -88,6 +88,16 @@ struct Decoder[C]
   ## The sampled id drawn in the graph (`Head.Draw`) from the `k` largest logits and the `Sample.draw_inputs` of the
   ## draw, where the backend has it (XLA, ml#493): only the id crosses to the host. Without it the host draws.
   draw: Optional[Fn[C, List[Int], Int, List[Float], Result[Picked[C]]]] = none
+  ## A step whose id stays on the device (`KvDecoder.step_held`, ml#493): the prompt, or the head of the step before
+  ## in place of the ids, a `Head.Pick` or `Head.Draw` with its inputs. With it `generate` starts each step before it
+  ## reads the id of the one before.
+  held: Optional[Fn[C, List[Int], Optional[Tensor.Tensor], Head, List[Float], Result[Held[C]]]] = none
+end
+
+## A step whose id is still on the device: `head` (`[1]` floats, `read_held`) and the cache after it.
+struct Held[C]
+  head: Tensor.Tensor
+  cache: C
 end
 
 ## The `k` largest logits of a step in the order of `Head.Top(k)`: their ids and values, largest first.
@@ -656,6 +666,14 @@ def generate[C](
     )
   end
 
+  return ok([]) if max_new == 0
+  if d.held.some?
+    case behind_mode(d, sampling)
+      some(mode) -> return generate_behind(d, d.held.unwrap!, ids, max_new, stop, sampling, mode)
+      none -> nil
+    end
+  end
+
   cache = d.empty
   out: List[Int] = []
   feed = ids
@@ -681,10 +699,23 @@ def generate[C](
   ok(out)
 end
 
+## The id of the head of a held step (`Held.head`), which it closes: an error for a NaN or an id outside `usable`.
+def read_held(head: Tensor.Tensor, usable: Int) -> Result[Int]
+  values = Tensor.to_list(head)
+  Lift.close([head])
+  chosen(try values, usable)
+end
+
 private
 
 ## How long a call waits for the plans, which are held for a few VM steps; the counters wait this long.
 PLANS_WAIT_MS = 50
+
+## The inputs of one draw in the graph and the state of the draws after it (`draw_step`).
+struct DrawStep
+  inputs: List[Float]
+  state: Int
+end
 
 ## `chosen_next`'s choice: the id, the cache after it and the state of the draws.
 struct Drawn[C]
@@ -700,6 +731,90 @@ def head_key(mode: Head) -> String
     Head.Top(k) -> "top #{k}"
     Head.Picks -> "picks"
     Head.Draw(k) -> "draw #{k}"
+  end
+end
+
+## The head of the steps of `generate` one step behind: the greedy pick, or the draw in the graph of the candidates of
+## `sampling` (at most `Sample.MAX_CANDIDATES`, with `Decoder.draw`); none when the host draws.
+def behind_mode[C](d: Decoder[C], sampling: Optional[Sample.Sampling]) -> Optional[Head]
+  return some(Head.Pick) if sampling.none?
+  s = sampling.unwrap!
+  return some(Head.Pick) if s.temperature == 0.0
+  k = Sample.window(s, d.usable)
+  return none if d.draw.none? or k > Sample.MAX_CANDIDATES
+  some(Head.Draw(k))
+end
+
+## `generate` with each step started before the id of the one before is read (ml#493): the id stays on the device as
+## the next step's input, and the host reads it while that step is already asked for. A stop id is found one step
+## late: the step after it is thrown away. No step is started past `max_new`.
+def generate_behind[C](
+  d: Decoder[C],
+  held: Fn[C, List[Int], Optional[Tensor.Tensor], Head, List[Float], Result[Held[C]]],
+  ids: List[Int],
+  max_new: Int,
+  stop: List[Int],
+  sampling: Optional[Sample.Sampling],
+  mode: Head,
+) -> Result[List[Int]]
+  state = 0
+  case sampling
+    some(s) -> state = Sample.start(s)
+    none -> nil
+  end
+
+  inputs = draw_step(mode, sampling, state)
+  pending = try held.call(d.empty, ids, none, mode, inputs.inputs)
+  state = inputs.state
+  out: List[Int] = []
+  while true
+    after: Optional[Held[C]] = none
+    cache = pending.cache
+    if out.size + 1 < max_new
+      inputs = draw_step(mode, sampling, state)
+      case held.call(pending.cache, [], some(pending.head), mode, inputs.inputs)
+        ok(h) ->
+          after = some(h)
+          cache = h.cache
+          state = inputs.state
+        error(e) ->
+          Lift.close([pending.head])
+          return error(e.message)
+      end
+    end
+
+    id = read_held(pending.head, d.usable)
+    if not id.ok? or stop.include?(id.unwrap_or(-1))
+      d.finish.call(cache)
+      case after
+        some(h) -> Lift.close([h.head])
+        none -> nil
+      end
+
+      return error(id.message) if not id.ok?
+      return ok(out)
+    end
+
+    out = out.push(id.unwrap!)
+    case after
+      some(h) -> pending = h
+      none ->
+        d.finish.call(cache)
+        return ok(out)
+    end
+  end
+
+  ok(out)
+end
+
+## The inputs of the draw of the next step of `mode` and the state after it: none for a pick.
+def draw_step(mode: Head, sampling: Optional[Sample.Sampling], state: Int) -> DrawStep
+  return DrawStep(inputs: [], state: state) if sampling.none?
+  case mode
+    Head.Draw(_) ->
+      next_state = Sample.after(state)
+      DrawStep(inputs: Sample.draw_inputs(sampling.unwrap!, next_state), state: next_state)
+    _ -> DrawStep(inputs: [], state: state)
   end
 end
 
