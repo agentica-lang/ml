@@ -53,6 +53,27 @@ def test_expert_matmul_rejects_invalid_expert_ids() -> Result[Void]
   ok()
 end
 
+def test_expert_matmul_rejects_half_weights_on_xla() -> Result[Void]
+  return ok() if !try Support.present()
+  xb = Support.xla()
+  vals = (0...8).to_a.map { |i| Tensor.Values.Float(i.to_f) }
+  xx = try Tensor.zeros([1, 1, 2], Tensor.Dtype.F32, xb)
+  xi = try Tensor.from_list([0, 1].map { |v: Int| Tensor.Values.Int(v) }, [1, 2], Tensor.Dtype.I32, xb)
+  for dtype in [Tensor.Dtype.F16, Tensor.Dtype.BF16]
+    w = try Tensor.from_list(vals, [2, 2, 2], dtype, xb)
+    r = Trace.eval([w, xx, xi], ->(xs: List[Tensor.Tensor]) { Tensor.expert_matmul(xs[0], xs[1], xs[2]) })
+    try Test.error?(r)
+    label = "two BF16"
+    if dtype == Tensor.Dtype.F16
+      label = "two F16"
+    end
+
+    try Test.assert(r.message.include?(label), r.message)
+  end
+
+  ok()
+end
+
 def test_gated_delta_output_and_state_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
   for tokens in [1, 5]

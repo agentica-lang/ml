@@ -294,3 +294,70 @@ def test_malformed_files_are_refused() -> Result[Void]
     ok()
   end
 end
+
+## Rank-3 quantized tensors (`Q4_K`, `Q6_K`, `Q8_0`), written by the official `gguf` package (`exps_quant_golden.py`),
+## read as `F32` matching the peer on every backend that reads a file.
+def test_a_rank_3_quantized_tensor_reads_as_the_gguf_package_dequantizes_it() -> Result[Void]
+  c = try Hub.open("test/fixtures/exps_quant.gguf")
+  want = try JSON.parse(try File.read_text("test/fixtures/exps_quant.json"))
+  names = {
+    "blk.0.ffn_gate_exps.weight": "Q4_K",
+    "blk.0.ffn_down_exps.weight": "Q6_K",
+    "blk.0.ffn_up_exps.weight": "Q8_0",
+  }
+
+  for name in names.keys
+    peer = try JSON.get(want, name)
+    expected = (try JSON.decode(try JSON.get(peer, "bits"), List[Int])).map { |b: Int|
+      Float32.from_bits(b.to_uint32!).to_f
+    }
+
+    try Test.eq(try Hub.dtype(c, name), names[name])
+    try Test.eq(try Hub.shape(c, name), try JSON.decode(try JSON.get(peer, "shape"), List[Int]))
+    for backend in [S.REF] + try S.native()
+      t = try Hub.tensor(c, name, backend)
+      try Test.eq(Tensor.dtype(t), Tensor.Dtype.F32)
+      if names[name] == "Q8_0"
+        try Test.eq(try S.floats_of(t), expected)
+      else
+        try S.expect_close(try S.floats_of(t), expected, 0.000004, 0.0, "#{name} on #{backend}")
+      end
+    end
+  end
+
+  ok()
+end
+
+## With `weights: Q4_K` or `Q8_0`, `Load.weight` on rank-3 expert tensors keeps their quantized blocks on ggml (at
+## each tensor's bit width) and `Load.held_bytes` counts the quantized bytes; any other option or backend dequantizes
+## or refuses as for rank-2 weights.
+def test_weights_option_keeps_rank_3_quantized_blocks_and_counts_held_bytes() -> Result[Void]
+  c = try Hub.open("test/fixtures/exps_quant.gguf")
+  gate = "blk.0.ffn_gate_exps.weight"
+  down = "blk.0.ffn_down_exps.weight"
+  up = "blk.0.ffn_up_exps.weight"
+  f32_bytes = 4 * 2 * 256 * 4
+  try Test.eq(try Load.held_bytes(c, gate, Tensor.Dtype.Q4_K), 8 * 144)
+  try Test.eq(try Load.held_bytes(c, down, Tensor.Dtype.Q4_K), 8 * 210)
+  try Test.eq(try Load.held_bytes(c, up, Tensor.Dtype.Q4_K), f32_bytes)
+  try Test.eq(try Load.held_bytes(c, up, Tensor.Dtype.Q8_0), ((4 * 2 * 256) / 32) * 34)
+  try Test.eq(try Load.held_bytes(c, gate, Tensor.Dtype.Q8_0), f32_bytes)
+  try Test.eq(try Load.held_bytes(c, gate, Tensor.Dtype.F32), f32_bytes)
+  for backend in try S.ggml_backends()
+    kept_gate = try Load.weight(c, gate, 3, backend, Tensor.Dtype.Q4_K)
+    kept_down = try Load.weight(c, down, 3, backend, Tensor.Dtype.Q4_K)
+    kept_up = try Load.weight(c, up, 3, backend, Tensor.Dtype.Q8_0)
+    try Test.eq(Tensor.dtype(kept_gate), Tensor.Dtype.Q4_K)
+    try Test.eq(Tensor.shape(kept_gate), [4, 2, 256])
+    try Test.eq(Tensor.dtype(kept_down), Tensor.Dtype.Q6_K)
+    try Test.eq(Tensor.dtype(kept_up), Tensor.Dtype.Q8_0)
+    try Test.eq(Tensor.dtype(try Load.weight(c, up, 3, backend, Tensor.Dtype.Q4_K)), Tensor.Dtype.F32)
+    try Test.eq(Tensor.dtype(try Load.weight(c, gate, 3, backend, Tensor.Dtype.Q8_0)), Tensor.Dtype.F32)
+    try Test.eq(Tensor.dtype(try Load.weight(c, gate, 3, backend)), Tensor.Dtype.F32)
+    try S.expect_error(Load.weight(c, gate, 3, backend, Tensor.Dtype.F16), "F32, Q8_0 or Q4_K")
+    try S.expect_error(Load.weight(c, gate, 3, backend, Tensor.Dtype.BF16), "F32, Q8_0 or Q4_K")
+  end
+
+  try S.expect_error(Load.weight(c, gate, 3, S.REF, Tensor.Dtype.Q4_K), "needs the ggml backend")
+  S.expect_error(Load.weight(c, up, 3, S.REF, Tensor.Dtype.Q8_0), "needs the ggml backend")
+end

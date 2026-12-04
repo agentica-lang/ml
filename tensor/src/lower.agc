@@ -772,7 +772,7 @@ end
 ## The error of a packed node that ggml does not hold.
 def unheld(t: Types.Tensor, n: Types.Node) -> Result[Bool]
   error(
-    "node #{n.id} (#{Types.op_name(n.op)}) is #{Types.dtype_name(t.dtype)}, which ggml holds only for a packed weight read by matmul, linear, gather and embedding, or an F16 cache that set_rows writes, to_dtype makes and attention reads (whole, or a slice of it): " +
+    "node #{n.id} (#{Types.op_name(n.op)}) is #{Types.dtype_name(t.dtype)}, which ggml holds only for a packed weight read by matmul, linear, gather and embedding (or a quantized weight read by expert_matmul), or an F16 cache that set_rows writes, to_dtype makes and attention reads (whole, or a slice of it): " +
     "a packed weight is read-only, so no gradient is taken for it",
   )
 end
@@ -788,6 +788,7 @@ def half_operands(n: Types.Node) -> Result[Bool]
     if Types.is_packed_dtype(n.args[i].dtype)
       fits = case n.op
         Types.Op.Matmul -> i == 1 and (!Types.is_quantized_dtype(n.args[i].dtype) or try transposed(n.args[i]))
+        Types.Op.ExpertMatmul -> i == 0 and Types.is_quantized_dtype(n.args[i].dtype) and try leaf(n.args[i])
         Types.Op.Gather -> i == 0 and (!Types.is_quantized_dtype(n.args[i].dtype) or try leaf(n.args[i]))
         Types.Op.Transpose -> !Types.is_quantized_dtype(n.args[i].dtype) or try leaf(n.args[i])
         Types.Op.ToDtype ->
@@ -807,7 +808,7 @@ def half_operands(n: Types.Node) -> Result[Bool]
 
       if !fits
         return error(
-          "node #{n.id} (#{Types.op_name(n.op)}) takes an #{Types.dtype_name(n.args[i].dtype)} operand: a packed weight goes only into the weight of matmul and linear (a quantized one with out_in) and the table of gather and embedding",
+          "node #{n.id} (#{Types.op_name(n.op)}) takes an #{Types.dtype_name(n.args[i].dtype)} operand: a packed weight goes only into the weight of matmul and linear (a quantized one with out_in), the table of gather and embedding, or (for a quantized weight) the weight of expert_matmul",
         )
       end
     end
