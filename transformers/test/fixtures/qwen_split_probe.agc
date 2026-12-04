@@ -1,7 +1,5 @@
 ## Runs the tiny Qwen3 of `test/qwen_peer.py` (the folder of the first argument) on the first device of the XLA plugin
 ## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
-## Runs the tiny Qwen3 of `test/qwen_peer.py` (the folder of the first argument) on the first device of the XLA plugin
-## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
 ## the greedy ids with the cache, after a rollback, in a batch of two rows, over slots (ml#557) and prefilled together
 ## into slots (ml#587), the weights that do not lie on the axis of the Megatron split, the same for a Qwen2 with
 ## biases and two key heads, a model whose heads cannot split, and a weight split along each axis, or whole on each
