@@ -415,18 +415,28 @@ def test_rank_3_quantized_weights_refuse_invalid_uses_and_gradients() -> Result[
 
           try Test.error?(Trace.eval([kept, x, bad]) do |a| Tensor.expert_matmul(a[0], a[1], a[2]) end)
         end
-
-        f16_w = try Tensor.from_file(path, 3, [2, 2, 2], Tensor.FloatFormat.F32, backend, Tensor.Dtype.F16)
-        bf16_w = try Tensor.from_file(path, 3, [2, 2, 2], Tensor.FloatFormat.F32, backend, Tensor.Dtype.BF16)
-        half_x = try Tensor.zeros([1, 1, 2], Tensor.Dtype.F32, backend)
-        try refused(Trace.eval([f16_w, half_x, ids]) do |a| Tensor.expert_matmul(a[0], a[1], a[2]) end, "two F16")
-        try refused(Trace.eval([bf16_w, half_x, ids]) do |a| Tensor.expert_matmul(a[0], a[1], a[2]) end, "two BF16")
       end
 
       ok()
     end
   end
 
+  raw = try Bytes.from_list((0...32).to_a.map { |_| 0 })
+  try Files.with_file("half-exps", raw) do |path|
+    for device in try devices()
+      backend = Tensor.Backend.Ggml(device)
+      ids = try Tensor.from_list([0, 1].map { |v: Int| Tensor.Values.Int(v) }, [1, 2], Tensor.Dtype.I32, backend)
+      f16_w = try Tensor.from_file(path, 0, [2, 2, 2], Tensor.FloatFormat.F32, backend, Tensor.Dtype.F16)
+      bf16_w = try Tensor.from_file(path, 0, [2, 2, 2], Tensor.FloatFormat.F32, backend, Tensor.Dtype.BF16)
+      half_x = try Tensor.zeros([1, 1, 2], Tensor.Dtype.F32, backend)
+      try refused(Trace.eval([f16_w, half_x, ids]) do |a| Tensor.expert_matmul(a[0], a[1], a[2]) end, "two F16")
+      try refused(Trace.eval([bf16_w, half_x, ids]) do |a| Tensor.expert_matmul(a[0], a[1], a[2]) end, "two BF16")
+    end
+
+    ok()
+  end
+
+  ref_f32 = try Tensor.zeros([2, 2, 2], Tensor.Dtype.F32, Tensor.Backend.Reference)
   ref_f16 = try Tensor.from_list(
     (0...8).to_a.map { |i| Tensor.Values.Float(i.to_f) },
     [2, 2, 2],
@@ -435,6 +445,7 @@ def test_rank_3_quantized_weights_refuse_invalid_uses_and_gradients() -> Result[
   )
 
   ref_x = try Tensor.zeros([1, 1, 2], Tensor.Dtype.F32, Tensor.Backend.Reference)
+  ref_x_f16 = try Tensor.zeros([1, 1, 2], Tensor.Dtype.F16, Tensor.Backend.Reference)
   ref_ids = try Tensor.from_list(
     [0, 1].map { |v: Int| Tensor.Values.Int(v) },
     [1, 2],
@@ -442,19 +453,7 @@ def test_rank_3_quantized_weights_refuse_invalid_uses_and_gradients() -> Result[
     Tensor.Backend.Reference,
   )
 
+  try refused(Tensor.expert_matmul(ref_f32, ref_x_f16, ref_ids), "two F32")
   try refused(Tensor.expert_matmul(ref_f16, ref_x, ref_ids), "two F16")
-  if Tensor.available(Tensor.Backend.Xla(CPU))
-    xb = Tensor.Backend.Xla(CPU)
-    raw = try Bytes.from_list((0...32).to_a.map { |_| 0 })
-    try Files.with_file("xla-half-exps", raw) do |path|
-      xf16 = try Tensor.from_file(path, 0, [2, 2, 2], Tensor.FloatFormat.F32, xb, Tensor.Dtype.F16)
-      xbf16 = try Tensor.from_file(path, 0, [2, 2, 2], Tensor.FloatFormat.F32, xb, Tensor.Dtype.BF16)
-      xx = try Tensor.zeros([1, 1, 2], Tensor.Dtype.F32, xb)
-      xi = try Tensor.from_list([0, 1].map { |v: Int| Tensor.Values.Int(v) }, [1, 2], Tensor.Dtype.I32, xb)
-      try refused(Trace.eval([xf16, xx, xi]) do |a| Tensor.expert_matmul(a[0], a[1], a[2]) end, "two F16")
-      refused(Trace.eval([xbf16, xx, xi]) do |a| Tensor.expert_matmul(a[0], a[1], a[2]) end, "two BF16")
-    end
-  end
-
-  ok()
+  refused(Tensor.expert_matmul(ref_f16, ref_x_f16, ref_ids), "needs F32")
 end

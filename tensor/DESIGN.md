@@ -598,9 +598,10 @@ end
   for 32 values, about a quarter of `F32`; the range is copied, nothing is
   converted). `Q4_K` and `Q6_K` are the same with ggml's super-blocks of 256
   values (144 and 210 bytes: about a seventh and a fifth of `F32`), one type
-  per tensor: a file mixes them, and `hub/` keeps each at the type it stores. It is a rank-2 or rank-3 weight whose rows hold whole blocks, and a trace
-  uses it where it uses a half weight (a leaf, the weight of `matmul`,
-  `linear` and `expert_matmul`, the table of `gather` and `embedding`, no gradient, no output),
+  per tensor: a file mixes them, and `hub/` keeps each at the type it stores. It is a rank-2 or rank-3 weight whose rows hold whole blocks; a trace
+  uses a rank-2 quantized weight where it uses a half weight (a leaf, the weight of `matmul` and
+  `linear`, the table of `gather` and `embedding`, no gradient, no output), and
+  a rank-3 quantized weight as the weight of `expert_matmul` (no gradient, no output),
   with one more rule: a rank-2 product reads it only as `linear(..., out_in: true)`
   does, in place (a quantized transpose would need blocks along the other
   axis, so `matmul` by the weight itself and any other op are an error naming

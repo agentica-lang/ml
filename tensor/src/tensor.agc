@@ -306,8 +306,9 @@ end
 ## every backend) or, with the `dtype` of the same name (`Q8_0`, `Q4_K` or `Q6_K`), a quantized weight that
 ## keeps the blocks (a quarter to a seventh of the memory of `F32`; a rank-2
 ## or rank-3 weight of rows of whole blocks). Only the ggml backend holds a quantized
-## weight, and only ggml and XLA an `F16` one, and a trace may use it only as the weight of
-## `matmul`, `linear` or `expert_matmul` and as the table of `gather` or `embedding`
+## weight, and only ggml and XLA an `F16` one; a trace may use either as the weight of
+## `matmul` or `linear` and as the table of `gather` or `embedding`, and a quantized
+## weight also as the weight of `expert_matmul`
 ## (`tensor/DESIGN.md` §7). It is for inference, with `linear(..., out_in:
 ## true)` for a checkpoint's `[out, in]` weight. With `split: some(axis)` on `Backend.Xla(Group(devices))` the tensor
 ## is split evenly along `axis` over the devices, as `split_over` splits it, each device reading only its part of the
@@ -1200,12 +1201,11 @@ end
 def check_expert_matmul(weights: Types.Tensor, x: Types.Tensor, ids: Types.Tensor) -> Result[Void]
   _ = try same_backend(weights, x, "expert_matmul")
   _ = try same_backend(weights, ids, "expert_matmul")
-  if (
-    weights.dtype != Types.Dtype.F32 and
-    !(weights.backend == Types.Backend.Trace and Types.is_quantized_dtype(weights.dtype))
-  )
+  if !(weights.backend == Types.Backend.Trace and Types.is_quantized_dtype(weights.dtype))
     _ = try same_dtype(weights, x, "expert_matmul")
-    return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(weights.dtype)}")
+    if weights.dtype != Types.Dtype.F32
+      return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(weights.dtype)}")
+    end
   end
 
   return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(x.dtype)}") if x.dtype != Types.Dtype.F32

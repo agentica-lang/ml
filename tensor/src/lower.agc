@@ -772,7 +772,7 @@ end
 ## The error of a packed node that ggml does not hold.
 def unheld(t: Types.Tensor, n: Types.Node) -> Result[Bool]
   error(
-    "node #{n.id} (#{Types.op_name(n.op)}) is #{Types.dtype_name(t.dtype)}, which ggml holds only for a packed weight read by matmul, linear, expert_matmul, gather and embedding, or an F16 cache that set_rows writes, to_dtype makes and attention reads (whole, or a slice of it): " +
+    "node #{n.id} (#{Types.op_name(n.op)}) is #{Types.dtype_name(t.dtype)}, which ggml holds only for a packed weight read by matmul, linear, gather and embedding (or a quantized weight read by expert_matmul), or an F16 cache that set_rows writes, to_dtype makes and attention reads (whole, or a slice of it): " +
     "a packed weight is read-only, so no gradient is taken for it",
   )
 end
@@ -808,7 +808,7 @@ def half_operands(n: Types.Node) -> Result[Bool]
 
       if !fits
         return error(
-          "node #{n.id} (#{Types.op_name(n.op)}) takes an #{Types.dtype_name(n.args[i].dtype)} operand: a packed weight goes only into the weight of matmul, linear (a quantized one with out_in) and expert_matmul, and the table of gather and embedding",
+          "node #{n.id} (#{Types.op_name(n.op)}) takes an #{Types.dtype_name(n.args[i].dtype)} operand: a packed weight goes only into the weight of matmul and linear (a quantized one with out_in), the table of gather and embedding, or (for a quantized weight) the weight of expert_matmul",
         )
       end
     end
