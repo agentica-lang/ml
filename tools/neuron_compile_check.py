@@ -46,7 +46,10 @@ PINS = {
              "wheel": "998b4e39a7bb4b78d13c35b7762a3d1ea2f74441acaa1958c54287beae2e30d9"},
 }
 # A compile of the reduced model takes seconds; one that hangs fails its step instead of the job.
-COMPILE_TIMEOUT_S = 1200
+COMPILE_TIMEOUT_S = 300
+# What changes the emitted text, its flags or the plugin, besides `NEURON_*`: the check sets its own.
+OWN_ENV = ("AGENTICA_ML_HALF_BITS", "AGENTICA_ML_NEURON_PROMPT_FLAGS", "AGENTICA_ML_NEURON_DECODE_FLAGS",
+           "AGENTICA_ML_XLA_PORTABLE")
 # A Qwen3-8B with 2 layers and a small vocabulary; the MLP is narrower, which changes no collective. The vocabulary
 # is no power of two, so no split weight has the shape of the head.
 MODEL = {
@@ -58,6 +61,10 @@ MODEL = {
 }
 PARTS = 2
 COLLECTIVES = ("all_gather", "all_reduce", "all_to_all", "collective_permute", "reduce_scatter")
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if not k.startswith("NEURON_") and k not in OWN_ENV}
 
 
 def run_cmd(cmd, **kw):
@@ -77,7 +84,7 @@ def fetch(url, dest, sha256):
 
 def verify(path, sha256):
     if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
-        raise SystemExit(f"{path.name}: sha256 mismatch")
+        raise SystemExit(f"{path}: sha256 mismatch (delete it to download it again)")
 
 
 def setup(home):
@@ -90,8 +97,9 @@ def setup(home):
         with tempfile.TemporaryDirectory() as t:
             run_cmd(["dpkg-deb", "-x", deb, t])
             nrt.mkdir(exist_ok=True)
-            for so in Path(t, "opt/aws/neuron/lib").glob("libnrt.so*"):
-                shutil.copy2(so, nrt / so.name, follow_symlinks=True)
+            for so in sorted(Path(t, "opt/aws/neuron/lib").glob("libnrt.so*")):
+                shutil.copy2(so, nrt / f"{so.name}.part", follow_symlinks=True)
+                (nrt / f"{so.name}.part").rename(nrt / so.name)
         if not (nrt / "libnrt.so.1").exists():
             raise SystemExit(f"{RUNTIME[0]} holds no opt/aws/neuron/lib/libnrt.so.1")
     for name, pin in PINS.items():
@@ -104,8 +112,9 @@ def setup(home):
             wheel = next(wheels.glob(f"libneuronxla-{pin['libneuronxla']}*.whl"))
             verify(wheel, pin["wheel"])
             plugin.mkdir(exist_ok=True)
-            with zipfile.ZipFile(wheel) as z, open(plugin / "libneuronpjrt.so", "wb") as f:
+            with zipfile.ZipFile(wheel) as z, open(plugin / "libneuronpjrt.so.part", "wb") as f:
                 f.write(z.read("libneuronxla/libneuronpjrt.so"))
+            (plugin / "libneuronpjrt.so.part").rename(plugin / "libneuronpjrt.so")
 
 
 def venv(path, packages):
@@ -157,7 +166,7 @@ def emit(model, out):
     tensor = ROOT / "tensor"
     plugin = run_cmd(["agentica", "tools/install_xla.agc"], cwd=tensor, capture_output=True,
                      text=True).stdout.strip().splitlines()[-1]
-    env = dict(os.environ, AGENTICA_ML_NEURON_PLUGIN=plugin, AGENTICA_ML_XLA_CPU_DEVICES=str(PARTS))
+    env = dict(clean_env(), AGENTICA_ML_NEURON_PLUGIN=plugin, AGENTICA_ML_XLA_CPU_DEVICES=str(PARTS))
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     run_cmd(["agentica", "--max-steps", "1000000000", "tools/neuron_emit.agc", model, out],
@@ -171,7 +180,7 @@ def compile_one(home, pin, path, flags, cache):
     shutil.rmtree(cache, ignore_errors=True)
     cache.mkdir(parents=True)
     # one NeuronCore per logical core, as on inf2; trn2's default of 2 is refused for trn1
-    env = dict(os.environ, NEURON_COMPILE_CACHE_URL=str(cache), NEURON_CC_FLAGS=flags, NEURON_LOGICAL_NC_CONFIG="1",
+    env = dict(clean_env(), NEURON_COMPILE_CACHE_URL=str(cache), NEURON_CC_FLAGS=flags, NEURON_LOGICAL_NC_CONFIG="1",
                PATH=f"{home / f'cc-{pin}' / 'bin'}:{os.environ['PATH']}", LD_LIBRARY_PATH=str(home / "nrt"))
     plugin = home / f"pjrt-{PINS[pin]['libneuronxla']}" / "libneuronpjrt.so"
     python = home / f"jax-{PINS[pin]['jax']}" / "bin/python"

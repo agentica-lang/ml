@@ -2,7 +2,8 @@
 `tensor/tools/neuron_numerics.agc` prints (what our XLA lowering answered), computes each with JAX's own op on the CPU
 (`jax.nn.sigmoid`, `jnp.matmul` accumulating in `float32`) in the same dtype, and prints every case that differs: a
 NaN, an infinity or its sign where the other has none, or a finite value more than `ULPS` units of the dtype's last
-place apart. Exits 1 on any.
+place apart. A half case whose program widens nothing by its bits (`bits`) did not run the form a NeuronCore runs,
+and counts as differing. Exits 1 on any.
 
 Usage: python -I neuron_numerics_peer.py CASES.jsonl   (in a venv with jax: `neuron_compile_check.py setup`)
 """
@@ -42,6 +43,8 @@ def reference(case):
 
 
 def differences(case):
+    if not case["dtype"].endswith("F32") and case.get("bits", 0) == 0:
+        return ["nothing is widened by its bits: run the cases with AGENTICA_ML_HALF_BITS=1"]
     want, dtype = reference(case)
     got = np.array([number(v) for v in case["got"]], np.float32)
     if got.shape != want.shape:

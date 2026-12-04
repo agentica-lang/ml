@@ -15,9 +15,9 @@ on:
       - 'Makefile'
       - 'tools/neuron_*'
       - 'tensor/tools/neuron_numerics.agc'
-      - 'tensor/src/stablehlo.agc'
+      - 'tensor/src/**'
       - 'transformers/tools/neuron_emit.agc'
-      - 'transformers/src/generate.agc'
+      - 'transformers/src/**'
 
 permissions:
   contents: read
@@ -29,7 +29,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       AGENTICA_ML_CACHE: /home/runner/.cache/agentica-ml
     steps:

@@ -159,7 +159,8 @@ class Compiled(unittest.TestCase):
     def test_the_ops_rewritten_for_neuron_answer_as_jax(self):
         cases = self.out / "numerics.jsonl"
         with open(cases, "w") as f:
-            subprocess.run(["agentica", "tools/neuron_numerics.agc"], cwd=check.ROOT / "tensor", stdout=f, check=True)
+            subprocess.run(["agentica", "tools/neuron_numerics.agc"], cwd=check.ROOT / "tensor", stdout=f, check=True,
+                           env=dict(check.clean_env(), AGENTICA_ML_HALF_BITS="1"))
         jax = HOME / f"jax-{check.PINS[next(iter(check.PINS))]['jax']}" / "bin/python"
         done = subprocess.run([jax, "-I", check.ROOT / "tools/neuron_numerics_peer.py", cases],
                               capture_output=True, text=True)

@@ -1,14 +1,22 @@
 ## The ops we write in another form for Neuron (ml#584), run on the XLA backend over edge inputs, for the JAX peer of
 ## `tools/neuron_numerics_peer.py`: a sigmoid as `1 / (1 + exp(-x))` (ml#585) in `F32`, `BF16` and `F16`, and a
-## product of two `BF16` or `F16` operands, which reads them widened by their bits. Prints one JSON object per case:
-## its name, the dtype, the shapes, the inputs and what the backend answered, each value a string as Agentica prints
-## it (`+inf.0`, `+nan.0`). From `tensor/`: `agentica tools/neuron_numerics.agc`.
+## product of two `BF16` or `F16` operands, which reads them widened by their bits as on a NeuronCore. Prints one JSON
+## object per case: its name, the dtype, the shapes, the inputs, what the backend answered (each value a string as
+## Agentica prints it, `+inf.0`, `+nan.0`) and the `bitcast_convert`s of its program (`bits`). The CPU widens by bits
+## only under `AGENTICA_ML_HALF_BITS=1` (`XlaDevice.half_by_bits?`). From `tensor/`:
+## `AGENTICA_ML_HALF_BITS=1 agentica tools/neuron_numerics.agc`.
 
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 
 BIG = 1.0e308 * 10.0
 EDGES = [0.0, -0.0, 1.0, -1.0, 88.0, -88.0, 89.0, -89.0, 10000.0, -10000.0, -12.0, 12.0, 1.0e-40, -1.0e-40, 3.0e38]
+
+## What a program answered, as `F32` values, and how many `bitcast_convert`s its text holds.
+struct Ran
+  values: List[Float]
+  bits: Int
+end
 
 def main() -> Void
   case cases()
@@ -50,13 +58,15 @@ def cases() -> Result[List[String]]
 end
 
 ## `f` compiled on the XLA backend over `inputs` and run, its result as `F32` values.
-def run(inputs: List[Tensor.Tensor], f: Fn[List[Tensor.Tensor], Result[Tensor.Tensor]]) -> Result[List[Float]]
+def run(inputs: List[Tensor.Tensor], f: Fn[List[Tensor.Tensor], Result[Tensor.Tensor]]) -> Result[Ran]
   compiled = try Trace.compile(
     inputs.map { |t| Trace.spec_of(t) },
     ->(ts: List[Tensor.Tensor]) { ok([try Tensor.to_dtype(try f.call(ts), Tensor.Dtype.F32)]) },
   )
 
-  values((try Trace.run(compiled, inputs))[0])
+  text = try compiled.xla.map { |p| p.text }.to_result("the function was not compiled on XLA")
+  got = try values((try Trace.run(compiled, inputs))[0])
+  ok(Ran(values: got, bits: text.split("stablehlo.bitcast_convert").size - 1))
 end
 
 def floats(xs: List[Float], shape: List[Int], backend: Tensor.Backend) -> Result[Tensor.Tensor]
@@ -78,15 +88,10 @@ end
 ## `count` values in [-4, 4), stepped by `step` hundredths and folded.
 def ramp(count: Int, step: Int) -> List[Float] = (0...count).map { |i| ((i * step) % 800).to_f / 100.0 - 4.0 }
 
-def line(
-  op: String,
-  dtype: Tensor.Dtype,
-  shapes: List[List[Int]],
-  inputs: List[List[Float]],
-  got: List[Float],
-) -> String
+def line(op: String, dtype: Tensor.Dtype, shapes: List[List[Int]], inputs: List[List[Float]], got: Ran) -> String
   ins = inputs.map { |xs| texts(xs) }.join(", ")
-  "{\"op\": \"#{op}\", \"dtype\": \"#{dtype}\", \"shapes\": #{shapes}, \"inputs\": [#{ins}], \"got\": #{texts(got)}}"
+  head = "{\"op\": \"#{op}\", \"dtype\": \"#{dtype}\", \"shapes\": #{shapes}, \"inputs\": [#{ins}]"
+  "#{head}, \"got\": #{texts(got.values)}, \"bits\": #{got.bits}}"
 end
 
 def texts(xs: List[Float]) -> String = "[#{xs.map { |x| "\"#{x}\"" }.join(", ")}]"
