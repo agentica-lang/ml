@@ -1445,3 +1445,21 @@ def test_slot_caches_fit_the_free_memory() -> Result[Void]
   try Test.error?(Server.slot_caches(300, 1, some(150), 8))
   Test.error?(Server.slot_caches(301, 2, some(150), 8))
 end
+
+## `slot_fit` (ml#558): slots that grow are not checked, a known free memory bounds the warm-up's slot caches, and a
+## cache that does not fit is refused with the device in the error.
+def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
+  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 0, bytes: 0, parts: 1), some(1), 3), 3)
+  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2), none, 3), 3)
+  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2), some(100), 3), 2)
+  refused = Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 1), some(99), 3)
+  try Test.error?(refused)
+  try Test.assert(refused.message.start_with?("dev: "), refused.message)
+  group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]))
+  try Test.eq(Server.parts_of(group), 2)
+  try Test.eq(Server.parts_of(Tensor.Backend.Reference), 1)
+  try Test.eq(try Server.free_of(group, 0), none)
+  try Test.eq(try Server.free_of(Tensor.Backend.Reference, 64), none)
+  # our CPU plugin, or no XLA module, tells no free memory
+  Test.eq(try Server.free_of(Tensor.Backend.Xla(Tensor.Device.Cpu), 64), none)
+end

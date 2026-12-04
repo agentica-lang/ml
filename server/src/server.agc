@@ -81,6 +81,14 @@ struct Opened
   backend: Tensor.Backend
 end
 
+## The slot cache of a run, for `slot_fit`: `slots` of `room` rows (0: they grow), `bytes` in all over `parts` devices.
+struct SlotNeed
+  slots: Int
+  room: Int
+  bytes: Int
+  parts: Int
+end
+
 ## What the server borrows while it runs: everything `stop` undoes, in reverse.
 struct Running
   server: HTTP.Server
@@ -892,31 +900,48 @@ end
 def kv_fits(o: Opened, limits: Serving.Limits, at_once: Int) -> Result[Int]
   return ok(at_once) if !Serving.slotted?(o.generator, limits)
   slots = Serving.batch_width(o.generator, limits)
-  if limits.slot_room < 1
-    puts("kv slots #{o.backend}: slots=#{slots} grow from the first prompt: not checked")
+  room = [limits.slot_room, 0].max.unwrap!
+  need = SlotNeed(
+    slots: slots,
+    room: room,
+    bytes: Generate.slot_bytes(o.generator, slots, room),
+    parts: parts_of(o.backend),
+  )
+
+  slot_fit("#{o.backend}", need, try free_of(o.backend, room), at_once)
+end
+
+## The devices a cache on `backend` is split over: those of a group of XLA devices, else 1.
+def parts_of(backend: Tensor.Backend) -> Int
+  return case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(ds)) -> ds.size
+    _ -> 1
+  end
+end
+
+## The free bytes of the device of `backend` (`Xla.free_bytes`) for slots of `room` rows: none for slots that grow
+## (`room` 0) or off XLA.
+def free_of(backend: Tensor.Backend, room: Int) -> Result[Optional[Int]]
+  return ok(none) if room < 1
+  return case backend
+    Tensor.Backend.Xla(d) -> Xla.free_bytes(d)
+    _ -> ok(none)
+  end
+end
+
+## `kv_fits` once its numbers are read: logs them, and gives `slot_caches` of them, `at_once` for slots that grow.
+def slot_fit(device: String, n: SlotNeed, free: Optional[Int], at_once: Int) -> Result[Int]
+  if n.room < 1
+    puts("kv slots #{device}: slots=#{n.slots} grow from the first prompt: not checked")
     IO.flush()
     return ok(at_once)
   end
 
-  free: Optional[Int] = none
-  parts = 1
-  case o.backend
-    Tensor.Backend.Xla(d) ->
-      free = try Xla.free_bytes(d)
-      case d
-        Tensor.Device.Group(ds) -> parts = ds.size
-        _ -> nil
-      end
-
-    _ -> return ok(at_once)
-  end
-
-  need = Generate.slot_bytes(o.generator, slots, limits.slot_room)
   told = free.map { |f| "#{f}" }.unwrap_or("unknown")
-  puts("kv slots #{o.backend}: slots=#{slots} room=#{limits.slot_room} bytes=#{need} free=#{told}")
+  puts("kv slots #{device}: slots=#{n.slots} room=#{n.room} bytes=#{n.bytes} parts=#{n.parts} free=#{told}")
   IO.flush()
-  fits = slot_caches(need, parts, free, at_once)
-  return error("#{o.backend}: #{fits.message}") if !fits.ok?
+  fits = slot_caches(n.bytes, n.parts, free, at_once)
+  return error("#{device}: #{fits.message}") if !fits.ok?
   fits
 end
 
