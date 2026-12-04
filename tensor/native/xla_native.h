@@ -196,6 +196,10 @@ an_term xla_arg(an_env *env, struct xla_Call_state *c, struct xla_Buffer_state *
    after the run it holds no buffer and no program, whatever the outputs keep it for. */
 an_term xla_execute(an_env *env, struct xla_Call_state *c);
 
+/* The free bytes of `device`, its memory limit less what is in use, or -1 when the plugin does not tell its limit
+   (our CPU plugin) or there is no such device. */
+an_term xla_free_bytes(an_env *env, int64_t device);
+
 /* How many buffers are alive in the process, for a test. */
 an_term xla_buffers(an_env *env);
 
@@ -577,6 +581,13 @@ static an_term xla_native_execute(an_env *env, int argc, const an_term *argv) {
   return xla_execute(env, a0);
 }
 
+static an_term xla_native_free_bytes(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  return xla_free_bytes(env, a0);
+}
+
 static an_term xla_native_buffers(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   (void)argv;
@@ -611,6 +622,7 @@ static const an_function xla_native_functions[] = {
   {"call", "(Program) -> Call", xla_native_call, AN_SHORT},
   {"arg", "(Call, Buffer) -> Result[Void]", xla_native_arg, AN_SHORT},
   {"execute", "(Call) -> Result[List[Buffer]]", xla_native_execute, AN_DIRTY},
+  {"free_bytes", "(Int) -> Int", xla_native_free_bytes, AN_SHORT},
   {"buffers", "() -> Int", xla_native_buffers, AN_SHORT},
   {"compiles", "() -> Int", xla_native_compiles, AN_SHORT},
   {"compile_peak", "() -> Int", xla_native_compile_peak, AN_SHORT},
@@ -624,5 +636,5 @@ static const an_function xla_native_functions[] = {
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 18, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 19, NULL, 0, xla_native_resources, 3, LOAD)
 #endif

@@ -1,6 +1,6 @@
 ## Two Qwen3 decode rows in one paired step on a Vulkan device of ggml: the device the model was opened on, the rows'
 ## own positions, the ids each row gives when it decodes alone on that same device, and one round of the scheduler that
-## pairs them. A Vulkan device has the common batch capacity (`MAX_BATCH`, 10), and this smoke stays at two rows with
+## pairs them. A Vulkan device has the common batch capacity (`MAX_HOST_BATCH`, 10), and this smoke stays at two rows with
 ## `max_batch: 2` so the software device compiles no wider plan; the wide Vulkan case runs where a card is available
 ## (`generate_batch_test.agc`). Mesa's llvmpipe — the software Vulkan device a CI runner without a card has — runs this
 ## case as a card does, because software or card is a property of the device and not a path of the code: the job names
@@ -45,11 +45,11 @@ end
 ## distinct shape is a plan, every plan compiles its shaders on the software device, and a runner's shader cache starts
 ## empty.
 def pairing(dir: String, backend: Tensor.Backend) -> Result[Void]
-  try Test.eq(Generate.batch_width(backend), Generate.MAX_BATCH)
+  try Test.eq(Generate.batch_width(backend), Generate.MAX_HOST_BATCH)
   try Test.assert(Generate.pairable(backend), "a Vulkan device does not pair")
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
-  try Test.eq(Generate.batch_limit(g), Generate.MAX_BATCH)
+  try Test.eq(Generate.batch_limit(g), Generate.MAX_HOST_BATCH)
   # The rows' own runs first, on the generator the pair then uses: a prompt asks for a plan the singleton already made.
   want_a = try Generate.generate(g, [1, 5, 2], 2)
   want_b = try Generate.generate(g, [4, 4, 9, 2, 7, 1], 2)
@@ -77,7 +77,7 @@ end
 ## answer is its own run alone on that device, and the shared batch still counts (`pair_runs` is not zero). The width
 ## stays at the smoke's two rows; the common capacity is asserted by `pairing`.
 def serving_pair(dir: String, backend: Tensor.Backend) -> Result[Void]
-  try Test.eq(Generate.batch_width(backend), Generate.MAX_BATCH)
+  try Test.eq(Generate.batch_width(backend), Generate.MAX_HOST_BATCH)
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
   want_a = try Generate.generate(g, [1, 5, 2], 2)

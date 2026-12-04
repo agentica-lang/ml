@@ -181,6 +181,47 @@ def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
   end
 end
 
+## Twelve sequences over the slots of XLA in one graph of 16 rows (ml#558, past the 10 of the other backends): each
+## answers its standalone ids, and the slot steps of the run were 16 wide.
+def test_twelve_rows_share_a_graph_of_sixteen_slots_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      prompts = (0...12).to_a.map { |i| [1 + i % 7, 2 + i % 5, 3] }
+      want: List[List[Int]] = []
+      for p in prompts
+        want = want.push(try standalone(dir, p, 3, some(backend)))
+      end
+
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      limits = Serving.Limits(max_active: 16, max_batch: 16, max_pending: 16)
+      try Test.assert(Serving.slotted?(g, limits), "no slots on #{backend}")
+      try Test.eq(Serving.widths(g, limits), [1, 2, 4, 8, 16])
+      server = try Serving.start(g, limits)
+      replies: List[Channel[Serving.Event]] = []
+      for p in prompts
+        reply: Channel[Serving.Event] = Channel.new(32)
+        try Serving.submit(server, p, 3, [], reply)
+        replies = replies.push(reply)
+      end
+
+      got: List[List[Int]] = []
+      for reply in replies
+        got = got.push(try collect(reply))
+      end
+
+      try Serving.stop(server)
+      keys = (try Generate.plan_texts(g)).keys
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.eq(got, want)
+      try Test.assert(keys.any? { |k| k.start_with?("slots 16 ") }, "no step of 16 slots in #{keys}")
+    end
+
+    ok()
+  end
+end
+
 ## Over the slots of XLA (ml#557): a prompt that leaves no position for its answer fails alone, before it takes a slot,
 ## while its neighbour answers its standalone ids; a cancelled sequence frees its slot for the next prompt; and a stop
 ## closes the slots, so no buffer of the run stays alive.

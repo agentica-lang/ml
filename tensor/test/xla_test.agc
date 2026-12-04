@@ -474,3 +474,13 @@ def train(backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
 
   ok(losses + params)
 end
+
+## `Xla.free_bytes` (ml#558): the free memory of a device when its plugin tells the limit; our CPU plugin does not.
+def test_the_free_bytes_of_a_device_are_its_limit_or_none() -> Result[Void]
+  return ok() if !try Support.present()
+  free = try Xla.free_bytes(Tensor.xla_device())
+  case Tensor.xla_device()
+    Tensor.Device.Cpu -> Test.eq(free, none)
+    _ -> Test.assert(free.some? and free.unwrap! > 0, "no free bytes on #{Tensor.xla_device()}: #{free}")
+  end
+end

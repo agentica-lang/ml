@@ -19,6 +19,7 @@ import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Tensor from "pkg/tensor/tensor"
+import Xla from "pkg/tensor/xla"
 
 ## How long a replica's warm-up waits for the others at a meeting (`meet`): their cold compiles take minutes each.
 MEET_MS = 86_400_000
@@ -179,6 +180,14 @@ def start(
   run_limits = limits
   if meeting.some?
     run_limits = limits.with(slot_room: warm_rooms(warm, opened[0].model.config.max_position_embeddings).last)
+  end
+
+  for o in opened
+    fits = kv_fits(o, run_limits)
+    if not fits.ok?
+      close_opened(opened)
+      return error(fits.message)
+    end
   end
 
   for i in 0...opened.size
@@ -865,6 +874,36 @@ def abandon(m: Meeting) -> Void
   end
 end
 
+## An error when the slot cache of a run of `o` under `limits` (`Serving.slotted?`, with the room of `--warm-context`)
+## needs more bytes than its XLA device has free, before anything warms (ml#558); its size is logged as
+## `kv slots DEVICE: ...`. A device whose plugin does not tell its memory (our CPU plugin) is not checked.
+def kv_fits(o: Opened, limits: Serving.Limits) -> Result[Void]
+  return ok() if !Serving.slotted?(o.generator, limits) or limits.slot_room < 1
+  free: Optional[Int] = none
+  case o.backend
+    Tensor.Backend.Xla(d) -> free = try Xla.free_bytes(d)
+    _ -> return ok()
+  end
+
+  slots = Serving.batch_width(o.generator, limits)
+  need = Generate.slot_bytes(o.generator, slots, limits.slot_room)
+  told = free.map { |f| "#{f}" }.unwrap_or("unknown")
+  puts("kv slots #{o.backend}: slots=#{slots} room=#{limits.slot_room} bytes=#{need} free=#{told}")
+  IO.flush()
+  case free
+    some(f) ->
+      if need > f
+        return error(
+          "#{o.backend}: #{slots} slots of #{limits.slot_room} rows need #{need} bytes of KV cache, the device has #{f} free: lower --max-batch or --warm-context",
+        )
+      end
+
+    none -> nil
+  end
+
+  ok()
+end
+
 ## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.
 def warm_rooms(context: Int, positions: Int) -> List[Int]
   rooms: List[Int] = []
@@ -1014,7 +1053,7 @@ def parser() -> OP.Parser
         name: "max-batch",
         kind: Kind.Int,
         default: "#{defaults.max_batch}",
-        help: "decode rows sharing one graph, 1 to #{Generate.MAX_BATCH}",
+        help: "decode rows sharing one graph, 1 to #{Generate.MAX_BATCH} on XLA, #{Generate.MAX_HOST_BATCH} elsewhere",
       ),
       Opt(
         name: "max-pending",

@@ -14,6 +14,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- `Xla.free_bytes(device)`: the free memory of an XLA device when its plugin tells it, none on our CPU plugin (ml#558).
 - `Tensor.slot_rows(cache, rows, at)` writes one row per `[slot, position]` pair into a slot cache `[slots, kv_heads, room, head_dim]`, and `Tensor.update_slice(t, part, starts)` writes `part` at offsets read when the program runs; both only in a trace, and on XLA in place, as `set_rows` (ml#557).
 - `ShapeRules` gains the slot rules of a batch's KV cache (`free_slot`, `slot_width`, `slot_write_index`, `slot_prefill_start`, `slot_range`, ...), for the slot cache of ml#557.
 - `ShapeRules` (`tensor/src/shape_rules.agc`): the shape and index rules of the StableHLO emitter (the GQA fold, the axes of `matmul`, `linear` and `batch_matmul`, broadcasts) as flat functions of Ints, which the emitter, `Reference.attention` and `broadcast_to` call; the emitted programs are unchanged (ml#567).
@@ -30,6 +31,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
+- `--max-batch` goes up to 64 on XLA (10 on the other backends), and with `--warm-context` on a slot cache the KV cache of the slots is checked against the device's free memory before the warm-up (ml#558).
 - On XLA, when `--max-active` is at most `--max-batch` (both 2 or more, no `--kv-blocks`), the decode steps run over a slot cache written in place, so a step copies no KV cache; `--warm-context` warms the writes into the slots and the steps of each width (ml#557).
 - The default `--warm-jobs` counts 4 GiB of free memory a compile, not 20: a `neuronx-cc` of Qwen3-8B holds 2.5 to 2.7 GB, so an `inf2.8xlarge` runs 8 compiles at once for one replica, not 3 (ml#552).
 - `--log-level debug` prints, per warmed plan on XLA, its products that read weights in half or in F32 and the ops that widen or transpose a weight (ml#555).
@@ -46,6 +48,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Generate.MAX_BATCH` is 64 on XLA and `Generate.MAX_HOST_BATCH` (10) the batch of the other backends; `Generate.slot_bytes` is the KV size of a slot cache (ml#558).
 - `Serving` decodes over `Generate.Slots` on XLA when every active sequence has a slot (`Serving.slotted?`); `Limits.slot_room` and `Generate.open_slots(count, room)` set the rows the slots hold from the start (ml#557).
 - On XLA `Generate.step_slots` decodes a batch over one KV cache per layer, `[slots, kv_heads, room, head_dim]`, written in place: no cache is copied into a batch per step; `open_slots`, `fill_slot` (a prefilled cache into a slot), `free_slot` and `release_slot` manage it, and the ids are those of `step_batch` (ml#557).
 - **Breaking:** `KvDecoder.Request.half` (the dtype a step keeps its cache in, or none) replaces `Request.compiled`, and `Stepping.cached(t, half)` takes that dtype (ml#491).

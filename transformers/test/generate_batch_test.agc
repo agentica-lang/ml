@@ -3,7 +3,7 @@
 ## ids are the standalone greedy ones, and on ggml one batch round is one actual execution of the backend (prefills
 ## excluded). The scheduler fills partial batches, reuses a row after a cancellation, and gives every row a turn when
 ## more rows are active than `max_batch`; `step_pair` stays the two-row wrapper. Every real backend can now batch up to
-## `MAX_BATCH`; `Limits.max_batch` (2 by default) is the only served width, and `max_batch: 1` is the explicit singleton.
+## `MAX_HOST_BATCH` (XLA up to `MAX_BATCH`); `Limits.max_batch` (2 by default) is the only served width, and `max_batch: 1` is the explicit singleton.
 ## The cases below run Vulkan and libtorch when this machine has them, and say so when they do not; XLA has its own
 ## wide case in `generate_test.agc`. Run from `transformers/`.
 
@@ -86,7 +86,8 @@ def test_step_pair_wrapper_and_batch_preflights() -> Result[Void]
   with_peer do |dir|
     try legacy_step_pair(dir)
     for backend in try S.paired_backends()
-      next if backend == S.REF
+      # ten prompts and one more: over the cap of the backends that hold every cache apart, not XLA's
+      next if backend == S.REF or Generate.batch_width(backend) != Generate.MAX_HOST_BATCH
 
       try over_cap_refusal(dir, backend)
     end
@@ -302,25 +303,29 @@ def legacy_step_pair(dir: String) -> Result[Void]
   ok()
 end
 
-## `Serving.Limits` keeps `max_batch` inside 1..`Generate.MAX_BATCH` and `max_pending` inside 0..`MAX_PENDING`; every
-## real execution backend has the same capacity (`MAX_BATCH`), `Trace` has none, a width over `max_active` is clamped,
+## `Serving.Limits` keeps `max_batch` inside 1..`Generate.MAX_BATCH` and `max_pending` inside 0..`MAX_PENDING`; XLA
+## batches up to `MAX_BATCH` (ml#558), every other real execution backend up to `MAX_HOST_BATCH`, `Trace` none, a
+## width over `max_active` or the backend's is clamped,
 ## and a caller that names no limits gets two active, four pending and two per batch. `max_batch: 1` is the explicit
 ## singleton.
 def test_serving_limits_validate_max_batch() -> Result[Void]
   with_peer do |dir|
-    try Test.eq(Generate.batch_width(S.REF), Generate.MAX_BATCH)
-    try Test.eq(Generate.batch_width(S.GGML), Generate.MAX_BATCH)
-    try Test.eq(Generate.batch_width(S.VULKAN), Generate.MAX_BATCH)
+    try Test.eq(Generate.batch_width(S.REF), Generate.MAX_HOST_BATCH)
+    try Test.eq(Generate.batch_width(S.GGML), Generate.MAX_HOST_BATCH)
+    try Test.eq(Generate.batch_width(S.VULKAN), Generate.MAX_HOST_BATCH)
     try Test.eq(Generate.batch_width(S.xla()), Generate.MAX_BATCH)
-    try Test.eq(Generate.batch_width(S.TORCH), Generate.MAX_BATCH)
+    try Test.eq(Generate.batch_width(S.TORCH), Generate.MAX_HOST_BATCH)
     try Test.eq(Generate.batch_width(Tensor.Backend.Trace), 0)
     m = try Qwen3.open("#{dir}/tiny", S.REF)
     g = try Generate.open(m)
-    try Test.eq(Generate.batch_limit(g), Generate.MAX_BATCH)
+    try Test.eq(Generate.batch_limit(g), Generate.MAX_HOST_BATCH)
     defaults = Serving.Limits()
     try Test.eq([defaults.max_active, defaults.max_pending, defaults.max_batch], [2, 4, 2])
     try Test.eq(Serving.Limits(max_active: 2, max_pending: 4).max_batch, 2)
-    try Test.error?(Serving.start(g, Serving.Limits(max_active: 10, max_pending: 4, max_batch: 11)))
+    try Test.error?(
+      Serving.start(g, Serving.Limits(max_active: 10, max_pending: 4, max_batch: Generate.MAX_BATCH + 1)),
+    )
+
     try Test.error?(Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 0)))
     try Test.error?(Serving.start(g, Serving.Limits(max_active: 2, max_pending: Serving.MAX_PENDING + 1)))
     old = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1))
@@ -372,19 +377,20 @@ def test_wide_batch_on_vulkan_matches_singleton_and_serving() -> Result[Void]
   end
 end
 
-## A batch over `Generate.MAX_BATCH` on `backend` is refused before it reads a cache: one live row plus ten empty
-## rows ask for eleven, the refusal names the width, and the live cache still decodes to its singleton ids. The empty
-## rows are finished without ever entering a step.
+## A batch over the width of `backend` (`Generate.batch_width`) is refused before it reads a cache: one live row plus
+## that many empty rows ask for one more, the refusal names the width, and the live cache still decodes to its
+## singleton ids. The empty rows are finished without ever entering a step.
 def over_cap_preflight(dir: String, backend: Tensor.Backend) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
   live = try Generate.step(g, Generate.start(), [1, 5, 2])
   rows = [Generate.BatchRow(cache: live.cache, id: live.id)]
-  for _ in 0...10
+  cap = Generate.batch_width(backend)
+  for _ in 0...cap
     rows = rows.push(Generate.BatchRow(cache: Generate.start(), id: 1))
   end
 
-  try S.expect_error(Generate.step_batch(g, rows), "at most #{Generate.MAX_BATCH}")
+  try S.expect_error(Generate.step_batch(g, rows), "at most #{cap}")
   want = try Generate.generate(g, [1, 5, 2], 2)
   next = try Generate.step_batch(g, [Generate.BatchRow(cache: live.cache, id: live.id)])
   try Test.eq([live.id, next[0].id], want)
@@ -398,7 +404,7 @@ def over_cap_preflight(dir: String, backend: Tensor.Backend) -> Result[Void]
   ok()
 end
 
-## A batch over `Generate.MAX_BATCH` is refused before it reads a cache: the eleven rows still decode on their own.
+## A batch over `Generate.MAX_HOST_BATCH` is refused before it reads a cache: the eleven rows still decode on their own.
 def over_cap_refusal(dir: String, backend: Tensor.Backend) -> Result[Void]
   want = try standalone(dir, 2)
   m = try Qwen3.open("#{dir}/tiny", backend)
@@ -418,7 +424,7 @@ def over_cap_refusal(dir: String, backend: Tensor.Backend) -> Result[Void]
   extra = try Generate.step(g, Generate.start(), [1, 2, 3])
   try S.expect_error(Generate.step_batch(g, []), "at least one decode")
   too_many = rows + [Generate.BatchRow(cache: extra.cache, id: extra.id)]
-  try S.expect_error(Generate.step_batch(g, too_many), "at most #{Generate.MAX_BATCH}")
+  try S.expect_error(Generate.step_batch(g, too_many), "at most #{Generate.MAX_HOST_BATCH}")
   for r in 0...rows.size
     one = try Generate.step(g, rows[r].cache, [rows[r].id])
     try Test.eq(ids[r] + [one.id], want[r])

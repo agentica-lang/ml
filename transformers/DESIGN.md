@@ -23,7 +23,7 @@ keeps `F32` always. `Generate.open(m)` is the generator of a Qwen3 model, which
 holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and `Generate.generate(g, ids, max_new, stop,
 sampling)` decodes greedily, or by `sample.agc` (below); `start`, then `step` (the id with the largest logit) or
 `step_logits` per call, then `finish`, are the same by hand. `Generate.step_batch(g, rows)` is one greedy decode
-step for up to `Generate.MAX_BATCH` (10) decode-ready caches in one forward, each row with its own positions, mask,
+step for up to `Generate.batch_width` decode-ready caches (`MAX_BATCH`, 64, on XLA; `MAX_HOST_BATCH`, 10, elsewhere) in one forward, each row with its own positions, mask,
 capacity and cache; `step_pair` is its two-row wrapper. On XLA `Generate.step_slots(g, slots, rows)` steps a batch
 over a slot cache instead (ml#557): one key and one value tensor per layer, `[slots, kv_heads, room, head_dim]`, kept on
 the device; `fill_slot` writes a prefilled cache into a free slot, and a step writes each row at its `[slot,
@@ -143,8 +143,8 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   naming that fails is logged and the table is released unnamed.
 - `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
   and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
-  The width used is clamped to `Generate.batch_width` of the backend (10 on every real execution backend: reference,
-  ggml CPU/Vulkan, libtorch CPU, XLA CPU) and to the active rows, so `max_batch` over `max_active` still starts and
+  The width used is clamped to `Generate.batch_width` of the backend (64 on XLA; 10 on the other real execution
+  backends: reference, ggml CPU/Vulkan, libtorch CPU) and to the active rows, so `max_batch` over `max_active` still starts and
   `max_batch: 1` is the explicit singleton. A cursor turns the batches so active rows wider than the width all
   advance; a lone row and an inevitable remainder of one take `Generate.step`. On XLA, when every active row has a
   slot (`Serving.slotted?`: `max_active` at most the width, no pool), the decode steps run over a slot cache instead

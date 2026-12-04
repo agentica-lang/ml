@@ -22,6 +22,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1480,6 +1481,27 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   }
   if (short_of_memory) return failed(env, "out of memory");
   return xla_result_list_Buffer_ok(env, xla_list_Buffer_end(env, &list));
+}
+
+/* The free bytes of `device` (its limit less what is in use, `PJRT_Device_MemoryStats`), -1 when the plugin does not
+   tell its limit (the CPU plugin) or the device is not there. */
+an_term xla_free_bytes(an_env *env, int64_t device) {
+  const PJRT_Api *a = loaded();
+  PJRT_Error *err;
+  char ignored[8];
+
+  if (a == NULL || device < 0 || (uint64_t)device >= ndevices) return an_int(env, -1);
+  if (a->struct_size < offsetof(PJRT_Api, PJRT_Device_MemoryStats) + sizeof a->PJRT_Device_MemoryStats ||
+      a->PJRT_Device_MemoryStats == NULL)
+    return an_int(env, -1);
+  PJRT_Device_MemoryStats_Args m = {.struct_size = PJRT_Device_MemoryStats_Args_STRUCT_SIZE, .device = devices[device]};
+  err = a->PJRT_Device_MemoryStats(&m);
+  if (err != NULL) {
+    message_of(a, err, ignored, sizeof ignored);
+    return an_int(env, -1);
+  }
+  if (!m.bytes_limit_is_set || m.bytes_limit <= 0) return an_int(env, -1);
+  return an_int(env, m.bytes_limit > m.bytes_in_use ? m.bytes_limit - m.bytes_in_use : 0);
 }
 
 an_term xla_buffers(an_env *env) { return an_int(env, __atomic_load_n(&live_buffers, __ATOMIC_RELAXED)); }

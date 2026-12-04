@@ -65,6 +65,9 @@ extern module "xla"
   ## then those of the next, each that device's shard, and answers its outputs the same way. The call runs once:
   ## after the run it holds no buffer and no program, whatever the outputs keep it for.
   compute def execute(c: Call) -> Result[List[Buffer]]
+  ## The free bytes of `device`, its memory limit less what is in use, or -1 when the plugin does not tell its limit
+  ## (our CPU plugin) or there is no such device.
+  def free_bytes(device: Int) -> Int
   ## How many buffers are alive in the process, for a test.
   def buffers() -> Int
   ## How many programs the process has compiled (the misses of the cache), for a test.

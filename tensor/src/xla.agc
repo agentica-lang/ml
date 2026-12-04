@@ -606,6 +606,28 @@ def compile_peak() -> Int
   XlaRaw.compile_peak()
 end
 
+## The free bytes of each device of `device` (a group: each of its devices), its memory limit less what is in use
+## (`PJRT_Device_MemoryStats`): none when the plugin does not tell a limit (our CPU plugin) or the module is not there.
+def free_bytes(device: Types.Device) -> Result[Optional[Int]]
+  return ok(none) if !loaded?()
+  each = case device
+    Types.Device.Group(devices) -> devices
+    _ -> [device]
+  end
+
+  least = -1
+  for d in each
+    free = XlaRaw.free_bytes(try index_of(d, "free_bytes"))
+    return ok(none) if free < 0
+    if least < 0 or free < least
+      least = free
+    end
+  end
+
+  return ok(none) if least < 0
+  ok(some(least))
+end
+
 ## How many XLA buffers are alive in the process, for a test; 0 without the module.
 def buffers() -> Int
   return 0 if !loaded?()
