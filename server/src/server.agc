@@ -43,7 +43,7 @@ end
 ## `width` rows whose prompts are `length` tokens (`decoded`) at the KV `room` it is logged with. Over a slot cache
 ## (`Serving.slotted?`, ml#557) of `slots` slots of `room` rows: the writes of a prompt of `tokens` into the first slot
 ## and into another (`SlotFill`), the decode step of `width` slots (`SlotDecode`), and `count` prompts of `tokens`
-## prefilled together into fresh slots and into used ones (`SlotPrefill(count, tokens, slots, room)`, ml#587).
+## prefilled together into slots that hold caches (`SlotPrefill(count, tokens, slots, room)`, ml#587).
 enum WarmJob
   Prefill(Int)
   Grow(Int, Int)
@@ -624,21 +624,22 @@ def warm_grouped(
     growths = rooms.flat_map { |room| rooms.select { |f| f < room }.map { |from| WarmJob.Grow(from, room) } }
     if slotted
       growths = lengths.map { |n| WarmJob.SlotFill(n, Serving.batch_width(g, limits), limits.slot_room) }
-      together = lengths.flat_map { |n|
-        Serving.prefill_widths(g, limits, n).map { |w|
-          WarmJob.SlotPrefill(w, n, Serving.batch_width(g, limits), limits.slot_room)
-        }
-      }
-
-      growths = growths + together
     end
 
     grows = warm_jobs(o, device, growths, fill_at_once)
   end
 
   meet(meeting, i)
+  # the prompts prefilled together are prompt plans, compiled with other flags than the fills: a group of their own
+  together: Result[Void] = ok()
+  if prompts.ok? and grows.ok?
+    together = warm_jobs(o, device, prefill_jobs(g, limits, lengths), fill_at_once)
+  end
+
+  meet(meeting, i)
   try prompts
   try grows
+  try together
   # the steps of `warmup` are the decode steps at room 8, which `decodes` holds (`warm_rooms` starts there)
   precompiled(o, device, decodes, fill_at_once)
   w = try warmup(g, limits, i % 2 == 1)
@@ -706,6 +707,15 @@ def log_audits(o: Opened) -> Void
   IO.flush()
 end
 
+## The `SlotPrefill` jobs of prompts of each of `lengths`: one per count `Serving.prefill_widths` allows, none where
+## the run is not over slots.
+def prefill_jobs(g: Generate.Generator, limits: Serving.Limits, lengths: List[Int]) -> List[WarmJob]
+  slots = Serving.batch_width(g, limits)
+  lengths.flat_map { |n|
+    Serving.prefill_widths(g, limits, n).map { |w| WarmJob.SlotPrefill(w, n, slots, limits.slot_room) }
+  }
+end
+
 def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
   case job
     WarmJob.Prefill(tokens) ->
@@ -731,13 +741,9 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       ok()
     WarmJob.SlotPrefill(count, tokens, slots, room) ->
       prompts = (0...count).map { |k| Generate.SlotPrompt(slot: k, ids: List.repeat(0, tokens)) }
-      q = (try Generate.prefill_slots(g, try Generate.open_slots(slots, room), prompts)).slots
-      for k in 0...count
-        q = Generate.release_slot(q, k)
-      end
-
-      q = (try Generate.prefill_slots(g, q, prompts)).slots
-      Generate.close_slots(q)
+      # into slots that hold caches, as serving runs them (`Serving.prefilled_together`)
+      q = Generate.release_slot(try filled_slot(g, try Generate.open_slots(slots, room), 0, tokens), 0)
+      Generate.close_slots((try Generate.prefill_slots(g, q, prompts)).slots)
       ok()
   end
 end

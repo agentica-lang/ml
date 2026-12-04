@@ -61,7 +61,6 @@ All packages are released together at one version, each on its own tag, `<packag
 ### transformers
 
 - `Generate.prefill_slots(g, slots, prompts)` runs several prompts in one graph on XLA, straight into their free slots, and the serving scheduler uses it for prompts that wait together (up to `Serving.PREFILL_BATCH_TOKENS` tokens a graph) instead of one prompt per step (ml#587).
-
 - `Qwen4Gguf.open(path, backend, weights:)` accepts `F32`, `Q8_0`, and `Q4_K` on ggml, keeping rank-2 and rank-3 weights quantized (`Q4_K`, `Q6_K`, `Q8_0`, split MoE `up`, merged `attn_qkv_gate`, and in-graph V-head tiling via `tiled_v`), and reads `per_layer_token_embd.weight` lazily per token via `Tensor.rows_from_file` (`Q5_0` or `F32`) in both `Qwen4Exp.run` and `Generate` without loading the full table (ml#576).
 - `Qwen4Gguf.open` loads `qwen4exp` F32 GGUF checkpoints into `Qwen4Exp` (ml#576).
 - `Bpe.open_gguf` reads the `qwen4` pre-tokenizer (`PATTERN_MARKS`, `ignore_merges`, no NFC normalization), and `Chat.apply("qwen4_moe", ...)` formats its chat prompt with `reasoning_effort` (ml#576).

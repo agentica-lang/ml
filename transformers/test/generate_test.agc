@@ -1100,6 +1100,36 @@ def test_xla_prompts_prefilled_together_into_slots_give_the_ids_of_each_alone() 
         end
 
         try Test.eq(got, want)
+        # a short prompt into the slot of the longest sequence, which ended, reads none of its rows
+        short = [7, 3]
+        alone = try Generate.generate(g, short, 4)
+        slots = Generate.release_slot(slots, 0)
+        again = try Generate.prefill_slots(g, slots, [Generate.SlotPrompt(slot: 0, ids: short)])
+        slots = again.slots
+        reused = again.ids
+        for _ in 0...3
+          stepped = try Generate.step_slots(g, slots, [Generate.SlotRow(slot: 0, id: reused.last)])
+          slots = stepped.slots
+          reused = reused.push(stepped.ids[0])
+        end
+
+        try Test.eq(reused, alone)
+        # into used slots the graph writes the caches in place, and sealed plans without a graph refuse it before
+        # it runs
+        texts = try Generate.plan_texts(g)
+        for key in texts.keys.select { |k| k.start_with?("slots prefill ") and k.end_with?(" false") }
+          try Test.eq(texts[key].split("tf.aliasing_output").size - 1, 2 * m.config.num_hidden_layers)
+        end
+
+        try Generate.seal(g)
+        slots = Generate.release_slot(slots, 0)
+        try Test.assert(
+          Generate.prefill_ready?(g, slots, [Generate.SlotPrompt(slot: 0, ids: short)]),
+          "a warmed prefill",
+        )
+
+        three = (0...3).map { |k| Generate.SlotPrompt(slot: k, ids: short) }
+        try Test.assert(!Generate.prefill_ready?(g, Generate.release_slot(slots, 2), three), "an unwarmed prefill")
         Generate.close_slots(slots)
         Generate.close(g)
         Qwen3.close_model(m)

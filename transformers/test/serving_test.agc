@@ -202,14 +202,17 @@ def test_twelve_rows_share_a_graph_of_sixteen_slots_on_xla() -> Result[Void]
       try Test.error?(Serving.start(g, Serving.Limits(max_active: 17, max_batch: 16)))
       try Test.error?(Serving.start(g, Serving.Limits(max_active: 16, max_batch: 16, kv_blocks: 64)))
       server = try Serving.start(g, limits)
+      # the first prompt runs alone into slots that hold no cache yet, and the others wait together after it
+      first: Channel[Serving.Event] = Channel.new(32)
+      try Serving.submit(server, prompts[0], 3, [], first)
+      got = [try collect(first)]
       replies: List[Channel[Serving.Event]] = []
-      for p in prompts
+      for p in prompts.drop(1)
         reply: Channel[Serving.Event] = Channel.new(32)
         try Serving.submit(server, p, 3, [], reply)
         replies = replies.push(reply)
       end
 
-      got: List[List[Int]] = []
       for reply in replies
         got = got.push(try collect(reply))
       end

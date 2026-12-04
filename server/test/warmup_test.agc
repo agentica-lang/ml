@@ -285,6 +285,23 @@ def test_warmup_runs_before_readiness_and_cleans_up_on_failure() -> Result[Void]
   end
 end
 
+## Prompts prefilled together are warm jobs over XLA's slots only (ml#587): none where a run has no slots, and such a
+## job fails there rather than warming nothing.
+def test_prompts_prefilled_together_are_warmed_over_slots_only() -> Result[Void]
+  with_chat do |dir|
+    m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
+    g = try Generate.open(m)
+    limits = Serving.Limits(max_active: 4, max_batch: 4)
+    try Test.eq(Server.prefill_jobs(g, limits, [1, 15]).size, 0)
+    job = Server.WarmJob.SlotPrefill(2, 3, 4, 16)
+    try Test.eq(Server.label(job), "slot prefill count=2 tokens=3 slots=4 room=16")
+    ran = Server.run_job(g, job)
+    Generate.close(g)
+    Qwen3.close_model(m)
+    Test.error?(ran)
+  end
+end
+
 ## `Server.warmup` refuses invalid limits before touching the generator.
 def test_warmup_refuses_invalid_limits() -> Result[Void]
   with_chat do |dir|

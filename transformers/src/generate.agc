@@ -418,7 +418,7 @@ def prefill_slots(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> Resu
 
   longest = prompts.map { |p| p.ids.size }.max.unwrap!
   span = prompt_span(g, longest)
-  room = [Padded.capacity(longest + 1, s.limit), span, slots.reserve].max.unwrap!
+  room = prefill_room(g, slots, longest)
   ready = try slots_grown(c, slots, room)
   fed = prompt_inputs(prompts, span, s.backend)
   if not fed.ok?
@@ -428,14 +428,13 @@ def prefill_slots(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> Resu
 
   capacity = ready.lengths.size
   fresh = ready.keys.empty?
-  room = [slot_room(ready), room].max.unwrap!
   dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
   split = KvDecoder.grouped?(s.backend)
   args = fed.unwrap! + ready.keys + ready.values
   slab = Slab(capacity: capacity, room: room, dtype: dtype, split: split, fresh: fresh)
   plan = Stepping.planned(
     c.plans,
-    "slots prefill #{prompts.size} #{span} #{room} #{capacity} #{fresh}",
+    prefill_key(g, slots, prompts),
     [],
     [],
     args.map { |t| Trace.spec_of(t) },
@@ -478,6 +477,25 @@ end
 
 ## The length `prefill_slots` pads prompts of at most `longest` ids to (`Padded.capacity`): one plan per span.
 def prompt_span(g: Generator, longest: Int) -> Int = Padded.capacity(longest, core(g).stepper.limit)
+
+## Whether `prefill_slots(g, slots, prompts)` would run its graph now: a sealed generator without its plan, or plans
+## busy past the lookup's wait, refuse it, and a caller then runs the prompts alone instead of losing `slots`.
+def prefill_ready?(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> Bool
+  return false if prompts.empty?
+  Stepping.ready?(core(g).plans, prefill_key(g, slots, prompts))
+end
+
+## The rows of every slot after `prefill_slots` of prompts of at most `longest` ids into `slots`.
+def prefill_room(g: Generator, slots: Slots, longest: Int) -> Int
+  s = core(g).stepper
+  [Padded.capacity(longest + 1, s.limit), prompt_span(g, longest), slots.reserve, slot_room(slots)].max.unwrap!
+end
+
+def prefill_key(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> String
+  longest = prompts.map { |p| p.ids.size }.max.unwrap!
+  span = prompt_span(g, longest)
+  "slots prefill #{prompts.size} #{span} #{prefill_room(g, slots, longest)} #{slots.lengths.size} #{slots.keys.empty?}"
+end
 
 ## Closes the tensors of `slots`: every sequence of it ends.
 def close_slots(slots: Slots) -> Void
@@ -1088,11 +1106,12 @@ def prompt_batch(
   values: List[Tensor.Tensor] = []
   for i in 0...layers
     b = m.stack.blocks[i]
-    heads = try Nn.project(b.attention, try Nn.layer_norm(b.norm1, h), try Nn.layer_norm(b.norm1, h))
+    x = try Nn.layer_norm(b.norm1, h)
+    heads = try Nn.project(b.attention, x, x)
     old_key = try slab_of(xs, 3 + i, heads.key, slab)
     old_value = try slab_of(xs, 3 + layers + i, heads.value, slab)
-    key = try Tensor.slot_rows(old_key, try token_rows(heads.key), pairs)
-    value = try Tensor.slot_rows(old_value, try token_rows(heads.value), pairs)
+    key = try Tensor.slot_rows(old_key, try KvDecoder.kept(try token_rows(heads.key), slab.split), pairs)
+    value = try Tensor.slot_rows(old_value, try KvDecoder.kept(try token_rows(heads.value), slab.split), pairs)
     if slab.fresh
       key = try KvDecoder.kept(key, slab.split)
       value = try KvDecoder.kept(value, slab.split)
