@@ -312,3 +312,70 @@ def test_ggml_runs_k_quant_moe_matching_f32_dequant() -> Result[Void]
     check_quant_moe_routing(kept_gu, kept_dn, f32_gu, f32_dn, x, r1, r2, experts, width, "q4_k/q6_k moe")
   end
 end
+
+## Split `gate_up` + `up: some(...)` matches the fused golden on Reference and ggml CPU, and refuses a mismatched `up`.
+def test_split_up_matches_fused_moe_and_refuses_bad_up_shape() -> Result[Void]
+  for c in (try golden()).cases
+    p = try block_of(c, S.REF)
+    gate = try Tensor.slice(p.gate_up, [0, 0, 0], [c.experts, c.inner, c.width])
+    up = try Tensor.slice(p.gate_up, [0, c.inner, 0], [c.experts, 2 * c.inner, c.width])
+    split_p = p.with(gate_up: gate, up: some(up))
+    out = try Moe.moe(split_p, try S.f32(c.x, [c.tokens, c.width]))
+    try S.expect_close(try S.floats_of(out), c.out, ABS, REL, "split #{c.name}")
+  end
+
+  c = (try golden()).cases[0]
+  p = try block_of(c, S.REF)
+  bad_up = try Tensor.zeros([c.experts, c.inner + 1, c.width], Tensor.Dtype.F32, S.REF)
+  try Test.error?(Moe.moe(p.with(up: some(bad_up)), try S.f32(c.x, [c.tokens, c.width])))
+
+  return ok() if !try S.ggml_present()
+  p_cpu = try block_of(c, S.CPU)
+  x_cpu = try S.f32(c.x, [c.tokens, c.width], S.CPU)
+  out_cpu = try Trace.eval([x_cpu, p_cpu.router.w, p_cpu.gate_up, p_cpu.down]) do |t|
+    g_cpu = try Tensor.slice(t[2], [0, 0, 0], [c.experts, c.inner, c.width])
+    u_cpu = try Tensor.slice(t[2], [0, c.inner, 0], [c.experts, 2 * c.inner, c.width])
+    Moe.moe(p_cpu.with(router: p_cpu.router.with(w: t[1]), gate_up: g_cpu, up: some(u_cpu), down: t[3]), t[0])
+  end
+
+  S.expect_close(try S.floats_of(out_cpu), c.out, GGML_ABS, REL, "split cpu #{c.name}")
+end
+
+## Quantized split `Q4_K` `gate_up` + `Q4_K` `up` and `Q6_K` `down` experts match `F32` dequantization on ggml CPU.
+def test_ggml_runs_split_k_quant_moe_matching_f32_dequant() -> Result[Void]
+  return ok() if !try S.ggml_present()
+
+  experts = 3
+  width = 256
+  inner = 256
+  tokens = 2
+  g_bytes = tiled_blocks(q4k_pool(), experts * inner)
+  u_bytes = tiled_blocks(q4k_pool().drop(3) + q4k_pool().take(3), experts * inner)
+  dn_bytes = tiled_blocks(q6k_pool(), experts * width)
+  blob = Bytes.concat([g_bytes, u_bytes, dn_bytes])
+  u_at = g_bytes.size
+  dn_at = u_at + u_bytes.size
+  with_file("moe-split-kq", blob) do |path|
+    kg = try Tensor.from_file(path, 0, [experts, inner, width], Tensor.FloatFormat.Q4_K, S.CPU, Tensor.Dtype.Q4_K)
+    ku = try Tensor.from_file(path, u_at, [experts, inner, width], Tensor.FloatFormat.Q4_K, S.CPU, Tensor.Dtype.Q4_K)
+    kd = try Tensor.from_file(path, dn_at, [experts, width, inner], Tensor.FloatFormat.Q6_K, S.CPU, Tensor.Dtype.Q6_K)
+    fg = try Tensor.from_file(path, 0, [experts, inner, width], Tensor.FloatFormat.Q4_K, S.CPU)
+    fu = try Tensor.from_file(path, u_at, [experts, inner, width], Tensor.FloatFormat.Q4_K, S.CPU)
+    fd = try Tensor.from_file(path, dn_at, [experts, width, inner], Tensor.FloatFormat.Q6_K, S.CPU)
+    xs = (0...(tokens * width)).to_a.map { |i| ((i * 5) % 11 - 5).to_f / 16.0 }
+    x = try S.f32(xs, [tokens, width], S.CPU)
+    r = (0...(experts * width)).to_a.map { |i| ((i * 3) % 9 - 4).to_f / 16.0 }
+    router = Nn.Dense(w: try S.f32(r, [experts, width], S.CPU), b: none, out_in: true)
+    p_kept = Moe.Moe(router: router, gate_up: kg, up: some(ku), down: kd, top_k: 2, activation: Nn.Activation.Silu)
+    p_f32 = Moe.Moe(router: router, gate_up: fg, up: some(fu), down: fd, top_k: 2, activation: Nn.Activation.Silu)
+    got = try Trace.eval([x, p_kept.router.w, kg, ku, kd]) do |t|
+      Moe.moe(p_kept.with(router: p_kept.router.with(w: t[1]), gate_up: t[2], up: some(t[3]), down: t[4]), t[0])
+    end
+
+    want = try Trace.eval([x, p_f32.router.w, fg, fu, fd]) do |t|
+      Moe.moe(p_f32.with(router: p_f32.router.with(w: t[1]), gate_up: t[2], up: some(t[3]), down: t[4]), t[0])
+    end
+
+    S.expect_close(try S.floats_of(got), try S.floats_of(want), 0.05, 0.02, "split q4_k/q6_k moe")
+  end
+end

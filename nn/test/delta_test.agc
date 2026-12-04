@@ -5,6 +5,7 @@
 import Delta from "../src/delta"
 import Init from "../src/init"
 import Nn from "../src/nn"
+import ShapeRules from "pkg/tensor/shape_rules"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
@@ -282,4 +283,87 @@ def test_a_layer_that_the_rule_cannot_run_is_an_error() -> Result[Void]
   try Test.error?(Delta.delta_start(p.with(key_dim: 4, value_dim: 8), S.REF))
   try Test.error?(Delta.gated_delta_net(p.with(conv: try S.f32(c.conv, [c.hidden * 4 * 4])), x, start))
   Test.error?(Delta.gated_delta_net(p, try Tensor.reshape(x, [1, c.tokens, c.hidden]), start))
+end
+
+def permute_v_rows(t: Tensor.Tensor, skip: Int, dim: Int, order: List[Int]) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(t)
+  parts: List[Tensor.Tensor] = []
+  if skip > 0
+    zero_tail = shape.drop(1).map { |_| 0 }
+    parts = parts.push(try Tensor.slice(t, [0] + zero_tail, [skip] + shape.drop(1)))
+  end
+
+  zero_tail = shape.drop(1).map { |_| 0 }
+  for h in order
+    at = skip + h * dim
+    parts = parts.push(try Tensor.slice(t, [at] + zero_tail, [at + dim] + shape.drop(1)))
+  end
+
+  Tensor.concat(parts, 0)
+end
+
+## Merged `qkv_gate` (`[qkv | z]`) and GGUF-tiled value heads (`tiled_v: true` via `ShapeRules.v_head_order`) match
+## the split/grouped golden on the reference and on ggml CPU.
+def test_qkv_gate_and_tiled_v_match_hugging_face() -> Result[Void]
+  for c in (try golden()).cases
+    p = try layer_of(c, S.REF)
+    x = try S.f32(c.x, [c.tokens, c.hidden])
+    merged = Nn.Dense(w: try Tensor.concat([p.qkv.w, p.z.w], 0), b: none, out_in: true)
+    r_gate = try Delta.gated_delta_net(p.with(qkv_gate: some(merged)), x, try Delta.delta_start(p, S.REF))
+    try S.expect_close(try S.floats_of(r_gate.out), c.out, ABS, REL, "qkv_gate #{c.value_heads}")
+
+    if c.value_heads > c.key_heads
+      inv = ShapeRules.v_head_order(c.value_heads / c.key_heads, c.value_heads)
+      qk = 2 * c.key_heads * c.width
+      p_tiled = p.with(
+        qkv: p.qkv.with(w: try permute_v_rows(p.qkv.w, qk, c.width, inv)),
+        z: p.z.with(w: try permute_v_rows(p.z.w, 0, c.width, inv)),
+        b: p.b.with(w: try permute_v_rows(p.b.w, 0, 1, inv)),
+        a: p.a.with(w: try permute_v_rows(p.a.w, 0, 1, inv)),
+        conv: try permute_v_rows(p.conv, qk, c.width, inv),
+        dt_bias: try permute_v_rows(p.dt_bias, 0, 1, inv),
+        a_log: try permute_v_rows(p.a_log, 0, 1, inv),
+        output: p.output.with(
+          w: try Tensor.transpose(try permute_v_rows(try Tensor.transpose(p.output.w), 0, c.width, inv)),
+        ),
+        tiled_v: true,
+      )
+
+      merged_tiled = Nn.Dense(w: try Tensor.concat([p_tiled.qkv.w, p_tiled.z.w], 0), b: none, out_in: true)
+
+      r_tiled = try Delta.gated_delta_net(
+        p_tiled.with(qkv_gate: some(merged_tiled)),
+        x,
+        try Delta.delta_start(p_tiled, S.REF),
+      )
+
+      try S.expect_close(try S.floats_of(r_tiled.out), c.out, ABS, REL, "tiled_v + qkv_gate #{c.value_heads}")
+    end
+  end
+
+  return ok() if !try S.ggml_present()
+  c = (try golden()).cases[1]
+  p_cpu = try layer_of(c, S.CPU)
+  x_cpu = try S.f32(c.x, [c.tokens, c.hidden], S.CPU)
+  start_cpu = try Delta.delta_start(p_cpu, S.CPU)
+  out_cpu = try Trace.eval([
+    x_cpu, start_cpu.conv, start_cpu.recurrent, p_cpu.qkv.w, p_cpu.z.w, p_cpu.b.w, p_cpu.a.w, p_cpu.conv,
+    p_cpu.dt_bias, p_cpu.a_log, p_cpu.norm, p_cpu.output.w,
+  ]) do |t|
+    w_qg = try Tensor.concat([t[3], t[4]], 0)
+    q = p_cpu.with(
+      qkv_gate: some(Nn.Dense(w: w_qg, b: none, out_in: true)),
+      b: p_cpu.b.with(w: t[5]),
+      a: p_cpu.a.with(w: t[6]),
+      conv: t[7],
+      dt_bias: t[8],
+      a_log: t[9],
+      norm: t[10],
+      output: p_cpu.output.with(w: t[11]),
+    )
+
+    ok((try Delta.gated_delta_net(q, t[0], Delta.DeltaState(conv: t[1], recurrent: t[2]))).out)
+  end
+
+  S.expect_close(try S.floats_of(out_cpu), c.out, ABS, REL, "qkv_gate ggml")
 end

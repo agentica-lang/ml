@@ -7,10 +7,13 @@ import Nn from "nn"
 import Tensor from "pkg/tensor/tensor"
 
 ## `qkv`, `z`, `b` and `a` are the projections of the input, stored `[outputs, inputs]` (`out_in`), with no bias.
+## When `qkv_gate` is `some(qg)`, one merged projection (`[channels + values, width]`) produces `[qkv | z]` in the graph
+## so a quantized weight need not be sliced at load time.
 ## `conv` is the depthwise convolution over the `qkv` channels, `[channels, taps]` (a checkpoint has `[channels, 1,
 ## taps]`). `dt_bias` and `a_log` are per value head, `norm` is the weight of the gated RMS norm over a value head.
-## Each key head serves `value_heads / key_heads` value heads. With `sigmoid_gate` (Qwen4-Exp's `output_gate_type:
-## sigmoid`) the gated norm gates by `sigmoid(z)` in place of `silu(z)`.
+## Each key head serves `value_heads / key_heads` value heads (`tiled_v: true` repeats keys and queries in GGUF tiled
+## order `[v_heads / k_heads, k_heads]` instead of Hugging Face grouped order so V-head weights stay untouched). With
+## `sigmoid_gate` (Qwen4-Exp's `output_gate_type: sigmoid`) the gated norm gates by `sigmoid(z)` in place of `silu(z)`.
 ## The `eps` of the L2 normalization of the queries and the keys (Hugging Face's `l2norm`).
 L2_EPS = 0.000001
 
@@ -30,6 +33,8 @@ struct GatedDeltaNet
   value_dim: Int
   eps: Float = 0.000001
   sigmoid_gate: Bool = false
+  qkv_gate: Optional[Nn.Dense] = none
+  tiled_v: Bool = false
 end
 
 ## What a sequence leaves for the next call: the last `taps - 1` rows of the convolution's input `[taps - 1,
@@ -184,7 +189,8 @@ def gated_delta_net(
   tokens = Tensor.shape(x)[0]
   keys = p.key_heads * p.key_dim
   values = p.value_heads * p.value_dim
-  mixed = try causal_conv1d(try Nn.dense(p.qkv, x), p.conv, state.conv, padding.map { |pad| pad.keep })
+  projected = try project_qkv_z(p, x, tokens, 2 * keys + values, values)
+  mixed = try causal_conv1d(projected[0], p.conv, state.conv, padding.map { |pad| pad.keep })
   active = try Tensor.silu(mixed.out)
   q = try Tensor.reshape(try Tensor.slice(active, [0, 0], [tokens, keys]), [tokens, p.key_heads, p.key_dim])
   k = try Tensor.reshape(try Tensor.slice(active, [0, keys], [tokens, 2 * keys]), [tokens, p.key_heads, p.key_dim])
@@ -193,8 +199,8 @@ def gated_delta_net(
     [tokens, p.value_heads, p.value_dim],
   )
 
-  q = try repeated(try Tensor.l2_norm(q, L2_EPS), p.value_heads / p.key_heads)
-  k = try repeated(try Tensor.l2_norm(k, L2_EPS), p.value_heads / p.key_heads)
+  q = try repeated(try Tensor.l2_norm(q, L2_EPS), p.value_heads / p.key_heads, p.tiled_v)
+  k = try repeated(try Tensor.l2_norm(k, L2_EPS), p.value_heads / p.key_heads, p.tiled_v)
   per_head = [tokens, p.value_heads]
   beta = try Tensor.sigmoid(try Nn.dense(p.b, x))
   stretched = try Tensor.softplus(try Tensor.add(try Nn.dense(p.a, x), try Tensor.broadcast_to(p.dt_bias, per_head)))
@@ -212,7 +218,7 @@ def gated_delta_net(
   rows = [tokens * p.value_heads, p.value_dim]
   gated = try gated_rms_norm(
     try Tensor.reshape(r.out, rows),
-    try Tensor.reshape(try Nn.dense(p.z, x), rows),
+    try Tensor.reshape(projected[1], rows),
     p.norm,
     p.eps,
     p.sigmoid_gate,
@@ -224,16 +230,38 @@ end
 
 private
 
+def project_qkv_z(
+  p: GatedDeltaNet,
+  x: Tensor.Tensor,
+  tokens: Int,
+  qkv_width: Int,
+  v_width: Int,
+) -> Result[List[Tensor.Tensor]]
+  case p.qkv_gate
+    some(qg) ->
+      both = try Nn.dense(qg, x)
+      qkv = try Tensor.slice(both, [0, 0], [tokens, qkv_width])
+      z = try Tensor.slice(both, [0, qkv_width], [tokens, qkv_width + v_width])
+      ok([qkv, z])
+    none -> ok([try Nn.dense(p.qkv, x), try Nn.dense(p.z, x)])
+  end
+end
+
 def if_real(live: Bool) -> Float
   return 1.0 if live
   0.0
 end
 
-## `x` `[tokens, heads, width]` with each head repeated `times` times in a row (`repeat_interleave` on the head axis),
-## which is how Hugging Face gives the value heads their key heads (ggml's own broadcast is tiled instead).
-def repeated(x: Tensor.Tensor, times: Int) -> Result[Tensor.Tensor]
+## `x` `[tokens, heads, width]` with each head repeated `times` times: grouped (`repeat_interleave`, Hugging Face) when
+## `tiled` is false, or tiled (`[times, heads]`, llama.cpp GGUF) when `tiled` is true.
+def repeated(x: Tensor.Tensor, times: Int, tiled: Bool) -> Result[Tensor.Tensor]
   return ok(x) if times == 1
   s = Tensor.shape(x)
+  if tiled
+    spread = try Tensor.broadcast_to(try Tensor.reshape(x, [s[0], 1, s[1], s[2]]), [s[0], times, s[1], s[2]])
+    return Tensor.reshape(spread, [s[0], times * s[1], s[2]])
+  end
+
   spread = try Tensor.broadcast_to(try Tensor.reshape(x, [s[0], s[1], 1, s[2]]), [s[0], s[1], times, s[2]])
   Tensor.reshape(spread, [s[0], s[1] * times, s[2]])
 end
