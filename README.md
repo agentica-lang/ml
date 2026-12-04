@@ -1,9 +1,9 @@
 # ml
 
 Machine learning for Agentica: tensors, training and inference over a
-reference backend, libtorch, ggml (CPU and Vulkan) and XLA (CPU). The API is
-functional, in the style of JAX and Nx: values are immutable, and a training
-step returns new parameters.
+reference backend, libtorch, ggml (CPU and Vulkan) and XLA (CPU and AWS
+Neuron). The API is functional, in the style of JAX and Nx: values are
+immutable, and a training step returns new parameters.
 
 Status: in progress. The API is not stable yet.
 
@@ -20,8 +20,8 @@ runs about 1.5 times slower than whisper.cpp on CPU and about 1.7 times
 slower on Vulkan (jfk). The numbers and the machine are in
 [`benchmarks/README.md`](benchmarks/README.md).
 
-Not yet: what the [roadmap](roadmap.md) lists, from placement of a model across
-GPU and RAM to CUDA, serving and distributed training.
+Not yet: what the [roadmap](roadmap.md) lists, from CUDA and NKI kernels to
+distributed training.
 
 The tensor stack is designed in [`tensor/DESIGN.md`](tensor/DESIGN.md) and the
 original design is in [issue #1](https://github.com/agentica-lang/ml/issues/1).
@@ -36,13 +36,14 @@ tag. The API is not stable yet, so expect changes between versions.
 
 | Folder | What | Needs |
 |---|---|---|
-| `tensor/` | the tensor API, the backend interface, a slow reference backend in Agentica, the libtorch (eager) backend behind a thin C++ layer, the ggml backend (CPU and Vulkan), which runs a traced function as one graph, and the XLA backend (CPU), which compiles it with the PJRT plugin | nothing native for the reference backend; libtorch (2.4.1 to 2.9 work; CI tests Ubuntu's `libtorch-dev`, 2.9.1 today), **optional**, for `Backend.Torch`; ggml (the `third_party/ggml` submodule, built by `tensor/tools/build-engine.sh`), **optional**, for `Backend.Ggml`; the XLA plugin (`agentica tools/install_xla.agc`), **optional**, for `Backend.Xla` |
+| `tensor/` | the tensor API, the backend interface, a slow reference backend in Agentica, the libtorch (eager) backend behind a thin C++ layer, the ggml backend (CPU and Vulkan), which runs a traced function as one graph, and the XLA backend (CPU and AWS Neuron), which compiles it with the PJRT plugin | nothing native for the reference backend; libtorch (2.4.1 to 2.9 work; CI tests Ubuntu's `libtorch-dev`, 2.9.1 today), **optional**, for `Backend.Torch`; ggml (the `third_party/ggml` submodule, built by `tensor/tools/build-engine.sh`), **optional**, for `Backend.Ggml`; the XLA CPU plugin (`agentica tools/install_xla.agc`) or the Neuron PJRT plugin, **optional**, for `Backend.Xla` |
 | `nn/` | functional layers, forward only: dense, layer norm, embeddings, convolution, attention (grouped-query, rotary), MLP, transformer encoder and decoder blocks and stacks, seeded initializers, a mixture-of-experts block and the Gated DeltaNet layer of Qwen3.5 | `tensor` |
 | `train/` | losses (`mse`, binary and softmax cross-entropy), optimizers (SGD, Adam, AdamW), a data loader (seeded shuffle, background prefetch), the training loop over `tensor/`'s gradients, training part of a model and LoRA adapters | `tensor`, `hub`, `nn` |
 | `hub/` | `safetensors` checkpoints (one file or sharded with an index) and GGUF files, and `nn` layers loaded from them by name | `tensor`, `nn` |
 | `asr/` | Whisper in Agentica: the model forward loaded from a Hugging Face checkpoint, its log-mel frontend, its tokenizer and `transcribe` (greedy decoding with a KV cache, language detection, timestamps, translation) for audio of any length, in windows of 30 s that seek; on the reference backend, libtorch and ggml (CPU and Vulkan) | `tensor`, `nn`, `hub` |
 | `transformers/` | BERT, DistilBERT, Qwen3, Qwen2.5, Qwen3.5 (text and images), LFM3 and IBM Granite MoE (the forward and generation with a KV cache), SmolVLM (a chat with an image) and ResNet-18/50, ViT-B/16 (image classification) and CLIP ViT-B/32 (image and text embeddings, zero-shot) from Hugging Face checkpoints, and the WordPiece and byte-level BPE tokenizers, which give Hugging Face's ids | `tensor`, `nn`, `hub`, `train` (for the fine-tune tool of `tools/`) |
 | `vision/` | images for tensors: libvips decodes and transforms them (resize, crops, flip), their pixels reach a tensor as one buffer, `normalize` runs on the backend, and a folder per class makes batches for `train`'s loader | `tensor`, the `image` package (libvips with its development files) |
+| `server/` | OpenAI-compatible HTTP/SSE chat server over Qwen3 with continuous batching, KV prefix reuse, `/metrics`, and multi-core Neuron replicas (`--split`, `--compile-cache`) | `tensor`, `nn`, `hub`, `transformers` |
 | `whisper/` | a binding over the pinned whisper.cpp engine, with WAV reading, microphone capture and long-audio chunking | whisper.cpp (a submodule), a C/C++ compiler |
 
 An inference app depends on `nn` and one backend; a training app adds `train`.

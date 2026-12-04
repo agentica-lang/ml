@@ -86,10 +86,10 @@ call the module, so both have to be declared here (`DESIGN.md` §1, §2, §7).
 
 ## What is implemented, and what is not
 
-`DESIGN.md` §3.1 names 52 primitives. Both backends compute them: the
-**reference computes all 52**, and the **libtorch backend implements 51** and
+`DESIGN.md` §3.1 names the primitives. The **reference computes all of them**,
+and the **libtorch backend implements all of the groups below except `to_device`** and
 answers `error("<op> is not implemented on the torch backend yet (see tensor/README.md)")` for the
-other one, so the gap is an error naming the op, never a wrong number. Every
+missing ones, so the gap is an error naming the op, never a wrong number. Every
 implemented one is checked against the reference on the same inputs, values and
 shape/dtype, plus its error paths.
 

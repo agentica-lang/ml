@@ -92,7 +92,7 @@ Tensor  = { shape: Shape, dtype: Dtype, backend: Backend, handle: Handle }
 is **derived**: pure Agentica code over primitives, shared by all backends
 and therefore tested once.
 
-### 3.1 Primitives (the backend contract, 52 ops)
+### 3.1 Primitives (the backend contract)
 
 Creation: `zeros, ones, empty, full, like, arange, scalar_to_tensor`.
 Elementwise: `add, sub, mul, div, neg, exp, log, sqrt, pow, relu, sigmoid,

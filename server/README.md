@@ -203,7 +203,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `--max-queue-wait-ms` (30000 ms by default) before admission to an active slot expires at the next round boundary and
   is refused before the head with a 503 (`serving: queue wait expired`), freeing its pending slot without affecting
   active requests. Up to `--max-batch` of the
-  decode-ready ones step as one graph (two by default, ten at most, clamped to the live rows), so a stream's tokens
+  decode-ready ones step as one graph (two by default, ten at most, or 64 over an XLA slot cache, clamped to the live rows), so a stream's tokens
   do not depend on what it is batched with.
 - A client that disconnects is noticed on the next write that fails or times out, never sooner: the sequence is then
   dropped and its slot freed. There is no read of the socket to notice it earlier, so a sequence whose client left
