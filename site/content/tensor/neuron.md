@@ -64,7 +64,7 @@ export AGENTICA_ML_NEURON_DECODE_FLAGS="--auto-cast matmult --model-type=transfo
 
 Every program, overrides included, also gets `--hbm-scratchpad-page-size=N` when `NEURON_SCRATCHPAD_PAGE_SIZE` is `N` MB, because the runtime runs every program with the page it opened with (512 MB by default). An aliased buffer larger than the page, such as a layer's KV cache that a step writes in place, is copied instead. `Qwen3.open` (and `Qwen3.load`) on a NeuronCore asks for a page that holds one sequence's keys of a layer at every position (`Tensor.xla_scratchpad(bytes)`): before the plugin opens it sets the variable when the default is too small, and after, it fails with the value to set. A value you set wins. A paged pool or a batch of rows holds more than one sequence and is not counted. The new flags change the key of every prompt and decode program in Neuron's compile cache, so the first run after them compiles cold.
 
-The flags are built from `NEURON_CC_FLAGS` as it was when the XLA plugin opened; changing it later in the process is not supported. The same function with other flags is another program, compiled once more. Neuron's compile cache keys a program by a hash of its flags as well. That the plugin reads the flags at each compile, and the speed of each set, are not checked on inf2 yet ([ml#490](https://github.com/agentica-lang/ml/issues/490)).
+The flags are built from `NEURON_CC_FLAGS` as it was when the XLA plugin opened; changing it later in the process is not supported. The same function with other flags is another program, compiled once more. Neuron's compile cache keys a program by a hash of its flags as well.
 
 ## Check it
 
@@ -109,7 +109,7 @@ TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 200000000 --only xla
 
 `tools/bench_qwen.agc DIR xla` times Qwen3 decoding; `BATCH=n` decodes `n` rows at once. On an `inf2.8xlarge` core, with Qwen3-0.6B, `WEIGHTS=bf16`, `NEURON_CC_FLAGS="--auto-cast matmult"`, a 128-token prompt and 64 new tokens, decoding gave 110, 144 and 197 tokens per second for 1, 2 and 4 rows. On an `inf2.xlarge` core with the same settings, the decode steps write the KV cache in place ([ml#491](https://github.com/agentica-lang/ml/issues/491)): 135 and 242 tokens per second for 1 and 4 rows, against 125 and 191 when each step wrote a whole new cache (one run each). The first run of each shape compiles for minutes, so on a fresh cache a test can fail with `RUNTIME-TEST-TIMEOUT`; run it again once the cache has the programs.
 
-Speculative decoding (`Generate.generate_speculative`: drafts from the prompt and the answer so far, checked in one step of the model) gives the ids of greedy decoding. `tools/speculative_check.agc DIR xla` checks that on a Qwen3 checkpoint and prints how many drafts were accepted and the speed of both. On the CPU plugin with Qwen3-0.6B and 16 new tokens the ids match greedy. The NeuronCore run, with its acceptance and speed, is pending ([ml#478](https://github.com/agentica-lang/ml/issues/478)).
+Speculative decoding (`Generate.generate_speculative`: drafts from the prompt and the answer so far, checked in one step of the model) gives the ids of greedy decoding. `tools/speculative_check.agc DIR xla` checks that on a Qwen3 checkpoint and prints how many drafts were accepted and the speed of both. On the CPU plugin with Qwen3-0.6B and 16 new tokens the ids match greedy.
 
 ## Serve on Neuron
 
@@ -154,3 +154,11 @@ On an `inf2.xlarge`, from the first measurements (milliseconds, the median of a 
 | the same step, bf16 products | 0.86 / 0.88 / 0.93 | |
 
 A run costs about 0.2 ms more on a NeuronCore than on the CPU, so small programs are faster on the CPU and the NeuronCore wins as batches grow.
+
+Qwen3-8B bf16 `--split 2` on `inf2.8xlarge` (from one node session; [ml#587](https://github.com/agentica-lang/ml/issues/587)):
+
+| | c1 | c8 | c32 | c64 |
+|---|---|---|---|---|
+| tok/s | 26.3 | 155 | 376 | 486 |
+
+TTFT p50 at c64 is 0.35 s, greedy ids are identical to F32, and 8.25 GB of HBM stays free per core.
