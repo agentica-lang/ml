@@ -105,6 +105,9 @@ class Audit(unittest.TestCase):
         unread = check.audit("Decode", EMITTED.replace("tf.aliasing_output", "jax.buffer_donor"), "module {}")["unread"]
         self.assertEqual(len(unread), 3, unread)
         self.assertEqual(check.audit("Any", EMITTED, PARTITIONED.replace("all_reduce", "add"))["unread"], [])
+        whole = check.audit("Decode", EMITTED, PARTITIONED.replace("%arg1: tensor<2x4x16x128xbf16>",
+                                                                   "%arg1: tensor<2x8x16x128xbf16>"))
+        self.assertEqual(whole["unread"], ["half cache 2x4x16x128xbf16 not among the module's arguments"])
 
 
 @unittest.skipUnless(SLOW, "slow tier: set NEURON_COMPILE_CHECK=1 after `neuron_compile_check.py setup`")
@@ -127,8 +130,10 @@ class Compiled(unittest.TestCase):
         failed = {f"{pin} {name}": step["error"] or step["unread"] for pin, name, step in self.steps()
                   if step["error"] or step["unread"]}
         self.assertEqual(failed, {})
-        decodes = {name for _, name, _ in self.steps(decode_only=True)}
-        self.assertGreaterEqual(len(decodes), 2, "a one-row and a slot decode step")
+        for pin, got in self.report["pins"].items():
+            phases = sorted(step["phase"] for step in got["steps"].values())
+            self.assertIn("Prompt", phases, pin)
+            self.assertGreaterEqual(phases.count("Decode"), 2, f"{pin}: a one-row and a slot decode step")
 
     def test_a_decode_step_reduces_twice_per_layer(self):
         counts = {f"{pin} {name}": step["collectives"]["all_reduce"] for pin, name, step in self.steps(True)}

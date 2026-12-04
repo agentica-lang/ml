@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -174,17 +175,21 @@ def compile_one(home, pin, path, flags, cache):
                PATH=f"{home / f'cc-{pin}' / 'bin'}:{os.environ['PATH']}", LD_LIBRARY_PATH=str(home / "nrt"))
     plugin = home / f"pjrt-{PINS[pin]['libneuronxla']}" / "libneuronpjrt.so"
     python = home / f"jax-{PINS[pin]['jax']}" / "bin/python"
-    try:
-        done = subprocess.run([python, "-I", ROOT / "tools/neuron_pjrt_compile.py", plugin, path, str(PARTS)],
-                              env=env, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return None, f"no answer in {COMPILE_TIMEOUT_S} s"
+    # a session of its own, so a timeout ends the `neuronx-cc` it started too
+    with subprocess.Popen([python, "-I", ROOT / "tools/neuron_pjrt_compile.py", plugin, path, str(PARTS)], env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as done:
+        try:
+            _, stderr = done.communicate(timeout=COMPILE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            os.killpg(done.pid, signal.SIGKILL)
+            done.communicate()
+            return None, f"no answer in {COMPILE_TIMEOUT_S} s"
     found = sorted(cache.glob("*/MODULE_*/model.hlo_module.pb"))
     module = found[-1].read_text() if found else None
     error = None
     if done.returncode != 0:
-        lines = [l for l in done.stderr.splitlines() if "ERROR" in l or "Error" in l]
-        error = "\n".join(lines[-5:]) or done.stderr[-2000:]
+        lines = [l for l in stderr.splitlines() if "ERROR" in l or "Error" in l]
+        error = "\n".join(lines[-5:]) or stderr[-2000:]
     elif len(found) != 1:
         error = f"{len(found)} post-SPMD modules in the compile cache, 1 expected"
     return module, error
@@ -233,12 +238,17 @@ def widened_caches(module, caches):
     return found
 
 
+def arguments(module):
+    """The (shape, element type) of each argument of the `@main` of `module`."""
+    main = next((l for l in module.splitlines() if "func.func" in l and "@main" in l), "")
+    return [(tuple(int(x) for x in m.group(1).split("x")), m.group(2))
+            for m in re.finditer(r"%arg\d+: tensor<([0-9x]+)x(\w+)>", main)]
+
+
 def replicated(module, vocab, hidden):
     """The arguments of the post-SPMD `module` that hold a whole `vocab` x `hidden` table on every part: the head, and
     the embedding when the model has its own."""
-    head = re.compile(rf"%arg\d+: tensor<{vocab}x{hidden}x(\w+)>")
-    main = next((l for l in module.splitlines() if "func.func" in l and "@main" in l), "")
-    return [f"tensor<{vocab}x{hidden}x{m.group(1)}>" for m in head.finditer(main)]
+    return [f"tensor<{vocab}x{hidden}x{kind}>" for shape, kind in arguments(module) if shape == (vocab, hidden)]
 
 
 def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
@@ -260,6 +270,11 @@ def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
         unread.append("no all-reduce in a split compute step")
     if decode and not any(kind in ("bf16", "f16") for _, kind in caches):
         unread.append("no half cache among the arguments of a decode step")
+    given = set(arguments(module))
+    for shape, kind in caches:
+        # the widening is looked for at this shape, so the module must hold the cache split so
+        if kind in ("bf16", "f16") and (shape, kind) not in given:
+            unread.append(f"half cache {'x'.join(map(str, shape))}x{kind} not among the module's arguments")
     return {
         "phase": phase,
         "unread": unread,
@@ -277,10 +292,14 @@ def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
 
 def check(home, out, pins):
     work = out / "work"
+    shutil.rmtree(work, ignore_errors=True)
     model = work / "model"
     write_model(model)
     texts = emit(model, work / "emitted")
     shutil.rmtree(model)
+    phases = sorted(p.with_suffix(".phase").read_text().strip() for p in texts)
+    if "Prompt" not in phases or phases.count("Decode") < 2:
+        raise SystemExit(f"the emitter wrote the phases {phases}: a prompt and two decode steps expected")
     report = {"model": MODEL, "parts": PARTS, "pins": {}}
     failed = False
     for pin in pins:

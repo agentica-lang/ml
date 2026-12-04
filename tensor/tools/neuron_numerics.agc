@@ -1,8 +1,8 @@
 ## The ops we write in another form for Neuron (ml#584), run on the XLA backend over edge inputs, for the JAX peer of
 ## `tools/neuron_numerics_peer.py`: a sigmoid as `1 / (1 + exp(-x))` (ml#585) in `F32`, `BF16` and `F16`, and a
 ## product of two `BF16` or `F16` operands, which reads them widened by their bits. Prints one JSON object per case:
-## its name, the dtype, the shapes, the inputs and what the backend answered, each value a string (`inf`, `NaN`). From
-## `tensor/`: `agentica tools/neuron_numerics.agc`.
+## its name, the dtype, the shapes, the inputs and what the backend answered, each value a string as Agentica prints
+## it (`+inf.0`, `+nan.0`). From `tensor/`: `agentica tools/neuron_numerics.agc`.
 
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
