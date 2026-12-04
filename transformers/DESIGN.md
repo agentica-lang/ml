@@ -922,6 +922,17 @@ error row per config field.
   errors. The tiny model's linear head width is 4, which ggml-vulkan's gated delta rule does not run (16, 32, 64 and 128
   only), so these tests and `generate_qwen35_test.agc` leave Vulkan out (`Support.ggml_backends_for_delta`); the real
   checkpoint checks below cover Vulkan.
+- `test/qwen35_golden_test.agc` against the independent NumPy peer `test/qwen35_peer.py`
+  (`test/fixtures/qwen35_peer_golden.json`, written directly from Hugging Face's `modeling_qwen3_5.py` with stdlib + NumPy
+  only, also embedding dummy `model.visual.*` and `mtp.*` weights to check text-only skipping) and
+  `test/qwen35_llama_golden.py` (`test/fixtures/qwen35_llama_golden.json`, captured via `tools/llama_golden.c` against
+  `llama.cpp` commit `74e7f44650e264c311e777cd894e24f9847dc050`): checks max abs (`<= 1e-4` Reference, `<= 1e-3` ggml
+  CPU, `<= 5e-3` cached `Generate`), mean abs (`<= 2e-5` Reference, `<= 2e-4` ggml CPU, `<= 1e-3` cached `Generate`),
+  and `top-1` agreement on tiny random-weight models in CI, plus custom hybrid `layer_types` and error statuses. The
+  opt-in `QWEN35_MODEL` / `QWEN35_GOLDEN` test on `Qwen/Qwen3.5-0.8B` (prompt `[760, 6511, 314, 9338, 369]`, run under
+  `CAP=4G`) measured `max_abs = 9.67e-6` / `mean_abs = 1.36e-6` vs the NumPy peer, `max_abs = 1.24e-5` /
+  `mean_abs = 2.06e-6` vs Hugging Face (`F32`), and `max_abs = 1.78e-3` / `mean_abs = 3.39e-4` vs `llama.cpp` (`F16`
+  GGUF), with `top-1 = 11751` agreeing across all three (`Part of ml#599`).
 - `test/qwen35_vision_test.agc` against `test/qwen35_vision_golden.py` (manual, Hugging Face's `Qwen3_5VisionModel` in
   `float32`, eager attention, `fixtures/qwen35_vision_golden.json`, sha256 `9192ce132509478ae62995ab0acc2c1584612e73aec477a6cb1d368adb8eb6f2`): a tiny random tower (2 blocks, 16
   wide, 2 heads, patch 4, a table of 4 by 4 positions, `rope_parameters` with `rope_theta` 5000) written as a
