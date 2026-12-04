@@ -109,6 +109,8 @@ class Audit(unittest.TestCase):
         bir = {"functions": [{"blocks": [{"instructions": [matmult([128, 512], True), matmult([128, 64], False),
                                                            {"opcode": "Loop", "body": [matmult([2, 3], True)]}]}]}]}
         self.assertEqual(check.transposed(bir), 128 * 512 + 6)
+        with self.assertRaises(KeyError):
+            check.transposed({"functions": [{"instructions": [{"opcode": "MatMul", "is_transpose": True}]}]})
         self.assertEqual(check.smallest_weight(PARTITIONED), 1000 * 4096)
         held = PARTITIONED.replace("%arg2: tensor<1000x4096xbf16>", "%arg2: tensor<4096x1000xbf16>")
         self.assertEqual(check.replicated(held, 1000, 4096), ["tensor<4096x1000xbf16>"])

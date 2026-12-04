@@ -270,15 +270,21 @@ def transposed(bir):
     instruction in a loop body counts once, however often the loop runs). A weight of a decode step is not in a loop:
     its transposes add up to the elements of every weight of the core (ml#587)."""
     total = 0
+    seen = 0
     stack = [bir]
     while stack:
         o = stack.pop()
         if isinstance(o, dict):
-            if o.get("opcode") == "Matmult" and o.get("is_transpose"):
-                total += prod(o["ins"][1]["access_shape"])
+            if o.get("opcode") == "Matmult":
+                seen += 1
+                if o.get("is_transpose"):
+                    total += prod(o["ins"][1]["access_shape"])
             stack.extend(o.values())
         elif isinstance(o, list):
             stack.extend(o)
+    if seen == 0:
+        # a program of products with no Matmult is a BIR in another form: no count, rather than a pass for want of one
+        raise KeyError("no Matmult instruction")
     return total
 
 
