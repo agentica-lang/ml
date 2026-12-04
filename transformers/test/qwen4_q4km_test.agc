@@ -1,10 +1,13 @@
 # `Qwen4Gguf.open` on `test/fixtures/qwen4_gguf_q4km.gguf` (converted and quantized to `Q4_K_M` by llama.cpp from a
-# tiny `qwen4_moe` checkpoint, `test/qwen4_q4km_golden.py`): quantized rank-2/rank-3 weights (`Q4_K`, `Q6_K`) stay as
-# blocks on ggml, `per_layer_token_embd.weight` (`Q5_0`) stays file-backed via `Tensor.rows_from_file`, `Qwen4Exp.run`
-# and `Generate` match `llama.cpp` tightly and Hugging Face within quantization tolerance, and unused PLE table rows
-# are never read. Run from `transformers/`.
+# tiny `qwen4_moe` checkpoint, `test/qwen4_q4km_golden.py`): quantized rank-2/rank-3 weights (`Q4_K`, `Q6_K`, `Q8_0`)
+# stay as blocks on ggml, `per_layer_token_embd.weight` (`Q5_0`) stays file-backed via `Tensor.rows_from_file`,
+# `Qwen4Exp.run` and `Generate` match `llama.cpp` tightly and Hugging Face within quantization tolerance, short
+# files are
+# refused at open, and unrequested PLE table rows do not affect outputs. Run from `transformers/`.
 
 import Gguf from "pkg/hub/gguf"
+import Hub from "pkg/hub/hub"
+import Shards from "pkg/hub/shard"
 import NGram from "pkg/nn/ngram"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
@@ -50,7 +53,8 @@ def test_qwen4_q4km_keeps_quantized_weights_and_lazy_q5_0_table() -> Result[Void
     try Test.eq(Tensor.dtype(m.layers[0].experts.moe.gate_up), Tensor.Dtype.Q4_K)
     try Test.eq(m.layers[0].experts.moe.up.map { |u| Tensor.dtype(u) }, some(Tensor.Dtype.Q4_K))
     try Test.eq(Tensor.dtype(m.layers[0].experts.moe.down), Tensor.Dtype.Q4_K)
-    try Test.eq(Tensor.dtype(m.layers[3].experts.moe.down), Tensor.Dtype.Q6_K)
+    try Test.eq(Tensor.dtype(m.layers[0].experts.shared.down.w), Tensor.Dtype.Q8_0)
+    try Test.eq(Tensor.dtype(m.layers[1].experts.moe.down), Tensor.Dtype.Q6_K)
     linear_check = case m.layers[0].mixer
       Qwen4Exp.Mixer.Linear(d) -> ok(d)
       _ -> error("expected linear mixer on layer 0")
@@ -66,19 +70,21 @@ def test_qwen4_q4km_keeps_quantized_weights_and_lazy_q5_0_table() -> Result[Void
         return error(e)
     end
 
-    full_check = case m.layers[3].mixer
+    full_check = case m.layers[1].mixer
       Qwen4Exp.Mixer.Full(a) -> ok(a)
-      _ -> error("expected full mixer on layer 3")
+      _ -> error("expected full mixer on layer 1")
     end
 
     case full_check
-      ok(a) -> try Test.eq(Tensor.dtype(a.attention.query.w), Tensor.Dtype.Q4_K)
+      ok(a) ->
+        try Test.eq(Tensor.dtype(a.attention.query.w), Tensor.Dtype.Q4_K)
+        try Test.eq(Tensor.dtype(a.attention.output.w), Tensor.Dtype.Q8_0)
       error(e) ->
         Qwen4Exp.close_model(m)
         return error(e)
     end
 
-    ple = m.layers[1].ple.unwrap!
+    ple = m.layers[0].ple.unwrap!
     try Test.eq(Tensor.dtype(ple.ple.key.w), Tensor.Dtype.Q4_K)
     try Test.eq(Tensor.dtype(ple.ple.value.w), Tensor.Dtype.Q4_K)
     table_check = case ple.table
@@ -163,7 +169,7 @@ def test_qwen4_q4km_f32_dequantized_path_keeps_lazy_table_and_matches_hf() -> Re
     m = try Qwen4Gguf.open(Q4KM_PATH, backend)
     try Test.eq(Tensor.dtype(m.tokens.table), Tensor.Dtype.F32)
     try Test.eq(Tensor.dtype(m.layers[0].experts.moe.gate_up), Tensor.Dtype.F32)
-    lazy_check = case m.layers[1].ple.unwrap!.table
+    lazy_check = case m.layers[0].ple.unwrap!.table
       Qwen4Exp.PleTable.Lazy(_) -> ok()
       Qwen4Exp.PleTable.Loaded(_) -> error("F32 GGUF path must also keep PLE table lazy")
     end
@@ -201,19 +207,45 @@ def test_qwen4_q4km_refuses_quantized_weights_on_non_ggml_backends() -> Result[V
   ok()
 end
 
-def test_ple_table_is_never_read_whole_in_run_or_generate() -> Result[Void]
+def test_qwen4_q4km_refuses_truncated_ple_table_at_open() -> Result[Void]
+  h = try Gguf.open(Q4KM_PATH)
+  file_bytes = (try File.stat(Q4KM_PATH)).size_bytes
+  shifted = h.with(tensors: h.tensors.map { |e| shift_ple_entry(e, file_bytes - h.base) })
+
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
-    try verify_unused_rows_unread(Q4KM_PATH, backend, Tensor.Dtype.Q4_K, [3, 1, 4], 7)
+    try S.expect_error(Qwen4Gguf.load(Hub.gguf_checkpoint(shifted), backend, Tensor.Dtype.Q4_K), "needs")
+  end
+
+  ok()
+end
+
+def test_unrequested_ple_rows_do_not_affect_run_or_generate() -> Result[Void]
+  for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
+    try verify_unrequested_rows_unused(Q4KM_PATH, backend, Tensor.Dtype.Q4_K, 0, [3, 1, 4], 7)
   end
 
   for backend in try S.ggml_backends_for_delta(16)
-    try verify_unused_rows_unread(F32_PATH, backend, Tensor.Dtype.F32, [3, 1, 4], 7)
+    try verify_unrequested_rows_unused(F32_PATH, backend, Tensor.Dtype.F32, 1, [3, 1, 4], 7)
   end
 
   ok()
 end
 
 private
+
+struct CleanPleRun
+  lazy: Qwen4Exp.LazyTable
+  keep: Set[Int]
+  outputs: List[Float]
+end
+
+def shift_ple_entry(e: Shards.Entry, start: Int) -> Shards.Entry
+  if e.name == "per_layer_token_embd.weight"
+    return Shards.Entry(name: e.name, dtype: e.dtype, shape: e.shape, start: start, stop: e.stop)
+  end
+
+  e
+end
 
 def golden() -> Result[Golden] = JSON.decode(try File.read_text(GOLDEN_PATH), Golden)
 
@@ -245,30 +277,54 @@ def check_decode(g: Golden, gen: Generate.Generator) -> Result[Void]
 end
 
 ## Overwrites every row of `per_layer_token_embd.weight` except row 0 (used by prompt padding) and the exact rows
-## hashed for `prompt` and `next_tok` with extreme values; asserts `run` and `Generate.step_logits` give identical
-## logits bit-for-bit, proving unrequested rows are never read from disk.
-def verify_unused_rows_unread(
+## hashed for `prompt` and `next_tok` with extreme values; asserts `run` and `Generate.step_logits` give bit-identical
+## logits, verifying unrequested rows do not affect the output.
+def verify_unrequested_rows_unused(
   src_path: String,
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  ple_layer: Int,
   prompt: List[Int],
   next_tok: Int,
 ) -> Result[Void]
   m_clean = try Qwen4Gguf.open(src_path, backend, weights)
-  ple = m_clean.layers[1].ple.unwrap!
+  clean_res = inspect_clean_ple(m_clean, src_path, ple_layer, prompt, next_tok)
+  Qwen4Exp.close_model(m_clean)
+  clean = try clean_res
+
+  dir = "/tmp/agentica-qwen4-lazy-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir, 5000)
+  poisoned_path = "#{dir}/poisoned.gguf"
+  res = check_poisoned_copy(
+    src_path,
+    poisoned_path,
+    clean.lazy,
+    clean.keep,
+    backend,
+    weights,
+    prompt,
+    next_tok,
+    clean.outputs,
+  )
+
+  _ = Path.remove(dir)
+  res
+end
+
+def inspect_clean_ple(
+  m_clean: Qwen4Exp.Qwen4Exp,
+  src_path: String,
+  ple_layer: Int,
+  prompt: List[Int],
+  next_tok: Int,
+) -> Result[CleanPleRun]
+  ple = m_clean.layers[ple_layer].ple.unwrap!
   lazy_res = case ple.table
     Qwen4Exp.PleTable.Lazy(t) -> ok(t)
     Qwen4Exp.PleTable.Loaded(_) -> error("#{src_path}: expected lazy PLE table")
   end
 
-  case lazy_res
-    ok(_) -> nil
-    error(e) ->
-      Qwen4Exp.close_model(m_clean)
-      return error(e)
-  end
-
-  lazy = lazy_res.unwrap!
+  lazy = try lazy_res
 
   prefill_ids = try NGram.ngram_ids(ple.ngram, ple.hashing, NGram.start(ple.ngram), prompt)
   step_ctx = NGram.context(ple.ngram, NGram.start(ple.ngram), prompt)
@@ -286,15 +342,8 @@ def verify_unused_rows_unread(
   end
 
   try Test.assert(keep.size < lazy.rows, "expected unused rows in table of #{lazy.rows}")
-  clean_run = try run_and_decode(m_clean, prompt, next_tok)
-  Qwen4Exp.close_model(m_clean)
-
-  dir = "/tmp/agentica-qwen4-lazy-#{Random.int(0, 999999999)}"
-  try Dir.mkdir_private(dir, 5000)
-  poisoned_path = "#{dir}/poisoned.gguf"
-  res = check_poisoned_copy(src_path, poisoned_path, lazy, keep, backend, weights, prompt, next_tok, clean_run)
-  _ = Path.remove(dir)
-  res
+  outputs = try run_and_decode(m_clean, prompt, next_tok)
+  ok(CleanPleRun(lazy: lazy, keep: keep, outputs: outputs))
 end
 
 def check_poisoned_copy(

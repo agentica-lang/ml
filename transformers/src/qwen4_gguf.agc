@@ -250,6 +250,8 @@ struct PleShared
   table: Qwen4Exp.PleTable
 end
 
+## Split or merged QKV+gate weights: when `qkv_gate` is `some(qg)`, `qkv` and `z` hold `qg` only as unread
+## placeholders (required by `Delta.GatedDeltaNet`), and `Delta.gated_delta_net` reads `qkv_gate` alone.
 struct QkvGate
   qkv: Nn.Dense
   z: Nn.Dense
@@ -420,11 +422,10 @@ def load_ple_shared(h: Gguf.Header, config: Qwen4Exp.Text) -> Result[PleShared]
   end
 
   rows = entry.shape[0]
-  if not ShapeRules.ple_head_ranges_valid?(offsets, sizes, rows)
-    for k in 0...heads
-      if sizes[k] < 1 or offsets[k] < 0 or offsets[k] + sizes[k] > rows
-        return error("#{h.path}: PLE head #{k} range [#{offsets[k]}, +#{sizes[k]}) leaves table of #{rows} rows")
-      end
+  bad = ShapeRules.ple_bad_head(offsets, sizes, rows)
+  if bad >= 0
+    if bad < offsets.size and bad < sizes.size
+      return error("#{h.path}: PLE head #{bad} range [#{offsets[bad]}, +#{sizes[bad]}) leaves table of #{rows} rows")
     end
 
     return error("#{h.path}: invalid PLE head ranges for table of #{rows} rows")
@@ -444,8 +445,15 @@ def lazy_ple_table(h: Gguf.Header, entry: Shards.Entry, width: Int) -> Result[Qw
   spec = try ple_format(h.path, entry.dtype)
   offset = ShapeRules.ple_table_offset(h.base, entry.start)
   row_bytes = ShapeRules.ple_row_bytes(width, spec.block_values, spec.block_bytes)
-  if offset < 0 or row_bytes < 1
+  rows = entry.shape[0]
+  if offset < 0 or row_bytes < 1 or rows < 1
     return error("#{h.path}: per_layer_token_embd.weight width #{width} does not fit #{entry.dtype} blocks")
+  end
+
+  file_bytes = (try File.stat(h.path)).size_bytes
+  need = offset + rows * row_bytes
+  if file_bytes < need
+    return error("#{h.path}: per_layer_token_embd.weight needs #{need} bytes, file has #{file_bytes}")
   end
 
   ok(
@@ -455,7 +463,7 @@ def lazy_ple_table(h: Gguf.Header, entry: Shards.Entry, width: Int) -> Result[Qw
         offset: offset,
         row_bytes: row_bytes,
         format: spec.format,
-        rows: entry.shape[0],
+        rows: rows,
         width: width,
       ),
     ),
