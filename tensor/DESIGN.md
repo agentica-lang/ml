@@ -147,7 +147,9 @@ token and each of its `uses`, the product of the expert `ids[t, u]` of
 backend that computes runs a loop over the pairs, which reads the ids on the
 host (slow, and the reference is the oracle). An id outside the experts is an
 error: the reference finds it at the call, ggml counts it as it does for a
-`gather` and `run` refuses the answer. `F32` only. XLA has no lowering. It has no
+`gather` and `run` refuses the answer. `x` is `F32`, and in a trace `weights` may also be a
+quantized (`Q8_0`, `Q4_K` or `Q6_K`) weight kept as blocks on ggml. XLA gathers
+the selected weights and runs a batched product. It has no
 gradient. On Vulkan it is checked with `vulkan_fp16(false)`. With fp16 on, Granite MoE 1B-A400M's logits (14 to 28 at the top) gap
 Hugging Face's by 0.34, and Qwen3-0.6B's (dense) by 0.028 (`transformers/DESIGN.md`). It is the router: fp16 flips
 the top-k of the experts in 1.0% of the pairs of a token and a layer (67 of 6552), and with the `F32` run's ids fed in
@@ -233,7 +235,9 @@ Tensor.zeros(shape, dtype, backend) -> Result[Tensor]
 Tensor.from_list(data: List[Values], shape, dtype, backend)
                                                   -> Result[Tensor]
 Tensor.from_file(path, offset, shape, format, backend, dtype)
-                                                  -> Result[Tensor]   # F32/F16/BF16/Q8_0/Q4_K/Q6_K bytes of a file, read in C
+                                                  -> Result[Tensor]   # F32/F16/BF16/Q8_0/Q5_0/Q4_K/Q6_K bytes of a file, read in C
+Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)
+                                                  -> Result[Tensor]   # selected rows pread and decoded to F32 [ids, width]
 Tensor.from_bytes(data: Bytes, shape, format, backend)
                                                   -> Result[Tensor]   # the same values from bytes in memory (an image's pixels)
 Tensor.to_list(t) -> Result[List[Values]]         # host readback, tests + decode loop
@@ -594,10 +598,11 @@ end
   for 32 values, about a quarter of `F32`; the range is copied, nothing is
   converted). `Q4_K` and `Q6_K` are the same with ggml's super-blocks of 256
   values (144 and 210 bytes: about a seventh and a fifth of `F32`), one type
-  per tensor: a file mixes them, and `hub/` keeps each at the type it stores. It is a rank-2 weight whose rows hold whole blocks, and a trace
-  uses it where it uses a half weight (a leaf, the weight of `matmul` and
-  `linear`, the table of `gather` and `embedding`, no gradient, no output),
-  with one more rule: a product reads it only as `linear(..., out_in: true)`
+  per tensor: a file mixes them, and `hub/` keeps each at the type it stores. It is a rank-2 or rank-3 weight whose rows hold whole blocks; a trace
+  uses a rank-2 quantized weight where it uses a half weight (a leaf, the weight of `matmul` and
+  `linear`, the table of `gather` and `embedding`, no gradient, no output), and
+  a rank-3 quantized weight as the weight of `expert_matmul` (no gradient, no output),
+  with one more rule: a rank-2 product reads it only as `linear(..., out_in: true)`
   does, in place (a quantized transpose would need blocks along the other
   axis, so `matmul` by the weight itself and any other op are an error naming
   the op). ggml reads the weight with `F32` activations and answers `F32`;

@@ -62,6 +62,19 @@ extern module "ggml"
     format: Int,
     held: Int,
   ) -> Result[TensorHandle]
+  ## An `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
+  ## `path`), read by `pread` in C. When `has_rows` is true, every id must be below `rows` and the table must fit in the
+  ## file.
+  compute def load_rows(
+    device: Int,
+    path: String,
+    offset: Int,
+    row_bytes: Int,
+    format: Int,
+    ids: List[Int],
+    has_rows: Bool,
+    rows: Int,
+  ) -> Result[TensorHandle]
   ## A tensor of `shape` on `device` with every element `value`, filled in C,
   ## so a large fill never crosses as a list.
   compute def filled(device: Int, shape: List[Int], value: Float, int32: Bool) -> Result[TensorHandle]

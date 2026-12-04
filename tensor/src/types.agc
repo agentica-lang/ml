@@ -38,16 +38,18 @@ end
 
 ## The formats `Tensor.from_file` reads: little-endian IEEE binary32, binary16
 ## and bfloat16, and ggml's quantized blocks: Q8_0 (32 values: a binary16 scale
-## and 32 signed bytes), Q4_K (256 values in 144 bytes) and Q6_K (256 values in
-## 210). The tensor it makes is `F32` whichever one it reads, or a weight of the
-## dtype of the same name that keeps the blocks of the file (ggml only). `U8` is
-## for `Tensor.from_bytes` alone: one unsigned byte per value, `0..255` as an
-## `F32`, such as the samples of an image.
+## and 32 signed bytes), Q5_0 (32 values in 22 bytes: a binary16 scale, 4 bytes
+## of high bits and 16 bytes of nibbles), Q4_K (256 values in 144 bytes) and
+## Q6_K (256 values in 210). The tensor it makes is `F32` whichever one it reads,
+## or a weight of the dtype of the same name that keeps the blocks of the file
+## (ggml only, except Q5_0). `U8` is for `Tensor.from_bytes` alone: one unsigned
+## byte per value, `0..255` as an `F32`, such as the samples of an image.
 enum FloatFormat
   F32
   F16
   BF16
   Q8_0
+  Q5_0
   Q4_K
   Q6_K
   U8
@@ -246,14 +248,48 @@ def volume(shape: List[Int]) -> Result[Int]
   ok(total)
 end
 
-## The values and the bytes of one block of a quantized `format`: Q8_0 32 values in 34 bytes, Q4_K and Q6_K 256 values in
-## 144 and 210. `none` for a format that is not quantized.
+## The values and the bytes of one block of a quantized `format`: Q8_0 32 values in 34 bytes, Q5_0 32 in 22, Q4_K and
+## Q6_K 256 values in 144 and 210. `none` for a format that is not quantized.
 def block_of(format: FloatFormat) -> Optional[Block]
   case format
     FloatFormat.Q8_0 -> some(Block(values: 32, bytes: 34))
+    FloatFormat.Q5_0 -> some(Block(values: 32, bytes: 22))
     FloatFormat.Q4_K -> some(Block(values: 256, bytes: 144))
     FloatFormat.Q6_K -> some(Block(values: 256, bytes: 210))
     _ -> none
+  end
+end
+
+## The values in one row of `row_bytes` bytes of `format`: `row_bytes` must be a positive multiple of the format's
+## block or element size.
+def row_width(format: FloatFormat, row_bytes: Int) -> Result[Int]
+  return error("rows_from_file needs positive row_bytes, got #{row_bytes}") if row_bytes <= 0
+  case block_of(format)
+    some(b) ->
+      if row_bytes % b.bytes != 0
+        return error("#{format_name(format)} rows hold whole blocks of #{b.bytes} bytes, got #{row_bytes}")
+      end
+
+      blocks = row_bytes / b.bytes
+      if blocks > 9223372036854775807 / b.values
+        return error("#{row_bytes} bytes of #{format_name(format)} hold more values than an Int counts")
+      end
+
+      return ok(blocks * b.values)
+    none -> nil
+  end
+
+  case format
+    FloatFormat.F32 ->
+      return error("F32 rows hold 4-byte values, got #{row_bytes} bytes") if row_bytes % 4 != 0
+      ok(row_bytes / 4)
+    FloatFormat.F16 ->
+      return error("F16 rows hold 2-byte values, got #{row_bytes} bytes") if row_bytes % 2 != 0
+      ok(row_bytes / 2)
+    FloatFormat.BF16 ->
+      return error("BF16 rows hold 2-byte values, got #{row_bytes} bytes") if row_bytes % 2 != 0
+      ok(row_bytes / 2)
+    _ -> error("rows_from_file reads F32, F16, BF16 or quantized files: U8 is for from_bytes")
   end
 end
 
@@ -283,6 +319,7 @@ def format_name(format: FloatFormat) -> String
     FloatFormat.F16 -> "F16"
     FloatFormat.BF16 -> "BF16"
     FloatFormat.Q8_0 -> "Q8_0"
+    FloatFormat.Q5_0 -> "Q5_0"
     FloatFormat.Q4_K -> "Q4_K"
     FloatFormat.Q6_K -> "Q6_K"
     FloatFormat.U8 -> "U8"
@@ -299,6 +336,7 @@ def file_code(format: FloatFormat) -> Int
     FloatFormat.U8 -> 4
     FloatFormat.Q4_K -> 5
     FloatFormat.Q6_K -> 6
+    FloatFormat.Q5_0 -> 7
   end
 end
 

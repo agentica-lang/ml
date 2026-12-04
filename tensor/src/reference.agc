@@ -292,6 +292,21 @@ def from_file(path: String, offset: Int, shape: List[Int], format: Types.FloatFo
   from_bytes(try FileRange.read_range(path, offset, try Types.file_bytes(format, n)), shape, format)
 end
 
+## Creation: the rows `ids` of `row_bytes` bytes in `format` starting at byte `offset` of `path`, as an `F32`
+## `[ids.size, width]` tensor.
+def rows_from_file(
+  path: String,
+  offset: Int,
+  row_bytes: Int,
+  format: Types.FloatFormat,
+  ids: List[Int],
+  rows: Optional[Int],
+) -> Result[Types.Tensor]
+  width = try Types.row_width(format, row_bytes)
+  bytes = try FileRange.read_rows(path, offset, row_bytes, ids, rows)
+  from_bytes(bytes, [ids.size, width], format)
+end
+
 ## Creation: an `F32` tensor of `shape` from `bytes`, which hold exactly its values as `format` writes them.
 def from_bytes(bytes: Bytes, shape: List[Int], format: Types.FloatFormat) -> Result[Types.Tensor]
   n = try Types.volume(shape)
@@ -1542,6 +1557,7 @@ def file_float(b: Bytes, i: Int, format: Types.FloatFormat) -> Float
     Types.FloatFormat.F16 -> half(u16(b, 2 * i))
     Types.FloatFormat.BF16 -> Float32.from_bits(u16(b, 2 * i).shift_left(16).to_uint32!).to_f
     Types.FloatFormat.Q8_0 -> q8_0(b, i)
+    Types.FloatFormat.Q5_0 -> q5_0(b, i)
     Types.FloatFormat.Q4_K -> q4_k(b, i)
     Types.FloatFormat.Q6_K -> q6_k(b, i)
     Types.FloatFormat.U8 -> b[i].to_f
@@ -1552,6 +1568,21 @@ end
 def q8_0(b: Bytes, i: Int) -> Float
   at = (i / 32) * 34
   half(u16(b, at)) * b[at + 2 + i % 32].wrap_int8.to_f
+end
+
+## Value `i` of Q5_0 blocks (22 bytes of 32 values: binary16 `d`, 4 bytes of 5th bits, 16 bytes of nibbles).
+def q5_0(b: Bytes, i: Int) -> Float
+  at = (i / 32) * 22
+  within = i % 32
+  qh = u16(b, at + 2).bit_or(u16(b, at + 4).shift_left(16))
+  high = qh.shift_right(within).bit_and(1).shift_left(4)
+  q = b[at + 6 + within % 16]
+  low = q.bit_and(15)
+  if within >= 16
+    low = q.shift_right(4)
+  end
+
+  half(u16(b, at)) * (low.bit_or(high) - 16).to_f
 end
 
 ## Value `i` of Q4_K blocks (144 bytes of 256 values: binary16 `d` and `dmin`, 12 bytes of 6-bit scales and minimums, 128

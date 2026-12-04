@@ -184,6 +184,30 @@ def from_bytes(
   one(device, dtype, shape) do Raw.from_bytes(bytes, shape, Types.file_code(format), TorchDtypes.code(dtype)) end
 end
 
+## Creation: an `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`) at byte
+## `offset` of `path`, read by C (`pread`). With `TENSOR_LOAD=agentica` Agentica reads the rows and C decodes them.
+def rows_from_file(
+  device: Types.Device,
+  path: String,
+  offset: Int,
+  row_bytes: Int,
+  format: Types.FloatFormat,
+  ids: List[Int],
+  rows: Optional[Int],
+) -> Result[Types.Tensor]
+  _ = try ready(device, "rows_from_file")
+  width = try Types.row_width(format, row_bytes)
+  shape = [ids.size, width]
+  if FileRange.agentica_read?()
+    bytes = try FileRange.read_rows(path, offset, row_bytes, ids, rows)
+    return from_bytes(device, bytes, shape, format)
+  end
+
+  one(device, Types.Dtype.F32, shape) do
+    Raw.load_rows(path, offset, row_bytes, Types.file_code(format), ids, rows.some?, rows.unwrap_or(0))
+  end
+end
+
 ## Appends the `F32` values of `t` to the file `path`, written by C.
 def append_file(t: Types.Tensor, path: String) -> Result[Void]
   _ = try usable("append_file")

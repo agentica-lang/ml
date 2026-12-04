@@ -301,13 +301,14 @@ end
 ## With `dtype: F16` the tensor is a half weight: it keeps 16 bits per value
 ## (half the memory and the bandwidth), converted at load, and an
 ## `F32`, `F16` or `BF16` file value beyond 65504 is an `error`. With
-## `format: Q8_0`, `Q4_K` or `Q6_K` the file holds ggml's blocks (32 values, or
+## `format: Q8_0`, `Q5_0`, `Q4_K` or `Q6_K` the file holds ggml's blocks (32 values, or
 ## 256 for the K formats), and the tensor is `F32` (dequantized at load, on
-## every backend) or, with the `dtype` of the same name, a quantized weight that
+## every backend) or, with the `dtype` of the same name (`Q8_0`, `Q4_K` or `Q6_K`), a quantized weight that
 ## keeps the blocks (a quarter to a seventh of the memory of `F32`; a rank-2
-## weight of rows of whole blocks). Only the ggml backend holds a quantized
-## weight, and only ggml and XLA an `F16` one, and a trace may use it only as the weight of
-## `matmul` or `linear` and as the table of `gather` or `embedding`
+## or rank-3 weight of rows of whole blocks). Only the ggml backend holds a quantized
+## weight, and only ggml and XLA an `F16` one; a trace may use either as the weight of
+## `matmul` or `linear` and as the table of `gather` or `embedding`, and a quantized
+## weight also as the weight of `expert_matmul`
 ## (`tensor/DESIGN.md` §7). It is for inference, with `linear(..., out_in:
 ## true)` for a checkpoint's `[out, in]` weight. With `split: some(axis)` on `Backend.Xla(Group(devices))` the tensor
 ## is split evenly along `axis` over the devices, as `split_over` splits it, each device reading only its part of the
@@ -343,9 +344,9 @@ def from_file(
     end
 
     block = Types.block_of(format).unwrap!
-    if shape.size != 2 or shape[1] % block.values != 0
+    if (shape.size != 2 and shape.size != 3) or shape[shape.size - 1] % block.values != 0
       return error(
-        "from_file with dtype #{name} reads a rank-2 weight whose rows hold whole blocks of #{block.values} values, got #{shape}",
+        "from_file with dtype #{name} reads a rank-2 or rank-3 weight whose rows hold whole blocks of #{block.values} values, got #{shape}",
       )
     end
   end
@@ -401,6 +402,34 @@ def from_bytes(
     Types.Backend.Trace -> error("from_bytes makes no traced tensor: lift one with Trace.constant")
     Types.Backend.Ggml(device) -> Ggml.from_bytes(device, data, shape, format)
     Types.Backend.Xla(device) -> Xla.from_bytes(device, data, shape, format)
+  end
+end
+
+## Creation: an `F32` tensor `[ids.size, width]` of the rows `ids` from a row-major table of `row_bytes`-byte rows
+## starting at byte `offset` of `path`, decoded from `format` (`F32`, `F16`, `BF16`, `Q8_0`, `Q5_0`, `Q4_K` or `Q6_K`).
+## Only the requested rows are read (`pread`), and `ids` may repeat or be out of order. When `rows` is given,
+## `offset + rows * row_bytes` is checked against the file size and every id must lie in `0...rows`; otherwise every
+## id is checked against the file size. A short file, a missing file, a wrong `row_bytes` or an out-of-range id is an
+## `error`.
+def rows_from_file(
+  path: String,
+  offset: Int,
+  row_bytes: Int,
+  format: Types.FloatFormat,
+  ids: List[Int],
+  backend: Types.Backend = Types.Backend.Reference,
+  rows: Optional[Int] = none,
+) -> Result[Types.Tensor]
+  if format == Types.FloatFormat.U8
+    return error("rows_from_file reads F32, F16, BF16 or quantized files: U8 is for from_bytes")
+  end
+
+  case backend
+    Types.Backend.Reference -> Reference.rows_from_file(path, offset, row_bytes, format, ids, rows)
+    Types.Backend.Torch(device) -> Torch.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
+    Types.Backend.Trace -> error("rows_from_file makes no traced tensor: lift one with Trace.constant")
+    Types.Backend.Ggml(device) -> Ggml.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
+    Types.Backend.Xla(device) -> Xla.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
   end
 end
 
@@ -1154,13 +1183,14 @@ end
 ## - `x`: `[tokens, uses, inner]`, or `[tokens, 1, inner]` for one input that every use of the token shares.
 ## - `ids`: `I32 [tokens, uses]`, each in `0...experts` (an id outside is an `error`).
 ## - The answer is `[tokens, uses, rows]`.
-## `F32` only. In a trace it is one node: `Ggml` runs `ggml_mul_mat_id` (CPU and Vulkan), and `XLA` gathers
+## `F32` inputs, and in a trace `weights` may also be a quantized (`Q8_0`, `Q4_K`, `Q6_K`) weight.
+## In a trace it is one node: `Ggml` runs `ggml_mul_mat_id` (CPU and Vulkan), and `XLA` gathers
 ## the selected weights and runs a batched product. The eager implementation loops over the pairs. No gradient.
 def expert_matmul(weights: Types.Tensor, x: Types.Tensor, ids: Types.Tensor) -> Result[Types.Tensor]
   try check_expert_matmul(weights, x, ids)
   out_shape = [ids.shape[0], ids.shape[1], weights.shape[1]]
   case weights.backend
-    Types.Backend.Trace -> ok(Graph.record(Types.Op.ExpertMatmul, [weights, x, ids], out_shape, weights.dtype))
+    Types.Backend.Trace -> ok(Graph.record(Types.Op.ExpertMatmul, [weights, x, ids], out_shape, x.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("expert_matmul")
     Types.Backend.Xla(_) -> Xla.compiled_only("expert_matmul")
     _ -> expert_matmul_composed(weights, x, ids)
@@ -1171,10 +1201,14 @@ end
 def check_expert_matmul(weights: Types.Tensor, x: Types.Tensor, ids: Types.Tensor) -> Result[Void]
   _ = try same_backend(weights, x, "expert_matmul")
   _ = try same_backend(weights, ids, "expert_matmul")
-  _ = try same_dtype(weights, x, "expert_matmul")
-  if weights.dtype != Types.Dtype.F32
-    return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(weights.dtype)}")
+  if !(weights.backend == Types.Backend.Trace and Types.is_quantized_dtype(weights.dtype))
+    _ = try same_dtype(weights, x, "expert_matmul")
+    if weights.dtype != Types.Dtype.F32
+      return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(weights.dtype)}")
+    end
   end
+
+  return error("expert_matmul needs F32 tensors, got #{Types.dtype_name(x.dtype)}") if x.dtype != Types.Dtype.F32
 
   if weights.shape.size != 3 or !all_positive(weights.shape)
     return error("expert_matmul needs weights of [experts, rows, inner], got #{weights.shape}")

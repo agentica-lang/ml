@@ -736,6 +736,61 @@ an_term ggml_from_bytes(an_env *env, int64_t device, ng_buf data, ggml_list_Int 
   return load_from(env, device, shape, &src, format, held);
 }
 
+an_term ggml_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset, int64_t row_bytes, int64_t format,
+                       ggml_list_Int ids, bool has_rows, int64_t rows) {
+  char why[FF_PATH_MAX + 160];
+  int64_t width, dim, i = 0;
+  int64_t ne[GGML_MAX_DIMS] = {1, 1, 1, 1};
+  size_t count = ids.len;
+  int64_t *row_ids;
+  struct ggml_TensorHandle_state *state;
+  an_term term, failure;
+  bool in_place, locked, read;
+  void *host;
+  int code;
+
+  if (!ff_row_width(format, row_bytes, &width, why, sizeof why)) return tg_error(env, why);
+  if (count > 0 && width > INT64_MAX / 8 / (int64_t)count) return tg_error(env, "the tensor is too large");
+  row_ids = (int64_t *)malloc((count > 0 ? count : 1) * sizeof(int64_t));
+  if (row_ids == NULL) return tg_error(env, "out of memory");
+  while ((code = ggml_list_Int_next(env, &ids, &dim)) == 1 && i < (int64_t)count) row_ids[i++] = dim;
+  if (code < 0) {
+    free(row_ids);
+    return an_void(env);
+  }
+  if (i != (int64_t)count || code == 1) {
+    free(row_ids);
+    return tg_error(env, "invalid row id list");
+  }
+  ne[0] = width;
+  ne[1] = (int64_t)count;
+  state = ggml_TensorHandle_new(env, &term);
+  if (!tg_new_tensor(env, device, ne, GGML_TYPE_F32, state, &failure)) {
+    free(row_ids);
+    return failure;
+  }
+  in_place = !state->vulkan && ggml_backend_buffer_is_host(state->buffer);
+  host = in_place ? state->t->data : host_bytes(state->t);
+  if (host == NULL) {
+    free(row_ids);
+    return tg_error(env, "out of memory");
+  }
+  read = ff_read_rows(path.data, path.len, offset, row_bytes, format, row_ids, (int64_t)count, has_rows, rows,
+                      (float *)host, why, sizeof why);
+  free(row_ids);
+  if (!read) {
+    if (!in_place) free(host);
+    return tg_error(env, why);
+  }
+  if (!in_place) {
+    lock_for(state->vulkan, &locked);
+    ggml_backend_tensor_set(state->t, host, 0, ggml_nbytes(state->t));
+    unlock_for(locked);
+    free(host);
+  }
+  return ggml_result_TensorHandle_ok(env, term);
+}
+
 /* What `ggml_convert_file` writes: an open file, where the values go, and the format they take. */
 struct convert_sink {
   int fd;

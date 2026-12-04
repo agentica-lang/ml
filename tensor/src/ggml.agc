@@ -131,6 +131,32 @@ def from_bytes(device: Types.Device, bytes: Bytes, shape: List[Int], format: Typ
   end
 end
 
+## Creation: an `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`) at byte
+## `offset` of `path`, read by C (`pread`). With `TENSOR_LOAD=agentica` Agentica reads the rows and C decodes them.
+def rows_from_file(
+  device: Types.Device,
+  path: String,
+  offset: Int,
+  row_bytes: Int,
+  format: Types.FloatFormat,
+  ids: List[Int],
+  rows: Optional[Int],
+) -> Result[Types.Tensor]
+  width = try Types.row_width(format, row_bytes)
+  shape = [ids.size, width]
+  code = try ready(device, shape, Types.Dtype.F32, "rows_from_file")
+  if FileRange.agentica_read?()
+    bytes = try FileRange.read_rows(path, offset, row_bytes, ids, rows)
+    return made("rows_from_file", device, shape, Types.Dtype.F32) do
+      GgmlRaw.from_bytes(code, bytes, shape, Types.file_code(format), Types.held_code(Types.Dtype.F32))
+    end
+  end
+
+  made("rows_from_file", device, shape, Types.Dtype.F32) do
+    GgmlRaw.load_rows(code, path, offset, row_bytes, Types.file_code(format), ids, rows.some?, rows.unwrap_or(0))
+  end
+end
+
 ## Host readback: the row-major values tagged with `t`'s dtype.
 def to_list(t: Types.Tensor) -> Result[List[Types.Values]]
   _ = try usable("to_list")

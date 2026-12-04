@@ -263,6 +263,40 @@ def from_bytes(
   end
 end
 
+## Creation: an `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`) at byte
+## `offset` of `path`, read by C (`pread`). With `TENSOR_LOAD=agentica` Agentica reads the rows and C decodes them.
+def rows_from_file(
+  device: Types.Device,
+  path: String,
+  offset: Int,
+  row_bytes: Int,
+  format: Types.FloatFormat,
+  ids: List[Int],
+  rows: Optional[Int],
+) -> Result[Types.Tensor]
+  width = try Types.row_width(format, row_bytes)
+  shape = [ids.size, width]
+  on = group_of(device)
+  if !on.empty?
+    return replicated(
+      on,
+      shape,
+      Types.Dtype.F32,
+      ->(d: Types.Device) { rows_from_file(d, path, offset, row_bytes, format, ids, rows) },
+    )
+  end
+
+  at = try file_dtype(device, Types.Dtype.F32, "rows_from_file")
+  if FileRange.agentica_read?()
+    bytes = try FileRange.read_rows(path, offset, row_bytes, ids, rows)
+    return from_bytes(device, bytes, shape, format)
+  end
+
+  made("rows_from_file", shape, Types.Dtype.F32, device) do
+    XlaRaw.load_rows(path, offset, row_bytes, Types.file_code(format), ids, rows.some?, rows.unwrap_or(0), at.index)
+  end
+end
+
 ## Host readback: the row-major values tagged with `t`'s dtype.
 def to_list(t: Types.Tensor) -> Result[List[Types.Values]]
   out: List[Types.Values] = []

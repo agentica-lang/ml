@@ -10,10 +10,13 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### hub
 
+- `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (keeping quantized blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
 - `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
 
 ### tensor
 
+- Rank-3 quantized weights (`Q8_0`, `Q4_K`, `Q6_K`) stay as blocks on ggml in `Tensor.from_file`, `Load.weight` and `Tensor.expert_matmul` (`ggml_mul_mat_id`), without dequantizing to `F32` (ml#576).
+- `FloatFormat.Q5_0` and `Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)` read and dequantize Q5_0 blocks (32 values in 22 bytes) and selected rows of a file into an `F32` `[ids, width]` tensor via `pread` (ml#576).
 - `Xla.free_bytes(device)`: the free memory of an XLA device when its plugin tells it, none on our CPU plugin (ml#558).
 - `Tensor.slot_rows(cache, rows, at)` writes one row per `[slot, position]` pair into a slot cache `[slots, kv_heads, room, head_dim]`, and `Tensor.update_slice(t, part, starts)` writes `part` at offsets read when the program runs; both only in a trace, and on XLA in place, as `set_rows` (ml#557).
 - `ShapeRules` gains the slot rules of a batch's KV cache (`free_slot`, `slot_width`, `slot_write_index`, `slot_prefill_start`, `slot_range`, ...), for the slot cache of ml#557.
@@ -49,6 +52,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### transformers
 
 - On XLA `generate` reads each id one step behind: the id stays on the device as the next step's input (`Generate.step_held`), a stop is found one step late and that step thrown away; `AGENTICA_ML_READ_BEHIND=0` waits for each id (ml#493).
+- `Qwen4Exp.open` reads Qwen4 MoE checkpoints (`qwen4_moe`, such as Qwen4-35B-A3B): the experts of a layer fused as `experts.gate_up_proj` and `experts.down_proj`, and the indexer defaults of its config (ml#576).
 - On XLA a sampled `generate` with at most 256 candidates draws the id in the step's graph (`KvDecoder.step_draw`): one id crosses to the host, not the top 256 logits; a seed gives the host's ids up to F32 rounding at the edge of two ids, and `AGENTICA_ML_HOST_DRAW=1` draws on the host (ml#493).
 - `Generate.MAX_BATCH` is 64 on XLA and `Generate.MAX_HOST_BATCH` (10) the batch of the other backends; `Generate.slot_bytes` is the KV size of a slot cache (ml#558).
 - `Serving` decodes over `Generate.Slots` on XLA when every active sequence has a slot (`Serving.slotted?`); `Limits.slot_room` and `Generate.open_slots(count, room)` set the rows the slots hold from the start (ml#557).

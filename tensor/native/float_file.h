@@ -36,13 +36,14 @@ _Static_assert(sizeof(off_t) == 8, "float_file.h needs a 64-bit off_t");
 #endif
 
 /* The codes of `Types.file_code` in `src/types.agc`. */
-enum { FF_F32 = 0, FF_F16 = 1, FF_BF16 = 2, FF_Q8_0 = 3, FF_U8 = 4, FF_Q4_K = 5, FF_Q6_K = 6 };
+enum { FF_F32 = 0, FF_F16 = 1, FF_BF16 = 2, FF_Q8_0 = 3, FF_U8 = 4, FF_Q4_K = 5, FF_Q6_K = 6, FF_Q5_0 = 7 };
 
-/* The values and the bytes of one block of a quantized format: Q8_0 32 values in 34 bytes, Q4_K and Q6_K 256 in 144 and
-   210. Zero for a format that is not quantized. */
+/* The values and the bytes of one block of a quantized format: Q8_0 32 values in 34 bytes, Q5_0 32 in 22, Q4_K and
+   Q6_K 256 in 144 and 210. Zero for a format that is not quantized. */
 static int64_t ff_block_values(int64_t format) {
   switch (format) {
-    case FF_Q8_0: return 32;
+    case FF_Q8_0:
+    case FF_Q5_0: return 32;
     case FF_Q4_K:
     case FF_Q6_K: return 256;
     default: return 0;
@@ -52,6 +53,7 @@ static int64_t ff_block_values(int64_t format) {
 static int64_t ff_block_bytes(int64_t format) {
   switch (format) {
     case FF_Q8_0: return 34;
+    case FF_Q5_0: return 22;
     case FF_Q4_K: return 144;
     case FF_Q6_K: return 210;
     default: return 0;
@@ -180,6 +182,25 @@ static void ff_dequant_q6_k(const uint8_t *block, float *y) {
   }
 }
 
+/* One Q5_0 block: d (binary16), 4 bytes of 5th bits (little-endian uint32), 16 bytes of nibbles. Same as ggml. */
+static void ff_dequant_q5_0(const uint8_t *block, float *y) {
+  float d = ff_half((uint16_t)(block[0] | (block[1] << 8)));
+  uint32_t qh = (uint32_t)block[2] | ((uint32_t)block[3] << 8) | ((uint32_t)block[4] << 16) |
+                ((uint32_t)block[5] << 24);
+  const uint8_t *qs = block + 6;
+  int j;
+
+  for (j = 0; j < 16; j++) {
+    uint8_t xh_0 = (uint8_t)(((qh >> j) << 4) & 0x10u);
+    uint8_t xh_1 = (uint8_t)((qh >> (j + 12)) & 0x10u);
+    int32_t x0 = (int32_t)((qs[j] & 0x0Fu) | xh_0) - 16;
+    int32_t x1 = (int32_t)((qs[j] >> 4) | xh_1) - 16;
+
+    y[j] = d * (float)x0;
+    y[j + 16] = d * (float)x1;
+  }
+}
+
 /* `blocks` blocks of the quantized `format` in `raw`, dequantized into `dest` as ggml does. Q8_0 is the scale (binary16,
    widened) times the byte. */
 static void ff_dequant(int64_t format, const uint8_t *raw, int64_t blocks, float *dest) {
@@ -195,6 +216,8 @@ static void ff_dequant(int64_t format, const uint8_t *raw, int64_t blocks, float
       ff_dequant_q4_k(block, y);
     } else if (format == FF_Q6_K) {
       ff_dequant_q6_k(block, y);
+    } else if (format == FF_Q5_0) {
+      ff_dequant_q5_0(block, y);
     } else {
       float scale = ff_half((uint16_t)(block[0] | (block[1] << 8)));
 
@@ -242,26 +265,15 @@ static bool ff_pread(int fd, void *into, size_t len, int64_t at) {
   return true;
 }
 
-/* The file `path` (`path_len` bytes, no NUL) opened for the range of `count` values of `width` bytes at byte `offset`:
-   the descriptor, or -1 with the reason in `why`. The range is checked against the size of the file here. */
-static int ff_open_range(const char *path, size_t path_len, int64_t offset, int64_t count, size_t width, char *why,
-                         size_t why_len) {
+/* Opens the regular file `path` (`path_len` bytes, no NUL) and records its byte size in `size_out`: the descriptor,
+   or -1 with the reason in `why`. */
+static int ff_open_stat(const char *path, size_t path_len, int64_t *size_out, char *why, size_t why_len) {
   char name[FF_PATH_MAX];
   struct stat info;
-  int64_t bytes;
   int fd;
 
-  if (offset < 0 || count < 0) {
-    snprintf(why, why_len, "a range starts at 0 or later and holds no negative count, got offset %lld and %lld values",
-             (long long)offset, (long long)count);
-    return -1;
-  }
   if (path_len == 0 || path_len >= sizeof name || memchr(path, 0, path_len) != NULL) {
     snprintf(why, why_len, "not a usable file path");
-    return -1;
-  }
-  if (count > (INT64_MAX - offset) / (int64_t)width) {
-    snprintf(why, why_len, "the range of %lld values at %lld is too large", (long long)count, (long long)offset);
     return -1;
   }
   memcpy(name, path, path_len);
@@ -283,11 +295,33 @@ static int ff_open_range(const char *path, size_t path_len, int64_t offset, int6
     snprintf(why, why_len, "%s is not a regular file", name);
     return -1;
   }
+  *size_out = (int64_t)info.st_size;
+  return fd;
+}
+
+/* The file `path` (`path_len` bytes, no NUL) opened for the range of `count` values of `width` bytes at byte `offset`:
+   the descriptor, or -1 with the reason in `why`. The range is checked against the size of the file here. */
+static int ff_open_range(const char *path, size_t path_len, int64_t offset, int64_t count, size_t width, char *why,
+                         size_t why_len) {
+  int64_t bytes, file_size;
+  int fd;
+
+  if (offset < 0 || count < 0) {
+    snprintf(why, why_len, "a range starts at 0 or later and holds no negative count, got offset %lld and %lld values",
+             (long long)offset, (long long)count);
+    return -1;
+  }
+  if (count > (INT64_MAX - offset) / (int64_t)width) {
+    snprintf(why, why_len, "the range of %lld values at %lld is too large", (long long)count, (long long)offset);
+    return -1;
+  }
+  fd = ff_open_stat(path, path_len, &file_size, why, why_len);
+  if (fd < 0) return -1;
   bytes = count * (int64_t)width;
-  if (offset + bytes > (int64_t)info.st_size) {
+  if (offset + bytes > file_size) {
     close(fd);
-    snprintf(why, why_len, "%s has %lld bytes: the range of %lld bytes at %lld ends past them", name,
-             (long long)info.st_size, (long long)bytes, (long long)offset);
+    snprintf(why, why_len, "%.*s has %lld bytes: the range of %lld bytes at %lld ends past them", (int)path_len, path,
+             (long long)file_size, (long long)bytes, (long long)offset);
     return -1;
   }
   return fd;
@@ -728,6 +762,154 @@ static inline bool ff_read_bf16(const char *path, size_t path_len, int64_t offse
     return ff_read_bytes(path, path_len, offset, count * 2, (uint8_t *)dest, why, why_len);
   }
   return ff_each(path, path_len, offset, count, format, ff_bf16_chunk, dest, threads, why, why_len);
+}
+
+/* The values per row of `row_bytes` bytes in `format`, or false with `why` when `row_bytes` or `format` is invalid. */
+static inline bool ff_row_width(int64_t format, int64_t row_bytes, int64_t *width, char *why, size_t why_len) {
+  int64_t values, bytes;
+  size_t elem;
+
+  if (row_bytes <= 0) {
+    snprintf(why, why_len, "rows_from_file needs positive row_bytes, got %lld", (long long)row_bytes);
+    return false;
+  }
+  values = ff_block_values(format);
+  if (values != 0) {
+    bytes = ff_block_bytes(format);
+    if (row_bytes % bytes != 0) {
+      snprintf(why, why_len, "%lld bytes per row are not whole blocks of %lld bytes", (long long)row_bytes,
+               (long long)bytes);
+      return false;
+    }
+    if (row_bytes / bytes > INT64_MAX / values) {
+      snprintf(why, why_len, "row_bytes %lld is too large", (long long)row_bytes);
+      return false;
+    }
+    *width = (row_bytes / bytes) * values;
+    return true;
+  }
+  if (format == FF_U8) {
+    snprintf(why, why_len, "rows_from_file reads F32, F16, BF16 or quantized files: U8 is for from_bytes");
+    return false;
+  }
+  elem = ff_width(format);
+  if (elem == 0) {
+    snprintf(why, why_len, "unknown float format code %lld", (long long)format);
+    return false;
+  }
+  if (row_bytes % (int64_t)elem != 0) {
+    snprintf(why, why_len, "%lld bytes per row are not whole values of %zu bytes", (long long)row_bytes, elem);
+    return false;
+  }
+  *width = row_bytes / (int64_t)elem;
+  return true;
+}
+
+/* Reads `id_count` rows `ids` (each `row_bytes` bytes of `format`, starting at `offset` of `path`) via `pread` and
+   decodes them as F32 into `dest` (`id_count * width` floats). When `has_rows` is true, checks `table_rows` against
+   the file size and requires every id < `table_rows`. False with the reason in `why`. */
+static inline bool ff_read_rows(const char *path, size_t path_len, int64_t offset, int64_t row_bytes, int64_t format,
+                                const int64_t *ids, int64_t id_count, bool has_rows, int64_t table_rows, float *dest,
+                                char *why, size_t why_len) {
+  int64_t width, file_size, i, blocks = 0;
+  uint8_t *raw = NULL;
+  int fd;
+
+  if (!ff_row_width(format, row_bytes, &width, why, why_len)) return false;
+  if (offset < 0 || id_count < 0) {
+    snprintf(why, why_len, "rows_from_file needs offset >= 0 and non-negative id count, got %lld and %lld",
+             (long long)offset, (long long)id_count);
+    return false;
+  }
+  if (has_rows && table_rows < 0) {
+    snprintf(why, why_len, "rows_from_file needs rows of 0 or more, got %lld", (long long)table_rows);
+    return false;
+  }
+  fd = ff_open_stat(path, path_len, &file_size, why, why_len);
+  if (fd < 0) return false;
+  if (offset > file_size) {
+    close(fd);
+    snprintf(why, why_len, "%.*s has %lld bytes: offset %lld is past them", (int)path_len, path,
+             (long long)file_size, (long long)offset);
+    return false;
+  }
+  if (has_rows) {
+    if (table_rows > (INT64_MAX - offset) / row_bytes) {
+      close(fd);
+      snprintf(why, why_len, "%lld rows of %lld bytes at %lld reach past what an Int counts", (long long)table_rows,
+               (long long)row_bytes, (long long)offset);
+      return false;
+    }
+    if (offset + table_rows * row_bytes > file_size) {
+      close(fd);
+      snprintf(why, why_len, "%.*s has %lld bytes: %lld rows of %lld bytes at %lld end past them", (int)path_len, path,
+               (long long)file_size, (long long)table_rows, (long long)row_bytes, (long long)offset);
+      return false;
+    }
+  }
+  if (row_bytes > INT64_MAX - offset) {
+    close(fd);
+    snprintf(why, why_len, "row of %lld bytes at %lld reaches past what an Int counts", (long long)row_bytes,
+             (long long)offset);
+    return false;
+  }
+  for (i = 0; i < id_count; i++) {
+    int64_t id = ids[i];
+
+    if (id < 0 || (has_rows && id >= table_rows)) {
+      close(fd);
+      snprintf(why, why_len, "row id %lld is out of range", (long long)id);
+      return false;
+    }
+    if (id > (INT64_MAX - offset - row_bytes) / row_bytes) {
+      close(fd);
+      snprintf(why, why_len, "row id %lld at %lld reaches past what an Int counts", (long long)id, (long long)offset);
+      return false;
+    }
+    if (offset + (id + 1) * row_bytes > file_size) {
+      close(fd);
+      snprintf(why, why_len, "%.*s has %lld bytes: row id %lld at %lld ends past them", (int)path_len, path,
+               (long long)file_size, (long long)id, (long long)offset);
+      return false;
+    }
+  }
+  if (id_count == 0) {
+    close(fd);
+    return true;
+  }
+  if (format != FF_F32) {
+    raw = (uint8_t *)calloc(1, (size_t)row_bytes);
+    if (raw == NULL) {
+      close(fd);
+      snprintf(why, why_len, "out of memory");
+      return false;
+    }
+    if (ff_block_values(format) != 0) blocks = width / ff_block_values(format);
+  }
+  for (i = 0; i < id_count; i++) {
+    int64_t row_off = offset + ids[i] * row_bytes;
+    float *out = dest + i * width;
+
+    if (format == FF_F32) {
+      if (!ff_pread(fd, out, (size_t)row_bytes, row_off)) {
+        close(fd);
+        snprintf(why, why_len, "%.*s ended while it was read (it shrank?)", (int)path_len, path);
+        return false;
+      }
+    } else {
+      if (!ff_pread(fd, raw, (size_t)row_bytes, row_off)) {
+        free(raw);
+        close(fd);
+        snprintf(why, why_len, "%.*s ended while it was read (it shrank?)", (int)path_len, path);
+        return false;
+      }
+      if (blocks != 0) ff_dequant(format, raw, blocks, out);
+      else ff_widen(raw, width, format, out);
+    }
+  }
+  free(raw);
+  close(fd);
+  return true;
 }
 
 #endif
