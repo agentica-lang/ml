@@ -20,7 +20,7 @@ def test_every_tensor_reads_as_the_peer_wrote_it() -> Result[Void]
   end
 end
 
-def test_a_qwen4exp_gguf_opens_keeping_its_gguf_tensor_names() -> Result[Void]
+def test_a_qwen4exp_gguf_is_refused_by_hub_open_and_reads_via_gguf_checkpoint() -> Result[Void]
   S.with_fixtures("gguf") do |dir|
     path = "#{dir}/qwen4exp.gguf"
     try S.expect_error(Hub.open(path), "qwen4exp")
