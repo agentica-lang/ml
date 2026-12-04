@@ -198,7 +198,7 @@ def sampled(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
       id = d.id
       state = d.state
     else
-      state = Sample.next(state)
+      state = Sample.after(state)
       p = try Generate.step_draw(g, cache, [id], k, Sample.draw_inputs(s, state))
       cache = p.cache
       id = p.id

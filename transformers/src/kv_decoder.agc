@@ -543,13 +543,9 @@ def step_draw[M](
   ok(Stepping.Picked(id: try found, cache: s.cache))
 end
 
-## Whether a step on `backend` draws a sampled id in its graph (`step_draw`): on XLA, whose `top_ids` are in order.
-def draws?(backend: Tensor.Backend) -> Bool
-  case backend
-    Tensor.Backend.Xla(_) -> true
-    _ -> false
-  end
-end
+## Whether a step on `backend` draws a sampled id in its graph (`step_draw`): on XLA (`buckets?`), whose `top_ids` are
+## in order.
+def draws?(backend: Tensor.Backend) -> Bool = buckets?(backend)
 
 ## Ends a sequence: closes the tensors of `cache`.
 def finish(cache: Cache) -> Void

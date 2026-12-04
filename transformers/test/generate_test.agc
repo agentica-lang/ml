@@ -1250,7 +1250,7 @@ def draw_cases(backend: Tensor.Backend, vocab: Int, rounds: Int) -> Result[Void]
   state = 7
   logits: List[Float] = []
   for _ in 0...vocab
-    state = Sample.next(state)
+    state = Sample.after(state)
     logits = logits.push((state % 10007).to_f / 1000.0)
   end
 
@@ -1275,7 +1275,7 @@ def draw_cases(backend: Tensor.Backend, vocab: Int, rounds: Int) -> Result[Void]
     ranked = try Stepping.ranked(try Tensor.to_list(top), k, vocab)
     draws = Sample.start(s)
     for _ in 0...rounds
-      next_state = Sample.next(draws)
+      next_state = Sample.after(draws)
       host = try Sample.pick_top(ranked.ids, ranked.logits, s, draws)
       inputs = try Tensor.from_list(
         Sample.draw_inputs(s, next_state).map { |v| Tensor.Values.Float(v) },
@@ -1334,7 +1334,7 @@ def test_an_xla_sampled_generate_draws_the_ids_of_the_host() -> Result[Void]
       least = 1.0
       for _ in 0...12
         top = try Generate.step_top(g, cache, feed, Sample.window(s, m.config.vocab_size))
-        least = [least, try edge_margin(top.logits, s, Sample.next(state))].min.unwrap!
+        least = [least, try edge_margin(top.logits, s, Sample.after(state))].min.unwrap!
         d = try Sample.pick_top(top.ids, top.logits, s, state)
         cache = top.cache
         state = d.state

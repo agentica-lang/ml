@@ -175,7 +175,7 @@ end
 ## floats, by `Sample.pick_top`'s rules in F32: `inputs` (`[3]`, `Sample.draw_inputs`) are the uniform number, one over
 ## the temperature and `top_p`. The ids more than `Sample.SPAN` below the largest scaled logit are cut, then those
 ## whose mass before them reaches `top_p`, and the draw is the first id whose cumulative mass passes the uniform share
-## of what is left. The sums are a matmul by a triangle of ones, in F32 where the host draws in F64: a draw within
+## of what is left. The sums are of a triangle of ones times the weights, in F32 where the host draws in F64: a draw within
 ## rounding of the edge between two ids may take the other one. A largest logit that is not finite draws -1.
 def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Tensor]
   backend = Tensor.backend(top)
@@ -190,7 +190,8 @@ def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Te
   peak = try Tensor.broadcast_to(try Tensor.max(scaled, some([0]), true), [k])
   floor = try Tensor.sub(peak, try Tensor.full([k], Tensor.Values.Float(Sample.SPAN), f32, backend))
   near = try Tensor.sub(ones, try Tensor.to_dtype(try Tensor.lt(scaled, floor), f32))
-  weights = try Tensor.mul(try Tensor.exp(try Tensor.sub(scaled, peak)), near)
+  zeros = try Tensor.full([k], Tensor.Values.Float(0.0), f32, backend)
+  weights = try Tensor.where(try Tensor.lt(zeros, near), try Tensor.exp(try Tensor.sub(scaled, peak)), zeros)
   index = try Tensor.arange(0, k, 1, Tensor.Dtype.I32, backend)
   rows = try Tensor.broadcast_to(try Tensor.reshape(index, [k, 1]), [k, k])
   cols = try Tensor.broadcast_to(try Tensor.reshape(index, [1, k]), [k, k])
@@ -205,7 +206,7 @@ def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Te
   within = try Tensor.to_dtype(try Tensor.lt(before, try Tensor.mul(top_p, total)), f32)
   every = try Tensor.sub(ones, try Tensor.to_dtype(try Tensor.lt(top_p, ones), f32))
   kept = try Tensor.mul(near, try Tensor.sub(try Tensor.add(within, every), try Tensor.mul(within, every)))
-  left = try Tensor.mul(weights, kept)
+  left = try Tensor.where(try Tensor.lt(zeros, kept), weights, zeros)
   seen = try running(left, upto, k)
   target = try Tensor.mul(u, try Tensor.broadcast_to(try Tensor.sum(left, some([0]), true), [k]))
   passed = try Tensor.sum(try Tensor.to_dtype(try Tensor.lt(target, seen), f32), some([0]), true)
@@ -231,9 +232,10 @@ def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Te
 end
 
 ## The sums of `weights` (`[k]`) by `triangle` (`[k, k]`): entry `j` is the sum of the weights `i` whose row `i` of
-## column `j` is one.
+## column `j` is one. A product and a sum, not a `matmul`, which `--auto-cast matmult` would take in bf16.
 def running(weights: Tensor.Tensor, triangle: Tensor.Tensor, k: Int) -> Result[Tensor.Tensor]
-  Tensor.reshape(try Tensor.matmul(try Tensor.reshape(weights, [1, k]), triangle), [k])
+  rows = try Tensor.broadcast_to(try Tensor.reshape(weights, [k, 1]), [k, k])
+  Tensor.sum(try Tensor.mul(rows, triangle), some([0]))
 end
 
 ## The key of the step of `width` tokens over a cache of `rows` rows that leaves `room` and reads `reach` of them.
@@ -389,7 +391,10 @@ def chosen(head: List[Tensor.Values], vocab: Int) -> Result[Int]
   case head[0]
     Tensor.Values.Float(f) ->
       id = try f.to_i
-      return error("the pick found no id in a vocabulary of #{vocab}: the logits hold a NaN") if id < 0 or id >= vocab
+      if id < 0 or id >= vocab
+        return error("the pick found no id in a vocabulary of #{vocab}: the logits hold a NaN or none is finite")
+      end
+
       ok(id)
     _ -> error("the pick is a float")
   end
@@ -404,7 +409,7 @@ def chosen_many(head: List[Tensor.Values], n: Int, vocab: Int) -> Result[List[In
       Tensor.Values.Float(f) ->
         id = try f.to_i
         if id < 0 or id >= vocab
-          return error("the pick found no id in a vocabulary of #{vocab}: the logits hold a NaN")
+          return error("the pick found no id in a vocabulary of #{vocab}: the logits hold a NaN or none is finite")
         end
 
         out = out.push(id)
@@ -701,7 +706,7 @@ def chosen_next[C](
   case sampling
     some(s) ->
       if s.temperature > 0.0 and d.draw.some?
-        next_state = Sample.next(state)
+        next_state = Sample.after(state)
         p = try d.draw.unwrap!.call(cache, feed, Sample.window(s, d.usable), Sample.draw_inputs(s, next_state))
         return ok(Drawn(id: p.id, cache: p.cache, state: next_state))
       end

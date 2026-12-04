@@ -38,7 +38,7 @@ end
 def start(s: Sampling) -> Int
   state = s.seed % (MODULUS - 1) + 1
   for _ in 0...3
-    state = (state * 48271) % MODULUS
+    state = after(state)
   end
 
   state
@@ -50,16 +50,16 @@ def pick(logits: List[Float], s: Sampling, state: Int) -> Result[Drawn]
   return error("pick needs logits") if logits.empty?
   return ok(Drawn(id: first_largest(logits), state: state)) if s.temperature == 0.0
 
-  next_state = (state * 48271) % MODULUS
+  next_state = after(state)
   u = next_state.to_f / MODULUS.to_f
   kept = try candidates(logits, s)
   ok(Drawn(id: draw(kept, u), state: next_state))
 end
 
 ## The state of the generator after `state`: one draw.
-def next(state: Int) -> Int = (state * 48271) % MODULUS
+def after(state: Int) -> Int = (state * 48271) % MODULUS
 
-## The inputs of a draw in the graph (`Stepping.drawn`) at the state `state` after the draw (`next`): the uniform number
+## The inputs of a draw in the graph (`Stepping.drawn`) at the state `state` after the draw (`after`): the uniform number
 ## of `pick_top`, one over the temperature of `s` and its `top_p`.
 def draw_inputs(s: Sampling, state: Int) -> List[Float] = [state.to_f / MODULUS.to_f, 1.0 / s.temperature, s.top_p]
 
@@ -93,7 +93,7 @@ def pick_top(ids: List[Int], logits: List[Float], s: Sampling, state: Int) -> Re
   return error("the logits are not finite") if top - top != 0.0
 
   near = found.select { |c| c.score >= top - SPAN * s.temperature }
-  next_state = (state * 48271) % MODULUS
+  next_state = after(state)
   kept = try shaped(near, s)
   ok(Drawn(id: draw(kept, next_state.to_f / MODULUS.to_f), state: next_state))
 end
