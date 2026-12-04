@@ -58,8 +58,18 @@ prove that it runs or is correct: that needs a device.
 
 ## A new program
 
-The HLO of a program that is not in a cache must come from the PJRT plugin.
-`libneuronxla`'s `neuron_cc_wrapper.py` honors `NEURON_EXTRACT_GRAPHS_ONLY=1`:
-it writes the HLO and the flags into the cache and skips the compile. Whether
-this works without a device is not yet verified. Try it, and report what
-happened.
+Neuron's PJRT plugin compiles without a device (ml#584): `libneuronpjrt.so`
+of the `libneuronxla` wheel, the `libnrt.so.1` it links (extracted from the
+runtime's .deb), and jaxlib's compile-only client over the topology `"2"`
+with `platform_version=trn1` and `device_kind=NC_v2`, under
+`NEURON_LOGICAL_NC_CONFIG=1`. The plugin runs its SPMD partitioner, calls
+`neuronx-cc` from PATH with `NEURON_CC_FLAGS`, and leaves the module it
+handed over (StableHLO text, in `model.hlo_module.pb`) and the NEFF in
+`NEURON_COMPILE_CACHE_URL`. Use the jax of the plugin's AMI: plugin
+3.0.12293.0 aborts on the compile options of jaxlib 0.12.
+
+`tools/neuron_compile_check.py` does it all: `setup` installs the pins
+(`PINS`) under `~/.cache/agentica-ml/neuron`, `run` compiles the steps of a
+reduced Qwen3-8B and writes the post-SPMD modules and `report.json`.
+`make neuron-compile-check` adds the audit tests and the JAX numerics peer;
+the `Neuron compile check` workflow runs it every day.

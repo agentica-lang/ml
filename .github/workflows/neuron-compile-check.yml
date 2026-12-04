@@ -1,0 +1,64 @@
+name: Neuron compile check
+
+# The slow tier of the Neuron path (ml#584): `make neuron-compile-check` on a CPU runner, no Neuron device. It compiles
+# the reduced Qwen3-8B split over two NeuronCores with every pinned neuronx-cc (tools/neuron_compile_check.py, PINS),
+# audits the module Neuron's plugin hands to the compiler, and holds our XLA forms of the ops rewritten for Neuron to
+# JAX's. It is no check of the pull requests: it runs every day, by hand, and on a pull request that changes it.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/neuron-compile-check.yml'
+      - 'tools/neuron_*'
+      - 'tensor/tools/neuron_numerics.agc'
+      - 'transformers/tools/neuron_emit.agc'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      AGENTICA_ML_CACHE: /home/runner/.cache/agentica-ml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Read the pinned Agentica version
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r version sha256 _ < tensor/AGENTICA_VERSION
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Install the pinned Agentica release
+        uses: agentica-lang/setup-agentica@v1
+        with:
+          version: ${{ steps.pin.outputs.version }}
+          sha256: ${{ steps.pin.outputs.sha256 }}
+
+      - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: /home/runner/.cache/agentica-ml/xla
+          key: xla-plugin-${{ hashFiles('tensor/src/xla.agc') }}
+
+      - name: Install the locked dependencies
+        run: |
+          (cd tensor && agentica install && agentica tools/install_xla.agc)
+          (cd transformers && agentica install)
+
+      - name: Compile for inf2 with the pinned neuronx-cc and audit
+        run: make neuron-compile-check
+
+      - name: The versions used
+        if: always()
+        run: python3 -c "import sys; sys.path.insert(0, 'tools'); import neuron_compile_check as c; print(c.PINS)"

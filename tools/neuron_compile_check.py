@@ -1,0 +1,308 @@
+"""Neuron compile check (ml#584): compiles our StableHLO for inf2 on the host CPU, with no Neuron device, and audits
+what Neuron's plugin hands to `neuronx-cc` after its SPMD partitioner.
+
+`setup` installs the pinned toolchains of `PINS` under `--home` (default `~/.cache/agentica-ml/neuron`, outside the
+repository): per pin a venv with `neuronx-cc`, the plugin `libneuronpjrt.so` of its `libneuronxla` wheel and the
+`libnrt.so.1` it links (from the runtime's .deb, extracted, never installed), and a venv with the pin's `jax`, which
+drives the plugin (`neuron_pjrt_compile.py`).
+
+`run` writes a reduced Qwen3-8B (`MODEL`: the real heads and head size, 2 layers, a small vocabulary, `bf16`), emits the
+StableHLO of its steps split by heads over two parts (`transformers/tools/neuron_emit.agc`, as `--split 2` does),
+compiles every step with every pin, and audits the post-SPMD module of each (`audit`). It writes `report.json` into
+`--out` and prints a summary; it fails when a compile fails. The audit's verdicts are in the report; the test of
+`neuron_compile_check_test.py` holds them to what they must be.
+
+Usage: python3 tools/neuron_compile_check.py setup|run [--home DIR] [--out DIR] [--pins 2.29,2.28]
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PIP_REPO = "https://pip.repos.neuron.amazonaws.com"
+APT_POOL = "https://apt.repos.neuron.amazonaws.com/pool/main/a/aws-neuronx-runtime-lib"
+# The runtime library the plugin links; nothing of it runs (no device), so one version serves every pin.
+RUNTIME = ("aws-neuronx-runtime-lib_2.36.8.0-bc66b3e06_amd64.deb",
+           "125df5285ba588d04beb9921c62f8bca1efaed0afb3377dbfab0b367b2e328c7")
+# The compiler, plugin and jax of each AMI's venv: 2.29 is the inf2 node's (`aws_neuronx_venv_jax_0_11_2`), 2.28 the
+# AMI before it (`aws_neuronx_venv_jax_0_10`). A plugin reads the compile options of its own jaxlib: 3.0.12293.0 aborts
+# on those of jaxlib 0.12 ("Only V2 replicated sharding").
+PINS = {
+    "2.29": {"neuronx_cc": "2.29.16866.0", "libneuronxla": "3.0.12874.0", "jax": "0.11.2"},
+    "2.28": {"neuronx_cc": "2.28.7631.0", "libneuronxla": "3.0.12293.0", "jax": "0.10.2"},
+}
+# A Qwen3-8B with 2 layers and a small vocabulary; the MLP is narrower, which changes no collective. The vocabulary
+# is no power of two, so no split weight has the shape of the head.
+MODEL = {
+    "model_type": "qwen3", "hidden_act": "silu", "hidden_size": 4096, "num_hidden_layers": 2,
+    "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128, "intermediate_size": 2048,
+    "vocab_size": 1000, "max_position_embeddings": 40960, "rms_norm_eps": 1e-6, "rope_theta": 1000000,
+    "tie_word_embeddings": False, "attention_bias": False, "use_sliding_window": False, "rope_scaling": None,
+    "sliding_window": None, "bos_token_id": 998, "eos_token_id": 999,
+}
+PARTS = 2
+COLLECTIVES = ("all_gather", "all_reduce", "all_to_all", "collective_permute", "reduce_scatter")
+
+
+def run_cmd(cmd, **kw):
+    print("+", " ".join(str(c) for c in cmd), file=sys.stderr, flush=True)
+    return subprocess.run(cmd, check=True, **kw)
+
+
+def fetch(url, dest, sha256=None):
+    if not dest.exists():
+        tmp = dest.with_suffix(".part")
+        with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        tmp.rename(dest)
+    if sha256 and hashlib.sha256(dest.read_bytes()).hexdigest() != sha256:
+        raise SystemExit(f"{dest.name}: sha256 mismatch")
+    return dest
+
+
+def setup(home):
+    home.mkdir(parents=True, exist_ok=True)
+    wheels = home / "wheels"
+    wheels.mkdir(exist_ok=True)
+    deb = fetch(f"{APT_POOL}/{RUNTIME[0]}", wheels / RUNTIME[0], RUNTIME[1])
+    nrt = home / "nrt"
+    if not (nrt / "libnrt.so.1").exists():
+        with tempfile.TemporaryDirectory() as t:
+            run_cmd(["dpkg-deb", "-x", deb, t])
+            nrt.mkdir(exist_ok=True)
+            for so in Path(t, "opt/aws/neuron/lib").glob("libnrt.so*"):
+                shutil.copy2(so, nrt / so.name, follow_symlinks=True)
+    for name, pin in PINS.items():
+        venv(home / f"cc-{name}", [f"neuronx-cc=={pin['neuronx_cc']}"])
+        venv(home / f"jax-{pin['jax']}", [f"jax=={pin['jax']}", f"jaxlib=={pin['jax']}"])
+        plugin = home / f"pjrt-{pin['libneuronxla']}"
+        if not (plugin / "libneuronpjrt.so").exists():
+            run_cmd([home / f"jax-{pin['jax']}/bin/pip", "download", "-q", "--no-deps", "--extra-index-url", PIP_REPO,
+                     "-d", wheels, f"libneuronxla=={pin['libneuronxla']}"])
+            wheel = next(wheels.glob(f"libneuronxla-{pin['libneuronxla']}*.whl"))
+            plugin.mkdir(exist_ok=True)
+            with zipfile.ZipFile(wheel) as z, open(plugin / "libneuronpjrt.so", "wb") as f:
+                f.write(z.read("libneuronxla/libneuronpjrt.so"))
+
+
+def venv(path, packages):
+    stamp = path / ".installed"
+    want = " ".join(packages)
+    if stamp.exists() and stamp.read_text() == want:
+        return
+    shutil.rmtree(path, ignore_errors=True)
+    run_cmd([sys.executable, "-m", "venv", path])
+    run_cmd([path / "bin/pip", "install", "-q", "--extra-index-url", PIP_REPO, *packages])
+    stamp.write_text(want)
+
+
+def write_model(folder):
+    """The safetensors of `MODEL` in `bf16`: zeros, and ones for the norms. A compile reads no value."""
+    c = MODEL
+    d, hd, inner = c["hidden_size"], c["head_dim"], c["intermediate_size"]
+    shapes = {"model.embed_tokens.weight": [c["vocab_size"], d], "model.norm.weight": [d],
+              "lm_head.weight": [c["vocab_size"], d]}
+    for i in range(c["num_hidden_layers"]):
+        p = f"model.layers.{i}."
+        shapes.update({
+            p + "input_layernorm.weight": [d], p + "post_attention_layernorm.weight": [d],
+            p + "self_attn.q_proj.weight": [c["num_attention_heads"] * hd, d],
+            p + "self_attn.k_proj.weight": [c["num_key_value_heads"] * hd, d],
+            p + "self_attn.v_proj.weight": [c["num_key_value_heads"] * hd, d],
+            p + "self_attn.o_proj.weight": [d, c["num_attention_heads"] * hd],
+            p + "self_attn.q_norm.weight": [hd], p + "self_attn.k_norm.weight": [hd],
+            p + "mlp.gate_proj.weight": [inner, d], p + "mlp.up_proj.weight": [inner, d],
+            p + "mlp.down_proj.weight": [d, inner],
+        })
+    header, at = {}, 0
+    for name, shape in shapes.items():
+        size = 2 * shape[0] * (shape[1] if len(shape) > 1 else 1)
+        header[name] = {"dtype": "BF16", "shape": shape, "data_offsets": [at, at + size]}
+        at += size
+    text = json.dumps(header).encode()
+    text += b" " * (-len(text) % 8)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.json").write_text(json.dumps(c))
+    with open(folder / "model.safetensors", "wb") as f:
+        f.write(struct.pack("<Q", len(text)) + text)
+        for name, shape in shapes.items():
+            n = header[name]["data_offsets"][1] - header[name]["data_offsets"][0]
+            f.write(b"\x80\x3f" * (n // 2) if len(shape) == 1 else bytes(n))
+
+
+def emit(model, out):
+    tensor = ROOT / "tensor"
+    plugin = run_cmd(["agentica", "tools/install_xla.agc"], cwd=tensor, capture_output=True,
+                     text=True).stdout.strip().splitlines()[-1]
+    env = dict(os.environ, AGENTICA_ML_NEURON_PLUGIN=plugin, AGENTICA_ML_XLA_CPU_DEVICES=str(PARTS))
+    out.mkdir(parents=True, exist_ok=True)
+    run_cmd(["agentica", "--max-steps", "1000000000", "tools/neuron_emit.agc", model, out],
+            cwd=ROOT / "transformers", env=env)
+    return sorted(out.glob("*.mlir"))
+
+
+def compile_one(home, pin, text, flags, cache):
+    """Compiles `text` with the pin's plugin and compiler: the post-SPMD module the plugin handed to `neuronx-cc`
+    (from its compile cache), and the error, if any."""
+    cache.mkdir(parents=True, exist_ok=True)
+    before = set(cache.glob("*/MODULE_*"))
+    # one NeuronCore per logical core, as on inf2; trn2's default of 2 is refused for trn1
+    env = dict(os.environ, NEURON_COMPILE_CACHE_URL=str(cache), NEURON_CC_FLAGS=flags, NEURON_LOGICAL_NC_CONFIG="1",
+               PATH=f"{home / f'cc-{pin}' / 'bin'}:{os.environ['PATH']}", LD_LIBRARY_PATH=str(home / "nrt"))
+    plugin = home / f"pjrt-{PINS[pin]['libneuronxla']}" / "libneuronpjrt.so"
+    done = subprocess.run([home / f"jax-{PINS[pin]['jax']}" / "bin/python", "-I", ROOT / "tools/neuron_pjrt_compile.py", plugin, text,
+                           str(PARTS)], env=env, capture_output=True, text=True)
+    modules = sorted(set(cache.glob("*/MODULE_*")) - before)
+    module = None
+    if modules:
+        module = (modules[-1] / "model.hlo_module.pb").read_text()
+    error = None
+    if done.returncode != 0:
+        lines = [l for l in done.stderr.splitlines() if "ERROR" in l or "Error" in l]
+        error = "\n".join(lines[-5:]) or done.stderr[-2000:]
+    return module, error
+
+
+def count_ops(module):
+    counts = {}
+    for op in COLLECTIVES:
+        counts[op] = len(re.findall(rf'"stablehlo\.{op}"\(|stablehlo\.{op} ', module))
+    return counts
+
+
+def cache_shapes(text, parts):
+    """The per-part shapes of the key and value caches of an emitted program: its rank-4 arguments that alias an
+    output (`tf.aliasing_output`), divided by `parts` on the axis their `sdy.sharding` splits."""
+    main = next((l for l in text.splitlines() if "func.func" in l and "@main" in l), "")
+    out = []
+    for chunk in main.split("%arg")[1:]:
+        arg = re.match(r"\d+: tensor<([0-9x]+)x(\w+)>", chunk)
+        if not arg or "tf.aliasing_output" not in chunk:
+            continue
+        shape = [int(x) for x in arg.group(1).split("x")]
+        if len(shape) != 4:
+            continue
+        split = re.search(r"sdy\.sharding<@\w+, \[(.*?)\]>", chunk)
+        if split:
+            for i, axis in enumerate(re.findall(r"\{([^}]*)\}", split.group(1))):
+                if axis.strip():
+                    shape[i] //= parts
+        out.append((tuple(shape), arg.group(2)))
+    return sorted(set(out))
+
+
+def widened_caches(module, caches):
+    """The converts of the post-SPMD `module` that make a whole half cache of `caches` `f32`, by value
+    (`convert`) or by its bits (`bitcast_convert`), its axes in any order: the line of each."""
+    shapes = [sorted(s) for s, kind in caches if kind in ("bf16", "f16")]
+    found = []
+    for line in module.splitlines():
+        op = re.search(r'= "?stablehlo\.(convert|bitcast_convert)\b', line)
+        if not op:
+            continue
+        for shape in re.findall(r"-> \(?tensor<([0-9x]+)xf32>", line):
+            if sorted(int(x) for x in shape.split("x")) in shapes:
+                found.append(line.strip().split(" loc(")[0])
+    return found
+
+
+def replicated(module, vocab, hidden):
+    """The arguments of the post-SPMD `module` that hold a whole `vocab` x `hidden` table on every part: the head, and
+    the embedding when the model has its own."""
+    head = re.compile(rf"%arg\d+: tensor<{vocab}x{hidden}x(\w+)>")
+    main = next((l for l in module.splitlines() if "func.func" in l and "@main" in l), "")
+    return [f"tensor<{vocab}x{hidden}x{m.group(1)}>" for m in head.finditer(main)]
+
+
+def audit(name, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
+    """The audit of one step: its collectives, the caches it widens to `f32`, the head it keeps whole on every part,
+    and the verdicts (`gathers_nothing`, `reduces_twice_per_layer` for a decode step, `keeps_cache_half`)."""
+    counts = count_ops(module)
+    caches = cache_shapes(text, parts)
+    widened = widened_caches(module, caches)
+    ours = widened_caches(text, cache_shapes(text, 1))
+    head = replicated(module, MODEL["vocab_size"], MODEL["hidden_size"])
+    decode = "Prompt" not in name and "fill" not in name
+    moving = counts["all_gather"] + counts["all_to_all"] + counts["collective_permute"]
+    return {
+        "collectives": counts,
+        "caches": [f"{'x'.join(map(str, s))}x{k}" for s, k in caches],
+        "widened": widened,
+        "widened_in_input": len(ours),
+        "replicated_head": head,
+        "decode": decode,
+        "gathers_nothing": moving == 0,
+        "reduces_twice_per_layer": (counts["all_reduce"] == 2 * layers) if decode else None,
+        "keeps_cache_half": not widened,
+    }
+
+
+def check(home, out, pins):
+    work = out / "work"
+    model = work / "model"
+    write_model(model)
+    texts = emit(model, work / "emitted")
+    report = {"model": MODEL, "parts": PARTS, "pins": {}}
+    failed = False
+    for pin in pins:
+        steps = {}
+        for path in texts:
+            name = path.stem
+            flags = path.with_suffix(".flags").read_text().strip() if path.with_suffix(".flags").exists() else ""
+            text = path.read_text()
+            module, error = compile_one(home, pin, path, flags, work / f"cache-{pin}")
+            step = {"flags": flags, "error": error}
+            if module:
+                (work / f"{name}.{pin}.spmd.mlir").write_text(module)
+                step.update(audit(name, text, module))
+            steps[name] = step
+            failed = failed or error is not None
+            print(summary(pin, name, step), flush=True)
+        report["pins"][pin] = {"versions": PINS[pin], "steps": steps}
+    (out / "report.json").write_text(json.dumps(report, indent=2))
+    return report, failed
+
+
+def summary(pin, name, step):
+    if "collectives" not in step:
+        return f"{pin} {name}: FAILED before the partitioned module: {step['error']}"
+    c = step["collectives"]
+    parts = [f"{pin} {name}:", "compiled" if step["error"] is None else f"compile FAILED: {step['error']}",
+             f"all_reduce={c['all_reduce']} all_gather={c['all_gather']}"]
+    if step["widened"]:
+        parts.append(f"widens a cache to f32 ({len(step['widened'])})")
+    if step["replicated_head"]:
+        parts.append(f"warning: {len(step['replicated_head'])} x {step['replicated_head'][0]} whole on every part")
+    return " ".join(parts)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("command", choices=["setup", "run"])
+    p.add_argument("--home", type=Path, default=Path.home() / ".cache/agentica-ml/neuron")
+    p.add_argument("--out", type=Path, default=None)
+    p.add_argument("--pins", default=",".join(PINS))
+    a = p.parse_args()
+    pins = [x for x in a.pins.split(",") if x]
+    if a.command == "setup":
+        setup(a.home)
+        return 0
+    out = a.out or Path(tempfile.mkdtemp(prefix="neuron-check-"))
+    _, failed = check(a.home, out, pins)
+    print(f"report: {out / 'report.json'}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
