@@ -10,8 +10,12 @@
 ## tower and the multi-token-prediction layers of the checkpoint are not read. The norms scale by `1 + weight` (the
 ## loader adds the 1), except the gated norm of the delta net.
 ##
-## The checkpoint stores one tensor per expert and the n-gram table of a PLE layer in `split_ngram_parts` shards, which
-## the loader stacks and joins. The real n-gram tables are very large (about 90 GiB for Qwen3.8-Flash-Next).
+## Qwen4 MoE (`qwen4_moe`, Qwen4-35B-A3B, ml#576) is this model under other names: Hugging Face's `Qwen4Moe*` classes
+## subclass the `Qwen4Exp*` ones, and its config fills the indexer_* fields it leaves out (`QWEN4_MOE_INDEXER`).
+##
+## A Qwen3.8 checkpoint stores one tensor per expert, a Qwen4 MoE one the experts of a layer fused
+## (`experts.gate_up_proj` `[experts, 2 * inner, width]`, the gates first, and `experts.down_proj`); either loads. The
+## n-gram table of a PLE layer is in `split_ngram_parts` shards, which the loader joins. The real n-gram tables are very large (about 90 GiB for Qwen3.8-Flash-Next).
 
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
@@ -30,6 +34,14 @@ import Source from "tokenizer/source"
 
 ## The prefix of the text weights.
 PREFIX = "model.language_model."
+
+## The `model_type` of a config and of its `text_config`, for Qwen3.8 and for Qwen4 MoE.
+MODEL_TYPES = ["qwen4_exp", "qwen4_moe"]
+TEXT_MODEL_TYPES = ["qwen4_exp_text", "qwen4_moe_text"]
+
+## What Hugging Face's `Qwen4MoeTextConfig` puts in the indexer_* fields a config leaves out: heads, key heads, head
+## width, budget in tokens and compress ratio.
+QWEN4_MOE_INDEXER = [4, 1, 256, 2048, 4]
 
 ## `config.json` of a checkpoint: the text model is in `text_config`.
 struct Document
@@ -156,7 +168,10 @@ def read_config(dir: String) -> Result[Text]
   name = "#{dir}/config.json"
   text = try Source.within(name, Source.read_text(name))
   file = try Source.within(name, JSON.decode(text, Document))
-  return error("model_type is #{file.model_type}, not qwen4_exp") if file.model_type != "qwen4_exp"
+  if not MODEL_TYPES.include?(file.model_type)
+    return error("model_type is #{file.model_type}, not one of #{MODEL_TYPES.join(", ")}")
+  end
+
   tie = file.tie_word_embeddings
   if tie.none?
     tie = file.text_config.tie_word_embeddings
@@ -170,13 +185,17 @@ def read_config(dir: String) -> Result[Text]
     kinds = (1..config.num_hidden_layers).map { |i| interval_kind(i, config.full_attention_interval) }
   end
 
-  ok(config.with(tie_word_embeddings: tie, layer_types: kinds, eos: try Source.within(name, eos_of(text))))
+  config = config.with(tie_word_embeddings: tie, layer_types: kinds, eos: try Source.within(name, eos_of(text)))
+  return ok(indexer_defaults(config)) if config.model_type == "qwen4_moe_text"
+  ok(config)
 end
 
 ## An error when `config` is a model this file does not run: the checks of Hugging Face's `validate_architecture`, and
 ## the parts of Qwen3.5 this code reads.
 def check_config(config: Text) -> Result[Void]
-  return error("text model_type is #{config.model_type}, not qwen4_exp_text") if config.model_type != "qwen4_exp_text"
+  if not TEXT_MODEL_TYPES.include?(config.model_type)
+    return error("text model_type is #{config.model_type}, not one of #{TEXT_MODEL_TYPES.join(", ")}")
+  end
 
   return error("hidden_act #{config.hidden_act} is not supported, only silu") if config.hidden_act != "silu"
   return error("attention_bias is not supported") if config.attention_bias
@@ -402,6 +421,18 @@ def eos_of(text: String) -> Result[Int]
   ok(many.text_config.eos_token_id[0])
 end
 
+## `config` with the indexer_* fields it leaves out filled as Qwen4 MoE fills them.
+def indexer_defaults(config: Text) -> Text
+  d = QWEN4_MOE_INDEXER
+  config.with(
+    indexer_n_heads: some(config.indexer_n_heads.unwrap_or(d[0])),
+    indexer_kv_heads: some(config.indexer_kv_heads.unwrap_or(d[1])),
+    indexer_head_dim: some(config.indexer_head_dim.unwrap_or(d[2])),
+    indexer_budget: some(config.indexer_budget.unwrap_or(d[3])),
+    indexer_compress_ratio: some(config.indexer_compress_ratio.unwrap_or(d[4])),
+  )
+end
+
 def ple_ids(config: Text) -> List[Int] = config.ple_layer_ids.unwrap_or([]).uniq.sort
 
 def ple_width(config: Text) -> Int = config.ple_embed_dim.unwrap_or(config.hidden_size)
@@ -484,6 +515,18 @@ def values_of(t: Tensor.Tensor) -> Result[List[Float]]
   end
 
   ok(out)
+end
+
+## The weight `name` of `shape` on `backend`, as the file stores it (a stack of one matrix per expert).
+def stacked(c: Hub.Checkpoint, name: String, shape: List[Int], backend: Tensor.Backend) -> Result[Tensor.Tensor]
+  t = try Load.weight(c, name, shape.size, backend)
+  checked = expect_shape(name, t, shape)
+  if not checked.ok?
+    Lift.close([t])
+    return error(checked.message)
+  end
+
+  ok(t)
 end
 
 ## The values of the weight `name` of `shape`, read on the host.
@@ -652,29 +695,16 @@ end
 ## The experts under `p` (`...mlp.`): one `gate_proj`, `up_proj` and `down_proj` per expert, stacked as `Moe` takes them.
 def experts(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.Backend) -> Result[Experts]
   width = config.hidden_size
-  inner = config.moe_intermediate_size
   count = config.num_experts
-  gate_up: List[Float] = []
-  down: List[Float] = []
-  for e in 0...count
-    x = "#{p}experts.#{e}."
-    gate_up = (
-      gate_up +
-      try host(c, "#{x}gate_proj.weight", [inner, width]) +
-      try host(c, "#{x}up_proj.weight", [inner, width])
-    )
-
-    down = down + try host(c, "#{x}down_proj.weight", [width, inner])
-  end
-
+  both = try expert_weights(c, p, config, backend)
   shared = config.shared_expert_intermediate_size
   s = "#{p}shared_expert."
   ok(
     Experts(
       moe: Moe.Moe(
         router: try dense(c, "#{p}gate", [count, width], backend),
-        gate_up: try Tensor.floats(gate_up, [count, 2 * inner, width], backend),
-        down: try Tensor.floats(down, [count, width, inner], backend),
+        gate_up: both[0],
+        down: both[1],
         top_k: config.num_experts_per_tok,
         activation: Nn.Activation.Silu,
         normalize: config.norm_topk_prob,
@@ -688,6 +718,43 @@ def experts(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.Backend)
       shared_gate: try dense(c, "#{p}shared_expert_gate", [1, width], backend),
     ),
   )
+end
+
+## The weights of the experts under `p` (`...mlp.`) as `Moe` takes them, `[gate_up, down]`: the fused
+## `experts.gate_up_proj` and `experts.down_proj` as stored, or one tensor per expert stacked.
+def expert_weights(c: Hub.Checkpoint, p: String, config: Text, backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
+  width = config.hidden_size
+  inner = config.moe_intermediate_size
+  count = config.num_experts
+  fused = "#{p}experts.gate_up_proj"
+  if Hub.has?(c, fused)
+    gate_up = try stacked(c, fused, [count, 2 * inner, width], backend)
+    down = stacked(c, "#{p}experts.down_proj", [count, width, inner], backend)
+    if not down.ok?
+      Lift.close([gate_up])
+      return error(down.message)
+    end
+
+    return ok([gate_up, down.unwrap!])
+  end
+
+  parts: List[List[Float]] = []
+  downs: List[List[Float]] = []
+  for e in 0...count
+    x = "#{p}experts.#{e}."
+    parts = parts.push(try host(c, "#{x}gate_proj.weight", [inner, width]))
+    parts = parts.push(try host(c, "#{x}up_proj.weight", [inner, width]))
+    downs = downs.push(try host(c, "#{x}down_proj.weight", [width, inner]))
+  end
+
+  gate_up = try Tensor.floats(parts.flat_map { |r| r }, [count, 2 * inner, width], backend)
+  down = Tensor.floats(downs.flat_map { |r| r }, [count, width, inner], backend)
+  if not down.ok?
+    Lift.close([gate_up])
+    return error(down.message)
+  end
+
+  ok([gate_up, down.unwrap!])
 end
 
 ## The PLE under `p` (`...ple.`), the `index`th PLE layer: its n-gram table is the `split_ngram_parts` shards of

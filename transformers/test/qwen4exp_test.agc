@@ -2,9 +2,9 @@
 ## Qwen3.8-Flash-Next, ml#436): its weights, written here as a safetensors file under the names of an official checkpoint
 ## (one tensor per expert, the n-gram tables in shards), with its `config.json`, are opened by `Qwen4Exp.open`, and the
 ## logits of every position match what Hugging Face's `Qwen4ExpForCausalLM` gave, on ggml and (the first sequence) on
-## the reference. The
-## official config of Qwen3.8-Flash-Next (`fixtures/qwen38_flash_config.json`) reads as the model it describes. Run from
-## `transformers/`.
+## the reference. The same golden as a Qwen4 MoE checkpoint (`qwen4_moe`, the experts fused) gives the same logits. The
+## official configs of Qwen3.8-Flash-Next (`fixtures/qwen38_flash_config.json`) and Qwen4-35B-A3B
+## (`fixtures/qwen4_35b_a3b_config.json`) read as the models they describe. Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
 import Generate from "../src/generate_qwen4_exp"
@@ -40,6 +40,38 @@ struct Golden
   logits: List[Float]
   generated: List[Int]
   scores: List[List[Float]]
+end
+
+## A Qwen4 MoE checkpoint (`qwen4_moe`, Qwen4-35B-A3B, ml#576) is the same model under other names, with the experts of
+## each layer fused as the official checkpoint stores them: the logits of the golden, on the reference (the first
+## sequence) and on ggml. `qwen4moe_layout_check.py` checks with Hugging Face's `Qwen4MoeForCausalLM` that this is how
+## it reads such a checkpoint.
+def test_a_qwen4_moe_checkpoint_with_fused_experts_matches_hugging_face() -> Result[Void]
+  g = try qwen4_moe(try golden())
+  try Test.false?(g.weights.key?("model.language_model.layers.0.mlp.experts.0.gate_proj.weight"))
+  try with_model(g, g.config) do |dir|
+    m = try Qwen4Exp.open(dir, S.REF)
+    out = try Qwen4Exp.run(m, [g.rows[0]])
+    S.expect_close(try S.floats_of(out), g.logits.take(SEQ * VOCAB), ABS, REL, "logits")
+  end
+
+  for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
+    try matches(g, backend, F32_ABS, F32_REL)
+  end
+
+  ok()
+end
+
+## A fused expert weight of another shape is refused by name.
+def test_a_fused_expert_weight_of_another_shape_is_refused() -> Result[Void]
+  g = try qwen4_moe(try golden())
+  name = "model.language_model.layers.1.mlp.experts.down_proj"
+  short = g.with(
+    weights: g.weights.put(name, g.weights[name].drop(VOCAB)),
+    shapes: g.shapes.put(name, [g.shapes[name][0] - 2, g.shapes[name][1], g.shapes[name][2]]),
+  )
+
+  with_model(short, g.config) do |dir| S.expect_error(Qwen4Exp.open(dir, S.REF), "experts.down_proj") end
 end
 
 ## The first sequence only: the reference runs the model in Agentica, and both would pass the step budget of a test.
@@ -268,7 +300,101 @@ def test_the_config_of_qwen3_8_flash_next_reads() -> Result[Void]
   Test.eq(text.output_gate_type, some("sigmoid"))
 end
 
+## The official `config.json` of Qwen4-35B-A3B reads as the model it describes: 40 layers, one in four indexed, PLE on
+## layer 2, 256 experts and 8 per token, the indexer of `text_config`.
+def test_the_config_of_qwen4_35b_a3b_reads() -> Result[Void]
+  dir = "/tmp/agentica-qwen4-35b-#{Random.int(0, 999999999)}"
+  try Dir.mkdir_private(dir, 5000)
+  written = File.write_text("#{dir}/config.json", try File.read_text("test/fixtures/qwen4_35b_a3b_config.json"))
+  read = Qwen4Exp.read_config(dir)
+  _ = Path.remove(dir)
+  try written
+  text = try read
+  try Qwen4Exp.check_config(text)
+  try Test.eq(
+    [text.num_hidden_layers, text.hidden_size, text.hc_count, text.hc_lowrank, text.num_experts, text.eos],
+    [40, 2048, 4, 256, 256, 248044],
+  )
+
+  try Test.eq(text.layer_types.select { |k| k == "indexed_attention" }.size, 10)
+  try Test.eq(text.layer_types[3], "indexed_attention")
+  try Test.eq(text.ple_layer_ids, some([2]))
+  try Test.eq([text.num_experts_per_tok, text.moe_intermediate_size, text.split_ngram_parts], [8, 512, 128])
+  Test.eq(
+    [
+      text.indexer_n_heads, text.indexer_kv_heads, text.indexer_head_dim, text.indexer_budget,
+      text.indexer_compress_ratio,
+    ],
+    [some(4), some(1), some(128), some(2048), some(4)],
+  )
+end
+
+## A `qwen4_moe` config that leaves out the indexer_* fields gets the defaults of Hugging Face's `Qwen4MoeTextConfig`;
+## a `qwen4_exp` one keeps them out (and is refused, as it has indexed layers).
+def test_a_qwen4_moe_config_fills_the_indexer_defaults() -> Result[Void]
+  g = try golden()
+  heads = "\"indexer_n_heads\": 2, \"indexer_kv_heads\": 1, \"indexer_head_dim\": 8, "
+  blocks = "\"indexer_budget\": 4, \"indexer_compress_ratio\": 2, "
+  bare = try S.replaced(try S.replaced(g.config, heads, ""), blocks, "")
+  moe = try config_of(try moe_config(bare))
+  try Test.eq(
+    [moe.indexer_n_heads, moe.indexer_kv_heads, moe.indexer_head_dim, moe.indexer_budget, moe.indexer_compress_ratio],
+    [some(4), some(1), some(256), some(2048), some(4)],
+  )
+
+  exp = try config_of(bare)
+  try Test.eq(exp.indexer_n_heads, none)
+  S.expect_error(Qwen4Exp.check_config(exp), "indexer_")
+end
+
 private
+
+struct Counts
+  text_config: CountsText
+end
+
+struct CountsText
+  num_hidden_layers: Int
+  num_experts: Int
+  moe_intermediate_size: Int
+  hidden_size: Int
+end
+
+## The golden as a Qwen4 MoE checkpoint: `qwen4_moe` names in its config, and the experts of each layer fused into
+## `experts.gate_up_proj` (each expert's gate rows, then its up rows) and `experts.down_proj`.
+def qwen4_moe(g: Golden) -> Result[Golden]
+  doc = try JSON.decode(g.config, Counts)
+  weights = g.weights
+  shapes = g.shapes
+  for i in 0...doc.text_config.num_hidden_layers
+    p = "model.language_model.layers.#{i}.mlp.experts."
+    gate_up: List[Float] = []
+    down: List[Float] = []
+    for e in 0...doc.text_config.num_experts
+      x = "#{p}#{e}."
+      gate_up = gate_up + weights["#{x}gate_proj.weight"] + weights["#{x}up_proj.weight"]
+      down = down + weights["#{x}down_proj.weight"]
+      for part in ["gate_proj", "up_proj", "down_proj"]
+        weights = weights.delete("#{x}#{part}.weight")
+        shapes = shapes.delete("#{x}#{part}.weight")
+      end
+    end
+
+    count = doc.text_config.num_experts
+    inner = doc.text_config.moe_intermediate_size
+    width = doc.text_config.hidden_size
+    weights = weights.put("#{p}gate_up_proj", gate_up).put("#{p}down_proj", down)
+    shapes = shapes.put("#{p}gate_up_proj", [count, 2 * inner, width]).put("#{p}down_proj", [count, width, inner])
+  end
+
+  ok(g.with(config: try moe_config(g.config), weights: weights, shapes: shapes))
+end
+
+## `config` with the `model_type` names of Qwen4 MoE.
+def moe_config(config: String) -> Result[String]
+  top = try S.replaced(config, "\"model_type\": \"qwen4_exp\"", "\"model_type\": \"qwen4_moe\"")
+  S.replaced(top, "\"model_type\": \"qwen4_exp_text\"", "\"model_type\": \"qwen4_moe_text\"")
+end
 
 ## The greedy ids of `gen`, then the logits of each step of a cache it closes, against the golden.
 def decode(g: Golden, gen: Generate.Generator) -> Result[Void]
