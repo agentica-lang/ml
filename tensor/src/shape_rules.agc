@@ -274,6 +274,30 @@ def splits_cover?(splits: List[Int], total: Int) -> Bool
   at == total
 end
 
+## The axis of `to` on which a reshape of `from` keeps a split along `axis` over `parts` devices: the first axis of `to`
+## longer than 1 after its leading axes hold as many elements as the axes of `from` before `axis`, when both lengths
+## split evenly, so the part of each device is one whole part of the result. -1 when there is none.
+def split_landing(from: List[Int], to: List[Int], axis: Int, parts: Int) -> Int
+  return -1 if parts < 1 or axis < 0 or axis >= from.size or from[axis] % parts != 0
+  lead = 1
+  for i in 0...axis
+    lead = lead * from[i]
+  end
+
+  held = 1
+  for j in 0...to.size
+    if held == lead and to[j] > 1
+      return -1 if to[j] % parts != 0
+      return j
+    end
+
+    held = held * to[j]
+    return -1 if held > lead
+  end
+
+  -1
+end
+
 # The lazy PLE n-gram table of `qwen4exp` (ml#576): each token hashes to `heads` rows in one shared table
 # `[rows, width]` starting at `base + start` in the GGUF file, with `row_bytes` bytes per row.
 

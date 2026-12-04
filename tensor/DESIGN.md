@@ -576,7 +576,7 @@ end
   `AGENTICA_ML_HALF_BITS=1`, `XlaDevice.half_products?`), and a `linear` contracts its `[out, in]` weight on axis 1
   with no transpose (which Neuron then transposes on the TensorE: `hub/` holds such a weight `[in, out]`, ml#587). On a NeuronCore the compiler would fold the convert of a product's operand into a product in
   half precision (about 1e-3 off), so there the operand of another product (an `F16` `matmul`, `batch_matmul`,
-  `expert_matmul`, `attention`) and a `to_dtype` to `F32` widen by the bits instead (`XlaDevice.half_by_bits?`; not
+  `expert_matmul`, an `attention` over an `F16` cache) and a `to_dtype` to `F32` widen by the bits instead (`XlaDevice.half_by_bits?`; not
   under `--auto-cast` other than `none`, which makes the products half anyway); a `gather` keeps the convert.
   `src/stablehlo_audit.agc` reads a program's text and lists what it does with its weights. An `F16` result (a `transpose` or a `slice` of a weight) is left as it is. `Trace.value_and_grad` refuses
   an `F16` weight on XLA as on ggml. Whether
@@ -592,8 +592,9 @@ end
   them, but converts the tied head (the token table) into an `F32` buffer of 622 MB on every step before the cuBLAS
   product, so the peak device memory falls by less than the weights do (`benchmarks/README.md`).
   StableHLO spells it `bf16`, and the emitter widens a `BF16` operand of an `F32` result as it widens an `F16` one: a
-  product converts the weight, a lookup gathers the rows first and converts only them, and `attention` reads `BF16`
-  keys and values with an `F32` query.
+  product converts the weight, and a lookup gathers the rows first and converts only them. An `attention` of an `F32`
+  query reads `BF16` keys and values as stored, in bf16 products that answer `F32`, with the query and the softmax
+  split into two bf16 parts each (ml#587; `AGENTICA_ML_HALF_BITS=1` widens them instead).
 - **Quantized weights.** `Tensor.from_file(..., format: Q8_0, dtype: Q8_0)` on
   ggml keeps the blocks of a Q8_0 file as they are (`GGML_TYPE_Q8_0`: 34 bytes
   for 32 values, about a quarter of `F32`; the range is copied, nothing is
@@ -767,6 +768,14 @@ end
   `keep_split(t, axis)` is Shardy's sharding constraint in a split program,
   and an output that is one lies split along `axis`: the KV cache of a model
   split by heads stays split by heads, so a step gathers no keys or values.
+  A `reshape` of a tensor that is `keep_split` runs on each device's part
+  (Shardy's `manual_computation`) when the parts land whole on an axis of the
+  result (`ShapeRules.split_landing`): Neuron's partitioner gathers the whole
+  tensor for any reshape that splits or merges a split axis, and slices it
+  again (ml#587). `nn` keeps the heads of an attention split this way (the
+  projections split into heads, the merge, the cache write of a prompt), and
+  the GQA fold of an `attention` whose query is kept split by heads folds each
+  device's heads.
   Its backend is `Xla(Device.Group(devices))`,
   and every tensor made on that backend is whole on each device, so a model
   opened there runs its steps as split programs with no other change. A program has the

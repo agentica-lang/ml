@@ -250,6 +250,13 @@ def widened_caches(module, caches):
     return found
 
 
+def self_subtracts(module):
+    """The `x - x` of the post-SPMD `module`: what is left of a value split into a rounded part and the rest (the two
+    bf16 parts of an attention over a half cache, ml#587) once a pass folded the rounding away, so the rest is 0."""
+    return [line.strip().split(" loc(")[0] for line in module.splitlines()
+            if re.search(r'= "?stablehlo\.subtract"?\(?\s*(%[\w#.]+), \1\b', line)]
+
+
 def arguments(module):
     """The (shape, element type) of each argument of the `@main` of `module`."""
     main = next((l for l in module.splitlines() if "func.func" in l and "@main" in l), "")
@@ -354,6 +361,7 @@ def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
         "caches": [f"{'x'.join(map(str, s))}x{k}" for s, k in caches],
         "widened": widened,
         "widened_in_input": len(ours),
+        "self_subtracts": self_subtracts(module),
         "replicated_head": head,
         "decode": decode,
         "gathers_nothing": moving == 0,

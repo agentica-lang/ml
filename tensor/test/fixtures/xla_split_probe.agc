@@ -37,6 +37,7 @@ def checks() -> Result[List[String]]
   rows = try Tensor.split_over(w, devices, some(0))
   halves = try Tensor.split_over(x, devices, some(1))
   out = out.push("by rows #{try split_run([halves, rows], &product) == want}")
+  out = out.push("heads #{try split_run([halves], &heads) == try once([x], &heads)}")
   # an MLP: the first weight split by columns, the second by rows, both read as constants
   mlp_want = try once([x, w, w2], &mlp)
   second = try Tensor.split_over(w2, devices, some(0))
@@ -186,6 +187,15 @@ end
 def written(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]] = ok([try Tensor.set_rows(xs[0], xs[1], xs[2])])
 
 def product(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]] = ok([try Tensor.matmul(xs[0], xs[1])])
+
+## `[2, 4]` split by columns into two heads of 2 and back, each reshape on the devices' own parts (`keep_split`, ml#587),
+## with a product of each head between.
+def heads(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
+  split = try Tensor.reshape(try Tensor.keep_split(xs[0], 1), [2, 2, 2])
+  turned = try Tensor.permute(try Tensor.mul(split, split), [1, 0, 2])
+  back = try Tensor.permute(try Tensor.keep_split(turned, 0), [1, 0, 2])
+  ok([try Tensor.reshape(try Tensor.keep_split(back, 1), [2, 4])])
+end
 
 def mlp(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   ok([try Tensor.matmul(try Tensor.relu(try Tensor.matmul(xs[0], xs[1])), xs[2])])

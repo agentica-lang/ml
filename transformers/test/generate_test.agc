@@ -43,6 +43,11 @@ HALF_REL = 0.001
 XLA_ABS = 0.00005
 XLA_REL = 0.0001
 
+# On XLA a model of `BF16` weights multiplies in bf16 (ml#555), its attention included (ml#587): the logits of each
+# step stay within the margin of `qwen3_test`'s `XLA_BF16_*` (ml#562) of the `F32` model's.
+XLA_BF16_ABS = 0.08
+XLA_BF16_REL = 0.01
+
 # The two generators of `reading` read the same F16 cache: only the order of the sums of an attention may differ.
 SAME_ABS = 0.00001
 SAME_REL = 0.00001
@@ -1008,6 +1013,38 @@ def test_an_xla_cache_follows_the_weights() -> Result[Void]
         Generate.close(g)
         Qwen3.close_model(m)
       end
+    end
+
+    ok()
+  end
+end
+
+## The decode steps of a model of `BF16` weights on XLA, which read their `BF16` cache as it is stored, give logits
+## within the margin of ml#562 of the same checkpoint read in `F32`, step after step.
+def test_xla_steps_over_a_bf16_cache_stay_near_the_f32_model() -> Result[Void]
+  with_peer do |dir|
+    row = [1, 5, 2, 7, 3, 12, 9, 4, 11, 6]
+    for backend in try S.xla_backends()
+      hm = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      wm = try Qwen3.open("#{dir}/half_bf16", backend)
+      half = try Generate.open(hm)
+      whole = try Generate.open(wm)
+      a = try Generate.step_logits(half, Generate.start(), row.take(5))
+      b = try Generate.step_logits(whole, Generate.start(), row.take(5))
+      for t in 5...row.size
+        a = try Generate.step_logits(half, a.cache, [row[t]])
+        b = try Generate.step_logits(whole, b.cache, [row[t]])
+        kept = a.cache.keys + a.cache.values
+        try Test.assert(kept.all? { |k| Tensor.dtype(k) == Tensor.Dtype.BF16 }, "the cache was widened")
+        try S.expect_close(a.logits, b.logits, XLA_BF16_ABS, XLA_BF16_REL, "token #{t}")
+      end
+
+      Generate.finish(a.cache)
+      Generate.finish(b.cache)
+      Generate.close(half)
+      Generate.close(whole)
+      Qwen3.close_model(hm)
+      Qwen3.close_model(wm)
     end
 
     ok()

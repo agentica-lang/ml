@@ -320,6 +320,7 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on:
   by_bits = product?(n.op) and on.by_bits
   # bf16 only: it keeps the range of F32, where an F16 input above 65504 would overflow
   return narrowed(n, names, first, Types.Dtype.BF16) if narrows?(n.op) and on.half_products and weight_bf16?(n)
+  return ok(out) if on.half_products and attends_half?(n)
 
   for i in 0...n.args.size
     x = n.args[i]
@@ -371,6 +372,21 @@ def narrowed(n: Types.Node, names: List[String], first: Int, half: Types.Dtype) 
   end
 
   ok(out)
+end
+
+# An attention of an `F32` query over a `BF16` cache, which `attention` reads as it is stored, with products in `BF16`
+# and an `F32` result: the cache is never widened (ml#587).
+def attends_half?(n: Types.Node) -> Bool
+  case n.op
+    Types.Op.Attention(_) -> half_cache?(n.args)
+    _ -> false
+  end
+end
+
+# The operands of an attention: an `F32` query, `BF16` keys and values, and an `F32` mask if any.
+def half_cache?(a: List[Types.Tensor]) -> Bool
+  half = a[0].dtype == Types.Dtype.F32 and a[1].dtype == Types.Dtype.BF16 and a[2].dtype == Types.Dtype.BF16
+  half and (a.size < 4 or a[3].dtype == Types.Dtype.F32)
 end
 
 # A product whose emitter takes half operands with an `F32` result (`narrowed`): a `batch_matmul` takes one dtype.
@@ -531,7 +547,9 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.StopGrad -> ok([])
     Types.Op.Matmul -> matmul(t, n.args, a, first, ShapeRules.matmul_rhs_contract(false))
     Types.Op.Transpose -> ok([try transpose_op(a[0], ins[0], out, (0...t.shape.size).to_a.reverse, first)])
-    Types.Op.Reshape -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
+    Types.Op.Reshape ->
+      x = n.args[0]
+      ok([try reshaped(a[0], x.shape, t.shape, t.dtype, kept_axis(x), on.parts, first)])
     Types.Op.Squeeze(_) -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
     Types.Op.Unsqueeze(_) -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
     Types.Op.Permute(axes) -> ok([try transpose_op(a[0], ins[0], out, axes, first)])
@@ -562,7 +580,7 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.UpdateSlice -> update_slice(t, n.args, a, first)
     Types.Op.TopK(k) -> top_k(t, n.args[0], a[0], k, first)
     Types.Op.ScatterAdd(_) -> scatter_add(t, n.args, a, first)
-    Types.Op.Attention(scale) -> attention(t, n.args, a, scale, first)
+    Types.Op.Attention(scale) -> attention(t, n.args, a, scale, first, heads_parts(n, on))
     Types.Op.AdamStep -> adam(t, n.args, a, first)
     Types.Op.AdamPart(i) -> adam_part(t, n.args[0], a[0], i, first)
     _ -> error("StableHLO has no emitter for #{Types.op_name(n.op)} yet")
@@ -1204,6 +1222,65 @@ def folded_transposes(nodes: List[Types.Tensor], outs: List[Types.Tensor]) -> Re
   ok(folded)
 end
 
+# The axis `t` is kept split along (`keep_split`): the axis of its `KeepSplit` node, none for any other tensor.
+def kept_axis(t: Types.Tensor) -> Optional[Int]
+  case Graph.node_of(t)
+    ok(n) ->
+      case n.op
+        Types.Op.KeepSplit(axis) -> some(axis)
+        _ -> none
+      end
+
+    error(_) -> none
+  end
+end
+
+# `name` of `shape` and `dtype` reshaped to `to`. In a program split over `parts` devices, a tensor split along `split`
+# is reshaped on each device, inside Shardy's `manual_computation`, when its parts land whole on the parts of an axis
+# of `to` (`ShapeRules.split_landing`): Neuron's partitioner gathers the whole tensor for a reshape that splits or
+# merges a split axis, such as the heads of a projection, and slices it again (ml#587).
+def reshaped(
+  name: String,
+  shape: List[Int],
+  to: List[Int],
+  dtype: Types.Dtype,
+  split: Optional[Int],
+  parts: Int,
+  first: Int,
+) -> Result[String]
+  from = try ir_type(shape, dtype)
+  out = try ir_type(to, dtype)
+  at = -1
+  if parts > 0 and split.some?
+    at = ShapeRules.split_landing(shape, to, split.unwrap!, parts)
+  end
+
+  return ir_op("stablehlo.reshape", [name], [from], out, [], first) if at < 0
+  axis = split.unwrap!
+  body = IR.block([try ir_type(shape.set(axis, shape[axis] / parts), dtype)])
+  local = try IR.append(body, "stablehlo.reshape", body.args, [try ir_type(to.set(at, to[at] / parts), dtype)])
+  done = try IR.append(local.block, "sdy.return", local.values, [])
+  attrs = [
+    IR.Attribute(key: "in_shardings", value: per_value(some(axis), shape.size)),
+    IR.Attribute(key: "out_shardings", value: per_value(some(at), to.size)),
+    IR.Attribute(key: "manual_axes", value: IR.Attr.DialectEnum("sdy", "manual_axes", "{\"m\"}")),
+  ]
+
+  ir_op("sdy.manual_computation", [name], [from], out, attrs, first, [done.block])
+end
+
+# The devices an attention folds its query heads on, each its own heads (`reshaped`): those of a split program when the
+# query is kept split by heads (`keep_split` on axis 1), else 0, one reshape for all of them.
+def heads_parts(n: Types.Node, on: Target) -> Int
+  return on.parts if kept_axis(n.args[0]) == some(1)
+  0
+end
+
+# Shardy's sharding of one value of a `manual_computation`.
+def per_value(axis: Optional[Int], rank: Int) -> IR.Attr
+  IR.Attr.DialectAttr("sdy", "sharding_per_value", "[<#{lie(axis, rank)}>]")
+end
+
 # The transpose a `matmul` `n` reads as its right operand when it is folded.
 def transposed_rhs(n: Types.Node, folded: Set[Ref]) -> Optional[Ref]
   return none if !matmul?(n.op)
@@ -1343,28 +1420,53 @@ end
 # Attention over `[batch, heads, seq, width]` queries, keys and values (the keys and values may have fewer heads,
 # each serving a group of consecutive query heads): `softmax(q k^T scale + mask) v`, with the softmax over the
 # keys written as the maximum, `exp` and a sum, as `Reference.attention` does. A key of another dtype than the
-# query is converted. The query heads of a group are folded into its rows, `[batch, kv_heads, group * seq, width]`, so
-# both products read the keys and the values as they are, never repeated per query head (ml#556).
+# query is converted, except a `BF16` cache under an `F32` query (`half_cache?`), which both products read as it is
+# stored, the query and the softmax as two bf16 parts (`put_halves`). The query heads of a group are folded into its
+# rows, `[batch, kv_heads, group * seq, width]`, so both products read the keys and the values as they are, never
+# repeated per query head (ml#556).
 def attention(
   t: Types.Tensor,
   args: List[Types.Tensor],
   a: List[String],
   scale: Float,
   first: Int,
+  parts: Int,
 ) -> Result[List[String]]
   q = args[0]
   kv_heads = args[1].shape[1]
   group = ShapeRules.gqa_group(q.shape[1], kv_heads)
   l = Lines(first: first, defs: [])
-  side = try attention_side(l, args[1], q, a[1])
-  keys = side.name
-  side = try attention_side(side.lines, args[2], q, a[2])
-  values = side.name
-  l = side.lines
-  folded = try ir_type(ShapeRules.gqa_folded_query(q.shape, kv_heads), q.dtype)
+  half = half_cache?(args)
+  keys = a[1]
+  values = a[2]
+  read = q.dtype
+  if half
+    read = Types.Dtype.BF16
+  else
+    side = try attention_side(l, args[1], q, a[1])
+    keys = side.name
+    side = try attention_side(side.lines, args[2], q, a[2])
+    values = side.name
+    l = side.lines
+  end
+
+  folded_shape = ShapeRules.gqa_folded_query(q.shape, kv_heads)
+  folded = try ir_type(folded_shape, q.dtype)
   query = a[0]
   if group > 1
-    l = try put_ir(l, "stablehlo.reshape", [query], [try ir_type(q.shape, q.dtype)], folded)
+    l = put(
+      l,
+      try reshaped(
+        query,
+        q.shape,
+        ShapeRules.gqa_folded_query(q.shape, kv_heads),
+        q.dtype,
+        some(1),
+        parts,
+        l.first + l.defs.size,
+      ),
+    )
+
     query = last(l)
   end
 
@@ -1372,16 +1474,30 @@ def attention(
   shape = ShapeRules.gqa_scores_shape(q.shape, kv_heads, args[1].shape[2])
   batch = ShapeRules.gqa_batch_dims()
   scores = try ir_type(shape, q.dtype)
-  kt = try ir_type(args[1].shape, q.dtype)
-  vt = try ir_type(args[2].shape, q.dtype)
-  l = try put_ir(
-    l,
-    "stablehlo.dot_general",
-    [query, keys],
-    [folded, kt],
-    scores,
-    [dot_numbers(batch, batch, [3], [3])],
-  )
+  kt = try ir_type(args[1].shape, read)
+  vt = try ir_type(args[2].shape, read)
+  if half
+    l = try put_halves(l, query, folded_shape)
+    l = try put_ir(
+      l,
+      "stablehlo.dot_general",
+      [last(l), keys],
+      [try ir_type(stacked(folded_shape), read), kt],
+      try ir_type(stacked(shape), q.dtype),
+      [dot_numbers(batch, batch, [3], [3])],
+    )
+
+    l = try put_summed(l, last(l), shape)
+  else
+    l = try put_ir(
+      l,
+      "stablehlo.dot_general",
+      [query, keys],
+      [folded, kt],
+      scores,
+      [dot_numbers(batch, batch, [3], [3])],
+    )
+  end
 
   product = last(l)
   l = put(l, try splat(Types.Values.Float(scale), shape, q.dtype))
@@ -1406,7 +1522,7 @@ def attention(
     end
 
     if group > 1
-      l = try put_ir(l, "stablehlo.reshape", [masked], [whole], scores)
+      l = put(l, try reshaped(masked, full, shape, q.dtype, some(1), parts, l.first + l.defs.size))
       masked = last(l)
     end
 
@@ -1414,21 +1530,87 @@ def attention(
   end
 
   l = try softmax_last(l, last(l), shape, q.dtype)
-  out = try ir_type(t.shape, t.dtype)
-  context = try ir_type(ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3]), t.dtype)
-  l = try put_ir(
-    l,
-    "stablehlo.dot_general",
-    [last(l), values],
-    [scores, vt],
-    context,
-    [dot_numbers(batch, batch, [3], [2])],
-  )
+  context_shape = ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3])
+  context = try ir_type(context_shape, t.dtype)
+  if half
+    l = try put_halves(l, last(l), shape)
+    l = try put_ir(
+      l,
+      "stablehlo.dot_general",
+      [last(l), values],
+      [try ir_type(stacked(shape), read), vt],
+      try ir_type(stacked(context_shape), t.dtype),
+      [dot_numbers(batch, batch, [3], [2])],
+    )
+
+    l = try put_summed(l, last(l), context_shape)
+  else
+    l = try put_ir(
+      l,
+      "stablehlo.dot_general",
+      [last(l), values],
+      [scores, vt],
+      context,
+      [dot_numbers(batch, batch, [3], [2])],
+    )
+  end
 
   return ok(l.defs) if group == 1
-  l = try put_ir(l, "stablehlo.reshape", [last(l)], [context], out)
+  l = put(
+    l,
+    try reshaped(
+      last(l),
+      ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3]),
+      t.shape,
+      t.dtype,
+      some(1),
+      parts,
+      l.first + l.defs.size,
+    ),
+  )
+
   ok(l.defs)
 end
+
+# The `F32` rows `x` (`[b, heads, rows, width]`) as two `BF16` parts stacked on the rows, `[b, heads, 2 rows, width]`:
+# `x` cut to its top 16 bits, then what the cut left out, rounded. A product of them in bf16 with an `F32` result, its
+# two halves summed back (`put_summed`), is within about 2^-16 of the product of `x` in `F32`, so an attention that
+# reads its cache in bf16 rounds neither its query nor its softmax (ml#587). The keys and values are read once. The cut
+# is a mask of the bits, not a round trip through `BF16`, which XLA folds to `x` (and the second part to 0) on Neuron's
+# plugin. An infinite `x` leaves a NaN part, as no finite query or softmax does.
+def put_halves(l: Lines, x: String, shape: List[Int]) -> Result[Lines]
+  wide = try ir_type(shape, Types.Dtype.F32)
+  word = try ir_type(shape, Types.Dtype.I32)
+  narrow = try ir_type(shape, Types.Dtype.BF16)
+  l = try put_ir(l, "stablehlo.bitcast_convert", [x], [wide], word)
+  # 0xFFFF0000: the sign, the exponent and the top 7 bits of the mantissa, which a `BF16` holds exactly
+  l = try bits_with(l, "and", last(l), -65536, shape, word)
+  l = try put_ir(l, "stablehlo.bitcast_convert", [last(l)], [word], wide)
+  top = last(l)
+  l = try put_ir(l, "stablehlo.convert", [top], [wide], narrow)
+  high = last(l)
+  l = try put_binary(l, "subtract", x, top, wide)
+  l = try put_ir(l, "stablehlo.convert", [last(l)], [wide], narrow)
+  put_ir(
+    l,
+    "stablehlo.concatenate",
+    [high, last(l)],
+    [narrow, narrow],
+    try ir_type(stacked(shape), Types.Dtype.BF16),
+    concat_dim(2),
+  )
+end
+
+# The `F32` product `name` of `put_halves` rows, `shape` with its rows doubled, as `shape`: its two halves added.
+def put_summed(l: Lines, name: String, shape: List[Int]) -> Result[Lines]
+  both = try ir_type(stacked(shape), Types.Dtype.F32)
+  l = try put_slice(l, name, both, [0, 0, 0, 0], shape)
+  high = last(l)
+  l = try put_slice(l, name, both, [0, 0, shape[2], 0], stacked(shape))
+  put_binary(l, "add", high, last(l), try ir_type(shape, Types.Dtype.F32))
+end
+
+def stacked(shape: List[Int]) -> List[Int] = shape.set(2, 2 * shape[2])
 
 # `x` (the keys or the values) in the dtype of the query.
 def attention_side(l: Lines, x: Types.Tensor, q: Types.Tensor, name: String) -> Result[Side]
