@@ -1,9 +1,10 @@
 ## The ops we write in another form for Neuron (ml#584), run on the XLA backend over edge inputs, for the JAX peer of
 ## `tools/neuron_numerics_peer.py`: a sigmoid as `1 / (1 + exp(-x))` (ml#585) in `F32`, `BF16` and `F16`, and a
-## product of two `BF16` or `F16` operands, which reads them widened by their bits as on a NeuronCore. Prints one JSON
-## object per case: its name, the dtype, the shapes, the inputs, what the backend answered (each value a string as
-## Agentica prints it, `+inf.0`, `+nan.0`) and the `bitcast_convert`s of its program (`bits`). The CPU widens by bits
-## only under `AGENTICA_ML_HALF_BITS=1` (`XlaDevice.half_by_bits?`). From `tensor/`:
+## product of an `F32` input by a `BF16` or `F16` weight, which reads the weight widened by its bits as on a
+## NeuronCore. Prints one JSON object per case: its name, the dtype, the shapes, the inputs, what the backend answered
+## (each value a string as Agentica prints it, `+inf.0`, `+nan.0`) and the `bitcast_convert`s of its program
+## (`bits`). A product answers `F32`, so its bits are the weight's widening alone. The CPU widens by bits only under
+## `AGENTICA_ML_HALF_BITS=1` (`XlaDevice.half_by_bits?`). From `tensor/`:
 ## `AGENTICA_ML_HALF_BITS=1 agentica tools/neuron_numerics.agc`.
 
 import Tensor from "../src/tensor"
@@ -38,18 +39,18 @@ def cases() -> Result[List[String]]
     out = out.push(line("sigmoid", dtype, [[xs.size]], [xs], got))
   end
 
-  # NaN alone in the first row, the overflows in the last, so a NaN does not hide them
-  a = [BIG - BIG].concat(ramp(4 * 66 - 8, 37)).concat([BIG, -3.0e38, 65504.0, -65504.0, 70000.0, 1.0e-30, 2.0])
+  a = ramp(4 * 66, 37)
+  # one edge of the half weight per output column, so a NaN or an infinity hides no other
   b = ramp(66 * 8, 11)
+  edges = [BIG - BIG, BIG, -3.0e38, 65504.0, -65504.0, 70000.0, 1.0e-30, 2.0]
+  for j in 0...edges.size
+    b = b.set(j * 8 + j, edges[j])
+  end
+
   for dtype in [Tensor.Dtype.BF16, Tensor.Dtype.F16]
     ta = try floats(a, [4, 66], xla)
     tb = try floats(b, [66, 8], xla)
-    got = try run(
-      [ta, tb],
-      ->(ts: List[Tensor.Tensor]) {
-        Tensor.matmul(try Tensor.to_dtype(ts[0], dtype), try Tensor.to_dtype(ts[1], dtype))
-      },
-    )
+    got = try run([ta, tb], ->(ts: List[Tensor.Tensor]) { Tensor.matmul(ts[0], try Tensor.to_dtype(ts[1], dtype)) })
 
     out = out.push(line("matmul", dtype, [[4, 66], [66, 8]], [a, b], got))
   end
@@ -61,7 +62,12 @@ end
 def run(inputs: List[Tensor.Tensor], f: Fn[List[Tensor.Tensor], Result[Tensor.Tensor]]) -> Result[Ran]
   compiled = try Trace.compile(
     inputs.map { |t| Trace.spec_of(t) },
-    ->(ts: List[Tensor.Tensor]) { ok([try Tensor.to_dtype(try f.call(ts), Tensor.Dtype.F32)]) },
+    ->(ts: List[Tensor.Tensor]) {
+      y = try f.call(ts)
+      return ok([y]) if y.dtype == Tensor.Dtype.F32
+
+      ok([try Tensor.to_dtype(y, Tensor.Dtype.F32)])
+    },
   )
 
   text = try compiled.xla.map { |p| p.text }.to_result("the function was not compiled on XLA")

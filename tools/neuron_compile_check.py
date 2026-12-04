@@ -47,9 +47,10 @@ PINS = {
 }
 # A compile of the reduced model takes seconds; one that hangs fails its step instead of the job.
 COMPILE_TIMEOUT_S = 300
-# What changes the emitted text, its flags or the plugin, besides `NEURON_*`: the check sets its own.
-OWN_ENV = ("AGENTICA_ML_HALF_BITS", "AGENTICA_ML_NEURON_PROMPT_FLAGS", "AGENTICA_ML_NEURON_DECODE_FLAGS",
-           "AGENTICA_ML_XLA_PORTABLE")
+# The environment the emitter, the plugin and the compiler see: only these, so no `AGENTICA_ML_*` or `NEURON_*`
+# setting of the shell changes the programs or their flags; the check sets its own.
+KEPT_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "XDG_CACHE_HOME", "AGENTICA_ML_CACHE", "CC",
+            "PKG_CONFIG_PATH")
 # A Qwen3-8B with 2 layers and a small vocabulary; the MLP is narrower, which changes no collective. The vocabulary
 # is no power of two, so no split weight has the shape of the head.
 MODEL = {
@@ -64,7 +65,7 @@ COLLECTIVES = ("all_gather", "all_reduce", "all_to_all", "collective_permute", "
 
 
 def clean_env():
-    return {k: v for k, v in os.environ.items() if not k.startswith("NEURON_") and k not in OWN_ENV}
+    return {k: v for k, v in os.environ.items() if k in KEPT_ENV}
 
 
 def run_cmd(cmd, **kw):
