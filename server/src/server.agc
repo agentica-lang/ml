@@ -899,16 +899,15 @@ end
 ## a fixed room, or on a device whose plugin does not tell its memory (our CPU plugin), is not checked: `at_once`.
 def kv_fits(o: Opened, limits: Serving.Limits, at_once: Int) -> Result[Int]
   return ok(at_once) if !Serving.slotted?(o.generator, limits)
-  slots = Serving.batch_width(o.generator, limits)
-  room = [limits.slot_room, 0].max.unwrap!
-  need = SlotNeed(
-    slots: slots,
-    room: room,
-    bytes: Generate.slot_bytes(o.generator, slots, room),
-    parts: parts_of(o.backend),
-  )
+  need = slot_need(o.generator, limits, o.backend)
+  slot_fit("#{o.backend}", need, try free_of(o.backend, need.room), at_once)
+end
 
-  slot_fit("#{o.backend}", need, try free_of(o.backend, room), at_once)
+## The slot cache of a run of `g` on `backend` under `limits`: `Serving.batch_width` slots of `Limits.slot_room` rows.
+def slot_need(g: Generate.Generator, limits: Serving.Limits, backend: Tensor.Backend) -> SlotNeed
+  slots = Serving.batch_width(g, limits)
+  room = [limits.slot_room, 0].max.unwrap!
+  SlotNeed(slots: slots, room: room, bytes: Generate.slot_bytes(g, slots, room), parts: parts_of(backend))
 end
 
 ## The devices a cache on `backend` is split over: those of a group of XLA devices, else 1.

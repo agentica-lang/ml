@@ -1461,3 +1461,19 @@ def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
   try Test.eq(try Server.free_of(group, 0), none)
   Test.eq(try Server.free_of(Tensor.Backend.Reference, 64), none)
 end
+
+## `slot_need`: the slots of a run are its batch width, of the room of its limits, in the bytes `Generate.slot_bytes`
+## gives.
+def test_slot_need_is_the_batch_width_of_the_room() -> Result[Void]
+  with_chat do |dir|
+    model = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
+    g = try Generate.open(model)
+    limits = Serving.Limits(max_active: 2, max_batch: 4, slot_room: 16)
+    need = Server.slot_need(g, limits, Tensor.Backend.Reference)
+    want = Server.SlotNeed(slots: 2, room: 16, bytes: Generate.slot_bytes(g, 2, 16), parts: 1)
+    Generate.close(g)
+    Qwen3.close_model(model)
+    try Test.eq(need, want)
+    Test.assert(need.bytes > 0, "no bytes in #{need}")
+  end
+end
