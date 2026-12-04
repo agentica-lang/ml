@@ -2,22 +2,7 @@
 
 All packages are released together at one version, each on its own tag, `<package>-X.Y.Z`. Release 0.2.0 is the first one and covers everything shipped so far (milestones 0.1.0 and 0.2.0).
 
-## [Unreleased]
-
-### asr
-
-- A step waits up to 10 s, not 50 ms, for the compiled steps another task holds; a late holder's steps are added to the map that replaced it, not lost (ml#539).
-
-### hub
-
-- On XLA `Load.dense` holds a weight it keeps in 16 bits as `[in, out]`, transposed once at load, so Neuron no longer transposes every weight on the TensorE at each step; `Load.expect_dense` and `Load.stored` check and give the checkpoint shape in either layout (ml#587).
-- `Gguf.bools` reads GGUF boolean arrays, `Gguf.tensor_entry`, `Gguf.has_tensor?` and `Gguf.has_any_bias?` inspect GGUF tensor entries, `Hub.gguf_checkpoint` opens a parsed header with raw GGUF tensor names, and `GgufWrite.Meta` adds `Bools` and `I64s` (ml#576).
-- `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (`Q4_K` keeps `Q4_K`, `Q6_K`, and `Q8_0` blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
-- `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
-
-### nn
-
-- `Moe.Moe` gains `up: Optional[Tensor.Tensor] = none` for separate `gate` and `up` expert weights, and `Delta.GatedDeltaNet` gains `qkv_gate: Optional[Nn.Dense] = none` (fused `[qkv | z]` sliced in the graph) and `tiled_v: Bool = false` (view-only V-head tiling in the graph, whose order spec is `ShapeRules.tiled_key_heads`) so quantized GGUF weights stay untouched (ml#576).
+## [0.9.0] - 2026-12-04
 
 ### tensor
 
@@ -47,25 +32,19 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### nn
 
+- `Moe.Moe` gains `up: Optional[Tensor.Tensor] = none` for separate `gate` and `up` expert weights, and `Delta.GatedDeltaNet` gains `qkv_gate: Optional[Nn.Dense] = none` (fused `[qkv | z]` sliced in the graph) and `tiled_v: Bool = false` (view-only V-head tiling in the graph, whose order spec is `ShapeRules.tiled_key_heads`) so quantized GGUF weights stay untouched (ml#576).
 - `Padded.written(..., split:)` keeps the heads split through the cache write, and attention keeps its heads split on a group of XLA devices, so their counts must split evenly over it (ml#587).
 
-### server
+### hub
 
-- With `--warm-context` over XLA slots the warm-up also compiles the prompts prefilled together (`slot prefill` jobs), so a sealed run never refuses them (ml#587). `/metrics` gains `prefill_batches`, the graphs that ran prompts together.
-- `--max-batch` goes up to 64 over the slot cache of XLA (10 otherwise, and a wider one is refused, not clamped), and with `--warm-context` on a slot cache the KV cache of the slots is checked against the device's free memory before the warm-up (ml#558).
-- On XLA, when `--max-active` is at most `--max-batch` (both 2 or more, no `--kv-blocks`), the decode steps run over a slot cache written in place, so a step copies no KV cache; `--warm-context` warms the writes into the slots and the steps of each width (ml#557).
-- The default `--warm-jobs` counts 4 GiB of free memory a compile, not 20: a `neuronx-cc` of Qwen3-8B holds 2.5 to 2.7 GB, so an `inf2.8xlarge` runs 8 compiles at once for one replica, not 3 (ml#552).
-- `--log-level debug` prints, per warmed plan on XLA, its products that read weights in half or in F32 and the ops that widen or transpose a weight (ml#555).
-- `--split N` with `--backend xla` serves a replica per `N` XLA devices, its model split by heads over them (ml#250).
-- `--warm-jobs N` (`Server.start(..., warm_jobs:)`) compiles each group of a replica's warm-up plans in `N` tasks at once, whose programs the replica's own pass then only loads; by default, on NeuronCores, as many as the CPUs and RAM of the machine or its cgroup hold, shared by the replicas, and 1 elsewhere (ml#547).
-- `--weights bf16` (or `f16`; `Server.start(..., weights:)`) loads the model's big matrices as half weights, so that Qwen3-8B split over two NeuronCores fits their memory; `f32` stays the default (ml#250).
-- `--compile-cache file:///path` (`Server.start(..., compile_cache:)`): the server fetches the compiled programs that a folder holds into Neuron's local cache before its warm-up, and stores the new ones after; `local`, the default, changes nothing (ml#524).
-- `--compile-cache s3://BUCKET/PREFIX`: the same store in an S3 bucket, its requests signed (AWS Signature Version 4) with the credentials of the environment; `AWS_ENDPOINT_URL_S3` names an S3-compatible service (ml#524).
-- `--prepare` (`Server.prepare`) warms up, puts every program of the local cache that the store lacks and exits; `--require-precompiled` fails the start, naming the programs, when the warm-up compiled one that no cache held (ml#524).
-- The replicas warm up at once, each logs a `warmed DEVICE: ...` summary line, and with `--warm-context` every other replica takes the plans in the opposite order (ml#509).
-- `Server.stop` returns once the HTTP handlers and their stream tasks have ended, not while a cancelled one still runs (ml#551).
-- With `--warm-context` each replica compiles its plans grouped by the flags of Neuron's compiler, the prompts, then the growths, then the decode steps, and the replicas start each group together, so their compiles run at once (ml#521).
-- On a NeuronCore with `--warm-context` the server compiles nothing while it serves: a request past the warmed tokens is a 503 `plan_not_warmed`, counted in `/metrics` as `not_warmed_requests`; `--compile-on-demand` compiles it instead (ml#509).
+- On XLA `Load.dense` holds a weight it keeps in 16 bits as `[in, out]`, transposed once at load, so Neuron no longer transposes every weight on the TensorE at each step; `Load.expect_dense` and `Load.stored` check and give the checkpoint shape in either layout (ml#587).
+- `Gguf.bools` reads GGUF boolean arrays, `Gguf.tensor_entry`, `Gguf.has_tensor?` and `Gguf.has_any_bias?` inspect GGUF tensor entries, `Hub.gguf_checkpoint` opens a parsed header with raw GGUF tensor names, and `GgufWrite.Meta` adds `Bools` and `I64s` (ml#576).
+- `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (`Q4_K` keeps `Q4_K`, `Q6_K`, and `Q8_0` blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
+- `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
+
+### train
+
+- Released with the other members; no user-visible changes.
 
 ### transformers
 
@@ -92,6 +71,32 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Qwen3.open(dir, Backend.Xla(Device.Group(devices)))` splits the model by heads over the devices (q/k/v and gate/up by rows, o and down by columns), each device reading only its part of each split weight from the file, and generation runs as programs XLA splits over them; the KV cache is split by heads too, so a step gathers nothing, and `step_batch` batches rows on a group with their caches split as well; tested on two host devices (ml#250).
 - `Generate.seal(g)`: a later step whose plan is missing fails with `Stepping.NOT_WARMED` instead of compiling, counted as `Stepping.Counters.refused` and in `Serving.Stats.refused_plans` (ml#509).
 - On XLA, a decode step of one row and a batch step write their new keys and values into the cache in place (`set_rows`, aliased): the run reuses the cache's buffers instead of writing a whole new cache. Qwen3-0.6B on an inf2.xlarge NeuronCore decodes 8% faster with one row and 26% faster with four (ml#491).
+
+### asr
+
+- A step waits up to 10 s, not 50 ms, for the compiled steps another task holds; a late holder's steps are added to the map that replaced it, not lost (ml#539).
+
+### vision
+
+- Released with the other members; no user-visible changes.
+
+### server
+
+- With `--warm-context` over XLA slots the warm-up also compiles the prompts prefilled together (`slot prefill` jobs), so a sealed run never refuses them (ml#587). `/metrics` gains `prefill_batches`, the graphs that ran prompts together.
+- `--max-batch` goes up to 64 over the slot cache of XLA (10 otherwise, and a wider one is refused, not clamped), and with `--warm-context` on a slot cache the KV cache of the slots is checked against the device's free memory before the warm-up (ml#558).
+- On XLA, when `--max-active` is at most `--max-batch` (both 2 or more, no `--kv-blocks`), the decode steps run over a slot cache written in place, so a step copies no KV cache; `--warm-context` warms the writes into the slots and the steps of each width (ml#557).
+- The default `--warm-jobs` counts 4 GiB of free memory a compile, not 20: a `neuronx-cc` of Qwen3-8B holds 2.5 to 2.7 GB, so an `inf2.8xlarge` runs 8 compiles at once for one replica, not 3 (ml#552).
+- `--log-level debug` prints, per warmed plan on XLA, its products that read weights in half or in F32 and the ops that widen or transpose a weight (ml#555).
+- `--split N` with `--backend xla` serves a replica per `N` XLA devices, its model split by heads over them (ml#250).
+- `--warm-jobs N` (`Server.start(..., warm_jobs:)`) compiles each group of a replica's warm-up plans in `N` tasks at once, whose programs the replica's own pass then only loads; by default, on NeuronCores, as many as the CPUs and RAM of the machine or its cgroup hold, shared by the replicas, and 1 elsewhere (ml#547).
+- `--weights bf16` (or `f16`; `Server.start(..., weights:)`) loads the model's big matrices as half weights, so that Qwen3-8B split over two NeuronCores fits their memory; `f32` stays the default (ml#250).
+- `--compile-cache file:///path` (`Server.start(..., compile_cache:)`): the server fetches the compiled programs that a folder holds into Neuron's local cache before its warm-up, and stores the new ones after; `local`, the default, changes nothing (ml#524).
+- `--compile-cache s3://BUCKET/PREFIX`: the same store in an S3 bucket, its requests signed (AWS Signature Version 4) with the credentials of the environment; `AWS_ENDPOINT_URL_S3` names an S3-compatible service (ml#524).
+- `--prepare` (`Server.prepare`) warms up, puts every program of the local cache that the store lacks and exits; `--require-precompiled` fails the start, naming the programs, when the warm-up compiled one that no cache held (ml#524).
+- The replicas warm up at once, each logs a `warmed DEVICE: ...` summary line, and with `--warm-context` every other replica takes the plans in the opposite order (ml#509).
+- `Server.stop` returns once the HTTP handlers and their stream tasks have ended, not while a cancelled one still runs (ml#551).
+- With `--warm-context` each replica compiles its plans grouped by the flags of Neuron's compiler, the prompts, then the growths, then the decode steps, and the replicas start each group together, so their compiles run at once (ml#521).
+- On a NeuronCore with `--warm-context` the server compiles nothing while it serves: a request past the warmed tokens is a 503 `plan_not_warmed`, counted in `/metrics` as `not_warmed_requests`; `--compile-on-demand` compiles it instead (ml#509).
 
 ## [0.8.0] - 2026-12-01
 
