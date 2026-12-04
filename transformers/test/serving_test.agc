@@ -11,6 +11,7 @@ import S from "support"
 import Serving from "../src/serving"
 import Stepping from "../src/stepping"
 import Tensor from "pkg/tensor/tensor"
+import Xla from "pkg/tensor/xla"
 
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.
 TIMEOUT_MS = 30000
@@ -174,6 +175,49 @@ def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
 
     for backend in backends
       try padded_rows(dir, backend)
+    end
+
+    ok()
+  end
+end
+
+## Over the slots of XLA (ml#557): a prompt that leaves no position for its answer fails alone, before it takes a slot,
+## while its neighbour answers its standalone ids; a cancelled sequence frees its slot for the next prompt; and a stop
+## closes the slots, so no buffer of the run stays alive.
+def test_a_slotted_run_fails_cancels_and_stops_cleanly_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want_a = try standalone(dir, [1, 5, 2], 6, some(backend))
+      want_c = try standalone(dir, [2, 6], 4, some(backend))
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      limits = Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4)
+      try Test.assert(Serving.slotted?(g, limits), "no slots on #{backend}")
+      server = try Serving.start(g, limits)
+      a_ch: Channel[Serving.Event] = Channel.new(32)
+      b_ch: Channel[Serving.Event] = Channel.new(32)
+      long = List.repeat(3, m.config.max_position_embeddings)
+      try Serving.submit(server, [1, 5, 2], 6, [], a_ch)
+      try Serving.submit(server, long, 2, [], b_ch)
+      try Test.error?(collect(b_ch))
+      try Test.eq(try collect(a_ch), want_a)
+      # a sequence cancelled after its first token frees its slot; the next prompt takes it
+      d_ch: Channel[Serving.Event] = Channel.new(32)
+      try Serving.submit(server, [4, 4, 9], 20, [], d_ch)
+      case d_ch.recv(TIMEOUT_MS)
+        ok(_) -> nil
+        error(e) -> return error("no first token: #{e.message}")
+      end
+
+      try Serving.cancel(server, d_ch)
+      c_ch: Channel[Serving.Event] = Channel.new(32)
+      try Serving.submit(server, [2, 6], 4, [], c_ch)
+      try Test.eq(try collect(c_ch), want_c)
+      try Serving.stop(server)
+      Generate.close(g)
+      try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive after the stop, #{before} before")
+      Qwen3.close_model(m)
     end
 
     ok()

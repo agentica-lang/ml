@@ -341,7 +341,7 @@ def step_slots(g: Generator, slots: Slots, rows: List[SlotRow]) -> Result[SlotSt
     at = at.set(r.slot, at[r.slot] + 1)
   end
 
-  next_slots = Slots(keys: kept.take(s.layers), values: kept.drop(s.layers), lengths: lengths, positions: at)
+  next_slots = ready.with(keys: kept.take(s.layers), values: kept.drop(s.layers), lengths: lengths, positions: at)
   ok(SlotStep(ids: picks, slots: next_slots))
 end
 

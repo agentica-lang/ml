@@ -622,7 +622,11 @@ def serve(a: Args) -> Result[Void]
       # No new admission: closing the inbox turns a submit racing the stop into a `closed` error instead of an
       # unanswered `ok`, and the final drain fails what is already buffered (a close keeps buffered values).
       a.inbox.close
-      st = drain(a, halt(st.active, st.pending, true, st.stats).with(pool: st.pool, broken: st.broken))
+      st = drain(
+        a,
+        halt(st.active, st.pending, true, st.stats).with(pool: st.pool, slots: st.slots, broken: st.broken),
+      )
+
       st = sync_counts(st)
       publish_stats(a, st.stats)
       case st.pool
@@ -1138,10 +1142,13 @@ end
 ## The prompt of `r` run alone: `Generate.step` over its cache, or `step_paged` over its table of `pool`
 ## (`prefill_paged`, which takes the published blocks the prompt starts with, with `Limits.reuse_prefixes`). The ids
 ## are checked first, so that over a pool an error of the step itself is one that lost the pool. Over `slots` the cache
-## of the prompt goes into the lowest free slot (`Generate.fill_slot`); a write that fails lost the slots (`Moved.lost`).
+## of the prompt goes into the lowest free slot (`Generate.fill_slot`), once the prompt leaves a position for its answer;
+## a write that fails lost the slots (`Moved.lost`).
 def prefill(a: Args, pool: Optional[Generate.Pool], slots: Optional[Generate.Slots], r: Live) -> Result[Moved]
   case slots
     some(q) ->
+      # a prompt with no position left for its answer fails alone, before it takes a slot
+      try Generate.check_ids(a.g, r.want.prompt.size, [0])
       p = try Generate.step(a.g, r.cache, r.want.prompt)
       slot = Generate.free_slot(q)
       case Generate.fill_slot(a.g, q, slot, p.cache)
