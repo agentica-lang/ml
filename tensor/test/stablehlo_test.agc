@@ -576,6 +576,31 @@ def counted(x: Tensor.Tensor) -> Result[List[Tensor.Tensor]]
   ])
 end
 
+## A sigmoid is `1 / (1 + exp(-x))`, never `logistic`: neuronx-cc 2.29 fails (NCC_ILTO901) on `logistic` times its
+## operand after a `BF16` product that answers `F32`.
+def test_sigmoid_is_written_as_one_over_one_plus_exp() -> Result[Void]
+  m = try Trace.stablehlo(
+    [spec([2], Tensor.Dtype.BF16)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.sigmoid(xs[0])]) },
+  )
+
+  Test.eq(
+    m.text,
+    <<~MLIR,
+      module {
+        func.func public @main(%arg0: tensor<2xbf16>) -> (tensor<2xbf16>) {
+          %0 = "stablehlo.negate"(%arg0) : (tensor<2xbf16>) -> (tensor<2xbf16>)
+          %1 = "stablehlo.exponential"(%0) : (tensor<2xbf16>) -> (tensor<2xbf16>)
+          %2 = "stablehlo.constant"() {value = dense<1.0> : tensor<2xbf16>} : () -> (tensor<2xbf16>)
+          %3 = "stablehlo.add"(%2, %1) : (tensor<2xbf16>, tensor<2xbf16>) -> (tensor<2xbf16>)
+          %4 = "stablehlo.divide"(%2, %3) : (tensor<2xbf16>, tensor<2xbf16>) -> (tensor<2xbf16>)
+          func.return %4 : tensor<2xbf16>
+        }
+      }
+    MLIR
+  )
+end
+
 ## The ops of a transformer step are written without a plugin (`xla_ops_test.agc` runs them): the text names each one.
 def test_the_ops_of_a_transformer_step_are_written() -> Result[Void]
   specs = [
@@ -589,7 +614,6 @@ def test_the_ops_of_a_transformer_step_are_written() -> Result[Void]
 
   m = try Trace.stablehlo(specs, ->(xs: List[Tensor.Tensor]) { transformer_ops(xs) })
   wanted = [
-    "stablehlo.logistic",
     "stablehlo.power",
     "stablehlo.clamp",
     "comparison_direction NE",
