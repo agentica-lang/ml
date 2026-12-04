@@ -60,6 +60,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `test/qwen35_peer.py` (`fixtures/qwen35_peer_golden.json`), `test/qwen35_llama_golden.py` (`fixtures/qwen35_llama_golden.json`, `llama.cpp` commit `74e7f44`), and `test/qwen35_golden_test.agc` add an independent NumPy peer (max/mean abs bounds, top-1, vision-tower skip) and a pinned `llama.cpp` golden check for the Qwen3.5 CPU text decoder, with an opt-in `QWEN35_MODEL` real-checkpoint test validated on `Qwen/Qwen3.5-0.8B` (ml#599).
 - `Qwen4Gguf` returns an error, not an overflow halt, for a PLE table whose offset or size passes `I64_MAX` (ml#593).
 - `Qwen4Gguf.open(path, backend, weights:)` accepts `F32`, `Q8_0`, and `Q4_K` on ggml, keeping rank-2 and rank-3 weights quantized (`Q4_K`, `Q6_K`, `Q8_0`, split MoE `up`, merged `attn_qkv_gate`, and in-graph V-head tiling via `tiled_v`), and reads `per_layer_token_embd.weight` lazily per token via `Tensor.rows_from_file` (`Q5_0` or `F32`) in both `Qwen4Exp.run` and `Generate` without loading the full table (ml#576).
 - `Qwen4Gguf.open` loads `qwen4exp` F32 GGUF checkpoints into `Qwen4Exp` (ml#576).
