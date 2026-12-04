@@ -11,6 +11,7 @@ import S from "support"
 import Serving from "../src/serving"
 import Stepping from "../src/stepping"
 import Tensor from "pkg/tensor/tensor"
+import Xla from "pkg/tensor/xla"
 
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.
 TIMEOUT_MS = 30000
@@ -163,7 +164,8 @@ end
 
 ## Padded batches (ml#477): three rows on a run of width 4 step in a graph of 4, and with prompts of 3, 6 and 14 ids each
 ## crosses a room while the others hold another, so rows grow to the room of the batch. Each row's ids are those of its
-## standalone greedy run: the padding rows and the grown rooms never change an answer.
+## standalone greedy run: the padding rows and the grown rooms never change an answer. Two more prompts wait for a row;
+## on XLA the rows run over a slot cache (ml#557), and they take the slots the first ones freed, over their stale rows.
 def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
   with_peer do |dir|
     backends = try S.ggml_backends() + try S.xla_backends()
@@ -173,6 +175,53 @@ def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
 
     for backend in backends
       try padded_rows(dir, backend)
+    end
+
+    ok()
+  end
+end
+
+## Over the slots of XLA (ml#557): a prompt that leaves no position for its answer fails alone, before it takes a slot,
+## while its neighbour answers its standalone ids; a cancelled sequence frees its slot for the next prompt; and a stop
+## closes the slots, so no buffer of the run stays alive.
+def test_a_slotted_run_fails_cancels_and_stops_cleanly_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want_a = try standalone(dir, [1, 5, 2], 6, some(backend))
+      want_c = try standalone(dir, [2, 6], 4, some(backend))
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      limits = Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4)
+      try Test.assert(Serving.slotted?(g, limits), "no slots on #{backend}")
+      server = try Serving.start(g, limits)
+      a_ch: Channel[Serving.Event] = Channel.new(32)
+      b_ch: Channel[Serving.Event] = Channel.new(32)
+      long = List.repeat(3, m.config.max_position_embeddings)
+      try Serving.submit(server, [1, 5, 2], 6, [], a_ch)
+      try Serving.submit(server, long, 2, [], b_ch)
+      try Test.error?(collect(b_ch))
+      try Test.eq(try collect(a_ch), want_a)
+      # a sequence cancelled after its first token frees its slot; the next prompt takes it
+      d_ch: Channel[Serving.Event] = Channel.new(32)
+      try Serving.submit(server, [4, 4, 9], 20, [], d_ch)
+      case d_ch.recv(TIMEOUT_MS)
+        ok(_) -> nil
+        error(e) -> return error("no first token: #{e.message}")
+      end
+
+      try Serving.cancel(server, d_ch)
+      # both slots are free again: two prompts at once take them
+      c_ch: Channel[Serving.Event] = Channel.new(32)
+      e_ch: Channel[Serving.Event] = Channel.new(32)
+      try Serving.submit(server, [2, 6], 4, [], c_ch)
+      try Serving.submit(server, [1, 5, 2], 6, [], e_ch)
+      try Test.eq(try collect(c_ch), want_c)
+      try Test.eq(try collect(e_ch), want_a)
+      try Serving.stop(server)
+      Generate.close(g)
+      try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive after the stop, #{before} before")
+      Qwen3.close_model(m)
     end
 
     ok()
@@ -465,19 +514,22 @@ end
 
 ## The three rows of `test_padded_batches_answer_as_the_rows_alone` on `backend`.
 def padded_rows(dir: String, backend: Tensor.Backend) -> Result[Void]
-  prompts = [[1, 5, 2], [4, 4, 9, 2, 7, 1], [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7]]
+  prompts = [[1, 5, 2], [4, 4, 9, 2, 7, 1], [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7], [2, 6], [7, 7, 1, 3, 2, 8, 6]]
+  # the second and the last end early: the last takes the row of the second, then the rest step without them
+  news = [6, 2, 6, 6, 2]
   want: List[List[Int]] = []
-  for p in prompts
-    want = want.push(try standalone(dir, p, 6, some(backend)))
+  for i in 0...prompts.size
+    want = want.push(try standalone(dir, prompts[i], news[i], some(backend)))
   end
 
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
-  server = try Serving.start(g, Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4))
+  limits = Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4)
+  server = try Serving.start(g, limits)
   replies: List[Channel[Serving.Event]] = []
-  for p in prompts
+  for i in 0...prompts.size
     reply: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, p, 6, [], reply)
+    try Serving.submit(server, prompts[i], news[i], [], reply)
     replies = replies.push(reply)
   end
 
@@ -489,6 +541,12 @@ def padded_rows(dir: String, backend: Tensor.Backend) -> Result[Void]
   try Serving.stop(server)
   stats = try Serving.stats(server)
   padded = Generate.buckets?(g)
+  keys = (try Generate.plan_texts(g)).keys
+  if Serving.slotted?(g, limits)
+    try Test.assert(keys.any? { |k| k.start_with?("slots ") }, "no slot step in #{keys}")
+    try Test.assert(!keys.any? { |k| k.start_with?("batch ") }, "a batch of caches ran: #{keys}")
+  end
+
   Generate.close(g)
   Qwen3.close_model(m)
   try Test.eq(got, want)

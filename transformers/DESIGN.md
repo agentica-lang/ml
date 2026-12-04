@@ -146,7 +146,10 @@ changes nothing, and the states of a model with them (`Stepper.states`) stay whe
   The width used is clamped to `Generate.batch_width` of the backend (10 on every real execution backend: reference,
   ggml CPU/Vulkan, libtorch CPU, XLA CPU) and to the active rows, so `max_batch` over `max_active` still starts and
   `max_batch: 1` is the explicit singleton. A cursor turns the batches so active rows wider than the width all
-  advance; a lone row and an inevitable remainder of one take `Generate.step`.
+  advance; a lone row and an inevitable remainder of one take `Generate.step`. On XLA, when every active row has a
+  slot (`Serving.slotted?`: `max_active` at most the width, no pool), the decode steps run over a slot cache instead
+  (`Generate.step_slots`, ml#557): a prompt is written into the lowest free slot, every decode-ready row steps in
+  one graph, a sequence that ends frees its slot (`reclaim`), and a step that fails loses the slots as a pool is lost.
 
 ## Qwen3
 
