@@ -314,9 +314,10 @@ def ple_bad_head(offsets: List[Int], sizes: List[Int], rows: Int) -> Int
 end
 
 ## The table row id of hash `mixed` in a PLE head of `head_size` rows starting at `head_offset`, or -1 for invalid
-## inputs.
+## inputs or an id past `I64_MAX`.
 def ple_row_id(mixed: Int, head_size: Int, head_offset: Int) -> Int
   return -1 if mixed < 0 or head_size < 1 or head_offset < 0
+  return -1 if head_offset > 9_223_372_036_854_775_807 - mixed % head_size
   mixed % head_size + head_offset
 end
 

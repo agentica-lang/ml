@@ -274,6 +274,7 @@ def test_the_ple_table_offsets_and_row_bounds() -> Result[Void]
   try Test.eq(ShapeRules.ple_bad_head([9_223_372_036_854_775_807], [1], 8), 0)
   try Test.eq(ShapeRules.ple_bad_head([4], [9_223_372_036_854_775_807], 8), 0)
   try Test.eq(ShapeRules.ple_bad_head([0, 7], [8, 9_223_372_036_854_775_807], 8), 1)
+  try Test.eq(ShapeRules.ple_bad_head([0], [-9_223_372_036_854_775_807 - 1], 8), 0)
 
   most = 9_223_372_036_854_775_807
   try Test.eq(ShapeRules.ple_table_offset(most, 1), -1)
@@ -283,6 +284,8 @@ def test_the_ple_table_offsets_and_row_bounds() -> Result[Void]
   try Test.eq(ShapeRules.ple_row_offset(most - 10, 88, 1), -1)
   try Test.eq(ShapeRules.ple_row_offset(0, 88, most), -1)
   try Test.eq(ShapeRules.ple_row_offset(most - 88, 88, 1), most)
+  try Test.eq(ShapeRules.ple_row_id(5, 10, most), -1)
+  try Test.eq(ShapeRules.ple_row_id(5, 10, most - 5), most)
 
   id0 = ShapeRules.ple_row_id(100, sizes[0], offsets[0])
   id1 = ShapeRules.ple_row_id(100, sizes[3], offsets[3])

@@ -302,10 +302,8 @@ end
 def test_qwen4_q4km_refuses_ple_table_offsets_past_i64_at_open() -> Result[Void]
   h = try Gguf.open(Q4KM_PATH)
   most = 9_223_372_036_854_775_807
-  rows = h.tensors.filter { |e| e.name == "per_layer_token_embd.weight" }[0].shape[0]
   past_start = h.with(tensors: h.tensors.map { |e| shift_ple_entry(e, most) })
   past_rows = h.with(tensors: h.tensors.map { |e| grow_ple_rows(e, most / 8) })
-  try Test.assert(rows < most / 8, "the fixture table is small")
 
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
     try S.expect_error(
