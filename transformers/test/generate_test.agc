@@ -1034,7 +1034,8 @@ def test_xla_steps_over_a_bf16_cache_stay_near_the_f32_model() -> Result[Void]
       for t in 5...row.size
         a = try Generate.step_logits(half, a.cache, [row[t]])
         b = try Generate.step_logits(whole, b.cache, [row[t]])
-        try Test.assert(a.cache.keys.all? { |k| Tensor.dtype(k) == Tensor.Dtype.BF16 }, "the cache was widened")
+        kept = a.cache.keys + a.cache.values
+        try Test.assert(kept.all? { |k| Tensor.dtype(k) == Tensor.Dtype.BF16 }, "the cache was widened")
         try S.expect_close(a.logits, b.logits, XLA_BF16_ABS, XLA_BF16_REL, "token #{t}")
       end
 

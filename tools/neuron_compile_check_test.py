@@ -48,8 +48,8 @@ PARTITIONED = """module @canonical_module {
       %s = stablehlo.add %a, %b : tensor<f32>
       stablehlo.return %s : tensor<f32>
     }) {channel_handle = #stablehlo.channel_handle<handle = 1, type = 1>} : (tensor<2x32xf32>) -> tensor<2x32xf32>
-    %8 = stablehlo.subtract %3, %3 : tensor<2x4x16x128xf32>
-    %9 = stablehlo.subtract %3, %4 : tensor<2x4x16x128xf32>
+    %10 = stablehlo.subtract %3, %3 : tensor<2x4x16x128xf32>
+    %11 = stablehlo.subtract %3, %4 : tensor<2x4x16x128xf32>
     %3 = stablehlo.bitcast_convert %9 : (tensor<2x4x16x128xi32>) -> tensor<2x4x16x128xf32> loc(#loc7)
     %4 = stablehlo.convert %8 : (tensor<2x16x4x128xbf16>) -> tensor<2x16x4x128xf32>
     %5 = stablehlo.convert %7 : (tensor<2x4x1x128xbf16>) -> tensor<2x4x1x128xf32>
@@ -94,7 +94,7 @@ class Audit(unittest.TestCase):
         self.assertEqual(len(check.widened_caches(EMITTED, check.cache_shapes(EMITTED, 1))), 1)
 
     def test_a_value_less_itself_is_found_and_another_difference_is_not(self):
-        self.assertEqual(check.self_subtracts(PARTITIONED), ["%8 = stablehlo.subtract %3, %3 : tensor<2x4x16x128xf32>"])
+        self.assertEqual(check.self_subtracts(PARTITIONED), ["%10 = stablehlo.subtract %3, %3 : tensor<2x4x16x128xf32>"])
 
     def test_the_verdicts_of_a_decode_step(self):
         got = check.audit("Decode", EMITTED, PARTITIONED, layers=1)
