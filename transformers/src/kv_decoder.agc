@@ -518,6 +518,39 @@ def step_top[M](g: Core[M], cache: Cache, ids: List[Int], k: Int) -> Result[Step
   ok(Stepping.Candidates(ids: r.ids, logits: r.logits, cache: s.cache))
 end
 
+## `step` with the id drawn in the graph (`Stepping.drawn`) from the `k` largest logits and the `inputs` of the draw
+## (`Sample.draw_inputs`), on XLA (ml#493): only the id crosses to the host.
+def step_draw[M](
+  g: Core[M],
+  cache: Cache,
+  ids: List[Int],
+  k: Int,
+  inputs: List[Float],
+) -> Result[Stepping.Picked[Cache]]
+  if !draws?(g.stepper.backend) or k < 1 or k > g.usable or inputs.size != 3
+    finish(cache)
+    return error(
+      "step_draw needs XLA, k from 1 to #{g.usable} and 3 inputs, got #{g.stepper.backend}, #{k}, #{inputs}",
+    )
+  end
+
+  s = try advance(g, cache, ids, Stepping.Head.Draw(k), false, inputs)
+  found = Stepping.chosen(s.head, g.usable)
+  if not found.ok?
+    finish(s.cache)
+  end
+
+  ok(Stepping.Picked(id: try found, cache: s.cache))
+end
+
+## Whether a step on `backend` draws a sampled id in its graph (`step_draw`): on XLA, whose `top_ids` are in order.
+def draws?(backend: Tensor.Backend) -> Bool
+  case backend
+    Tensor.Backend.Xla(_) -> true
+    _ -> false
+  end
+end
+
 ## Ends a sequence: closes the tensors of `cache`.
 def finish(cache: Cache) -> Void
   Lift.close(cache.keys + cache.values + cache.states)
@@ -827,13 +860,14 @@ struct Advanced
 end
 
 ## The inputs of a step beyond its ids: what the rope turns by when it is not the index (`rotary`), and the images to
-## splice in. `own` are the tensors the step made (closed after it), `tag` tells the compiled steps of another shape of
-## them apart.
+## splice in, and the inputs of a draw in the graph (`Stepping.drawn`). `own` are the tensors the step made (closed
+## after it), `tag` tells the compiled steps of another shape of them apart.
 struct Feed
   rotary: Optional[Tensor.Tensor]
   splice: Optional[Splice]
   own: List[Tensor.Tensor]
   tag: String
+  draw: Optional[Tensor.Tensor] = none
 end
 
 def truncated_all(xs: List[Tensor.Tensor], length: Int, split: Bool) -> Result[List[Tensor.Tensor]]
@@ -858,6 +892,11 @@ def feed_args(f: Feed) -> List[Tensor.Tensor]
     none -> nil
   end
 
+  case f.draw
+    some(d) -> args = args.push(d)
+    none -> nil
+  end
+
   args
 end
 
@@ -873,13 +912,24 @@ def feed_traced(f: Feed, tail: List[Tensor.Tensor]) -> Feed
   splice: Optional[Splice] = none
   if f.splice.some?
     splice = some(Splice(at: tail[at], features: tail[at + 1]))
+    at += 2
   end
 
-  f.with(rotary: rotary, splice: splice)
+  draw: Optional[Tensor.Tensor] = none
+  if f.draw.some?
+    draw = some(tail[at])
+  end
+
+  f.with(rotary: rotary, splice: splice, draw: draw)
 end
 
 ## What `Stepping.generate` needs of `g`.
 def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
+  draw: Optional[Fn[Cache, List[Int], Int, List[Float], Result[Stepping.Picked[Cache]]]] = none
+  if draws?(g.stepper.backend) and System.env("AGENTICA_ML_HOST_DRAW").unwrap_or("") != "1"
+    draw = some(->(c: Cache, ids: List[Int], k: Int, inputs: List[Float]) { step_draw(g, c, ids, k, inputs) })
+  end
+
   Stepping.Decoder(
     usable: g.usable,
     limit: g.stepper.limit,
@@ -887,6 +937,7 @@ def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
     pick: ->(c: Cache, ids: List[Int]) { step(g, c, ids) },
     top: ->(c: Cache, ids: List[Int], k: Int) { step_top(g, c, ids, k) },
     finish: ->(c: Cache) { finish(c) },
+    draw: draw,
   )
 end
 
@@ -896,6 +947,7 @@ def advance[M](
   ids: List[Int],
   mode: Stepping.Head,
   allow_multi: Bool = false,
+  draw: List[Float] = [],
 ) -> Result[Advanced]
   s = g.stepper
   bad = Stepping.check_ids(s.limit, s.vocab, cache.length, ids)
@@ -941,6 +993,17 @@ def advance[M](
   end
 
   feed = seen.unwrap!
+  if !draw.empty?
+    inputs = Tensor.from_list(draw.map { |v| Tensor.Values.Float(v) }, [draw.size], Tensor.Dtype.F32, backend)
+    if not inputs.ok?
+      Lift.close(fed + feed.own)
+      finish(cache)
+      return error(inputs.message)
+    end
+
+    feed = feed.with(draw: some(inputs.unwrap!), own: feed.own.push(inputs.unwrap!))
+  end
+
   uploaded = Time.monotonic_ms - uploading
   Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(upload_ms: c.upload_ms + uploaded) })
   held = cache.keys + cache.values
@@ -1019,14 +1082,20 @@ def compiled_step[M](
     ->(xs: List[Tensor.Tensor]) {
       split = xs.size - feed_args(feed).size
       seen = feed_traced(feed, xs.drop(split))
-      s.stepped.call(
+      # a draw is the candidates of the model's head, drawn from after it
+      asked = case mode
+        Stepping.Head.Draw(k) -> Stepping.Head.Top(k)
+        _ -> mode
+      end
+
+      outs = try s.stepped.call(
         s.traced.call(g.model),
         Request(
           usable: g.usable,
           xs: xs.take(split),
           room: room,
           reach: reach,
-          mode: mode,
+          mode: asked,
           in_place: in_place,
           half: cache_dtype(s),
           rotary: seen.rotary,
@@ -1034,6 +1103,11 @@ def compiled_step[M](
           split: grouped?(s.backend),
         ),
       )
+
+      case mode
+        Stepping.Head.Draw(k) -> ok([try Stepping.drawn(outs[0], k, seen.draw.unwrap!)] + outs.drop(1))
+        _ -> ok(outs)
+      end
     },
     phase,
   )

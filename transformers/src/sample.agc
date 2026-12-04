@@ -1,6 +1,7 @@
 ## Choosing the next id from the logits by sampling, with the order of Hugging Face's warpers: the temperature, then
 ## `top_k`, then `top_p`, and a draw from what is left. The pick is on the host, over the logits that
-## `Generate.step_top` reads back (the largest logits only); greedy decoding (`none`) stays in the graph.
+## `Generate.step_top` reads back (the largest logits only), except on XLA, where the graph draws by the same rules
+## (`Stepping.drawn`, ml#493); greedy decoding (`none`) stays in the graph.
 
 ## Logits more than this below the largest carry less than e^-30 (1e-13) of the mass: they are not candidates.
 SPAN = 30.0
@@ -54,6 +55,13 @@ def pick(logits: List[Float], s: Sampling, state: Int) -> Result[Drawn]
   kept = try candidates(logits, s)
   ok(Drawn(id: draw(kept, u), state: next_state))
 end
+
+## The state of the generator after `state`: one draw.
+def next(state: Int) -> Int = (state * 48271) % MODULUS
+
+## The inputs of a draw in the graph (`Stepping.drawn`) at the state `state` after the draw (`next`): the uniform number
+## of `pick_top`, one over the temperature of `s` and its `top_p`.
+def draw_inputs(s: Sampling, state: Int) -> List[Float] = [state.to_f / MODULUS.to_f, 1.0 / s.temperature, s.top_p]
 
 ## How many of the largest logits a step reads back for `s` (`Generate.step_top`): its `top_k` when set, else
 ## `MAX_CANDIDATES`, and at most `vocab`.

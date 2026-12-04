@@ -85,6 +85,9 @@ struct Decoder[C]
   pick: Fn[C, List[Int], Result[Picked[C]]]
   top: Fn[C, List[Int], Int, Result[Candidates[C]]]
   finish: Fn[C, Void]
+  ## The sampled id drawn in the graph (`Head.Draw`) from the `k` largest logits and the `Sample.draw_inputs` of the
+  ## draw, where the backend has it (XLA, ml#493): only the id crosses to the host. Without it the host draws.
+  draw: Optional[Fn[C, List[Int], Int, List[Float], Result[Picked[C]]]] = none
 end
 
 ## The `k` largest logits of a step in the order of `Head.Top(k)`: their ids and values, largest first.
@@ -103,12 +106,13 @@ end
 
 ## What the graph of a step answers about the next token: the logits `[vocab_size]`, the greedy pick as one float, the
 ## `k` largest logits and their ids (`2k` floats: the logits, then the ids), or the greedy pick at each fed position
-## (`[width]` floats).
+## (`[width]` floats), or the id drawn from the `k` largest logits as one float (`drawn`, its inputs a step argument).
 enum Head
   Logits
   Pick
   Top(Int)
   Picks
+  Draw(Int)
 end
 
 ## The first id of the maximum of `scores` (`[n]`) as `[1]` floats (exact in F32 below 2^24): `v` minus the
@@ -163,7 +167,62 @@ def headed(logits: Tensor.Tensor, mode: Head) -> Result[Tensor.Tensor]
     Head.Pick -> picked(logits)
     Head.Top(k) -> top_candidates(logits, k)
     Head.Picks -> picked(logits)
+    Head.Draw(k) -> top_candidates(logits, k)
   end
+end
+
+## The id drawn from `top`, the `2k` floats of `top_candidates` largest first (`Tensor.top_ids` on XLA), as `[1]`
+## floats, by `Sample.pick_top`'s rules in F32: `inputs` (`[3]`, `Sample.draw_inputs`) are the uniform number, one over
+## the temperature and `top_p`. The ids more than `Sample.SPAN` below the largest scaled logit are cut, then those
+## whose mass before them reaches `top_p`, and the draw is the first id whose cumulative mass passes the uniform share
+## of what is left. The sums are a matmul by a triangle of ones, in F32 where the host draws in F64: a draw within
+## rounding of the edge between two ids may take the other one.
+def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Tensor]
+  backend = Tensor.backend(top)
+  f32 = Tensor.Dtype.F32
+  values = try Tensor.slice(top, [0], [k])
+  ids = try Tensor.slice(top, [k], [2 * k])
+  u = try Tensor.broadcast_to(try Tensor.slice(inputs, [0], [1]), [k])
+  inverse = try Tensor.broadcast_to(try Tensor.slice(inputs, [1], [2]), [k])
+  top_p = try Tensor.broadcast_to(try Tensor.slice(inputs, [2], [3]), [k])
+  ones = try Tensor.full([k], Tensor.Values.Float(1.0), f32, backend)
+  scaled = try Tensor.mul(values, inverse)
+  peak = try Tensor.broadcast_to(try Tensor.max(scaled, some([0]), true), [k])
+  floor = try Tensor.sub(peak, try Tensor.full([k], Tensor.Values.Float(Sample.SPAN), f32, backend))
+  near = try Tensor.sub(ones, try Tensor.to_dtype(try Tensor.lt(scaled, floor), f32))
+  weights = try Tensor.mul(try Tensor.exp(try Tensor.sub(scaled, peak)), near)
+  index = try Tensor.arange(0, k, 1, Tensor.Dtype.I32, backend)
+  rows = try Tensor.broadcast_to(try Tensor.reshape(index, [k, 1]), [k, k])
+  cols = try Tensor.broadcast_to(try Tensor.reshape(index, [1, k]), [k, k])
+  before_of = try Tensor.to_dtype(try Tensor.lt(rows, cols), f32)
+  upto = try Tensor.sub(
+    try Tensor.full([k, k], Tensor.Values.Float(1.0), f32, backend),
+    try Tensor.to_dtype(try Tensor.lt(cols, rows), f32),
+  )
+
+  before = try running(weights, before_of, k)
+  total = try Tensor.broadcast_to(try Tensor.sum(weights, some([0]), true), [k])
+  within = try Tensor.to_dtype(try Tensor.lt(before, try Tensor.mul(top_p, total)), f32)
+  every = try Tensor.sub(ones, try Tensor.to_dtype(try Tensor.lt(top_p, ones), f32))
+  kept = try Tensor.mul(near, try Tensor.sub(try Tensor.add(within, every), try Tensor.mul(within, every)))
+  left = try Tensor.mul(weights, kept)
+  seen = try running(left, upto, k)
+  target = try Tensor.mul(u, try Tensor.broadcast_to(try Tensor.sum(left, some([0]), true), [k]))
+  passed = try Tensor.sum(try Tensor.to_dtype(try Tensor.lt(target, seen), f32), some([0]), true)
+  at = try Tensor.sub(try Tensor.full([1], Tensor.Values.Float(k.to_f), f32, backend), passed)
+  last = try Tensor.sub(
+    try Tensor.sum(kept, some([0]), true),
+    try Tensor.full([1], Tensor.Values.Float(1.0), f32, backend),
+  )
+
+  chosen_at = try Tensor.where(try Tensor.lt(at, last), at, last)
+  Tensor.gather(ids, try Tensor.to_dtype(chosen_at, Tensor.Dtype.I32))
+end
+
+## The sums of `weights` (`[k]`) by `triangle` (`[k, k]`): entry `j` is the sum of the weights `i` whose row `i` of
+## column `j` is one.
+def running(weights: Tensor.Tensor, triangle: Tensor.Tensor, k: Int) -> Result[Tensor.Tensor]
+  Tensor.reshape(try Tensor.matmul(try Tensor.reshape(weights, [1, k]), triangle), [k])
 end
 
 ## The key of the step of `width` tokens over a cache of `rows` rows that leaves `room` and reads `reach` of them.
@@ -614,6 +673,7 @@ def head_key(mode: Head) -> String
     Head.Pick -> "pick"
     Head.Top(k) -> "top #{k}"
     Head.Picks -> "picks"
+    Head.Draw(k) -> "draw #{k}"
   end
 end
 
@@ -628,6 +688,12 @@ def chosen_next[C](
 ) -> Result[Drawn[C]]
   case sampling
     some(s) ->
+      if s.temperature > 0.0 and d.draw.some?
+        next_state = Sample.next(state)
+        p = try d.draw.unwrap!.call(cache, feed, Sample.window(s, d.usable), Sample.draw_inputs(s, next_state))
+        return ok(Drawn(id: p.id, cache: p.cache, state: next_state))
+      end
+
       if s.temperature > 0.0
         top = try d.top.call(cache, feed, Sample.window(s, d.usable))
         drawn = Sample.pick_top(top.ids, top.logits, s, state)

@@ -1214,3 +1214,15 @@ checked to be finite); a NaN is an error. The probabilities after the three
 steps equal Hugging Face's on fixed logits, and the ids drawn equal those of a
 stdlib peer (`test/sample_golden.py`, `fixtures/sample_golden.json`, 1e-9 in
 `float64`).
+
+On XLA the draw is in the graph (ml#493, `KvDecoder.step_draw`,
+`Stepping.drawn`): after the top K (in order, the lower id first on a tie) the
+graph scales by the temperature, cuts at `SPAN`, sums the mass before each id
+and after it by a matmul with a triangle of ones, keeps `top_p` and takes the
+first id whose mass passes the uniform share, so one id crosses to the host.
+The uniform number, one over the temperature and `top_p` are a `[3]` input of
+the step (`Sample.draw_inputs`), so the program is one per K, and the seed's
+stream stays on the host. The graph sums in F32 and the host in F64: a draw
+within about 1e-4 of the edge of two ids may take the other one, so a seed
+gives the host's ids up to that rounding. `AGENTICA_ML_HOST_DRAW=1` draws on
+the host instead.

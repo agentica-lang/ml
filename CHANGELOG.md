@@ -48,6 +48,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- On XLA a sampled `generate` draws the id in the step's graph (`KvDecoder.step_draw`): one id crosses to the host, not the top 256 logits; a seed gives the host's ids up to F32 rounding at the edge of two ids, and `AGENTICA_ML_HOST_DRAW=1` draws on the host (ml#493).
 - `Generate.MAX_BATCH` is 64 on XLA and `Generate.MAX_HOST_BATCH` (10) the batch of the other backends; `Generate.slot_bytes` is the KV size of a slot cache (ml#558).
 - `Serving` decodes over `Generate.Slots` on XLA when every active sequence has a slot (`Serving.slotted?`); `Limits.slot_room` and `Generate.open_slots(count, room)` set the rows the slots hold from the start (ml#557).
 - On XLA `Generate.step_slots` decodes a batch over one KV cache per layer, `[slots, kv_heads, room, head_dim]`, written in place: no cache is copied into a batch per step; `open_slots`, `fill_slot` (a prefilled cache into a slot), `free_slot` and `release_slot` manage it, and the ids are those of `step_batch` (ml#557).
