@@ -299,6 +299,28 @@ def test_qwen4_q4km_refuses_truncated_ple_table_at_open() -> Result[Void]
   ok()
 end
 
+def test_qwen4_q4km_refuses_ple_table_offsets_past_i64_at_open() -> Result[Void]
+  h = try Gguf.open(Q4KM_PATH)
+  most = 9_223_372_036_854_775_807
+  rows = h.tensors.filter { |e| e.name == "per_layer_token_embd.weight" }[0].shape[0]
+  past_start = h.with(tensors: h.tensors.map { |e| shift_ple_entry(e, most) })
+  past_rows = h.with(tensors: h.tensors.map { |e| grow_ple_rows(e, most / 8) })
+  try Test.assert(rows < most / 8, "the fixture table is small")
+
+  for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
+    try S.expect_error(
+      Qwen4Gguf.load(Hub.gguf_checkpoint(past_start), backend, Tensor.Dtype.Q4_K),
+      "is out of range",
+    )
+    try S.expect_error(
+      Qwen4Gguf.load(Hub.gguf_checkpoint(past_rows), backend, Tensor.Dtype.Q4_K),
+      "needs more than",
+    )
+  end
+
+  ok()
+end
+
 def test_unrequested_ple_rows_do_not_affect_run_or_generate() -> Result[Void]
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
     try verify_unrequested_rows_unused(Q4KM_PATH, backend, Tensor.Dtype.Q4_K, 0, [3, 1, 4], 7)
@@ -327,6 +349,14 @@ end
 def shift_ple_entry(e: Shards.Entry, start: Int) -> Shards.Entry
   if e.name == "per_layer_token_embd.weight"
     return Shards.Entry(name: e.name, dtype: e.dtype, shape: e.shape, start: start, stop: e.stop)
+  end
+
+  e
+end
+
+def grow_ple_rows(e: Shards.Entry, rows: Int) -> Shards.Entry
+  if e.name == "per_layer_token_embd.weight"
+    return Shards.Entry(name: e.name, dtype: e.dtype, shape: [rows, e.shape[1]], start: e.start, stop: e.stop)
   end
 
   e

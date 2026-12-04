@@ -278,23 +278,27 @@ end
 # `[rows, width]` starting at `base + start` in the GGUF file, with `row_bytes` bytes per row.
 
 ## The byte offset of the PLE table in a GGUF file whose data section starts at `base` and whose tensor starts at
-## `start`, or -1 for negative inputs.
+## `start`, or -1 for negative inputs or a sum past `I64_MAX`.
 def ple_table_offset(base: Int, start: Int) -> Int
-  return -1 if base < 0 or start < 0
+  return -1 if base < 0 or start < 0 or base > 9_223_372_036_854_775_807 - start
   base + start
 end
 
 ## The bytes per row of a PLE table of `width` values per row in blocks of `block_values` values and `block_bytes`
-## bytes, or 0 for invalid inputs or a width that is not a multiple of `block_values`.
+## bytes, or 0 for invalid inputs, a width that is not a multiple of `block_values` or a size past `I64_MAX`.
 def ple_row_bytes(width: Int, block_values: Int, block_bytes: Int) -> Int
   return 0 if width < 1 or block_values < 1 or block_bytes < 1 or width % block_values != 0
-  (width / block_values) * block_bytes
+  blocks = width / block_values
+  return 0 if blocks > 9_223_372_036_854_775_807 / block_bytes
+  blocks * block_bytes
 end
 
 ## Spec of `Tensor.rows_from_file`'s byte read offset for row `row_id` in a PLE table starting at `table_offset` with
-## `row_bytes` bytes per row, or `-1` for invalid inputs (test oracle, no production caller).
+## `row_bytes` bytes per row, or `-1` for invalid inputs or an offset past `I64_MAX` (test oracle, and the end-of-table
+## bound of `lazy_ple_table`).
 def ple_row_offset(table_offset: Int, row_bytes: Int, row_id: Int) -> Int
   return -1 if table_offset < 0 or row_bytes < 1 or row_id < 0
+  return -1 if row_id > (9_223_372_036_854_775_807 - table_offset) / row_bytes
   table_offset + row_id * row_bytes
 end
 
@@ -303,7 +307,7 @@ end
 def ple_bad_head(offsets: List[Int], sizes: List[Int], rows: Int) -> Int
   return 0 if offsets.size == 0 or offsets.size != sizes.size or rows < 1
   for k in 0...offsets.size
-    return k if sizes[k] < 1 or offsets[k] < 0 or offsets[k] + sizes[k] > rows
+    return k if sizes[k] < 1 or offsets[k] < 0 or offsets[k] > rows - sizes[k]
   end
 
   -1
