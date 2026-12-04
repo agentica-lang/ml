@@ -7,6 +7,7 @@
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
+import Sample from "../src/sample"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
@@ -34,6 +35,7 @@ def emit(dir: String, out: String) -> Result[List[String]]
   m = try Qwen3.open(dir, Tensor.Backend.Xla(Tensor.Device.Group(devices)), Tensor.Dtype.BF16)
   g = try Generate.open(m)
   _ = try Generate.generate(g, [1, 2, 3], 2)
+  _ = try Generate.generate(g, [1, 2, 3], 2, [], some(Sample.Sampling(temperature: 0.8, top_p: 0.9, seed: 1)))
   slots = try Generate.open_slots(2)
   ids: List[Int] = []
   for prompt in [[1, 2], [3, 4, 5]]

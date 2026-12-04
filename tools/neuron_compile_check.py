@@ -212,6 +212,28 @@ def count_ops(module):
     return counts
 
 
+def collective_results(module):
+    """(op, result shapes) of each collective of `module`, in order; a result whose type the text does not give has no
+    shapes."""
+    found = []
+    ops = "|".join(COLLECTIVES)
+    for m in re.finditer(rf'= "?stablehlo\.({ops})["\s(]', module):
+        typed = re.search(r"\) -> \(?((?:tensor<[^>]*>(?:, )?)+)\)?", module[m.end():].split("\n    %", 1)[0])
+        shapes = []
+        if typed:
+            for t in re.findall(r"tensor<([^>]*)>", typed.group(1)):
+                dims = t.split("x")[:-1]
+                shapes.append(tuple(int(d) for d in dims if d.isdigit()))
+        found.append((m.group(1), shapes))
+    return found
+
+
+def head_reduce(shapes, hidden):
+    """Whether an all-reduce of `shapes` is the head's pick over logits split by the vocabulary (ml#587): a scalar or
+    a short vector, never a row of `hidden` as a layer's reduce."""
+    return bool(shapes) and all(len(s) == 0 or (len(s) == 1 and s[0] < hidden) for s in shapes)
+
+
 def cache_shapes(text, parts):
     """The per-part shapes of the key and value caches of an emitted program: its rank-4 arguments that alias an
     output (`tf.aliasing_output`), divided by `parts` on the axis their `sdy.sharding` splits."""
@@ -267,10 +289,13 @@ def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
     `reduces_twice_per_layer` for a decode step, `keeps_cache_half`), and `unread`: what the audit could not find where
     it must be, so that a verdict would pass for want of reading (a module in another form, a cache it cannot see)."""
     counts = count_ops(module)
+    results = collective_results(module)
+    vocab, hidden = MODEL["vocab_size"], MODEL["hidden_size"]
+    layer_reduces = sum(1 for op, shapes in results if op == "all_reduce" and not head_reduce(shapes, hidden))
     caches = cache_shapes(text, parts)
     widened = widened_caches(module, caches)
     ours = widened_caches(text, cache_shapes(text, 1))
-    head = replicated(module, MODEL["vocab_size"], MODEL["hidden_size"])
+    head = replicated(module, vocab, hidden)
     decode = phase == "Decode"
     moving = counts["all_gather"] + counts["all_to_all"] + counts["collective_permute"]
     unread = []
@@ -295,7 +320,9 @@ def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
         "replicated_head": head,
         "decode": decode,
         "gathers_nothing": moving == 0,
-        "reduces_twice_per_layer": (counts["all_reduce"] == 2 * layers) if decode else None,
+        "layer_reduces": layer_reduces,
+        "reduces_twice_per_layer": (layer_reduces == 2 * layers) if decode else None,
+        "gathers_logits": any(vocab in shape for _, shapes in results for shape in shapes),
         "keeps_cache_half": not widened,
     }
 

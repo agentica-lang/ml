@@ -91,6 +91,20 @@ class Audit(unittest.TestCase):
         self.assertEqual([line.split(" =")[0] for line in found], ["%3", "%4"])
         self.assertEqual(len(check.widened_caches(EMITTED, check.cache_shapes(EMITTED, 1))), 1)
 
+    def test_the_reduces_of_a_head_split_by_the_vocabulary_are_not_a_layers(self):
+        head = PARTITIONED.replace("%3 = ", """%10 = "stablehlo.all_reduce"(%9) ({
+      stablehlo.return %s : tensor<f32>
+    }) : (tensor<f32>) -> tensor<f32>
+    %11 = "stablehlo.all_gather"(%10) <{all_gather_dim = 0 : i64}> : (tensor<500xf32>) -> tensor<1000xf32>
+    %3 = """)
+        self.assertEqual([op for op, _ in check.collective_results(head)],
+                         ["all_gather", "all_reduce", "all_reduce", "all_gather", "all_reduce", "all_to_all"])
+        self.assertEqual(check.collective_results(head)[2], ("all_reduce", [()]))
+        got = check.audit("Decode", EMITTED, head, layers=1)
+        self.assertTrue(got["reduces_twice_per_layer"])
+        self.assertTrue(got["gathers_logits"])
+        self.assertFalse(check.audit("Decode", EMITTED, PARTITIONED, layers=1)["gathers_logits"])
+
     def test_the_verdicts_of_a_decode_step(self):
         got = check.audit("Decode", EMITTED, PARTITIONED, layers=1)
         self.assertEqual(got["unread"], [])
@@ -136,7 +150,7 @@ class Compiled(unittest.TestCase):
             self.assertGreaterEqual(phases.count("Decode"), 2, f"{pin}: a one-row and a slot decode step")
 
     def test_a_decode_step_reduces_twice_per_layer(self):
-        counts = {f"{pin} {name}": step["collectives"]["all_reduce"] for pin, name, step in self.steps(True)}
+        counts = {f"{pin} {name}": step["layer_reduces"] for pin, name, step in self.steps(True)}
         self.assertEqual(set(counts.values()), {2 * check.MODEL["num_hidden_layers"]}, counts)
 
     @known_failure(GATHERS)
@@ -149,6 +163,15 @@ class Compiled(unittest.TestCase):
     def test_a_step_keeps_its_half_cache_half(self):
         widened = {f"{pin} {name}": len(step["widened"]) for pin, name, step in self.steps() if step["widened"]}
         self.assertEqual(widened, {}, "bf16 caches made f32 whole")
+
+    def test_a_split_step_holds_the_head_split_and_gathers_no_logits(self):
+        # the embedding's table stays whole for its lookup; the head's lies split by the vocabulary (ml#587), and the
+        # greedy pick reduces its maximum across the parts; a draw gathers the logits for its candidates
+        whole = {f"{pin} {name}": step["replicated_head"] for pin, name, step in self.steps()
+                 if step["phase"] in ("Prompt", "Decode") and len(step["replicated_head"]) > 1}
+        self.assertEqual(whole, {})
+        gathered = [f"{pin} {name}" for pin, name, step in self.steps() if step["gathers_logits"] and "draw" not in name]
+        self.assertEqual(gathered, [])
 
     def test_a_head_whole_on_every_part_is_a_warning(self):
         whole = [f"{pin} {name}: {len(step['replicated_head'])} x {step['replicated_head'][0]}"

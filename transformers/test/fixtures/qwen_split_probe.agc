@@ -44,6 +44,7 @@ def checks(dir: String) -> Result[List[String]]
   Qwen3.close_model(one)
   Qwen3.close_model(split)
   out = out.concat(try qwen2_heads(dir, devices))
+  out = out.concat(try vocab_head(dir, devices))
   out = out.push("qwen2 #{Qwen3.open("#{dir}/qwen2", Tensor.Backend.Xla(Tensor.Device.Group(devices))).message}")
   ok(out)
 end
@@ -118,6 +119,23 @@ def rolled(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
 
   Generate.finish(cache)
   ok(ids)
+end
+
+## A head of its own over a vocabulary that splits evenly lies split by it (ml#587): the axis of the split head, and
+## whether its greedy ids are those of one device (whole logits would gather the split, as a step's pick does not).
+def vocab_head(dir: String, devices: List[Tensor.Device]) -> Result[List[String]]
+  one = try Qwen3.open("#{dir}/untied_even", Tensor.Backend.Xla(devices[0]))
+  split = try Qwen3.open("#{dir}/untied_even", Tensor.Backend.Xla(Tensor.Device.Group(devices)))
+  g1 = try Generate.open(one)
+  g2 = try Generate.open(split)
+  ids = try Generate.generate(g1, [1, 5, 2], 7)
+  same = try Generate.generate(g2, [1, 5, 2], 7) == ids
+  out = ["head #{axis_of(split.head.w)} greedy #{same}"]
+  Generate.close(g1)
+  Generate.close(g2)
+  Qwen3.close_model(one)
+  Qwen3.close_model(split)
+  ok(out)
 end
 
 def qwen2_heads(dir: String, devices: List[Tensor.Device]) -> Result[List[String]]

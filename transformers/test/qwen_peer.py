@@ -51,6 +51,8 @@ CONFIG = {
 QWEN2 = {k: v for k, v in CONFIG.items() if k not in ("head_dim", "attention_bias")}
 QWEN2.update(model_type="qwen2", num_attention_heads=2, num_key_value_heads=1)
 QWEN2_HEADS = dict(QWEN2, num_attention_heads=4, num_key_value_heads=2)
+# A head of its own whose vocabulary splits over two devices (ml#587).
+UNTIED_EVEN = dict(CONFIG, vocab_size=14, tie_word_embeddings=False)
 IDS = [[1, 5, 2, 7, 3, 12], [4, 4, 9, 0, 6, 11]]
 # A row that outgrows a cache of 8 and of 16 rows.
 LONG = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3, 2, 3, 8, 4]
@@ -171,8 +173,8 @@ def plus(a, b):
     return [[x + y for x, y in zip(ra, rb)] for ra, rb in zip(a, b)]
 
 
-def qwen(dtype, untied, qwen2=False, layout=QWEN2):
-    c = dict(layout, head_dim=layout["hidden_size"] // layout["num_attention_heads"]) if qwen2 else CONFIG
+def qwen(dtype, untied, qwen2=False, layout=QWEN2, config=CONFIG):
+    c = dict(layout, head_dim=layout["hidden_size"] // layout["num_attention_heads"]) if qwen2 else config
     m = Model(2026 if untied else 2025, dtype, "lm_head.weight" if untied else "model.embed_tokens.weight", c)
     d, hd = c["hidden_size"], c["head_dim"]
     m.add("model.embed_tokens.weight", [c["vocab_size"], d])
@@ -374,7 +376,8 @@ def write(out):
     for folder, model, config, skip in [("tiny", tied, dict(CONFIG, **IDS_OF_FILES), ()),
                                         ("untied", untied, dict(CONFIG, tie_word_embeddings=False, **IDS_OF_FILES), ()),
                                         ("qwen2", two, QWEN2, ()), ("missing", tied, CONFIG, MISSING),
-                                        ("qwen2_heads", qwen("F32", False, True, QWEN2_HEADS), QWEN2_HEADS, ())]:
+                                        ("qwen2_heads", qwen("F32", False, True, QWEN2_HEADS), QWEN2_HEADS, ()),
+                                        ("untied_even", qwen("F32", True, config=UNTIED_EVEN), UNTIED_EVEN, ())]:
         (out / folder).mkdir()
         model.save(out / folder / "model.safetensors", skip)
         (out / folder / "config.json").write_text(json.dumps(config))
