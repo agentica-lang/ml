@@ -512,7 +512,7 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.Log -> elementwise("log", a, out, first)
     Types.Op.Sqrt -> elementwise("sqrt", a, out, first)
     Types.Op.Tanh -> elementwise("tanh", a, out, first)
-    Types.Op.Sigmoid -> elementwise("logistic", a, out, first)
+    Types.Op.Sigmoid -> sigmoid(t, a[0], first)
     Types.Op.GeluErf -> gelu_erf(t, a[0], first)
     Types.Op.LayerNorm(eps) -> normalized(t, a[0], eps, true, first)
     Types.Op.RmsNorm(eps) -> normalized(t, a[0], eps, false, first)
@@ -1799,6 +1799,20 @@ def gelu(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
   l = put(l, try fill(0.5, t))
   l = try put_binary(l, "multiply", last(l), x, out)
   l = try put_binary(l, "multiply", last(l), sum, out)
+  ok(l.defs)
+end
+
+# 1 / (1 + exp(-x)), the form jax-neuronx writes: neuronx-cc 2.29 fails (NCC_ILTO901, ml#585) on `logistic` times its
+# operand after a `BF16` product that answers `F32`.
+def sigmoid(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
+  out = try ir_type(t.shape, t.dtype)
+  l = try put_unary(Lines(first: first, defs: []), "negate", x, out)
+  l = try put_unary(l, "exponential", last(l), out)
+  falling = last(l)
+  l = put(l, try fill(1.0, t))
+  one = last(l)
+  l = try put_binary(l, "add", one, falling, out)
+  l = try put_binary(l, "divide", one, last(l), out)
   ok(l.defs)
 end
 

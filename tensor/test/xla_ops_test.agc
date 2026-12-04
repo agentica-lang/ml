@@ -203,6 +203,20 @@ def test_elementwise_ops_and_dtype_conversions_match_the_reference() -> Result[V
   )
 end
 
+## At the edges a sigmoid saturates: `exp(-x)` overflowing to infinity gives exactly 0, and only a NaN gives a NaN.
+def test_sigmoid_saturates_at_the_edges() -> Result[Void]
+  return ok() if !try Support.present()
+  inf = 1.0e308 * 10.0
+  xs = [88.0, -88.0, 10000.0, -10000.0, -inf, inf, inf - inf, 0.0]
+  x = try Support.floats(xs, [8], Support.xla())
+  compiled = try Trace.compile([Trace.spec_of(x)], ->(ts: List[Tensor.Tensor]) { ok([try Tensor.sigmoid(ts[0])]) })
+  got = try Support.values((try Trace.run(compiled, [x]))[0])
+  try Test.assert((got[0] - 1.0).abs < 0.000001, "sigmoid(88) = #{got[0]}")
+  try Test.assert(got[1] >= 0.0 and got[1] < 0.000001, "sigmoid(-88) = #{got[1]}")
+  try Test.eq([got[2], got[3], got[4], got[5], got[7]], [1.0, 0.0, 0.0, 1.0, 0.5])
+  Test.assert(got[6] != got[6], "sigmoid(NaN) = #{got[6]}")
+end
+
 def test_shape_ops_match_the_reference() -> Result[Void]
   return ok() if !try Support.present()
   agrees(
