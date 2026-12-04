@@ -75,7 +75,8 @@ ShortConv.short_start(p, backend)  the zero state of a layer
 
 Delta (`pkg/nn/delta`, the linear attention of Qwen3.5 / Qwen4-Exp):
 Delta.gated_delta_net(p, x, state, padding?)  x [tokens, width] after a DeltaState -> DeltaOut { out, state }
-                                   optional `qkv_gate` holds fused `[qkv | z]` (sliced in F32 after matmul); `tiled_v` tiles K/Q in graph
+                                   optional `qkv_gate` holds fused `[qkv | z]` (sliced in F32 after matmul); `tiled_v` view-tiles K/Q in graph (`ShapeRules.tiled_key_heads` spec)
+Delta.repeated(x, times, tiled)    [tokens, heads, width] repeated grouped or view-tiled (`ShapeRules.tiled_key_heads` spec)
 Delta.causal_conv1d(x, weight, state)  depthwise over time, the past only -> Convolved { out, state }
 Delta.gated_rms_norm(x, z, weight, eps, sigmoid?)  weight * rms_norm(x) * silu(z), or * sigmoid(z)
 Delta.delta_start(p, backend)      the zero DeltaState of a layer

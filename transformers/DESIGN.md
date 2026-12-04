@@ -1048,7 +1048,7 @@ error row per config field.
   `attn_qkv_gate.weight` in `Q4_K`, `ffn_down_shexp`/`attn_output` in `Q8_0`, and
   `hc_`/`ssm_beta_alpha`/`ple_conv1d` in `F32`): a `hidden_size = 256` tiny checkpoint
   (`test/fixtures/qwen4_gguf_q4km.gguf`, `1,305,856` bytes, 2 layers: 1 linear + PLE
-  on layer 1 with `row_dim = 64` and 1 indexed QSA, 2 key / 4 value linear heads,
+  on layer 0 (`ple_layer_ids=[1]`) with `row_dim = 64` and 1 indexed QSA, 2 key / 4 value linear heads,
   3 experts, 2 per token, shared expert width 32, untied `Q6_K` head).
   `Qwen4Gguf.open(..., Tensor.Dtype.Q4_K)` keeps `Q4_K`/`Q6_K`/`Q8_0` rank-2 and rank-3
   weights quantized on ggml via split `Moe.up`, merged `Delta.GatedDeltaNet.qkv_gate`,
