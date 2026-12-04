@@ -886,6 +886,50 @@ an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t for
   return loaded_floats(env, &shape, NULL, 0, 0, data.data, data.len, format, dtype, device);
 }
 
+an_term xla_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, xla_list_Int ids,
+                      bool has_rows, int64_t rows, int64_t device) {
+  int64_t dims[2], width, dim, i = 0;
+  size_t count = ids.len;
+  char why[FF_PATH_MAX + 160];
+  int64_t *row_ids;
+  float *values;
+  an_term failure, out;
+  bool read;
+  int code;
+
+  if (!device_ok(env, device, &failure)) return failure;
+  if (!ff_row_width(format, row_bytes, &width, why, sizeof why)) return failed(env, why);
+  if (count > 0 && width > INT64_MAX / 4 / (int64_t)count) return failed(env, "the tensor is too large");
+  row_ids = (int64_t *)malloc((count > 0 ? count : 1) * sizeof(int64_t));
+  if (row_ids == NULL) return failed(env, "out of memory");
+  while ((code = xla_list_Int_next(env, &ids, &dim)) == 1 && i < (int64_t)count) row_ids[i++] = dim;
+  if (code < 0) {
+    free(row_ids);
+    return an_void(env);
+  }
+  if (i != (int64_t)count || code == 1) {
+    free(row_ids);
+    return failed(env, "invalid row id list");
+  }
+  values = (float *)host((int64_t)count * width, DT_F32);
+  if (values == NULL) {
+    free(row_ids);
+    return failed(env, "out of memory");
+  }
+  read = ff_read_rows(path.data, path.len, offset, row_bytes, format, row_ids, (int64_t)count, has_rows, rows, values,
+                      why, sizeof why);
+  free(row_ids);
+  if (!read) {
+    free(values);
+    return failed(env, why);
+  }
+  dims[0] = (int64_t)count;
+  dims[1] = width;
+  out = put(env, values, DT_F32, dims, 2, device);
+  free(values);
+  return out;
+}
+
 an_term xla_filled(an_env *env, xla_list_Int shape, double value, int64_t dtype, int64_t device) {
   int64_t dims[MAX_RANK], count, i;
   size_t rank;

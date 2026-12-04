@@ -233,7 +233,9 @@ Tensor.zeros(shape, dtype, backend) -> Result[Tensor]
 Tensor.from_list(data: List[Values], shape, dtype, backend)
                                                   -> Result[Tensor]
 Tensor.from_file(path, offset, shape, format, backend, dtype)
-                                                  -> Result[Tensor]   # F32/F16/BF16/Q8_0/Q4_K/Q6_K bytes of a file, read in C
+                                                  -> Result[Tensor]   # F32/F16/BF16/Q8_0/Q5_0/Q4_K/Q6_K bytes of a file, read in C
+Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)
+                                                  -> Result[Tensor]   # selected rows pread and decoded to F32 [ids, width]
 Tensor.from_bytes(data: Bytes, shape, format, backend)
                                                   -> Result[Tensor]   # the same values from bytes in memory (an image's pixels)
 Tensor.to_list(t) -> Result[List[Values]]         # host readback, tests + decode loop
