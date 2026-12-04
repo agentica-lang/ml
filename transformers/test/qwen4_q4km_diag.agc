@@ -6,6 +6,7 @@ import NGram from "pkg/nn/ngram"
 import Nn from "pkg/nn/nn"
 import Ple from "pkg/nn/ple"
 import Qsa from "pkg/nn/qsa"
+import Lower from "pkg/tensor/lower"
 import Tensor from "pkg/tensor/tensor"
 import Lift from "../src/lift"
 import Qwen4Exp from "../src/qwen4_exp"
@@ -30,6 +31,7 @@ def collect_and_warn(
   rows: List[List[Int]],
 ) -> Result[List[String]]
   lines: List[String] = []
+  lines = lines.push("DIAG: cpu #{try Lower.cpu_diag(m_q4k.layers[0].ple.unwrap!.ple.key.w)}")
   lines = lines.push(try file_diag("gguf", q4km_path))
   lines = lines.push(try file_diag("golden", golden_path))
   lines = lines + try env_diags()
