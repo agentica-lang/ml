@@ -148,6 +148,18 @@ def step_top(g: Generator, cache: Cache, ids: List[Int], k: Int) -> Result[Stepp
   KvDecoder.step_top(core(g), cache, ids, k)
 end
 
+## `step` with the id drawn in the graph from the `k` largest logits under the `inputs` of `Sample.draw_inputs`, on
+## XLA (`KvDecoder.step_draw`, ml#493).
+def step_draw(
+  g: Generator,
+  cache: Cache,
+  ids: List[Int],
+  k: Int,
+  inputs: List[Float],
+) -> Result[Stepping.Picked[Cache]]
+  KvDecoder.step_draw(core(g), cache, ids, k, inputs)
+end
+
 ## Feeds `ids` (one or more tokens) after `cache` and returns the greedy pick after each fed token (`KvDecoder.step_picks`).
 def step_picks(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Picks[Cache]]
   KvDecoder.step_picks(core(g), cache, ids)
