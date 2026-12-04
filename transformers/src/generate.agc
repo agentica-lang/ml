@@ -267,7 +267,8 @@ def step_slots(g: Generator, slots: Slots, rows: List[SlotRow]) -> Result[SlotSt
 
   highest = (0...capacity).select { |i| slots.lengths[i] >= 0 }.max.unwrap!
   width = ShapeRules.slot_width(highest, capacity)
-  need = rows.map { |r| Padded.capacity(slots.positions[r.slot] + 1, s.limit) }.max.unwrap!
+  # every live slot writes this step, at its next position, so the room holds each one's
+  need = slots.positions.map { |p| Padded.capacity([p, 0].max.unwrap! + 1, s.limit) }.max.unwrap!
   ready = try slots_grown(c, slots, need)
   room = slot_room(ready)
   ids = List.repeat(0, width)

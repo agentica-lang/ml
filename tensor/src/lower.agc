@@ -303,9 +303,9 @@ def adam_moments(outs: List[Types.Tensor], positions: Map[Ref, Int]) -> Result[L
 end
 
 ## Per output of `outs`, the position of the input a `set_rows` (or a `slot_rows` or `update_slice`, ml#557) writes in
-## place when it is that output, else `-1`: the
-## cache is an input that no other node reads (not the rows or positions of that `set_rows` either) and that is not
-## an output, and the `set_rows` is listed once among the outputs. A cache that fails any of that is copied, as ever.
+## place when it is that output, else `-1`: the cache is an input that no other node reads (not the rows or positions
+## of that write either) and that is not an output, and the write is listed once among the outputs. A cache that fails
+## any of that is copied, as ever.
 ## `positions` holds the inputs' positions.
 def row_donors(outs: List[Types.Tensor], positions: Map[Ref, Int]) -> Result[List[Int]]
   listed: Map[Ref, Int] = {}
