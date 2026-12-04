@@ -1,8 +1,8 @@
 """Compiles one StableHLO file for NeuronCores of inf2 with Neuron's PJRT plugin and no device (ml#584): a
-compile-only topology of PARTS cores (`trn1`, `NC_v2`; `NEURON_LOGICAL_NC_CONFIG=1`, one per logical core), and the options `native/xla.c`
-gives a split program (`spmd_options`: SPMD over PARTS partitions, Shardy, one device per partition). The plugin
-runs its partitioner and calls `neuronx-cc` from PATH with `NEURON_CC_FLAGS`; the module it hands over lands in
-`NEURON_COMPILE_CACHE_URL`. Runs in a venv of `jax` that `neuron_compile_check.py setup` makes.
+compile-only topology of PARTS cores (`trn1`, `NC_v2`; `NEURON_LOGICAL_NC_CONFIG=1`, one per logical core), and the
+options `native/xla.c` gives a split program (`spmd_options`: SPMD over PARTS partitions, Shardy, one device per
+partition). The plugin runs its partitioner and calls `neuronx-cc` from PATH with `NEURON_CC_FLAGS`; the module it
+hands over lands in `NEURON_COMPILE_CACHE_URL`. Runs in a venv of `jax` that `neuron_compile_check.py setup` makes.
 
 Usage: python -I neuron_pjrt_compile.py PLUGIN FILE PARTS
 """

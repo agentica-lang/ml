@@ -30,7 +30,8 @@ def cases() -> Result[List[String]]
     out = out.push(line("sigmoid", dtype, [[xs.size]], [xs], got))
   end
 
-  a = ramp(4 * 64, 37).concat([BIG, -3.0e38, BIG - BIG, 65504.0, -65504.0, 70000.0, 1.0e-30, 2.0])
+  # NaN alone in the first row, the overflows in the last, so a NaN does not hide them
+  a = [BIG - BIG].concat(ramp(4 * 66 - 8, 37)).concat([BIG, -3.0e38, 65504.0, -65504.0, 70000.0, 1.0e-30, 2.0])
   b = ramp(66 * 8, 11)
   for dtype in [Tensor.Dtype.BF16, Tensor.Dtype.F16]
     ta = try floats(a, [4, 66], xla)

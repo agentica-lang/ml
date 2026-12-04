@@ -3,7 +3,8 @@ name: Neuron compile check
 # The slow tier of the Neuron path (ml#584): `make neuron-compile-check` on a CPU runner, no Neuron device. It compiles
 # the reduced Qwen3-8B split over two NeuronCores with every pinned neuronx-cc (tools/neuron_compile_check.py, PINS),
 # audits the module Neuron's plugin hands to the compiler, and holds our XLA forms of the ops rewritten for Neuron to
-# JAX's. It is no check of the pull requests: it runs every day, by hand, and on a pull request that changes it.
+# JAX's. It is no required check: it runs every day, by hand, and on a pull request that changes it or the lowering
+# and the steps it audits.
 on:
   schedule:
     - cron: '17 4 * * *'
@@ -11,9 +12,12 @@ on:
   pull_request:
     paths:
       - '.github/workflows/neuron-compile-check.yml'
+      - 'Makefile'
       - 'tools/neuron_*'
       - 'tensor/tools/neuron_numerics.agc'
+      - 'tensor/src/stablehlo.agc'
       - 'transformers/tools/neuron_emit.agc'
+      - 'transformers/src/generate.agc'
 
 permissions:
   contents: read

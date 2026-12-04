@@ -1,7 +1,8 @@
-"""The JAX peer of the ops we write in another form for Neuron (ml#584): reads the cases `tensor/tools/neuron_numerics.agc`
-prints (what our XLA lowering answered), computes each with JAX's own op on the CPU (`jax.nn.sigmoid`, `jnp.matmul`
-accumulating in `float32`) in the same dtype, and prints every case that differs: a NaN, an infinity or its sign
-where the other has none, or a finite value more than `ULPS` units of the dtype's last place apart. Exits 1 on any.
+"""The JAX peer of the ops we write in another form for Neuron (ml#584): reads the cases that
+`tensor/tools/neuron_numerics.agc` prints (what our XLA lowering answered), computes each with JAX's own op on the CPU
+(`jax.nn.sigmoid`, `jnp.matmul` accumulating in `float32`) in the same dtype, and prints every case that differs: a
+NaN, an infinity or its sign where the other has none, or a finite value more than `ULPS` units of the dtype's last
+place apart. Exits 1 on any.
 
 Usage: python -I neuron_numerics_peer.py CASES.jsonl   (in a venv with jax: `neuron_compile_check.py setup`)
 """
@@ -19,8 +20,11 @@ DTYPES = {"F32": jnp.float32, "BF16": jnp.bfloat16, "F16": jnp.float16}
 ULPS = 2
 
 
+SPECIAL = {"+inf.0": "inf", "-inf.0": "-inf", "+nan.0": "nan", "-nan.0": "nan"}
+
+
 def number(text):
-    return float(text.replace("+inf.0", "inf").replace("-inf.0", "-inf").replace("+nan.0", "nan").replace("-nan.0", "nan"))
+    return float(SPECIAL.get(text, text))
 
 
 def reference(case):

@@ -1,4 +1,5 @@
-.PHONY: help site site-serve site-tools check-skills cchecker cchecker-update-baseline iree-venv iree-goldens neuron-compile-check
+.PHONY: help site site-serve site-tools check-skills cchecker cchecker-update-baseline iree-venv iree-goldens
+.PHONY: neuron-compile-check
 
 help:
 	@echo "site       build the documentation site into site/public"
@@ -8,7 +9,7 @@ help:
 	@echo "cchecker-update-baseline   accept today's findings of cchecker"
 	@echo "iree-venv  make the venv with the pinned IREE compiler and runtime (.venv-iree/, local only)"
 	@echo "iree-goldens   regenerate the StableHLO snapshots and their IREE goldens of train/ (local only)"
-	@echo "neuron-compile-check   compile the reduced Qwen3-8B for inf2 with the pinned neuronx-cc and audit it (no device)"
+	@echo "neuron-compile-check   compile a reduced Qwen3-8B for inf2 with the pinned neuronx-cc, audit it (no device)"
 
 # The documentation site (Hugo): the look, the layouts and the highlighter come from the docs theme, the submodule
 # site/themes/docs-theme; the pages are the README.md and DESIGN.md files of the packages (mounted in site/hugo.toml),

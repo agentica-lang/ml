@@ -9,8 +9,8 @@ drives the plugin (`neuron_pjrt_compile.py`).
 `run` writes a reduced Qwen3-8B (`MODEL`: the real heads and head size, 2 layers, a small vocabulary, `bf16`), emits the
 StableHLO of its steps split by heads over two parts (`transformers/tools/neuron_emit.agc`, as `--split 2` does),
 compiles every step with every pin, and audits the post-SPMD module of each (`audit`). It writes `report.json` into
-`--out` and prints a summary; it fails when a compile fails. The audit's verdicts are in the report; the test of
-`neuron_compile_check_test.py` holds them to what they must be.
+`--out` and prints a summary; it fails when a compile fails or the audit cannot read a module. The audit's verdicts
+are in the report; the tests of `neuron_compile_check_test.py` hold them to what they must be.
 
 Usage: python3 tools/neuron_compile_check.py setup|run [--home DIR] [--out DIR] [--pins 2.29,2.28]
 """
@@ -37,11 +37,15 @@ RUNTIME = ("aws-neuronx-runtime-lib_2.36.8.0-bc66b3e06_amd64.deb",
            "125df5285ba588d04beb9921c62f8bca1efaed0afb3377dbfab0b367b2e328c7")
 # The compiler, plugin and jax of each AMI's venv: 2.29 is the inf2 node's (`aws_neuronx_venv_jax_0_11_2`), 2.28 the
 # AMI before it (`aws_neuronx_venv_jax_0_10`). A plugin reads the compile options of its own jaxlib: 3.0.12293.0 aborts
-# on those of jaxlib 0.12 ("Only V2 replicated sharding").
+# on those of jaxlib 0.12 ("Only V2 replicated sharding"). `wheel` is the sha256 of the libneuronxla wheel.
 PINS = {
-    "2.29": {"neuronx_cc": "2.29.16866.0", "libneuronxla": "3.0.12874.0", "jax": "0.11.2"},
-    "2.28": {"neuronx_cc": "2.28.7631.0", "libneuronxla": "3.0.12293.0", "jax": "0.10.2"},
+    "2.29": {"neuronx_cc": "2.29.16866.0", "libneuronxla": "3.0.12874.0", "jax": "0.11.2",
+             "wheel": "13ba2f9692ae81a25013ed972f02c75d6f3e29ffcb6571569d9a1076382169cd"},
+    "2.28": {"neuronx_cc": "2.28.7631.0", "libneuronxla": "3.0.12293.0", "jax": "0.10.2",
+             "wheel": "998b4e39a7bb4b78d13c35b7762a3d1ea2f74441acaa1958c54287beae2e30d9"},
 }
+# A compile of the reduced model takes seconds; one that hangs fails its step instead of the job.
+COMPILE_TIMEOUT_S = 1200
 # A Qwen3-8B with 2 layers and a small vocabulary; the MLP is narrower, which changes no collective. The vocabulary
 # is no power of two, so no split weight has the shape of the head.
 MODEL = {
@@ -60,15 +64,19 @@ def run_cmd(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
 
-def fetch(url, dest, sha256=None):
+def fetch(url, dest, sha256):
     if not dest.exists():
         tmp = dest.with_suffix(".part")
         with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
             shutil.copyfileobj(r, f)
         tmp.rename(dest)
-    if sha256 and hashlib.sha256(dest.read_bytes()).hexdigest() != sha256:
-        raise SystemExit(f"{dest.name}: sha256 mismatch")
+    verify(dest, sha256)
     return dest
+
+
+def verify(path, sha256):
+    if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
+        raise SystemExit(f"{path.name}: sha256 mismatch")
 
 
 def setup(home):
@@ -83,6 +91,8 @@ def setup(home):
             nrt.mkdir(exist_ok=True)
             for so in Path(t, "opt/aws/neuron/lib").glob("libnrt.so*"):
                 shutil.copy2(so, nrt / so.name, follow_symlinks=True)
+        if not (nrt / "libnrt.so.1").exists():
+            raise SystemExit(f"{RUNTIME[0]} holds no opt/aws/neuron/lib/libnrt.so.1")
     for name, pin in PINS.items():
         venv(home / f"cc-{name}", [f"neuronx-cc=={pin['neuronx_cc']}"])
         venv(home / f"jax-{pin['jax']}", [f"jax=={pin['jax']}", f"jaxlib=={pin['jax']}"])
@@ -91,6 +101,7 @@ def setup(home):
             run_cmd([home / f"jax-{pin['jax']}/bin/pip", "download", "-q", "--no-deps", "--extra-index-url", PIP_REPO,
                      "-d", wheels, f"libneuronxla=={pin['libneuronxla']}"])
             wheel = next(wheels.glob(f"libneuronxla-{pin['libneuronxla']}*.whl"))
+            verify(wheel, pin["wheel"])
             plugin.mkdir(exist_ok=True)
             with zipfile.ZipFile(wheel) as z, open(plugin / "libneuronpjrt.so", "wb") as f:
                 f.write(z.read("libneuronxla/libneuronpjrt.so"))
@@ -146,38 +157,43 @@ def emit(model, out):
     plugin = run_cmd(["agentica", "tools/install_xla.agc"], cwd=tensor, capture_output=True,
                      text=True).stdout.strip().splitlines()[-1]
     env = dict(os.environ, AGENTICA_ML_NEURON_PLUGIN=plugin, AGENTICA_ML_XLA_CPU_DEVICES=str(PARTS))
-    out.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
     run_cmd(["agentica", "--max-steps", "1000000000", "tools/neuron_emit.agc", model, out],
             cwd=ROOT / "transformers", env=env)
     return sorted(out.glob("*.mlir"))
 
 
-def compile_one(home, pin, text, flags, cache):
-    """Compiles `text` with the pin's plugin and compiler: the post-SPMD module the plugin handed to `neuronx-cc`
-    (from its compile cache), and the error, if any."""
-    cache.mkdir(parents=True, exist_ok=True)
-    before = set(cache.glob("*/MODULE_*"))
+def compile_one(home, pin, path, flags, cache):
+    """Compiles the StableHLO file `path` with the pin's plugin and compiler, in the empty compile cache `cache`: the
+    post-SPMD module the plugin handed to `neuronx-cc` (from that cache), and the error, if any."""
+    shutil.rmtree(cache, ignore_errors=True)
+    cache.mkdir(parents=True)
     # one NeuronCore per logical core, as on inf2; trn2's default of 2 is refused for trn1
     env = dict(os.environ, NEURON_COMPILE_CACHE_URL=str(cache), NEURON_CC_FLAGS=flags, NEURON_LOGICAL_NC_CONFIG="1",
                PATH=f"{home / f'cc-{pin}' / 'bin'}:{os.environ['PATH']}", LD_LIBRARY_PATH=str(home / "nrt"))
     plugin = home / f"pjrt-{PINS[pin]['libneuronxla']}" / "libneuronpjrt.so"
-    done = subprocess.run([home / f"jax-{PINS[pin]['jax']}" / "bin/python", "-I", ROOT / "tools/neuron_pjrt_compile.py", plugin, text,
-                           str(PARTS)], env=env, capture_output=True, text=True)
-    modules = sorted(set(cache.glob("*/MODULE_*")) - before)
-    module = None
-    if modules:
-        module = (modules[-1] / "model.hlo_module.pb").read_text()
+    python = home / f"jax-{PINS[pin]['jax']}" / "bin/python"
+    try:
+        done = subprocess.run([python, "-I", ROOT / "tools/neuron_pjrt_compile.py", plugin, path, str(PARTS)],
+                              env=env, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return None, f"no answer in {COMPILE_TIMEOUT_S} s"
+    found = sorted(cache.glob("*/MODULE_*/model.hlo_module.pb"))
+    module = found[-1].read_text() if found else None
     error = None
     if done.returncode != 0:
         lines = [l for l in done.stderr.splitlines() if "ERROR" in l or "Error" in l]
         error = "\n".join(lines[-5:]) or done.stderr[-2000:]
+    elif len(found) != 1:
+        error = f"{len(found)} post-SPMD modules in the compile cache, 1 expected"
     return module, error
 
 
 def count_ops(module):
     counts = {}
     for op in COLLECTIVES:
-        counts[op] = len(re.findall(rf'"stablehlo\.{op}"\(|stablehlo\.{op} ', module))
+        counts[op] = len(re.findall(rf'= "?stablehlo\.{op}["\s(]', module))
     return counts
 
 
@@ -225,17 +241,28 @@ def replicated(module, vocab, hidden):
     return [f"tensor<{vocab}x{hidden}x{m.group(1)}>" for m in head.finditer(main)]
 
 
-def audit(name, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
-    """The audit of one step: its collectives, the caches it widens to `f32`, the head it keeps whole on every part,
-    and the verdicts (`gathers_nothing`, `reduces_twice_per_layer` for a decode step, `keeps_cache_half`)."""
+def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
+    """The audit of one step of `phase` (`neuron_emit.agc`): its collectives, the caches it widens to `f32` (in the
+    module and already in our `text`), the tables it keeps whole on every part, the verdicts (`gathers_nothing`,
+    `reduces_twice_per_layer` for a decode step, `keeps_cache_half`), and `unread`: what the audit could not find where
+    it must be, so that a verdict would pass for want of reading (a module in another form, a cache it cannot see)."""
     counts = count_ops(module)
     caches = cache_shapes(text, parts)
     widened = widened_caches(module, caches)
     ours = widened_caches(text, cache_shapes(text, 1))
     head = replicated(module, MODEL["vocab_size"], MODEL["hidden_size"])
-    decode = "Prompt" not in name and "fill" not in name
+    decode = phase == "Decode"
     moving = counts["all_gather"] + counts["all_to_all"] + counts["collective_permute"]
+    unread = []
+    if not re.search(r"func\.func.*@main\(%arg0: tensor<", module):
+        unread.append("no @main with tensor arguments in the module")
+    if phase in ("Prompt", "Decode") and counts["all_reduce"] == 0:
+        unread.append("no all-reduce in a split compute step")
+    if decode and not any(kind in ("bf16", "f16") for _, kind in caches):
+        unread.append("no half cache among the arguments of a decode step")
     return {
+        "phase": phase,
+        "unread": unread,
         "collectives": counts,
         "caches": [f"{'x'.join(map(str, s))}x{k}" for s, k in caches],
         "widened": widened,
@@ -253,21 +280,22 @@ def check(home, out, pins):
     model = work / "model"
     write_model(model)
     texts = emit(model, work / "emitted")
+    shutil.rmtree(model)
     report = {"model": MODEL, "parts": PARTS, "pins": {}}
     failed = False
     for pin in pins:
         steps = {}
         for path in texts:
             name = path.stem
-            flags = path.with_suffix(".flags").read_text().strip() if path.with_suffix(".flags").exists() else ""
-            text = path.read_text()
+            flags = path.with_suffix(".flags").read_text().strip()
+            phase = path.with_suffix(".phase").read_text().strip()
             module, error = compile_one(home, pin, path, flags, work / f"cache-{pin}")
             step = {"flags": flags, "error": error}
             if module:
                 (work / f"{name}.{pin}.spmd.mlir").write_text(module)
-                step.update(audit(name, text, module))
+                step.update(audit(phase, path.read_text(), module))
             steps[name] = step
-            failed = failed or error is not None
+            failed = failed or error is not None or bool(step.get("unread", ["no module"]))
             print(summary(pin, name, step), flush=True)
         report["pins"][pin] = {"versions": PINS[pin], "steps": steps}
     (out / "report.json").write_text(json.dumps(report, indent=2))
@@ -280,8 +308,10 @@ def summary(pin, name, step):
     c = step["collectives"]
     parts = [f"{pin} {name}:", "compiled" if step["error"] is None else f"compile FAILED: {step['error']}",
              f"all_reduce={c['all_reduce']} all_gather={c['all_gather']}"]
+    if step["unread"]:
+        parts.append(f"AUDIT UNREAD: {'; '.join(step['unread'])}")
     if step["widened"]:
-        parts.append(f"widens a cache to f32 ({len(step['widened'])})")
+        parts.append(f"widens a cache to f32 ({len(step['widened'])}; {step['widened_in_input']} already in our text)")
     if step["replicated_head"]:
         parts.append(f"warning: {len(step['replicated_head'])} x {step['replicated_head'][0]} whole on every part")
     return " ".join(parts)

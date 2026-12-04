@@ -29,8 +29,10 @@ GATHERS = "https://github.com/agentica-lang/ml/issues/587"
 EMITTED = """module attributes {mhlo.num_partitions = 2 : i32} {
   sdy.mesh @mesh = <["m"=2]>
   func.func public @main(%arg0: tensor<1xi32> {sdy.sharding = #sdy.sharding<@mesh, [{}]>}, \
-%arg1: tensor<2x8x16x128xbf16> {tf.aliasing_output = 1 : i32, sdy.sharding = #sdy.sharding<@mesh, [{}, {"m"}, {}, {}]>}, \
-%arg2: tensor<2x8x16x128xf32> {tf.aliasing_output = 2 : i32, sdy.sharding = #sdy.sharding<@mesh, [{}, {"m"}, {}, {}]>}, \
+%arg1: tensor<2x8x16x128xbf16> {tf.aliasing_output = 1 : i32, \
+sdy.sharding = #sdy.sharding<@mesh, [{}, {"m"}, {}, {}]>}, \
+%arg2: tensor<2x8x16x128xf32> {tf.aliasing_output = 2 : i32, \
+sdy.sharding = #sdy.sharding<@mesh, [{}, {"m"}, {}, {}]>}, \
 %arg3: tensor<1000x4096xbf16> {sdy.sharding = #sdy.sharding<@mesh, [{}, {}]>}) -> (tensor<2xi32>) {
     %0 = "stablehlo.bitcast_convert"(%9) : (tensor<2x8x16x128xi32>) -> (tensor<2x8x16x128xf32>)
   }
@@ -38,7 +40,8 @@ EMITTED = """module attributes {mhlo.num_partitions = 2 : i32} {
 """
 
 PARTITIONED = """module @canonical_module {
-  func.func @main(%arg0: tensor<1xi32>, %arg1: tensor<2x4x16x128xbf16>, %arg2: tensor<1000x4096xbf16>) -> tensor<2xi32> {
+  func.func @main(%arg0: tensor<1xi32>, %arg1: tensor<2x4x16x128xbf16>, %arg2: tensor<1000x4096xbf16>) \
+-> tensor<2xi32> {
     %1 = "stablehlo.all_gather"(%0) <{all_gather_dim = 1 : i64}> : (tensor<2x16xf32>) -> tensor<2x32xf32>
     %2 = "stablehlo.all_reduce"(%1) ({
     ^bb0(%a: tensor<f32>, %b: tensor<f32>):
@@ -48,6 +51,8 @@ PARTITIONED = """module @canonical_module {
     %3 = stablehlo.bitcast_convert %9 : (tensor<2x4x16x128xi32>) -> tensor<2x4x16x128xf32> loc(#loc7)
     %4 = stablehlo.convert %8 : (tensor<2x16x4x128xbf16>) -> tensor<2x16x4x128xf32>
     %5 = stablehlo.convert %7 : (tensor<2x4x1x128xbf16>) -> tensor<2x4x1x128xf32>
+    %6 = stablehlo.all_reduce(%5) across replicas {channel_handle = #stablehlo.channel_handle<handle = 2, type = 1>}
+    %7:2 = stablehlo.all_to_all %6, %5 split_dimension = 1 : (tensor<2x4x1x128xf32>) -> tensor<2x4x1x128xf32>
   }
 }
 """
@@ -73,7 +78,8 @@ class Audit(unittest.TestCase):
     def test_counts_every_collective_by_its_op_not_its_attributes(self):
         counts = check.count_ops(PARTITIONED)
         self.assertEqual(counts["all_gather"], 1)
-        self.assertEqual(counts["all_reduce"], 1)
+        self.assertEqual(counts["all_reduce"], 2)
+        self.assertEqual(counts["all_to_all"], 1)
         self.assertEqual(counts["collective_permute"], 0)
 
     def test_a_cache_is_an_aliased_rank_4_argument_split_on_its_axis(self):
@@ -86,13 +92,19 @@ class Audit(unittest.TestCase):
         self.assertEqual(len(check.widened_caches(EMITTED, check.cache_shapes(EMITTED, 1))), 1)
 
     def test_the_verdicts_of_a_decode_step(self):
-        got = check.audit("slots_2_16_2", EMITTED, PARTITIONED, layers=1)
+        got = check.audit("Decode", EMITTED, PARTITIONED, layers=1)
+        self.assertEqual(got["unread"], [])
         self.assertFalse(got["gathers_nothing"])
-        self.assertFalse(got["reduces_twice_per_layer"])
+        self.assertTrue(got["reduces_twice_per_layer"])
         self.assertFalse(got["keeps_cache_half"])
         self.assertEqual(got["widened_in_input"], 1)
         self.assertEqual(got["replicated_head"], ["tensor<1000x4096xbf16>"])
-        self.assertIsNone(check.audit("8_0_8_8_pick_Phase_Prompt", EMITTED, PARTITIONED)["reduces_twice_per_layer"])
+        self.assertIsNone(check.audit("Prompt", EMITTED, PARTITIONED)["reduces_twice_per_layer"])
+
+    def test_a_module_the_audit_cannot_read_is_no_pass(self):
+        unread = check.audit("Decode", EMITTED.replace("tf.aliasing_output", "jax.buffer_donor"), "module {}")["unread"]
+        self.assertEqual(len(unread), 3, unread)
+        self.assertEqual(check.audit("Any", EMITTED, PARTITIONED.replace("all_reduce", "add"))["unread"], [])
 
 
 @unittest.skipUnless(SLOW, "slow tier: set NEURON_COMPILE_CHECK=1 after `neuron_compile_check.py setup`")
@@ -106,14 +118,17 @@ class Compiled(unittest.TestCase):
     def steps(self, decode_only=False):
         for pin, got in self.report["pins"].items():
             for name, step in got["steps"].items():
-                if not decode_only or step.get("decode"):
+                self.assertIn("collectives", step, f"{pin} {name} was not audited: {step['error']}")
+                if not decode_only or step["decode"]:
                     yield pin, name, step
 
-    def test_every_step_compiles_with_every_pin(self):
+    def test_every_step_compiles_with_every_pin_and_is_audited(self):
         self.assertEqual(set(self.report["pins"]), set(check.PINS))
-        failed = {f"{pin} {name}": step["error"] for pin, name, step in self.steps() if step["error"]}
+        failed = {f"{pin} {name}": step["error"] or step["unread"] for pin, name, step in self.steps()
+                  if step["error"] or step["unread"]}
         self.assertEqual(failed, {})
-        self.assertTrue(any(True for _ in self.steps(decode_only=True)), "no decode step was emitted")
+        decodes = {name for _, name, _ in self.steps(decode_only=True)}
+        self.assertGreaterEqual(len(decodes), 2, "a one-row and a slot decode step")
 
     def test_a_decode_step_reduces_twice_per_layer(self):
         counts = {f"{pin} {name}": step["collectives"]["all_reduce"] for pin, name, step in self.steps(True)}
@@ -131,9 +146,10 @@ class Compiled(unittest.TestCase):
         self.assertEqual(widened, {}, "bf16 caches made f32 whole")
 
     def test_a_head_whole_on_every_part_is_a_warning(self):
-        for pin, name, step in self.steps():
-            if step["replicated_head"]:
-                warnings.warn(f"{pin} {name}: {', '.join(step['replicated_head'])} whole on every part")
+        whole = [f"{pin} {name}: {len(step['replicated_head'])} x {step['replicated_head'][0]}"
+                 for pin, name, step in self.steps() if step["replicated_head"]]
+        if whole:
+            warnings.warn("vocabulary tables whole on every part:\n  " + "\n  ".join(whole))
 
     def test_the_ops_rewritten_for_neuron_answer_as_jax(self):
         cases = self.out / "numerics.jsonl"

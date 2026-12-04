@@ -1,7 +1,8 @@
-## Writes the StableHLO of the steps of the Qwen3 in DIR, split by heads over the two host devices of our CPU plugin
-## (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT: the prompt, a one-row decode and a two-row decode over slots, one
-## `<plan key>.mlir` each with the flags of Neuron's compiler for it in `<plan key>.flags`, with `bf16` weights (ml#584). The text does not depend on the device, so
-## `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
+## Writes the StableHLO of the steps of the Qwen3 in DIR with `bf16` weights, split by heads over the two host devices
+## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode, a
+## two-row decode over slots and the slot fills. Each plan gets `<plan key>.mlir`, its phase in `<plan key>.phase`
+## (`Prompt`, `Decode` or `Any`) and the flags of Neuron's compiler for that phase in `<plan key>.flags`. The text does
+## not depend on the device, so `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
 ## `agentica tools/neuron_emit.agc DIR OUT`.
 
 import Generate from "../src/generate"
@@ -48,16 +49,22 @@ def emit(dir: String, out: String) -> Result[List[String]]
   Qwen3.close_model(m)
   for key in texts.keys
     try File.write_text(try Path.join([out, "#{file_name(key)}.mlir"]), texts[key])
-    try File.write_text(try Path.join([out, "#{file_name(key)}.flags"]), Xla.compiler_flags(phase_of(key)))
+    phase = phase_of(key)
+    try File.write_text(try Path.join([out, "#{file_name(key)}.phase"]), "#{phase}".split(".").last)
+    try File.write_text(try Path.join([out, "#{file_name(key)}.flags"]), Xla.compiler_flags(phase))
   end
 
   ok(texts.keys.map { |k| file_name(k) }.sort)
 end
 
-## The phase of Neuron's flags for the plan `key`: a prompt when the key says so, else a decode step.
+## The phase of the plan `key`: the one its key names (`... Phase.Prompt`, `... Phase.Decode`), a decode for a step over
+## slots (`slots WIDTH ROOM CAPACITY`), else `Any` (a slot's fill or growth), as `Generate` compiles them.
 def phase_of(key: String) -> Trace.Phase
-  return Trace.Phase.Prompt if key.include?("Prompt")
-  Trace.Phase.Decode
+  return Trace.Phase.Prompt if key.end_with?("Prompt")
+  return Trace.Phase.Decode if key.end_with?("Decode")
+  words = key.split(" ")
+  return Trace.Phase.Decode if words.size == 4 and words[0] == "slots" and words[1].to_i.ok?
+  Trace.Phase.Any
 end
 
 ## A plan key as a file name: its letters, digits, `-` and `_`, every other character `_`.
