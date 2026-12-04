@@ -172,17 +172,28 @@ def test_the_qwen4_v_head_order_and_its_inverse_undo_each_other() -> Result[Void
       try Test.assert(inv[i] >= 0 and inv[i] < v, "inverse in range")
       try Test.eq(inv[order[i]], i)
       try Test.eq(order[inv[i]], i)
+      try Test.eq(ShapeRules.tiled_key_head(inv[i], k), ShapeRules.gqa_kv_head(i, v / k))
+    end
+
+    tiled = ShapeRules.tiled_key_heads(k, v)
+    try Test.eq(tiled.size, v)
+    for i in 0...v
+      try Test.eq(tiled[inv[i]], ShapeRules.gqa_kv_head(i, v / k))
     end
   end
 
   # Concrete asymmetric case: k=2, v=6 (group=3)
   try Test.eq(ShapeRules.v_head_order(2, 6), [0, 3, 1, 4, 2, 5])
   try Test.eq(ShapeRules.v_head_inverse(2, 6), [0, 2, 4, 1, 3, 5])
+  try Test.eq(ShapeRules.tiled_key_heads(2, 6), [0, 1, 0, 1, 0, 1])
 
-  # Bad inputs return [] without crashing
+  # Bad inputs return [] / -1 without crashing
+  try Test.eq(ShapeRules.tiled_key_head(-1, 2), -1)
+  try Test.eq(ShapeRules.tiled_key_head(0, 0), -1)
   for bad in [[0, 4], [2, 0], [-1, 4], [3, 4]]
     try Test.eq(ShapeRules.v_head_order(bad[0], bad[1]), [])
     try Test.eq(ShapeRules.v_head_inverse(bad[0], bad[1]), [])
+    try Test.eq(ShapeRules.tiled_key_heads(bad[0], bad[1]), [])
   end
 
   ok()
@@ -255,11 +266,11 @@ def test_the_ple_table_offsets_and_row_bounds() -> Result[Void]
 
   offsets = [0, 53, 112, 173]
   sizes = [53, 59, 61, 67]
-  try Test.assert(ShapeRules.ple_head_ranges_valid?(offsets, sizes, 240), "fits 240 rows")
-  try Test.assert(not ShapeRules.ple_head_ranges_valid?(offsets, sizes, 239), "short table refused")
-  try Test.assert(not ShapeRules.ple_head_ranges_valid?([0, 53], [53, 0], 240), "zero head size refused")
-  try Test.assert(not ShapeRules.ple_head_ranges_valid?([-1, 53], [53, 59], 240), "negative offset refused")
-  try Test.assert(not ShapeRules.ple_head_ranges_valid?([], [], 240), "empty heads refused")
+  try Test.eq(ShapeRules.ple_bad_head(offsets, sizes, 240), -1)
+  try Test.eq(ShapeRules.ple_bad_head(offsets, sizes, 239), 3)
+  try Test.eq(ShapeRules.ple_bad_head([0, 53], [53, 0], 240), 1)
+  try Test.eq(ShapeRules.ple_bad_head([-1, 53], [53, 59], 240), 0)
+  try Test.eq(ShapeRules.ple_bad_head([], [], 240), 0)
 
   id0 = ShapeRules.ple_row_id(100, sizes[0], offsets[0])
   id1 = ShapeRules.ple_row_id(100, sizes[3], offsets[3])
