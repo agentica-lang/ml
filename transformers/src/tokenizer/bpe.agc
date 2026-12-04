@@ -42,7 +42,7 @@ struct ByteLevelBpe
   ranks: Map[String, Int]
   added: List[Added.Added]
   nfc: Bool
-  ## The split of Qwen3.5 (`PATTERN_MARKS`): marks count as letters.
+  ## The split of Qwen3.5 and Qwen4 (`PATTERN_MARKS`): marks count as letters.
   marks: Bool = false
   ## The most digits in a piece: 1, or 3 for `PATTERN_GROUPS`.
   digits: Int = 1

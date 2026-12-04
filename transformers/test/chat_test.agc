@@ -196,7 +196,7 @@ end
 
 def test_the_text_is_that_of_the_template_of_qwen4() -> Result[Void]
   golden = try JSON.decode(try File.read_text("test/fixtures/chat_qwen4_golden.json"), GoldenQwen4)
-  try Test.eq(golden.cases.size, 32)
+  try Test.eq(golden.cases.size, 31)
   for c in golden.cases
     messages = c.messages.map { |t| Chat.Message(role: t.role, content: t.content) }
     made = Chat.apply("qwen4_moe", messages, c.add_generation_prompt, c.enable_thinking, [], false, c.reasoning_effort)
@@ -214,7 +214,27 @@ def test_the_text_is_that_of_the_template_of_qwen4() -> Result[Void]
   try Test.error?(Chat.apply("qwen4_moe", hi, true, none, [], true))
   try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "user", content: "Hi", thinking: some("t"))]))
   try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "tool", content: "42")]))
-  Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "narrator", content: "42")]))
+  try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "narrator", content: "42")]))
+  try Test.error?(
+    Chat.apply(
+      "qwen4_moe",
+      [Chat.Message(role: "user", content: "Hi"), Chat.Message(role: "assistant", content: "<think>step</think>ok")],
+    ),
+  )
+
+  try Test.error?(
+    Chat.apply(
+      "qwen4_moe",
+      [Chat.Message(role: "user", content: "Hi"), Chat.Message(role: "assistant", content: "<think>step")],
+    ),
+  )
+
+  Test.error?(
+    Chat.apply(
+      "qwen4_moe",
+      [Chat.Message(role: "user", content: "Hi"), Chat.Message(role: "assistant", content: "step</think>ok")],
+    ),
+  )
 end
 
 private

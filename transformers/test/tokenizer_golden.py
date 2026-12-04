@@ -144,13 +144,15 @@ SMOLVLM_TOKENIZER_SHA256 = "5ece781dc8d2b2f3e2f289ca0ae50b17cfc27dd27bfe7971bb82
 QWEN4_TOKENIZER_SHA256 = "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
 
 # Strings for Qwen4 (`PATTERN_MARKS`, no normalizer, `ignore_merges`): single-digit splitting, contractions, long runs
-# of spaces, marks, decomposed vs NFC accents, Spanish, CJK, emoji, code with tabs and newlines, and Qwen4 tags.
+# of spaces, marks, decomposed vs NFC accents, CJK words sensitive to `ignore_merges`, Spanish, emoji, code with tabs
+# and newlines, and Qwen4 tags.
 QWEN4_TEXTS = [
     "1", "12", "123", "1234", "1234567890", "a12345b", " 12345", "2026-12-04", "٣٤٥٦٧", "２０２４年",
     "they're", "I'VE", "she'D", "won't", "'t'd", "It's 'S",
     "    ", "        ", "a    b", "a        b", "leading     trailing   ", "     \n   ",
     "e\u0301 é", "a\u0301b", "e\u0301\u0903 x", "हिन्दी भाषा", "عَرَبِيّ",
     "El corazón Español: áéíóúüñ ¿¡Pingüino!?",
+    "俱乐部", "加拿大", "新加坡",
     "你好世界，欢迎使用 Qwen4 分词器！",
     "🚀🔥👩‍👩‍👧‍👦 café ☕",
     "for i in range(10):\n\tprint(i)\n",
@@ -432,7 +434,11 @@ def main():
             with open(sys.argv[3], "rb") as f:
                 if hashlib.sha256(f.read()).hexdigest() != pinned[sys.argv[2]]:
                     raise SystemExit("the file is not the tokenizer.json at the pinned revision")
-        extra = {"bpe_groups": GROUP_TEXTS, "bpe_gpt2": GPT2_TEXTS, "bpe_qwen4": QWEN4_TEXTS}.get(sys.argv[2], [])
+        extra = {
+            "bpe_groups": GROUP_TEXTS,
+            "bpe_gpt2": GPT2_TEXTS,
+            "bpe_qwen4": QWEN4_TEXTS + MARK_TEXTS,
+        }.get(sys.argv[2], [])
         count = int(sys.argv[4]) if len(sys.argv) > 4 else 0
         json.dump(golden(kind, sys.argv[3], count, extra), sys.stdout, ensure_ascii=False)
         sys.stdout.write("\n")

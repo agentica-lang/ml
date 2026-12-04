@@ -62,10 +62,13 @@ end
 ## `some(true)` or with the empty think block otherwise. It is an error to have no user message (a tool answer is not
 ## one). An image is `IMAGE` in the `content` of a user or an assistant message, not of the system one.
 ##
-## `qwen4_moe` (`Qwen/Qwen4-35B-A3B`) always opens with a system turn `"Reasoning effort is set to <effort>."`, keeps
-## `system` and `user` contents verbatim (an image is `IMAGE`), trims every `assistant` message with `strip` and writes
-## `<think></think>` before its content, and ends with `<|im_start|>assistant\n<think>` (or `<think></think>` when
-## effort is `"off"`) when `add_generation_prompt` is true.
+## `qwen4_moe` (`Qwen/Qwen4-35B-A3B` `tokenizer-compat/chat_template.jinja`) always opens with a system turn
+## `"Reasoning effort is set to <effort>."`, keeps `system` and `user` contents verbatim (an image is `IMAGE`), trims
+## every `assistant` message with `strip` and writes `<think></think>` before its content, and ends with
+## `<|im_start|>assistant\n<think>` (or `<think></think>` when effort is `"off"`) when `add_generation_prompt` is
+## true. Assistant `content` containing `<think>` or `</think>` is refused (reasoning history must be removed by the
+## caller). Tokenizing the rendered string matches `tokenizer-compat`, and its token ids can differ from the official
+## Qwen4 encoder (`allow_special=false`) when message content contains special-token text.
 ##
 ## `lfm3` (`LiquidAI/LFM3-1.7B`) starts with `<|startoftext|>`, takes `tools` (each a function as the template reads it:
 ## `{"name": ..., "description": ..., "parameters": ...}`, or that under a `function` key) into the system turn, writes
@@ -263,6 +266,12 @@ def qwen4_moe(
   text = turn("system", "Reasoning effort is set to #{effort}.")
   for m in messages
     if m.role == "assistant"
+      if m.content.include?("<think>") or m.content.include?("</think>")
+        return error(
+          "qwen4_moe assistant content must not include <think> or </think>: remove reasoning history first",
+        )
+      end
+
       text = text + "<|im_start|>assistant\n<think></think>#{strip(m.content)}<|im_end|>\n"
     else
       text = text + turn(m.role, m.content)

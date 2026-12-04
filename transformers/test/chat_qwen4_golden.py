@@ -115,7 +115,6 @@ CONVERSATIONS: list[tuple[list[dict[str, str]], bool, bool | None, str | None]] 
     ([msg("user", "a"), msg("system", "Now be formal."), msg("user", "b")], True, None, None),
     ([msg("system", "\u00a0Be brief.\u3000"), msg("user", "  Hi\u0085  ")], True, None, None),
     ([msg("user", "\x1cHi\x1f"), msg("assistant", "\x1dok\x1f")], False, None, None),
-    ([msg("user", "Hi"), msg("assistant", "<think>\nstep\n</think>\n\nHello!")], True, None, None),
     ([msg("user", IMAGE + "Describe this picture.")], True, None, "low"),
     ([msg("system", "Only a system message.")], True, None, None),
     ([msg("assistant", "I speak first.")], False, None, None),
