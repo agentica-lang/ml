@@ -14,6 +14,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- Rank-3 quantized weights (`Q8_0`, `Q4_K`, `Q6_K`) stay as blocks on ggml in `Tensor.from_file`, `Load.weight` and `Tensor.expert_matmul` (`ggml_mul_mat_id`), without dequantizing to `F32` (ml#576).
 - `FloatFormat.Q5_0` and `Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)` read and dequantize Q5_0 blocks (32 values in 22 bytes) and selected rows of a file into an `F32` `[ids, width]` tensor via `pread` (ml#576).
 - `Xla.free_bytes(device)`: the free memory of an XLA device when its plugin tells it, none on our CPU plugin (ml#558).
 - `Tensor.slot_rows(cache, rows, at)` writes one row per `[slot, position]` pair into a slot cache `[slots, kv_heads, room, head_dim]`, and `Tensor.update_slice(t, part, starts)` writes `part` at offsets read when the program runs; both only in a trace, and on XLA in place, as `set_rows` (ml#557).

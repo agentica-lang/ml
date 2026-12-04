@@ -98,7 +98,7 @@ The test fixtures drop the `model.` part of the prefix
   activations to `BF16`, which moved the logits of that model by 0.039 (ml#444).
   `WEIGHTS=bf16` sets it for the tools.
 - **`weights: Q8_0` is opt-in too, and it keeps what the file holds.** A
-  rank-2 weight that the file stores as Q8_0 is read as a quantized weight
+  rank-2 or rank-3 weight that the file stores as Q8_0 is read as a quantized weight
   (`Hub.tensor` with `dtype: Q8_0`: ggml only, about a quarter of the memory of
   `F32`); everything else (norms, a Q8_0 tensor of another rank, a tensor that
   is not Q8_0 in its file) stays `F32`, because quantizing is not done here (a
@@ -113,7 +113,7 @@ The test fixtures drop the `model.` part of the prefix
   how the file stores a tensor.
 - **`weights: Q4_K` keeps a bit width per tensor.** A Q4_K_M file mixes Q4_K and
   Q6_K matrices (and `F32` norms), so one request covers both: under `weights:
-  Q4_K` a rank-2 weight stored as Q4_K stays Q4_K and one stored as Q6_K stays
+  Q4_K` a rank-2 or rank-3 weight stored as Q4_K stays Q4_K and one stored as Q6_K stays
   Q6_K, each as the file has it (`Load.kept`); `weights: Q8_0` keeps no K tensor
   and `weights: Q4_K` no Q8_0 one, and Q6_K is no request of its own (`WEIGHTS=q4_k`
   sets it for the tools). A tensor stored as another packed type (Q8_0 under `weights: Q4_K`) is dequantized to `F32`. `Hub.tensor` with `dtype: Q4_K` or `Q6_K` is that one
