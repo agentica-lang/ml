@@ -1490,7 +1490,8 @@ end
 # The `F32` rows `x` (`[b, heads, rows, width]`) as two `BF16` parts stacked on the rows, `[b, heads, 2 rows, width]`:
 # `x` rounded to bf16, then what the rounding left out. A product of them in bf16 with an `F32` result, its two halves
 # summed back (`put_summed`), is within about 2^-16 of the product of `x` in `F32`, so an attention that reads its
-# cache in bf16 rounds neither its query nor its softmax (ml#587). The keys and values are read once.
+# cache in bf16 rounds neither its query nor its softmax (ml#587). The keys and values are read once. An infinite `x`
+# leaves a NaN part, as no finite query or softmax does.
 def put_halves(l: Lines, x: String, shape: List[Int]) -> Result[Lines]
   wide = try ir_type(shape, Types.Dtype.F32)
   narrow = try ir_type(shape, Types.Dtype.BF16)
