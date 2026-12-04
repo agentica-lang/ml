@@ -184,8 +184,9 @@ def test_held_bytes_of_q8_0_blocks() -> Result[Void]
   end
 end
 
-## With `weights: Q8_0` the Q8_0 matrices of a file stay as blocks on ggml (they hold the same values), and nothing else
-## changes: a norm stays F32, a Q8_0 matrix read as F32 or F16 is F32, and another backend or another dtype is refused.
+## With `weights: Q8_0` or `weights: Q4_K`, the Q8_0 matrices of a file stay as blocks on ggml (they hold the same values),
+## and nothing else changes: a norm stays F32, a Q8_0 matrix read as F32 or F16 is F32, and another backend or dtype
+## is refused.
 def test_weights_q8_0_keeps_the_blocks_of_a_q8_0_file() -> Result[Void]
   S.with_fixtures("gguf_q8") do |dir|
     c = try Hub.open("#{dir}/q8.gguf")
@@ -194,6 +195,7 @@ def test_weights_q8_0_keeps_the_blocks_of_a_q8_0_file() -> Result[Void]
     for backend in try S.ggml_backends()
       kept = try Load.dense(c, q, backend, Tensor.Dtype.Q8_0)
       try Test.eq(Tensor.dtype(kept.w), Tensor.Dtype.Q8_0)
+      try Test.eq(Tensor.dtype((try Load.dense(c, q, backend, Tensor.Dtype.Q4_K)).w), Tensor.Dtype.Q8_0)
       try Test.eq(Tensor.shape(kept.w), [3, 96])
       try Test.eq(try S.floats_of(kept.w), try peer_floats(want, "#{q}.weight"))
       table = try Load.embedding(c, "model.embed_tokens.weight", backend, Tensor.Dtype.Q8_0)
@@ -269,8 +271,8 @@ def test_a_q5_0_tensor_reads_as_the_gguf_package_dequantizes_it() -> Result[Void
   ok()
 end
 
-## With `weights: Q4_K` each rank-2 weight of a file keeps the bit width it is stored in (Q4_K and Q6_K) as blocks on
-## ggml, and nothing else changes: `weights: Q8_0` keeps none of them, and Q6_K is no request of its own.
+## With `weights: Q4_K` each rank-2 weight of a file keeps the bit width it is stored in (Q4_K, Q6_K, or Q8_0) as blocks
+## on ggml, and nothing else changes: `weights: Q8_0` keeps only Q8_0, and Q6_K is no request of its own.
 def test_weights_q4_k_keeps_each_tensor_at_its_own_bit_width() -> Result[Void]
   c = try Hub.open("test/fixtures/kquants.gguf")
   four = "model.layers.0.self_attn.q_proj"
@@ -356,10 +358,11 @@ def test_weights_option_keeps_rank_3_quantized_blocks_and_counts_held_bytes() ->
   down = "blk.0.ffn_down_exps.weight"
   up = "blk.0.ffn_up_exps.weight"
   f32_bytes = 4 * 2 * 256 * 4
+  q8_bytes = ((4 * 2 * 256) / 32) * 34
   try Test.eq(try Load.held_bytes(c, gate, Tensor.Dtype.Q4_K), 8 * 144)
   try Test.eq(try Load.held_bytes(c, down, Tensor.Dtype.Q4_K), 8 * 210)
-  try Test.eq(try Load.held_bytes(c, up, Tensor.Dtype.Q4_K), f32_bytes)
-  try Test.eq(try Load.held_bytes(c, up, Tensor.Dtype.Q8_0), ((4 * 2 * 256) / 32) * 34)
+  try Test.eq(try Load.held_bytes(c, up, Tensor.Dtype.Q4_K), q8_bytes)
+  try Test.eq(try Load.held_bytes(c, up, Tensor.Dtype.Q8_0), q8_bytes)
   try Test.eq(try Load.held_bytes(c, gate, Tensor.Dtype.Q8_0), f32_bytes)
   try Test.eq(try Load.held_bytes(c, gate, Tensor.Dtype.F32), f32_bytes)
   for backend in try S.ggml_backends()
@@ -370,7 +373,7 @@ def test_weights_option_keeps_rank_3_quantized_blocks_and_counts_held_bytes() ->
     try Test.eq(Tensor.shape(kept_gate), [4, 2, 256])
     try Test.eq(Tensor.dtype(kept_down), Tensor.Dtype.Q6_K)
     try Test.eq(Tensor.dtype(kept_up), Tensor.Dtype.Q8_0)
-    try Test.eq(Tensor.dtype(try Load.weight(c, up, 3, backend, Tensor.Dtype.Q4_K)), Tensor.Dtype.F32)
+    try Test.eq(Tensor.dtype(try Load.weight(c, up, 3, backend, Tensor.Dtype.Q4_K)), Tensor.Dtype.Q8_0)
     try Test.eq(Tensor.dtype(try Load.weight(c, gate, 3, backend, Tensor.Dtype.Q8_0)), Tensor.Dtype.F32)
     try Test.eq(Tensor.dtype(try Load.weight(c, gate, 3, backend)), Tensor.Dtype.F32)
     try S.expect_error(Load.weight(c, gate, 3, backend, Tensor.Dtype.F16), "F32, Q8_0 or Q4_K")
