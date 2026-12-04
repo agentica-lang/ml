@@ -265,8 +265,10 @@ def replicated(module, vocab, hidden):
 
 
 def transposed(bir):
-    """The elements the TensorE moves through transposes in one run of a compiled program, from the `sg00/bir.json`
-    `neuronx-cc` keeps under `SaveTemps`: the moving operand of every `Matmult` marked `is_transpose`."""
+    """The elements the TensorE transposes in a compiled program, from the `sg00/bir.json` `neuronx-cc` keeps under
+    `SaveTemps`: the moving operand of every `Matmult` marked `is_transpose`, each instruction once (a static count: an
+    instruction in a loop body counts once, however often the loop runs). A weight of a decode step is not in a loop:
+    its transposes add up to the elements of every weight of the core (ml#587)."""
     total = 0
     stack = [bir]
     while stack:
@@ -295,16 +297,24 @@ def compile_transposes(home, pin, module, flags, where):
     env = dict(clean_env(), PATH=f"{home / f'cc-{pin}' / 'bin'}:{os.environ['PATH']}")
     cmd = ["neuronx-cc", "compile", str(module), "--framework", "XLA", "--target", "trn1", *shlex.split(flags),
            "--output", "m.neff", "--pipeline", "compile", "SaveTemps"]
-    try:
-        subprocess.run(cmd, cwd=where, env=env, capture_output=True, text=True, check=True, timeout=COMPILE_TIMEOUT_S)
-    except subprocess.CalledProcessError as e:
-        return None, (e.stdout + e.stderr)[-2000:]
-    except subprocess.TimeoutExpired:
-        return None, f"no answer in {COMPILE_TIMEOUT_S} s"
+    # a session of its own, so a timeout ends the processes the compiler started too
+    with subprocess.Popen(cmd, cwd=where, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          start_new_session=True) as done:
+        try:
+            output, _ = done.communicate(timeout=COMPILE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            os.killpg(done.pid, signal.SIGKILL)
+            done.communicate()
+            return None, f"no answer in {COMPILE_TIMEOUT_S} s"
+    if done.returncode != 0:
+        return None, output[-2000:]
     bir = where / "sg00" / "bir.json"
     if not bir.exists():
         return None, "no sg00/bir.json among the temporaries"
-    return transposed(json.loads(bir.read_text())), None
+    try:
+        return transposed(json.loads(bir.read_text())), None
+    except (KeyError, IndexError, TypeError) as e:
+        return None, f"a Matmult of sg00/bir.json in another form: {e!r}"
 
 
 def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):

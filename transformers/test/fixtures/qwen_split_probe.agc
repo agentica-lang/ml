@@ -2,7 +2,8 @@
 ## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
 ## the greedy ids with the cache, after a rollback, in a batch of two rows and over slots (ml#557), the weights that do not lie on the
 ## axis of the Megatron split, the same for a Qwen2 with biases and two key heads, a model whose heads cannot split, and
-## a weight split along each axis laid `[in, out]` (`Trace.in_out`): its transpose, split along the other axis.
+## a weight split along each axis, or whole on each device, laid `[in, out]` (`Trace.in_out`): its transpose, split
+## along the other axis or whole.
 
 import Generate from "../../src/generate"
 import Qwen3 from "../../src/qwen3"
@@ -47,16 +48,17 @@ def checks(dir: String) -> Result[List[String]]
   Qwen3.close_model(split)
   out = out.concat(try qwen2_heads(dir, devices))
   out = out.push("qwen2 #{Qwen3.open("#{dir}/qwen2", Tensor.Backend.Xla(Tensor.Device.Group(devices))).message}")
-  ok(out.push("in_out #{try laid(devices, 0)} #{try laid(devices, 1)}"))
+  ok(out.push("in_out #{try laid(devices, some(0))} #{try laid(devices, some(1))} #{try laid(devices, none)}"))
 end
 
-## A `[4, 6]` weight split along `axis` and laid `[in, out]`: whether it is its transpose, and the axis it lies along.
-def laid(devices: List[Tensor.Device], axis: Int) -> Result[String]
+## A `[4, 6]` weight split along `axis` (whole on each device with none) and laid `[in, out]`: whether it is its
+## transpose, and the axis it lies along (`axis_of`).
+def laid(devices: List[Tensor.Device], axis: Optional[Int]) -> Result[String]
   rows = (0...4).map { |i| (0...6).map { |j| (10 * i + j).to_f } }
   w = try Tensor.split_over(
     try Tensor.from_list(rows.flat_map { |r| r }.map { |x| Tensor.Values.Float(x) }, [4, 6]),
     devices,
-    some(axis),
+    axis,
   )
 
   t = try (try Trace.in_out(w)).to_result("no layout on XLA")

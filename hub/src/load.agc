@@ -162,12 +162,25 @@ def dense(
   split: Optional[Int] = none,
 ) -> Result[Nn.Dense]
   w = try matrix(c, "#{prefix}.weight", 2, backend, weights, split)
-  b = try bias(c, prefix, Tensor.shape(w)[0], backend, if_rows(split))
+  b = bias(c, prefix, Tensor.shape(w)[0], backend, if_rows(split))
+  if not b.ok?
+    close(w)
+    return error(b.message)
+  end
+
   half = [Tensor.Dtype.F16, Tensor.Dtype.BF16].include?(Tensor.dtype(w))
-  return ok(Nn.Dense(w: w, b: b, out_in: true)) if !half
-  case try Trace.in_out(w)
-    some(t) -> ok(Nn.Dense(w: t, b: b))
-    none -> ok(Nn.Dense(w: w, b: b, out_in: true))
+  return ok(Nn.Dense(w: w, b: b.unwrap!, out_in: true)) if !half
+  case Trace.in_out(w)
+    ok(some(t)) -> ok(Nn.Dense(w: t, b: b.unwrap!))
+    ok(none) -> ok(Nn.Dense(w: w, b: b.unwrap!, out_in: true))
+    error(e) ->
+      close(w)
+      case b.unwrap!
+        some(t) -> close(t)
+        none -> nil
+      end
+
+      error(e.message)
   end
 end
 
@@ -370,6 +383,12 @@ def close(t: Tensor.Tensor) -> Void
   case t.handle
     Tensor.Handle.Native(h) -> Native.close(h)
     Tensor.Handle.Ggml(h) -> Native.close(h)
+    Tensor.Handle.Xla(h) -> Native.close(h)
+    Tensor.Handle.XlaSplit(p) ->
+      for h in p.buffers
+        Native.close(h)
+      end
+
     _ -> nil
   end
 end

@@ -574,7 +574,7 @@ end
   an argument. A `matmul` of a `BF16` weight is the exception: its `F32` operand is converted to `BF16` and the
   `dot_general` answers `F32`, so the weight is read as stored (ml#555; on every device, unless
   `AGENTICA_ML_HALF_BITS=1`, `XlaDevice.half_products?`), and a `linear` contracts its `[out, in]` weight on axis 1
-  with no transpose. On a NeuronCore the compiler would fold the convert of a product's operand into a product in
+  with no transpose (which Neuron then transposes on the TensorE: `hub/` holds such a weight `[in, out]`, ml#587). On a NeuronCore the compiler would fold the convert of a product's operand into a product in
   half precision (about 1e-3 off), so there the operand of another product (an `F16` `matmul`, `batch_matmul`,
   `expert_matmul`, `attention`) and a `to_dtype` to `F32` widen by the bits instead (`XlaDevice.half_by_bits?`; not
   under `--auto-cast` other than `none`, which makes the products half anyway); a `gather` keeps the convert.

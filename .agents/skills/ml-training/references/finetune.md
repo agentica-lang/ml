@@ -336,7 +336,7 @@ def main() -> Void
   rows = all.take(4)
   held = batch(all.drop(4), pad, backend).unwrap!
 
-  weights = try DistilBert.weights(m)
+  weights = DistilBert.weights(m).unwrap!
   config = Lora.Config(targets: ["q_lin", "v_lin"], r: 8, alpha: 16.0)
   adapter = Lora.init(weights, config, 1, backend).unwrap!
   puts("validation loss before: #{validated(m, weights, adapter, Lora.params(adapter).unwrap!, held).unwrap!}")

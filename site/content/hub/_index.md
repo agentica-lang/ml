@@ -28,7 +28,7 @@ end
 [2, 3]
 ```
 
-The layer's weight is stored as `[out, in]` and comes back as it is, with `out_in` set on the `Nn.Dense`: `Nn.dense` multiplies by its transpose.
+The layer's weight is stored as `[out, in]` and comes back as it is, with `out_in` set on the `Nn.Dense`: `Nn.dense` multiplies by its transpose. A 16-bit weight on XLA is the exception: it comes back `[in, out]`, without `out_in` (see `Load.dense` below).
 
 ## Opening
 
