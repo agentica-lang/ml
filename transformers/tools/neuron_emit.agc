@@ -1,8 +1,9 @@
 ## Writes the StableHLO of the steps of the Qwen3 in DIR with `bf16` weights, split by heads over the two host devices
 ## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode, a
-## two-row decode over slots and the slot fills. Each plan gets `<plan key>.mlir`, its phase in `<plan key>.phase`
-## (`Prompt`, `Decode` or `Any`) and the flags of Neuron's compiler for that phase in `<plan key>.flags`. The text does
-## not depend on the device, so `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
+## two-row decode over slots, the slot fills and two prompts prefilled into slots together. Each plan gets
+## `<plan key>.mlir`, its phase in `<plan key>.phase` (`Prompt`, `Decode` or `Any`) and the flags of Neuron's compiler
+## for that phase in `<plan key>.flags`. The text does not depend on the device, so `tools/neuron_compile_check.py`
+## compiles it for a NeuronCore. Run from `transformers/`:
 ## `agentica tools/neuron_emit.agc DIR OUT`.
 
 import Generate from "../src/generate"
@@ -43,7 +44,9 @@ def emit(dir: String, out: String) -> Result[List[String]]
   end
 
   picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r]) })
-  Generate.close_slots(picked.slots)
+  slots = Generate.release_slot(Generate.release_slot(picked.slots, 0), 1)
+  prompts = [Generate.SlotPrompt(slot: 0, ids: [1, 2]), Generate.SlotPrompt(slot: 1, ids: [3, 4, 5])]
+  Generate.close_slots((try Generate.prefill_slots(g, slots, prompts)).slots)
   texts = try Generate.plan_texts(g)
   Generate.close(g)
   Qwen3.close_model(m)
@@ -58,9 +61,10 @@ def emit(dir: String, out: String) -> Result[List[String]]
 end
 
 ## The phase of the plan `key`: the one its key names (`... Phase.Prompt`, `... Phase.Decode`), a decode for a step over
-## slots (`slots WIDTH ROOM CAPACITY`), else `Any` (a slot's fill or growth), as `Generate` compiles them.
+## slots (`slots WIDTH ROOM CAPACITY`), a prompt for prompts prefilled into slots (`slots prefill ...`), else `Any` (a
+## slot's fill or growth), as `Generate` compiles them.
 def phase_of(key: String) -> Trace.Phase
-  return Trace.Phase.Prompt if key.end_with?("Prompt")
+  return Trace.Phase.Prompt if key.end_with?("Prompt") or key.start_with?("slots prefill ")
   return Trace.Phase.Decode if key.end_with?("Decode")
   words = key.split(" ")
   return Trace.Phase.Decode if words.size == 4 and words[0] == "slots" and words[1].to_i.ok?

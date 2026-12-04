@@ -182,7 +182,8 @@ def test_padded_batches_answer_as_the_rows_alone() -> Result[Void]
 end
 
 ## Twelve sequences over the slots of XLA in one graph of 16 rows (ml#558, past the 10 of the other backends): each
-## answers its standalone ids, and the slot steps of the run were 16 wide.
+## answers its standalone ids, the slot steps of the run were 16 wide, and prompts that wait together run in one graph
+## (`Generate.prefill_slots`, ml#587).
 def test_twelve_rows_share_a_graph_of_sixteen_slots_on_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
@@ -219,6 +220,7 @@ def test_twelve_rows_share_a_graph_of_sixteen_slots_on_xla() -> Result[Void]
       Qwen3.close_model(m)
       try Test.eq(got, want)
       try Test.assert(keys.any? { |k| k.start_with?("slots 16 ") }, "no step of 16 slots in #{keys}")
+      try Test.assert(keys.any? { |k| k.start_with?("slots prefill ") }, "no prompts prefilled together in #{keys}")
     end
 
     ok()

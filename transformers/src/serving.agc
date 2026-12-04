@@ -63,6 +63,9 @@ MAX_PENDING = 1_048_575
 ## How many of the last step times the p50 and p95 of `Stats` come from.
 STEP_WINDOW = 256
 
+## The most tokens one graph of prompts prefilled together holds, padding included (`prefill_widths`).
+PREFILL_BATCH_TOKENS = 1024
+
 ## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, at most
 ## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default), and a queued request
 ## waits at most `max_queue_wait_ms` ms before admission (`DEFAULT_MAX_QUEUE_WAIT_MS` by default). The width actually
@@ -484,6 +487,16 @@ end
 
 ## The widths of the batch graphs a run of `g` under `limits` takes where it pads (`Generate.buckets?`; `bucket` of
 ## each count of rows), the ones a warm-up compiles: `[1]` where it does not batch.
+## The counts of prompts of up to `tokens` ids that a slotted run prefills in one graph (`Generate.prefill_slots`,
+## ml#587): the `widths` of 2 or more whose prompts, padded to their span (`Generate.prompt_span`), hold at most
+## `PREFILL_BATCH_TOKENS` tokens, so that a graph of prompts stays the size of one long prompt; none for a run that is
+## not `slotted?`. The scheduler and the server's warm-up both read it.
+def prefill_widths(g: Generate.Generator, limits: Limits, tokens: Int) -> List[Int]
+  return [] if !slotted?(g, limits)
+  span = Generate.prompt_span(g, tokens)
+  widths(g, limits).select { |w| w >= 2 and w * span <= PREFILL_BATCH_TOKENS }
+end
+
 def widths(g: Generate.Generator, limits: Limits) -> List[Int]
   widest = batch_width(g, limits)
   return [1] if widest < 1
@@ -1028,6 +1041,8 @@ end
 ## A failing step already consumed its cache, so there is nothing to finish; a failing batch step consumed every cache
 ## of the batch, so every sequence of it ends.
 def round(a: Args, st: State) -> State
+  st = prefilled_together(a, st)
+  return st if st.broken.some?
   active = st.active
   stats = st.stats
   pool = st.pool
@@ -1158,6 +1173,76 @@ def round(a: Args, st: State) -> State
   end
 
   st.with(active: active, stats: stats, pool: pool, ended: ended, slots: slots)
+end
+
+## Over slots, the prompts of two or more rows that have not run yet go into free slots in one graph
+## (`Generate.prefill_slots`, ml#587): the first of them in the order of `active`, as many as there are free slots and
+## the widest count `prefill_widths` allows; each is counted as a prefill. The others run alone after. A prompt that `Generate.check_ids` refuses is left to `prefill`, which fails it alone. A step that fails
+## lost the slots (`lost`).
+def prefilled_together(a: Args, st: State) -> State
+  return st if st.slots.none?
+  q = st.slots.unwrap!
+
+  free = (0...q.lengths.size).select { |k| q.lengths[k] < 0 }
+  waiting: List[Int] = []
+  for k in 0...st.active.size
+    r = st.active[k]
+    next if r.fed or waiting.size >= free.size
+    next if !Generate.check_ids(a.g, 0, r.want.prompt).ok? or !Generate.check_ids(a.g, r.want.prompt.size, [0]).ok?
+    waiting = waiting.push(k)
+  end
+
+  # the widest count of the first waiting prompts that one graph holds
+  rows: List[Int] = []
+  for w in (2..waiting.size).to_a.reverse
+    longest = waiting.take(w).map { |k| st.active[k].want.prompt.size }.max.unwrap!
+    if prefill_widths(a.g, a.limits, longest).include?(w)
+      rows = waiting.take(w)
+      break
+    end
+  end
+
+  return st if rows.empty?
+  prompts = (0...rows.size).map { |j| Generate.SlotPrompt(slot: free[j], ids: st.active[rows[j]].want.prompt) }
+  before = counted_before(a)
+  t0 = Time.monotonic_ms()
+  done = Generate.prefill_slots(a.g, q, prompts)
+  return lost(a, st.with(slots: none), "serving: the slots are lost: #{done.message}") if not done.ok?
+  step = done.unwrap!
+
+  t1 = Time.monotonic_ms()
+  stats = st.stats
+  tokens = rows.map { |k| st.active[k].want.prompt.size }.sum
+  stats = stats.with(
+    prefill_requests: stats.prefill_requests + rows.size,
+    total_prefill_ms: stats.total_prefill_ms + [t1 - t0, 0].max.unwrap!,
+    prefilled_tokens: stats.prefilled_tokens + tokens,
+  )
+
+  moved = Moved(
+    ids: step.ids,
+    caches: rows.map { |_| Generate.start() },
+    tables: rows.map { |k| st.active[k].table },
+    pool: none,
+    slots: some(step.slots),
+    slot_of: prompts.map { |p| p.slot },
+    width: rows.size,
+  )
+
+  live = rows.map { |k| st.active[k] }
+  number = stats.prefill_requests + stats.decode_steps
+  noted(a, t1 - t0, -> { note(a, "prefill", live, moved, 0, t0, t1) }, before, number)
+  active = st.active
+  ended = st.ended
+  # from the last row back, so a row that ends does not move the rows still to settle
+  for j in (0...rows.size).to_a.reverse
+    settled = settle_row(live[j], moved, j, rows[j], active, stats, t1)
+    active = settled.active
+    stats = settled.stats
+    ended = ended + settled.ended
+  end
+
+  st.with(active: active, stats: stats, slots: some(step.slots), ended: ended)
 end
 
 ## The prompt of `r` run alone: `Generate.step` over its cache, or `step_paged` over its table of `pool`
