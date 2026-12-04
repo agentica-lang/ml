@@ -301,9 +301,9 @@ end
 ## With `dtype: F16` the tensor is a half weight: it keeps 16 bits per value
 ## (half the memory and the bandwidth), converted at load, and an
 ## `F32`, `F16` or `BF16` file value beyond 65504 is an `error`. With
-## `format: Q8_0`, `Q4_K` or `Q6_K` the file holds ggml's blocks (32 values, or
+## `format: Q8_0`, `Q5_0`, `Q4_K` or `Q6_K` the file holds ggml's blocks (32 values, or
 ## 256 for the K formats), and the tensor is `F32` (dequantized at load, on
-## every backend) or, with the `dtype` of the same name, a quantized weight that
+## every backend) or, with the `dtype` of the same name (`Q8_0`, `Q4_K` or `Q6_K`), a quantized weight that
 ## keeps the blocks (a quarter to a seventh of the memory of `F32`; a rank-2
 ## weight of rows of whole blocks). Only the ggml backend holds a quantized
 ## weight, and only ggml and XLA an `F16` one, and a trace may use it only as the weight of
@@ -401,6 +401,56 @@ def from_bytes(
     Types.Backend.Trace -> error("from_bytes makes no traced tensor: lift one with Trace.constant")
     Types.Backend.Ggml(device) -> Ggml.from_bytes(device, data, shape, format)
     Types.Backend.Xla(device) -> Xla.from_bytes(device, data, shape, format)
+  end
+end
+
+## Creation: an `F32` tensor `[ids.size, width]` of the rows `ids` from a row-major table of `row_bytes`-byte rows
+## starting at byte `offset` of `path`, decoded from `format` (`F32`, `F16`, `BF16`, `Q8_0`, `Q5_0`, `Q4_K` or `Q6_K`).
+## Only the requested rows are read (`pread`), and `ids` may repeat or be out of order. When `rows` is given,
+## `offset + rows * row_bytes` is checked against the file size and every id must lie in `0...rows`; otherwise every
+## id is checked against the file size. A short file, a missing file, a wrong `row_bytes` or an out-of-range id is an
+## `error`.
+def rows_from_file(
+  path: String,
+  offset: Int,
+  row_bytes: Int,
+  format: Types.FloatFormat,
+  ids: List[Int],
+  backend: Types.Backend = Types.Backend.Reference,
+  rows: Optional[Int] = none,
+) -> Result[Types.Tensor]
+  if format == Types.FloatFormat.U8
+    return error("rows_from_file reads F32, F16, BF16 or quantized files: U8 is for from_bytes")
+  end
+
+  return error("rows_from_file needs an offset of 0 or more, got #{offset}") if offset < 0
+  width = try Types.row_width(format, row_bytes)
+  _ = try Types.volume([ids.size, width])
+  case rows
+    some(n) ->
+      return error("rows_from_file needs rows of 0 or more, got #{n}") if n < 0
+      if n > 0 and row_bytes > (9223372036854775807 - offset) / n
+        return error(
+          "rows_from_file: #{n} rows of #{row_bytes} bytes at offset #{offset} reach past what an Int counts",
+        )
+      end
+
+      for id in ids
+        return error("rows_from_file: row id #{id} is out of range for #{n} rows") if id < 0 or id >= n
+      end
+
+    none ->
+      for id in ids
+        return error("rows_from_file: row id #{id} is out of range") if id < 0
+      end
+  end
+
+  case backend
+    Types.Backend.Reference -> Reference.rows_from_file(path, offset, row_bytes, format, ids, rows)
+    Types.Backend.Torch(device) -> Torch.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
+    Types.Backend.Trace -> error("rows_from_file makes no traced tensor: lift one with Trace.constant")
+    Types.Backend.Ggml(device) -> Ggml.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
+    Types.Backend.Xla(device) -> Xla.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
   end
 end
 

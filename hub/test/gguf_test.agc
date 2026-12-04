@@ -222,6 +222,34 @@ def test_a_k_quant_tensor_reads_as_the_gguf_package_dequantizes_it() -> Result[V
   ok()
 end
 
+## Q5_0 tensors of random blocks, written by the official `gguf` package (`q5_0_golden.py`), read as it dequantizes
+## them on every backend that reads a file.
+def test_a_q5_0_tensor_reads_as_the_gguf_package_dequantizes_it() -> Result[Void]
+  c = try Hub.open("test/fixtures/q5_0.gguf")
+  want = try JSON.parse(try File.read_text("test/fixtures/q5_0.json"))
+  names = {
+    "model.layers.0.self_attn.q_proj.weight": "blk.0.attn_q.weight",
+    "model.layers.0.self_attn.k_proj.weight": "blk.0.attn_k.weight",
+  }
+
+  for name in names.keys
+    peer = try JSON.get(want, names[name])
+    expected = (try JSON.decode(try JSON.get(peer, "bits"), List[Int])).map { |b: Int|
+      Float32.from_bits(b.to_uint32!).to_f
+    }
+
+    try Test.eq(try Hub.dtype(c, name), "Q5_0")
+    try Test.eq(try Hub.shape(c, name), try JSON.decode(try JSON.get(peer, "shape"), List[Int]))
+    for backend in [S.REF] + try S.native()
+      t = try Hub.tensor(c, name, backend)
+      try Test.eq(Tensor.dtype(t), Tensor.Dtype.F32)
+      try Test.eq(try S.floats_of(t), expected)
+    end
+  end
+
+  ok()
+end
+
 ## With `weights: Q4_K` each rank-2 weight of a file keeps the bit width it is stored in (Q4_K and Q6_K) as blocks on
 ## ggml, and nothing else changes: `weights: Q8_0` keeps none of them, and Q6_K is no request of its own.
 def test_weights_q4_k_keeps_each_tensor_at_its_own_bit_width() -> Result[Void]

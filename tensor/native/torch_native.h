@@ -117,6 +117,10 @@ an_term torch_load(an_env *env, ng_str path, int64_t offset, torch_list_Int shap
    an error. */
 an_term torch_from_bytes(an_env *env, ng_buf data, torch_list_Int shape, int64_t format, int64_t dtype);
 
+/* An `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
+   `path`), read by `pread` in C. When `rows >= 0`, every id must be below `rows` and the table must fit in the file. */
+an_term torch_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, torch_list_Int ids, int64_t rows);
+
 /* Elementwise `a + b`, two tensors of one shape. */
 an_term torch_add(an_env *env, struct torch_TensorHandle_state *a, struct torch_TensorHandle_state *b);
 
@@ -553,6 +557,26 @@ static an_term torch_native_from_bytes(an_env *env, int argc, const an_term *arg
   int64_t a3;
   if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
   return torch_from_bytes(env, a0, a1, a2, a3);
+}
+
+static an_term torch_native_load_rows(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_fail fail;
+  ng_str a0;
+  if (!an_get_string(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
+  int64_t a1;
+  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  int64_t a2;
+  if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
+  int64_t a3;
+  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
+  torch_list_Int a4;
+  if (!torch_native_open_list_Int(env, argv[4], &a4, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 4);
+  a4.argument = 5;
+  int64_t a5;
+  if (!an_get_int(env, argv[5], &a5)) return an_badarg(env, 5);
+  return torch_load_rows(env, a0, a1, a2, a3, a4, a5);
 }
 
 static an_term torch_native_add(an_env *env, int argc, const an_term *argv) {
@@ -1087,6 +1111,7 @@ static const an_function torch_native_functions[] = {
   {"fill", "(List[Int], Float, Int) -> Result[TensorHandle]", torch_native_fill, AN_DIRTY | AN_FRESH},
   {"load", "(String, Int, List[Int], Int, Int) -> Result[TensorHandle]", torch_native_load, AN_DIRTY | AN_FRESH},
   {"from_bytes", "(Bytes, List[Int], Int, Int) -> Result[TensorHandle]", torch_native_from_bytes, AN_DIRTY | AN_FRESH},
+  {"load_rows", "(String, Int, Int, Int, List[Int], Int) -> Result[TensorHandle]", torch_native_load_rows, AN_DIRTY | AN_FRESH},
   {"add", "(TensorHandle, TensorHandle) -> Result[TensorHandle]", torch_native_add, AN_DIRTY | AN_FRESH},
   {"mul", "(TensorHandle, TensorHandle) -> Result[TensorHandle]", torch_native_mul, AN_DIRTY | AN_FRESH},
   {"sub", "(TensorHandle, TensorHandle) -> Result[TensorHandle]", torch_native_sub, AN_DIRTY | AN_FRESH},
@@ -1145,5 +1170,5 @@ static const an_function torch_native_functions[] = {
   static const an_resource_type torch_native_resources[] = { \
     {"TensorHandle", sizeof(struct torch_TensorHandle_state), TORCH_TensorHandle_FREE}, \
   }; \
-  AN_MODULE_TABLES("torch", torch_native_functions, 54, NULL, 0, torch_native_resources, 1, LOAD)
+  AN_MODULE_TABLES("torch", torch_native_functions, 55, NULL, 0, torch_native_resources, 1, LOAD)
 #endif

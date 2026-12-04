@@ -175,6 +175,10 @@ an_term ggml_load(an_env *env, int64_t device, ng_str path, int64_t offset, ggml
    the buffer. `data` must be exactly the range, or the call is an error. */
 an_term ggml_from_bytes(an_env *env, int64_t device, ng_buf data, ggml_list_Int shape, int64_t format, int64_t held);
 
+/* An `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
+   `path`), read by `pread` in C. When `rows >= 0`, every id must be below `rows` and the table must fit in the file. */
+an_term ggml_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, ggml_list_Int ids, int64_t rows);
+
 /* A tensor of `shape` on `device` with every element `value`, filled in C,
    so a large fill never crosses as a list. */
 an_term ggml_filled(an_env *env, int64_t device, ggml_list_Int shape, double value, bool int32);
@@ -577,6 +581,28 @@ static an_term ggml_native_from_bytes(an_env *env, int argc, const an_term *argv
   return ggml_from_bytes(env, a0, a1, a2, a3, a4);
 }
 
+static an_term ggml_native_load_rows(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_fail fail;
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  ng_str a1;
+  if (!an_get_string(env, argv[1], &a1.data, &a1.len)) return an_badarg(env, 1);
+  int64_t a2;
+  if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
+  int64_t a3;
+  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
+  int64_t a4;
+  if (!an_get_int(env, argv[4], &a4)) return an_badarg(env, 4);
+  ggml_list_Int a5;
+  if (!ggml_native_open_list_Int(env, argv[5], &a5, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 5);
+  a5.argument = 6;
+  int64_t a6;
+  if (!an_get_int(env, argv[6], &a6)) return an_badarg(env, 6);
+  return ggml_load_rows(env, a0, a1, a2, a3, a4, a5, a6);
+}
+
 static an_term ggml_native_filled(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_fail fail;
@@ -836,6 +862,7 @@ static const an_function ggml_native_functions[] = {
   {"upload", "(Int, List[Int], List[Float], Bool) -> Result[TensorHandle]", ggml_native_upload, AN_DIRTY},
   {"load", "(Int, String, Int, List[Int], Int, Int) -> Result[TensorHandle]", ggml_native_load, AN_DIRTY},
   {"from_bytes", "(Int, Bytes, List[Int], Int, Int) -> Result[TensorHandle]", ggml_native_from_bytes, AN_DIRTY},
+  {"load_rows", "(Int, String, Int, Int, Int, List[Int], Int) -> Result[TensorHandle]", ggml_native_load_rows, AN_DIRTY},
   {"filled", "(Int, List[Int], Float, Bool) -> Result[TensorHandle]", ggml_native_filled, AN_DIRTY},
   {"on_cpu", "(TensorHandle) -> Bool", ggml_native_on_cpu, AN_SHORT},
   {"mixed_runs", "() -> Int", ggml_native_mixed_runs, AN_SHORT},
@@ -872,5 +899,5 @@ static const an_function ggml_native_functions[] = {
     {"Lease", sizeof(struct ggml_Lease_state), GGML_Lease_FREE}, \
     {"Pin", sizeof(struct ggml_Pin_state), GGML_Pin_FREE}, \
   }; \
-  AN_MODULE_TABLES("ggml", ggml_native_functions, 31, NULL, 0, ggml_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("ggml", ggml_native_functions, 32, NULL, 0, ggml_native_resources, 3, LOAD)
 #endif

@@ -160,6 +160,10 @@ an_term xla_load(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, i
 /* The same from `data`, the bytes of the range that Agentica read: they must be exactly the range. */
 an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t format, int64_t dtype, int64_t device);
 
+/* An `F32` buffer `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
+   `path`), read by `pread` in C. When `rows >= 0`, every id must be below `rows` and the table must fit in the file. */
+an_term xla_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, xla_list_Int ids, int64_t rows, int64_t device);
+
 /* A buffer on `device` of `shape` and `dtype` with every element `value`, filled in C. */
 an_term xla_filled(an_env *env, xla_list_Int shape, double value, int64_t dtype, int64_t device);
 
@@ -499,6 +503,28 @@ static an_term xla_native_from_bytes(an_env *env, int argc, const an_term *argv)
   return xla_from_bytes(env, a0, a1, a2, a3, a4);
 }
 
+static an_term xla_native_load_rows(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_fail fail;
+  ng_str a0;
+  if (!an_get_string(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
+  int64_t a1;
+  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  int64_t a2;
+  if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
+  int64_t a3;
+  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
+  xla_list_Int a4;
+  if (!xla_native_open_list_Int(env, argv[4], &a4, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 4);
+  a4.argument = 5;
+  int64_t a5;
+  if (!an_get_int(env, argv[5], &a5)) return an_badarg(env, 5);
+  int64_t a6;
+  if (!an_get_int(env, argv[6], &a6)) return an_badarg(env, 6);
+  return xla_load_rows(env, a0, a1, a2, a3, a4, a5, a6);
+}
+
 static an_term xla_native_filled(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_fail fail;
@@ -619,6 +645,7 @@ static const an_function xla_native_functions[] = {
   {"upload", "(List[Int], List[Float], Int, Int) -> Result[Buffer]", xla_native_upload, AN_DIRTY},
   {"load", "(String, Int, List[Int], Int, Int, Int) -> Result[Buffer]", xla_native_load, AN_DIRTY},
   {"from_bytes", "(Bytes, List[Int], Int, Int, Int) -> Result[Buffer]", xla_native_from_bytes, AN_DIRTY},
+  {"load_rows", "(String, Int, Int, Int, List[Int], Int, Int) -> Result[Buffer]", xla_native_load_rows, AN_DIRTY},
   {"filled", "(List[Int], Float, Int, Int) -> Result[Buffer]", xla_native_filled, AN_DIRTY},
   {"copy", "(Buffer, Int) -> Result[Buffer]", xla_native_copy, AN_DIRTY},
   {"readback", "(Buffer) -> Result[List[Float]]", xla_native_readback, AN_DIRTY},
@@ -642,5 +669,5 @@ static const an_function xla_native_functions[] = {
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 19, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 20, NULL, 0, xla_native_resources, 3, LOAD)
 #endif

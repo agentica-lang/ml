@@ -26,7 +26,10 @@ FORMATS = {"F32": Tensor.FloatFormat.F32, "F16": Tensor.FloatFormat.F16, "BF16":
 
 ## The quantized types of a GGUF file that a backend reads from the file itself: the format of their blocks, and the
 ## dtype of a weight that keeps them.
-BLOCKS = {"Q8_0": Tensor.FloatFormat.Q8_0, "Q4_K": Tensor.FloatFormat.Q4_K, "Q6_K": Tensor.FloatFormat.Q6_K}
+BLOCKS = {
+  "Q8_0": Tensor.FloatFormat.Q8_0, "Q5_0": Tensor.FloatFormat.Q5_0, "Q4_K": Tensor.FloatFormat.Q4_K,
+  "Q6_K": Tensor.FloatFormat.Q6_K,
+}
 KEPT = {"Q8_0": Tensor.Dtype.Q8_0, "Q4_K": Tensor.Dtype.Q4_K, "Q6_K": Tensor.Dtype.Q6_K}
 
 ## A tensor of a file: `start` and `stop` index the data buffer.
@@ -101,7 +104,7 @@ def tensor(
 
   if BLOCKS.key?(e.dtype)
     kept = Tensor.Dtype.F32
-    if dtype == KEPT[e.dtype]
+    if KEPT.key?(e.dtype) and dtype == KEPT[e.dtype]
       kept = dtype
     end
 

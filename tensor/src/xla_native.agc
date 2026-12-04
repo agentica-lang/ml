@@ -33,6 +33,17 @@ extern module "xla"
   compute def load(path: String, offset: Int, shape: List[Int], format: Int, dtype: Int, device: Int) -> Result[Buffer]
   ## The same from `data`, the bytes of the range that Agentica read: they must be exactly the range.
   compute def from_bytes(data: Bytes, shape: List[Int], format: Int, dtype: Int, device: Int) -> Result[Buffer]
+  ## An `F32` buffer `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
+  ## `path`), read by `pread` in C. When `rows >= 0`, every id must be below `rows` and the table must fit in the file.
+  compute def load_rows(
+    path: String,
+    offset: Int,
+    row_bytes: Int,
+    format: Int,
+    ids: List[Int],
+    rows: Int,
+    device: Int,
+  ) -> Result[Buffer]
   ## A buffer on `device` of `shape` and `dtype` with every element `value`, filled in C.
   compute def filled(shape: List[Int], value: Float, dtype: Int, device: Int) -> Result[Buffer]
   ## A copy of `b` on `device`, another device than its own.

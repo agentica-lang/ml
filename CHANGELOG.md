@@ -14,6 +14,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### tensor
 
+- `FloatFormat.Q5_0` and `Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)` read and dequantize Q5_0 blocks (32 values in 22 bytes) and selected rows of a file into an `F32` `[ids, width]` tensor via `pread` (ml#576).
 - `Xla.free_bytes(device)`: the free memory of an XLA device when its plugin tells it, none on our CPU plugin (ml#558).
 - `Tensor.slot_rows(cache, rows, at)` writes one row per `[slot, position]` pair into a slot cache `[slots, kv_heads, room, head_dim]`, and `Tensor.update_slice(t, part, starts)` writes `part` at offsets read when the program runs; both only in a trace, and on XLA in place, as `set_rows` (ml#557).
 - `ShapeRules` gains the slot rules of a batch's KV cache (`free_slot`, `slot_width`, `slot_write_index`, `slot_prefill_start`, `slot_range`, ...), for the slot cache of ml#557.
