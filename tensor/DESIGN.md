@@ -768,6 +768,14 @@ end
   `keep_split(t, axis)` is Shardy's sharding constraint in a split program,
   and an output that is one lies split along `axis`: the KV cache of a model
   split by heads stays split by heads, so a step gathers no keys or values.
+  A `reshape` of a tensor that is `keep_split` runs on each device's part
+  (Shardy's `manual_computation`) when the parts land whole on an axis of the
+  result (`ShapeRules.split_landing`): Neuron's partitioner gathers the whole
+  tensor for any reshape that splits or merges a split axis, and slices it
+  again (ml#587). `nn` keeps the heads of an attention split this way (the
+  projections split into heads, the merge, the cache write of a prompt), and
+  the GQA fold of an `attention` whose query is kept split by heads folds each
+  device's heads.
   Its backend is `Xla(Device.Group(devices))`,
   and every tensor made on that backend is whole on each device, so a model
   opened there runs its steps as split programs with no other change. A program has the
