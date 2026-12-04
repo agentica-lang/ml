@@ -158,3 +158,94 @@ def slots_valid(slots: List[Int], capacity: Int) -> Bool
 
   true
 end
+
+# The GGUF layout of Qwen4-Exp (`qwen4exp`, ml#576): llama.cpp's converter reorders the linear-attention V heads from
+# HF grouped order (`[k_heads, v_heads / k_heads]`) to tiled order (`[v_heads / k_heads, k_heads]`), and merges paired
+# projections along axis 0 (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`).
+
+## The HF value head index stored at GGUF head `g`, when `v_heads` value heads are reordered from grouped (`k_heads`
+## groups of `v_heads / k_heads`) to tiled order (`[v_heads / k_heads, k_heads]`). Returns `[]` for bad inputs.
+def v_head_order(k_heads: Int, v_heads: Int) -> List[Int]
+  return [] if k_heads < 1 or v_heads < 1 or v_heads % k_heads != 0
+  group = v_heads / k_heads
+  out: List[Int] = []
+  for g in 0...v_heads
+    out = out.push((g % k_heads) * group + g / k_heads)
+  end
+
+  out
+end
+
+## The GGUF head index of HF value head `h`: the inverse of `v_head_order`, which restores HF grouped order from GGUF
+## tiled order. Returns `[]` for bad inputs.
+def v_head_inverse(k_heads: Int, v_heads: Int) -> List[Int]
+  return [] if k_heads < 1 or v_heads < 1 or v_heads % k_heads != 0
+  group = v_heads / k_heads
+  out: List[Int] = []
+  for h in 0...v_heads
+    out = out.push((h % group) * k_heads + h / group)
+  end
+
+  out
+end
+
+## The `[offset, size, ...]` splits of `attn_qkv_gate` (`[qkv | gate]`) along axis 0 from its GGUF row-major shape
+## `[rows, hidden]` and linear-attention config, or `[]` when the shape or config is invalid.
+def attn_qkv_gate_splits(
+  shape: List[Int],
+  hidden: Int,
+  k_heads: Int,
+  k_dim: Int,
+  v_heads: Int,
+  v_dim: Int,
+) -> List[Int]
+  return [] if shape.size != 2 or hidden < 1 or k_heads < 1 or k_dim < 1 or v_heads < 1 or v_dim < 1
+  return [] if v_heads % k_heads != 0
+  qkv = 2 * k_heads * k_dim + v_heads * v_dim
+  gate = v_heads * v_dim
+  return [] if shape[0] != qkv + gate or shape[1] != hidden
+  [0, qkv, qkv, gate]
+end
+
+## The `[offset, size, ...]` splits of `attn_qkv` or `ssm_conv1d` (`[qk | v]`) along axis 0 from its row-major shape
+## `[rows, cols]` and linear-attention config, or `[]` when the shape or config is invalid.
+def ssm_qkv_splits(shape: List[Int], k_heads: Int, k_dim: Int, v_heads: Int, v_dim: Int) -> List[Int]
+  return [] if shape.size != 2 or shape[1] < 1 or k_heads < 1 or k_dim < 1 or v_heads < 1 or v_dim < 1
+  return [] if v_heads % k_heads != 0
+  qk = 2 * k_heads * k_dim
+  v = v_heads * v_dim
+  return [] if shape[0] != qk + v
+  [0, qk, qk, v]
+end
+
+## The `[offset, size, ...]` splits of `ssm_beta_alpha` (`[beta | alpha]`) along axis 0 from its GGUF row-major shape
+## `[rows, hidden]` and `v_heads`, or `[]` when the shape or config is invalid.
+def ssm_beta_alpha_splits(shape: List[Int], hidden: Int, v_heads: Int) -> List[Int]
+  return [] if shape.size != 2 or hidden < 1 or v_heads < 1
+  return [] if shape[0] != 2 * v_heads or shape[1] != hidden
+  [0, v_heads, v_heads, v_heads]
+end
+
+## The `[offset, size, ...]` splits of `hc_attn_down_inject` or `hc_ffn_down_inject` (`[down | inject]`) along axis 0
+## from its GGUF row-major shape `[rows, streams * hidden]` and hyper-connection config, or `[]` when invalid.
+def hc_down_inject_splits(shape: List[Int], hidden: Int, lowrank: Int, streams: Int) -> List[Int]
+  return [] if shape.size != 2 or hidden < 1 or lowrank < 1 or streams < 2
+  return [] if shape[0] != lowrank + streams or shape[1] != streams * hidden
+  [0, lowrank, lowrank, streams]
+end
+
+## True when `[offset, size, ...]` splits are non-empty, have positive sizes, have no gap and no overlap, and end at
+## `total`.
+def splits_cover?(splits: List[Int], total: Int) -> Bool
+  return false if total < 1 or splits.size < 2 or splits.size % 2 != 0
+  at = 0
+  pairs = splits.size / 2
+  for i in 0...pairs
+    off = splits[2 * i]
+    size = splits[2 * i + 1]
+    return false if off != at or size < 1
+    at = at + size
+  end
+
+  at == total
+end
