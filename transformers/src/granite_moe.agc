@@ -140,7 +140,7 @@ def load(
     head = Nn.Dense(w: tokens.table, b: none, out_in: true)
     if not config.tie_word_embeddings
       head = try Load.dense(c, "lm_head", side.head, weights)
-      try expect_shape("lm_head.weight", head.w, [config.vocab_size, config.hidden_size])
+      try Load.expect_dense("lm_head.weight", head, [config.vocab_size, config.hidden_size])
     elsif Tensor.backend(tokens.table) != side.head
       head = Nn.Dense(w: (try Load.embedding(c, table, side.head, weights)).table, b: none, out_in: true)
     end
@@ -296,10 +296,10 @@ def layer(
     scale: some(config.attention_multiplier),
   )
 
-  try expect_shape("#{a}q_proj.weight", attention.query.w, [width, width])
-  try expect_shape("#{a}k_proj.weight", attention.key.w, [kv_width, width])
-  try expect_shape("#{a}v_proj.weight", attention.value.w, [kv_width, width])
-  try expect_shape("#{a}o_proj.weight", attention.output.w, [width, width])
+  try Load.expect_dense("#{a}q_proj.weight", attention.query, [width, width])
+  try Load.expect_dense("#{a}k_proj.weight", attention.key, [kv_width, width])
+  try Load.expect_dense("#{a}v_proj.weight", attention.value, [kv_width, width])
+  try Load.expect_dense("#{a}o_proj.weight", attention.output, [width, width])
   m = "#{p}block_sparse_moe."
   experts = config.num_local_experts
   moe = Moe.Moe(

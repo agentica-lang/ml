@@ -4,11 +4,11 @@
 import Nn from "nn"
 import Tensor from "pkg/tensor/tensor"
 
-## `router` is the `Dense` that scores the experts, `[experts, width]` with `out_in`, no bias. The experts are stacked
-## weights, one `[rows, columns]` matrix per expert as a checkpoint stores it: either fused `gate_up`
-## `[experts, 2 * inner, width]` (`up: none`, the first `inner` rows are the gate and the last `inner` the value) or
-## separate `gate_up` (`[experts, inner, width]`, the gate) and `up` (`some([experts, inner, width])`, the value), and
-## `down` `[experts, width, inner]`.
+## `router` is the `Dense` that scores the experts, `[experts, width]` with `out_in` (or `[width, experts]` without),
+## no bias. The experts are stacked weights, one `[rows, columns]` matrix per expert as a checkpoint stores it: either
+## fused `gate_up` `[experts, 2 * inner, width]` (`up: none`, the first `inner` rows are the gate and the last `inner`
+## the value) or separate `gate_up` (`[experts, inner, width]`, the gate) and `up` (`some([experts, inner, width])`, the
+## value), and `down` `[experts, width, inner]`.
 ## `normalize` makes the gates the softmax over the scores of the picked experts (Granite MoE); without it they are the
 ## picked entries of the softmax over all the experts, which do not add up to 1 (Qwen3 MoE with `norm_topk_prob` off).
 struct Moe
@@ -94,6 +94,10 @@ def check(p: Moe) -> Result[Void]
   gate_up = Tensor.shape(p.gate_up)
   down = Tensor.shape(p.down)
   router = Tensor.shape(p.router.w)
+  if !p.router.out_in
+    router = router.reverse
+  end
+
   case p.up
     some(u) ->
       return error("moe needs gate of [experts, inner, width], got #{gate_up}") if gate_up.size != 3
@@ -116,8 +120,8 @@ def check(p: Moe) -> Result[Void]
       end
   end
 
-  if router != [gate_up[0], gate_up[2]] or !p.router.out_in
-    return error("moe needs a router of [#{gate_up[0]}, #{gate_up[2]}] with out_in, got #{router}")
+  if router != [gate_up[0], gate_up[2]]
+    return error("moe needs a router of [#{gate_up[0]}, #{gate_up[2]}], got #{router}")
   end
 
   ok()

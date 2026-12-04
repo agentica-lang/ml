@@ -65,13 +65,13 @@ def unmerged(
   ps: List[Tensor.Tensor],
   ids: Tensor.Tensor,
 ) -> Result[Tensor.Tensor]
-  with = try Lora.applied(Qwen3.weights(m), try Lora.with_params(adapter, ps))
+  with = try Lora.applied(try Qwen3.weights(m), try Lora.with_params(adapter, ps))
   Qwen3.logits(try Qwen3.with_weights(m, with), Trace.constant(ids))
 end
 
 ## The logits of `rows` from `m` with `adapter` merged in; the merged weights and the logits are closed.
 def merged_logits(m: Qwen3.Qwen3, adapter: Lora.Adapter, rows: List[List[Int]]) -> Result[List[Float]]
-  with = try Lora.merged(Qwen3.weights(m), adapter)
+  with = try Lora.merged(try Qwen3.weights(m), adapter)
   made = adapter.names.map { |name: String| with[name] }
   logits = Qwen3.run(try Qwen3.with_weights(m, with), rows)
   Lift.close(made)
@@ -120,7 +120,7 @@ def test_a_distilbert_with_a_peft_adapter_gives_the_hidden_state_of_peft() -> Re
           adapter = adapter.with(names: adapter.names.map { |name: String| "distilbert.#{name}" })
         end
 
-        merged = try DistilBert.with_weights(m, try Lora.merged(DistilBert.weights(m), adapter))
+        merged = try DistilBert.with_weights(m, try Lora.merged(try DistilBert.weights(m), adapter))
         hidden = try DistilBert.run(merged, encodings)
         try S.expect_close(try S.floats_of(hidden), g.distilbert.hidden, ABS, REL, "#{folder} on #{backend}")
         Lift.close([hidden])
@@ -133,7 +133,7 @@ end
 
 ## The cross-entropy of the next token at every position, with `ps` as the adapter's tensors.
 def loss(m: Qwen3.Qwen3, adapter: Lora.Adapter, ps: List[Tensor.Tensor], b: Data.Batch) -> Result[Tensor.Tensor]
-  with = try Lora.applied(Qwen3.weights(m), try Lora.with_params(adapter, ps))
+  with = try Lora.applied(try Qwen3.weights(m), try Lora.with_params(adapter, ps))
   logits = try Qwen3.logits(try Qwen3.with_weights(m, with), b.inputs)
   Loss.cross_entropy(try Tensor.reshape(logits, [10, 13]), try Tensor.reshape(b.targets, [10]))
 end
@@ -141,7 +141,7 @@ end
 def trains_an_adapter(dir: String, out: String, backend: Tensor.Backend) -> Result[Void]
   g = try golden()
   m = try Qwen3.open("#{dir}/untied", backend)
-  weights = Qwen3.weights(m)
+  weights = try Qwen3.weights(m)
   before: Map[String, List[String]] = {}
   for name in weights.keys
     before = before.put(name, try bits(weights[name]))
@@ -197,9 +197,10 @@ def test_an_adapter_of_an_embedding_table_is_not_saved() -> Result[Void]
     try Test.eq(Qwen3.embeddings(m), ["model.embed_tokens.weight"])
     tied = try Qwen3.open("#{dir}/tiny", S.REF)
     try Test.assert(tied.config.tie_word_embeddings, "tiny has a tied head")
-    try Test.assert(Qwen3.embeddings(tied).all? { |name: String| Qwen3.weights(tied).key?(name) }, "a tied table")
-    try Test.assert(!Qwen3.weights(tied).key?("lm_head.weight"), "a tied head has no weight of its own")
-    adapter = try Lora.init(Qwen3.weights(m), Lora.Config(targets: ["embed_tokens"], r: 2), 1, S.REF)
+    tied_weights = try Qwen3.weights(tied)
+    try Test.assert(Qwen3.embeddings(tied).all? { |name: String| tied_weights.key?(name) }, "a tied table")
+    try Test.assert(!tied_weights.key?("lm_head.weight"), "a tied head has no weight of its own")
+    adapter = try Lora.init(try Qwen3.weights(m), Lora.Config(targets: ["embed_tokens"], r: 2), 1, S.REF)
     try S.expect_error(Lora.save("#{dir}/table", adapter, Qwen3.embeddings(m)), "embedding table")
     ok()
   end
@@ -212,7 +213,7 @@ def test_the_embedding_tables_of_a_distilbert_have_the_names_of_its_weights() ->
       tables = DistilBert.embeddings(m)
       try Test.eq(tables.size, 2)
       for name in tables
-        try Test.assert(DistilBert.weights(m).key?(name), "#{name} is a weight of #{folder}")
+        try Test.assert((try DistilBert.weights(m)).key?(name), "#{name} is a weight of #{folder}")
       end
     end
 

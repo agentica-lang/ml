@@ -336,7 +336,7 @@ def assembled(config: Config, places: List[List[Place]], convs: List[Nn.Conv2d],
   end
 
   width = config.hidden_sizes.last
-  classes = Tensor.shape(head.w)
+  classes = Load.stored(head)
   try expect_shape("classifier.1.weight", [classes[1]], [width])
   if !config.id2label.empty? and config.id2label.size != classes[0]
     return error("id2label names #{config.id2label.size} classes, classifier.1.weight has #{classes[0]}")

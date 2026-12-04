@@ -142,7 +142,7 @@ def int_at(args: List[String], at: Int, fallback: Int) -> Result[Int]
 end
 
 # Every weight.
-def trainable(base: Bert.Bert) -> Result[Params.Split] = Params.split(Bert.weights(base), ->(_) { true })
+def trainable(base: Bert.Bert) -> Result[Params.Split] = Params.split(try Bert.weights(base), ->(_) { true })
 
 def backend_of(name: String) -> Result[Tensor.Backend]
   case name

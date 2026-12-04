@@ -26,7 +26,9 @@ end
 ## (`half_dots`), those that mix a half input with another type (`bad_dots`), those whose inputs are `F32` and read a
 ## weight (`f32_dots`: a small matrix the loader keeps `F32`, a program of `F32` weights, or a half weight widened
 ## first, which `widens` then lists) and those that read none (`other_dots`, over activations and the KV cache); the
-## converts and bitcasts that widen a weight to `F32` (`widens`), and the transposes of a weight (`transposes`). A
+## converts and bitcasts that widen a weight to `F32` (`widens`), and the transposes of a weight (`transposes`).
+## `last_axis_dots` are the half products that contract the last axis of a rank-2 weight (`[out, in]`, as a checkpoint
+## stores it): Neuron transposes such a weight on the TensorE at every run (ml#587). A
 ## product's bytes are those of the weights it reads; a widen's or a transpose's, those of its result. `repeats` are the
 ## non-constant broadcasts from rank 4 to rank 5, as a key or value cache repeated per query head would be (ml#556),
 ## with the bytes of their result: a repeat written another way is not counted.
@@ -37,6 +39,7 @@ struct Audit
   other_dots: List[Finding] = []
   widens: List[Finding] = []
   transposes: List[Finding] = []
+  last_axis_dots: List[Finding] = []
   repeats: List[Finding] = []
 end
 
@@ -91,6 +94,10 @@ def audit(text: String, weights_from: Int) -> Result[Audit]
         out = out.with(bad_dots: out.bad_dots.push(dot))
       elsif kinds.size == 2 and HALVES.include?(kinds[0]) and kinds[0] == kinds[1]
         out = out.with(half_dots: out.half_dots + 1)
+        sides = ["lhs", "rhs"]
+        if (0...2).any? { |k| reads[k] and rank(ins[k]) == 2 and contracted(line, sides[k]).include?(1) }
+          out = out.with(last_axis_dots: out.last_axis_dots.push(dot))
+        end
       elsif kinds.all? { |k| k == "f32" }
         out = out.with(f32_dots: out.f32_dots.push(dot))
       else
@@ -122,7 +129,8 @@ def summary(a: Audit) -> String
   f32 = "f32_dots=#{a.f32_dots.size}/#{bytes(a.f32_dots)}B"
   dots = "half_dots=#{a.half_dots} bad_dots=#{a.bad_dots.size} #{f32} other_dots=#{a.other_dots.size}"
   moved = "widens=#{a.widens.size}/#{bytes(a.widens)}B transposes=#{a.transposes.size}/#{bytes(a.transposes)}B"
-  "#{dots} #{moved} repeats=#{a.repeats.size}/#{bytes(a.repeats)}B"
+  last = "last_axis_dots=#{a.last_axis_dots.size}/#{bytes(a.last_axis_dots)}B"
+  "#{dots} #{moved} #{last} repeats=#{a.repeats.size}/#{bytes(a.repeats)}B"
 end
 
 private
@@ -152,6 +160,13 @@ def signature(line: String) -> String
   parts = line.split(" : (")
   return "" if parts.size < 2
   "(" + parts[parts.size - 1]
+end
+
+# The `side` (`lhs` or `rhs`) contracting dimensions of a `dot_general` line, none when it names none.
+def contracted(line: String, side: String) -> List[Int]
+  parts = line.split("#{side}_contracting_dimensions = [")
+  return [] if parts.size < 2
+  parts[1].split("]")[0].split(",").map { |d| d.strip.to_i.unwrap_or(-1) }
 end
 
 def inputs_of(types: String) -> List[String]

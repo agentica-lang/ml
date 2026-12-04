@@ -492,7 +492,7 @@ def build_dense(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
 ) -> Result[Nn.Dense]
   d = try Load.dense(c, prefix, backend, weights)
-  try build_expect_shape("#{prefix}.weight", d.w, want)
+  try Load.expect_dense("#{prefix}.weight", d, want)
   ok(d)
 end
 

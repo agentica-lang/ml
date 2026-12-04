@@ -106,6 +106,20 @@ class Audit(unittest.TestCase):
         self.assertEqual(got["replicated_head"], ["tensor<1000x4096xbf16>"])
         self.assertIsNone(check.audit("Prompt", EMITTED, PARTITIONED)["reduces_twice_per_layer"])
 
+    def test_only_the_transposes_of_the_tensor_engine_count(self):
+        def matmult(shape, transpose):
+            return {"opcode": "Matmult", "is_transpose": transpose, "ins": [{"access_shape": [1]},
+                                                                           {"access_shape": shape}]}
+
+        bir = {"functions": [{"blocks": [{"instructions": [matmult([128, 512], True), matmult([128, 64], False),
+                                                           {"opcode": "Loop", "body": [matmult([2, 3], True)]}]}]}]}
+        self.assertEqual(check.transposed(bir), 128 * 512 + 6)
+        with self.assertRaises(KeyError):
+            check.transposed({"functions": [{"instructions": [{"opcode": "MatMul", "is_transpose": True}]}]})
+        self.assertEqual(check.smallest_weight(PARTITIONED), 1000 * 4096)
+        held = PARTITIONED.replace("%arg2: tensor<1000x4096xbf16>", "%arg2: tensor<4096x1000xbf16>")
+        self.assertEqual(check.replicated(held, 1000, 4096), ["tensor<4096x1000xbf16>"])
+
     def test_a_module_the_audit_cannot_read_is_no_pass(self):
         unread = check.audit("Decode", EMITTED.replace("tf.aliasing_output", "jax.buffer_donor"), "module {}")["unread"]
         self.assertEqual(len(unread), 3, unread)
@@ -156,6 +170,12 @@ class Compiled(unittest.TestCase):
     def test_the_parts_of_a_split_value_are_not_folded_away(self):
         folded = {f"{pin} {name}": step["self_subtracts"] for pin, name, step in self.steps() if step["self_subtracts"]}
         self.assertEqual(folded, {}, "x - x: a split into bf16 parts whose rounding a pass folded away (ml#587)")
+
+    def test_a_step_transposes_no_weight_on_the_tensor_engine(self):
+        moved = {f"{pin} {name}": f"{step['transposed']} of {step['smallest_weight']}"
+                 for pin, name, step in self.steps()
+                 if step["smallest_weight"] and (step["transposed"] or 0) >= step["smallest_weight"]}
+        self.assertEqual(moved, {}, "elements transposed per run, not fewer than the smallest weight")
 
     def test_a_head_whole_on_every_part_is_a_warning(self):
         whole = [f"{pin} {name}: {len(step['replicated_head'])} x {step['replicated_head'][0]}"

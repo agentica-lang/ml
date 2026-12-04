@@ -163,7 +163,7 @@ end
 
 ## The whole model trained: every weight, the biases and the layer-norm weights without decay.
 def whole(m: DistilBert.DistilBert) -> Result[Trained]
-  split = try Params.split(DistilBert.weights(m), ->(_name: String) { true })
+  split = try Params.split(try DistilBert.weights(m), ->(_name: String) { true })
   decayed = split.names.select { |name: String| decays?(name) }
   ok(
     Trained(
@@ -179,7 +179,7 @@ end
 
 ## A new LoRA adapter trained, the model frozen; the adapter is saved into `dir` as it starts.
 def adapted(m: DistilBert.DistilBert, dir: String) -> Result[Trained]
-  weights = DistilBert.weights(m)
+  weights = try DistilBert.weights(m)
   adapter = try Lora.init(weights, LORA, LORA_SEED, Tensor.backend(m.words.table))
   try Lora.save(dir, adapter, DistilBert.embeddings(m))
   params = try Lora.params(adapter)

@@ -226,7 +226,7 @@ def load_linear(
   allow_bias: Bool = true,
 ) -> Result[Nn.Dense]
   d = try Load.dense(c, prefix, backend, weights)
-  case expect_shape("#{prefix}.weight", d.w, want)
+  case Load.expect_dense("#{prefix}.weight", d, want)
     ok(_) ->
       if not allow_bias and d.b.some?
         Lift.close([d.b.unwrap!])
