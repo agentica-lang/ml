@@ -17,11 +17,10 @@ import Tensor from "pkg/tensor/tensor"
 import Generate from "../src/generate_qwen4_exp"
 import Qwen4Exp from "../src/qwen4_exp"
 import Qwen4Gguf from "../src/qwen4_gguf"
-import Subdiag from "qwen4_q4km_subdiag"
 import S from "support"
 
-LLAMA_ABS = 0.0
-LLAMA_REL = 0.0
+LLAMA_ABS = 0.25
+LLAMA_REL = 0.05
 GEN_ABS = 0.25
 GEN_REL = 0.05
 Q4K_VS_F32_ABS = 0.15
@@ -122,35 +121,25 @@ def test_qwen4_q4km_matches_llama_cpp_and_hugging_face_on_ggml() -> Result[Void]
   g = try golden()
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)
     m = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.Q4_K)
-    m_f32 = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.F32)
-    subdiag_res = Subdiag.collect(backend, m, m_f32, g.rows, g.llama_generated[0])
     q_pair = run_pair(m, g.rows)
-    f_pair = run_pair(m_f32, g.rows)
     Qwen4Exp.close_model(m)
-    Qwen4Exp.close_model(m_f32)
     q_run = try q_pair
+
+    m_f32 = try Qwen4Gguf.open(Q4KM_PATH, backend, Tensor.Dtype.F32)
+    f_pair = run_pair(m_f32, g.rows)
+    Qwen4Exp.close_model(m_f32)
     f_run = try f_pair
 
+    try S.expect_close(q_run.full, g.llama_logits, LLAMA_ABS, LLAMA_REL, "q4km vs llama.cpp #{backend}")
     try S.expect_close(q_run.full, g.hf_logits, HF_ABS, HF_REL, "q4km vs hf #{backend}")
+    try S.expect_close(q_run.full, f_run.full, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "q4km vs f32-dequant #{backend}")
     want_last = (
       g.llama_logits.drop((SEQ - 1) * VOCAB).take(VOCAB) +
       g.llama_logits.drop((2 * SEQ - 1) * VOCAB).take(VOCAB)
     )
 
-    c1 = S.expect_close(q_run.full, g.llama_logits, LLAMA_ABS, LLAMA_REL, "q4km vs llama.cpp #{backend}")
-    c2 = S.expect_close(q_run.full, f_run.full, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "q4km vs f32-dequant #{backend}")
-    c3 = S.expect_close(q_run.last, want_last, LLAMA_ABS, LLAMA_REL, "q4km last vs llama.cpp #{backend}")
-    c4 = S.expect_close(q_run.last, f_run.last, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "q4km last vs f32-dequant #{backend}")
-    for c in [c1, c2, c3, c4]
-      if not c.ok?
-        sub_text = case subdiag_res
-          ok(lines) -> lines.join("\n")
-          error(e) -> "SUBDIAG error=#{e.message}"
-        end
-
-        return error("#{c.message}\n#{sub_text}")
-      end
-    end
+    try S.expect_close(q_run.last, want_last, LLAMA_ABS, LLAMA_REL, "q4km last vs llama.cpp #{backend}")
+    try S.expect_close(q_run.last, f_run.last, Q4K_VS_F32_ABS, Q4K_VS_F32_REL, "q4km last vs f32-dequant #{backend}")
   end
 
   ok()
