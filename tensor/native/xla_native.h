@@ -161,8 +161,9 @@ an_term xla_load(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, i
 an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t format, int64_t dtype, int64_t device);
 
 /* An `F32` buffer `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
-   `path`), read by `pread` in C. When `rows >= 0`, every id must be below `rows` and the table must fit in the file. */
-an_term xla_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, xla_list_Int ids, int64_t rows, int64_t device);
+   `path`), read by `pread` in C. When `has_rows` is true, every id must be below `rows` and the table must fit in the
+   file. */
+an_term xla_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, xla_list_Int ids, bool has_rows, int64_t rows, int64_t device);
 
 /* A buffer on `device` of `shape` and `dtype` with every element `value`, filled in C. */
 an_term xla_filled(an_env *env, xla_list_Int shape, double value, int64_t dtype, int64_t device);
@@ -518,11 +519,13 @@ static an_term xla_native_load_rows(an_env *env, int argc, const an_term *argv) 
   if (!xla_native_open_list_Int(env, argv[4], &a4, &fail))
     return ng_fail_argument(env, &fail, "List[Int]", 4);
   a4.argument = 5;
-  int64_t a5;
-  if (!an_get_int(env, argv[5], &a5)) return an_badarg(env, 5);
+  bool a5;
+  if (!an_get_bool(env, argv[5], &a5)) return an_badarg(env, 5);
   int64_t a6;
   if (!an_get_int(env, argv[6], &a6)) return an_badarg(env, 6);
-  return xla_load_rows(env, a0, a1, a2, a3, a4, a5, a6);
+  int64_t a7;
+  if (!an_get_int(env, argv[7], &a7)) return an_badarg(env, 7);
+  return xla_load_rows(env, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
 static an_term xla_native_filled(an_env *env, int argc, const an_term *argv) {
@@ -645,7 +648,7 @@ static const an_function xla_native_functions[] = {
   {"upload", "(List[Int], List[Float], Int, Int) -> Result[Buffer]", xla_native_upload, AN_DIRTY},
   {"load", "(String, Int, List[Int], Int, Int, Int) -> Result[Buffer]", xla_native_load, AN_DIRTY},
   {"from_bytes", "(Bytes, List[Int], Int, Int, Int) -> Result[Buffer]", xla_native_from_bytes, AN_DIRTY},
-  {"load_rows", "(String, Int, Int, Int, List[Int], Int, Int) -> Result[Buffer]", xla_native_load_rows, AN_DIRTY},
+  {"load_rows", "(String, Int, Int, Int, List[Int], Bool, Int, Int) -> Result[Buffer]", xla_native_load_rows, AN_DIRTY},
   {"filled", "(List[Int], Float, Int, Int) -> Result[Buffer]", xla_native_filled, AN_DIRTY},
   {"copy", "(Buffer, Int) -> Result[Buffer]", xla_native_copy, AN_DIRTY},
   {"readback", "(Buffer) -> Result[List[Float]]", xla_native_readback, AN_DIRTY},

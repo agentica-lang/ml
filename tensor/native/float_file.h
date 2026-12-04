@@ -806,19 +806,23 @@ static inline bool ff_row_width(int64_t format, int64_t row_bytes, int64_t *widt
 }
 
 /* Reads `id_count` rows `ids` (each `row_bytes` bytes of `format`, starting at `offset` of `path`) via `pread` and
-   decodes them as F32 into `dest` (`id_count * width` floats). When `table_rows >= 0`, checks `table_rows` against the
-   file size and requires every id < `table_rows`; `-1` leaves `table_rows` unspecified. False with the reason in `why`. */
+   decodes them as F32 into `dest` (`id_count * width` floats). When `has_rows` is true, checks `table_rows` against
+   the file size and requires every id < `table_rows`. False with the reason in `why`. */
 static inline bool ff_read_rows(const char *path, size_t path_len, int64_t offset, int64_t row_bytes, int64_t format,
-                                const int64_t *ids, int64_t id_count, int64_t table_rows, float *dest, char *why,
-                                size_t why_len) {
+                                const int64_t *ids, int64_t id_count, bool has_rows, int64_t table_rows, float *dest,
+                                char *why, size_t why_len) {
   int64_t width, file_size, i, blocks = 0;
   uint8_t *raw = NULL;
   int fd;
 
   if (!ff_row_width(format, row_bytes, &width, why, why_len)) return false;
-  if (offset < 0 || id_count < 0 || table_rows < -1) {
-    snprintf(why, why_len, "rows_from_file needs offset >= 0, id_count >= 0 and rows >= -1, got %lld, %lld, %lld",
-             (long long)offset, (long long)id_count, (long long)table_rows);
+  if (offset < 0 || id_count < 0) {
+    snprintf(why, why_len, "rows_from_file needs offset >= 0 and non-negative id count, got %lld and %lld",
+             (long long)offset, (long long)id_count);
+    return false;
+  }
+  if (has_rows && table_rows < 0) {
+    snprintf(why, why_len, "rows_from_file needs rows of 0 or more, got %lld", (long long)table_rows);
     return false;
   }
   fd = ff_open_stat(path, path_len, &file_size, why, why_len);
@@ -829,7 +833,7 @@ static inline bool ff_read_rows(const char *path, size_t path_len, int64_t offse
              (long long)file_size, (long long)offset);
     return false;
   }
-  if (table_rows >= 0) {
+  if (has_rows) {
     if (table_rows > (INT64_MAX - offset) / row_bytes) {
       close(fd);
       snprintf(why, why_len, "%lld rows of %lld bytes at %lld reach past what an Int counts", (long long)table_rows,
@@ -852,7 +856,7 @@ static inline bool ff_read_rows(const char *path, size_t path_len, int64_t offse
   for (i = 0; i < id_count; i++) {
     int64_t id = ids[i];
 
-    if (id < 0 || (table_rows >= 0 && id >= table_rows)) {
+    if (id < 0 || (has_rows && id >= table_rows)) {
       close(fd);
       snprintf(why, why_len, "row id %lld is out of range", (long long)id);
       return false;

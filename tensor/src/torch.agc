@@ -204,7 +204,7 @@ def rows_from_file(
   end
 
   one(device, Types.Dtype.F32, shape) do
-    Raw.load_rows(path, offset, row_bytes, Types.file_code(format), ids, rows.unwrap_or(-1))
+    Raw.load_rows(path, offset, row_bytes, Types.file_code(format), ids, rows.some?, rows.unwrap_or(0))
   end
 end
 

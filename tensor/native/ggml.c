@@ -737,7 +737,7 @@ an_term ggml_from_bytes(an_env *env, int64_t device, ng_buf data, ggml_list_Int 
 }
 
 an_term ggml_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset, int64_t row_bytes, int64_t format,
-                       ggml_list_Int ids, int64_t rows) {
+                       ggml_list_Int ids, bool has_rows, int64_t rows) {
   char why[FF_PATH_MAX + 160];
   int64_t width, dim, i = 0;
   int64_t ne[GGML_MAX_DIMS] = {1, 1, 1, 1};
@@ -775,8 +775,8 @@ an_term ggml_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset,
     free(row_ids);
     return tg_error(env, "out of memory");
   }
-  read = ff_read_rows(path.data, path.len, offset, row_bytes, format, row_ids, (int64_t)count, rows, (float *)host,
-                      why, sizeof why);
+  read = ff_read_rows(path.data, path.len, offset, row_bytes, format, row_ids, (int64_t)count, has_rows, rows,
+                      (float *)host, why, sizeof why);
   free(row_ids);
   if (!read) {
     if (!in_place) free(host);

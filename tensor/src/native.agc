@@ -62,7 +62,8 @@ extern module "torch"
   ## @fresh
   compute def from_bytes(data: Bytes, shape: List[Int], format: Int, dtype: Int) -> Result[TensorHandle]
   ## An `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
-  ## `path`), read by `pread` in C. When `rows >= 0`, every id must be below `rows` and the table must fit in the file.
+  ## `path`), read by `pread` in C. When `has_rows` is true, every id must be below `rows` and the table must fit in the
+  ## file.
   ## @fresh
   compute def load_rows(
     path: String,
@@ -70,6 +71,7 @@ extern module "torch"
     row_bytes: Int,
     format: Int,
     ids: List[Int],
+    has_rows: Bool,
     rows: Int,
   ) -> Result[TensorHandle]
   ## Elementwise `a + b`, two tensors of one shape.

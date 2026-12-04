@@ -293,7 +293,7 @@ def rows_from_file(
   end
 
   made("rows_from_file", shape, Types.Dtype.F32, device) do
-    XlaRaw.load_rows(path, offset, row_bytes, Types.file_code(format), ids, rows.unwrap_or(-1), at.index)
+    XlaRaw.load_rows(path, offset, row_bytes, Types.file_code(format), ids, rows.some?, rows.unwrap_or(0), at.index)
   end
 end
 

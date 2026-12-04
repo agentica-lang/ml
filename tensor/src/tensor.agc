@@ -423,28 +423,6 @@ def rows_from_file(
     return error("rows_from_file reads F32, F16, BF16 or quantized files: U8 is for from_bytes")
   end
 
-  return error("rows_from_file needs an offset of 0 or more, got #{offset}") if offset < 0
-  width = try Types.row_width(format, row_bytes)
-  _ = try Types.volume([ids.size, width])
-  case rows
-    some(n) ->
-      return error("rows_from_file needs rows of 0 or more, got #{n}") if n < 0
-      if n > 0 and row_bytes > (9223372036854775807 - offset) / n
-        return error(
-          "rows_from_file: #{n} rows of #{row_bytes} bytes at offset #{offset} reach past what an Int counts",
-        )
-      end
-
-      for id in ids
-        return error("rows_from_file: row id #{id} is out of range for #{n} rows") if id < 0 or id >= n
-      end
-
-    none ->
-      for id in ids
-        return error("rows_from_file: row id #{id} is out of range") if id < 0
-      end
-  end
-
   case backend
     Types.Backend.Reference -> Reference.rows_from_file(path, offset, row_bytes, format, ids, rows)
     Types.Backend.Torch(device) -> Torch.rows_from_file(device, path, offset, row_bytes, format, ids, rows)

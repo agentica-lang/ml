@@ -499,7 +499,7 @@ an_term torch_from_bytes(an_env *env, ng_buf data, torch_list_Int shape, int64_t
 }
 
 an_term torch_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, torch_list_Int ids,
-                        int64_t rows) {
+                        bool has_rows, int64_t rows) {
   char why[FF_PATH_MAX + 160];
   int64_t width, dim;
   std::vector<int64_t> row_ids;
@@ -514,7 +514,7 @@ an_term torch_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_by
     int64_t count = static_cast<int64_t>(row_ids.size());
     if (count > 0 && width > INT64_MAX / 4 / count) return error_text(env, "the tensor is too large");
     torch::Tensor built = torch::empty({count, width}, torch::TensorOptions().dtype(torch::kFloat32));
-    if (!ff_read_rows(path.data, path.len, offset, row_bytes, format, row_ids.data(), count, rows,
+    if (!ff_read_rows(path.data, path.len, offset, row_bytes, format, row_ids.data(), count, has_rows, rows,
                       built.data_ptr<float>(), why, sizeof why)) {
       return error_text(env, why);
     }

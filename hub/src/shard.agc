@@ -79,8 +79,8 @@ def shape(shard: Shard, name: String) -> Result[List[Int]]
 end
 
 ## The tensor `name` of `shard`: F32, F16 and BF16 as `F32` (as `F16` with `dtype: F16`, a half weight of the ggml
-## backend, `Tensor.from_file`), a Q8_0, Q4_K or Q6_K one dequantized to `F32` (as the dtype of its own type, a quantized
-## weight of the ggml backend that keeps the blocks; no other file dtype has that form), any other dtype as the file has it, whatever
+## backend, `Tensor.from_file`), a Q8_0, Q5_0, Q4_K or Q6_K one dequantized to `F32` (as the dtype of its own type for Q8_0,
+## Q4_K or Q6_K, a quantized weight of the ggml backend that keeps the blocks; no other file dtype has that form), any other dtype as the file has it, whatever
 ## `dtype` says (only a float file has a half form), except an F64 tensor on ggml, which holds no F64: it comes as `F32`,
 ## silently (a value beyond F32 is an infinity). `split` splits an F32, F16, BF16 or quantized one over a group of XLA
 ## devices (`Tensor.from_file`); a tensor of any other dtype does not split.

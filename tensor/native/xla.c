@@ -887,7 +887,7 @@ an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t for
 }
 
 an_term xla_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, xla_list_Int ids,
-                      int64_t rows, int64_t device) {
+                      bool has_rows, int64_t rows, int64_t device) {
   int64_t dims[2], width, dim, i = 0;
   size_t count = ids.len;
   char why[FF_PATH_MAX + 160];
@@ -916,8 +916,8 @@ an_term xla_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_byte
     free(row_ids);
     return failed(env, "out of memory");
   }
-  read = ff_read_rows(path.data, path.len, offset, row_bytes, format, row_ids, (int64_t)count, rows, values, why,
-                      sizeof why);
+  read = ff_read_rows(path.data, path.len, offset, row_bytes, format, row_ids, (int64_t)count, has_rows, rows, values,
+                      why, sizeof why);
   free(row_ids);
   if (!read) {
     free(values);

@@ -153,7 +153,7 @@ def rows_from_file(
   end
 
   made("rows_from_file", device, shape, Types.Dtype.F32) do
-    GgmlRaw.load_rows(code, path, offset, row_bytes, Types.file_code(format), ids, rows.unwrap_or(-1))
+    GgmlRaw.load_rows(code, path, offset, row_bytes, Types.file_code(format), ids, rows.some?, rows.unwrap_or(0))
   end
 end
 

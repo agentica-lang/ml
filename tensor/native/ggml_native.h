@@ -176,8 +176,9 @@ an_term ggml_load(an_env *env, int64_t device, ng_str path, int64_t offset, ggml
 an_term ggml_from_bytes(an_env *env, int64_t device, ng_buf data, ggml_list_Int shape, int64_t format, int64_t held);
 
 /* An `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
-   `path`), read by `pread` in C. When `rows >= 0`, every id must be below `rows` and the table must fit in the file. */
-an_term ggml_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, ggml_list_Int ids, int64_t rows);
+   `path`), read by `pread` in C. When `has_rows` is true, every id must be below `rows` and the table must fit in the
+   file. */
+an_term ggml_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, ggml_list_Int ids, bool has_rows, int64_t rows);
 
 /* A tensor of `shape` on `device` with every element `value`, filled in C,
    so a large fill never crosses as a list. */
@@ -598,9 +599,11 @@ static an_term ggml_native_load_rows(an_env *env, int argc, const an_term *argv)
   if (!ggml_native_open_list_Int(env, argv[5], &a5, &fail))
     return ng_fail_argument(env, &fail, "List[Int]", 5);
   a5.argument = 6;
-  int64_t a6;
-  if (!an_get_int(env, argv[6], &a6)) return an_badarg(env, 6);
-  return ggml_load_rows(env, a0, a1, a2, a3, a4, a5, a6);
+  bool a6;
+  if (!an_get_bool(env, argv[6], &a6)) return an_badarg(env, 6);
+  int64_t a7;
+  if (!an_get_int(env, argv[7], &a7)) return an_badarg(env, 7);
+  return ggml_load_rows(env, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
 static an_term ggml_native_filled(an_env *env, int argc, const an_term *argv) {
@@ -862,7 +865,7 @@ static const an_function ggml_native_functions[] = {
   {"upload", "(Int, List[Int], List[Float], Bool) -> Result[TensorHandle]", ggml_native_upload, AN_DIRTY},
   {"load", "(Int, String, Int, List[Int], Int, Int) -> Result[TensorHandle]", ggml_native_load, AN_DIRTY},
   {"from_bytes", "(Int, Bytes, List[Int], Int, Int) -> Result[TensorHandle]", ggml_native_from_bytes, AN_DIRTY},
-  {"load_rows", "(Int, String, Int, Int, Int, List[Int], Int) -> Result[TensorHandle]", ggml_native_load_rows, AN_DIRTY},
+  {"load_rows", "(Int, String, Int, Int, Int, List[Int], Bool, Int) -> Result[TensorHandle]", ggml_native_load_rows, AN_DIRTY},
   {"filled", "(Int, List[Int], Float, Bool) -> Result[TensorHandle]", ggml_native_filled, AN_DIRTY},
   {"on_cpu", "(TensorHandle) -> Bool", ggml_native_on_cpu, AN_SHORT},
   {"mixed_runs", "() -> Int", ggml_native_mixed_runs, AN_SHORT},
