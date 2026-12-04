@@ -73,11 +73,14 @@ def slotted(g: Generate.Generator) -> Result[Paired]
   ok(Paired(ids: ids, lie: lie))
 end
 
-## Two prompts prefilled together into slots 0 and 1 (`Generate.prefill_slots`), then three steps of both over the
-## slots: the ids of each row, and the axis the slots' keys lie split along over a group (none on one device).
+## Two prompts prefilled together into slots 0 and 1 (`Generate.prefill_slots`), into fresh slots and again into the
+## same slots once they hold caches and are free (the graph serving runs), then three steps of both over the slots:
+## the ids of each row, and the axis the slots' keys lie split along over a group (none on one device).
 def prefilled(g: Generate.Generator) -> Result[Paired]
   prompts = [Generate.SlotPrompt(slot: 0, ids: [1, 5, 2]), Generate.SlotPrompt(slot: 1, ids: [4, 4, 9, 2, 7, 1])]
-  first = try Generate.prefill_slots(g, try Generate.open_slots(2), prompts)
+  fresh = try Generate.prefill_slots(g, try Generate.open_slots(2), prompts)
+  first = try Generate.prefill_slots(g, Generate.release_slot(Generate.release_slot(fresh.slots, 0), 1), prompts)
+  return error("prefill into used slots: #{first.ids}, into fresh ones: #{fresh.ids}") if first.ids != fresh.ids
   slots = first.slots
   ids = first.ids.map { |id| [id] }
   for _ in 0...3

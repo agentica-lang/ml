@@ -1086,6 +1086,11 @@ def test_xla_prompts_prefilled_together_into_slots_give_the_ids_of_each_alone() 
         )
 
         try Test.error?(Generate.prefill_slots(g, first.slots, [Generate.SlotPrompt(slot: 1, ids: [3])]))
+        # slots that hold caches never grow here: a prompt longer than their rows is refused, the slots kept
+        try Test.error?(
+          Generate.prefill_slots(g, first.slots, [Generate.SlotPrompt(slot: 2, ids: List.repeat(1, 16))]),
+        )
+
         later = try Generate.prefill_slots(g, first.slots, [Generate.SlotPrompt(slot: 2, ids: prompts[2])])
         got = [[first.ids[0]], [first.ids[1]], [later.ids[0]]]
         slots = later.slots
@@ -1117,7 +1122,9 @@ def test_xla_prompts_prefilled_together_into_slots_give_the_ids_of_each_alone() 
         # into used slots the graph writes the caches in place, and sealed plans without a graph refuse it before
         # it runs
         texts = try Generate.plan_texts(g)
-        for key in texts.keys.select { |k| k.start_with?("slots prefill ") and k.end_with?(" false") }
+        used = texts.keys.select { |k| k.start_with?("slots prefill ") and k.end_with?(" false") }
+        try Test.assert(!used.empty?, "no prefill into used slots in #{texts.keys}")
+        for key in used
           try Test.eq(texts[key].split("tf.aliasing_output").size - 1, 2 * m.config.num_hidden_layers)
         end
 
@@ -1128,7 +1135,7 @@ def test_xla_prompts_prefilled_together_into_slots_give_the_ids_of_each_alone() 
           "a warmed prefill",
         )
 
-        three = (0...3).map { |k| Generate.SlotPrompt(slot: k, ids: short) }
+        three = [0, 2, 3].map { |k| Generate.SlotPrompt(slot: k, ids: short) }
         try Test.assert(!Generate.prefill_ready?(g, Generate.release_slot(slots, 2), three), "an unwarmed prefill")
         Generate.close_slots(slots)
         Generate.close(g)

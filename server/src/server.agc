@@ -575,7 +575,9 @@ end
 ## the prompts (a 1-token prompt, and for every room `8, 16, ...` up to the capacity of `warm`, within the model's
 ## positions, a prompt that fills it); then the growth of a cache of each smaller room to each room; then the decode
 ## steps, those of `warmup` and for every batch width of the run (`Serving.widths`) the step that grows a cache of
-## half a room to it. The replicas meet after the prompts and after the growths (`meet`), so the compiles of a group
+## half a room to it. Over slots the growths are the fills of each prompt, and the prompts prefilled together
+## (`prefill_jobs`) are a group after them. The replicas meet after the prompts, the growths and the prompts prefilled
+## together (`meet`), so the compiles of a group
 ## run at once. With `at_once` above 1 each group first compiles in up to `at_once` tasks (`precompiled`, ml#547). A
 ## plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished.
 def warm_grouped(

@@ -399,7 +399,8 @@ end
 ## tokens, so a padded token after a prompt changes none of its answers, and the rows it writes past the prompt are
 ## rows no step reads before the slot's own next step writes them. The ids are those `step` gives each prompt alone. A
 ## refusal before the step (a backend without slots, a slot that is not free or given twice, a prompt with no room for
-## its answer) leaves `slots` with the caller; once the step starts they are consumed, even when it fails.
+## its answer, slots that hold caches with fewer rows than the prompts need: they never grow here) leaves `slots` with
+## the caller; once the step starts they are consumed, even when it fails.
 def prefill_slots(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> Result[SlotStep]
   c = core(g)
   s = c.stepper
@@ -419,7 +420,11 @@ def prefill_slots(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> Resu
   longest = prompts.map { |p| p.ids.size }.max.unwrap!
   span = prompt_span(g, longest)
   room = prefill_room(g, slots, longest)
-  ready = try slots_grown(c, slots, room)
+  if grows?(slots, room)
+    return error("prefill_slots: the slots hold #{slot_room(slots)} rows, the prompts need #{room}")
+  end
+
+  ready = slots
   fed = prompt_inputs(prompts, span, s.backend)
   if not fed.ok?
     close_slots(ready)
@@ -478,12 +483,16 @@ end
 ## The length `prefill_slots` pads prompts of at most `longest` ids to (`Padded.capacity`): one plan per span.
 def prompt_span(g: Generator, longest: Int) -> Int = Padded.capacity(longest, core(g).stepper.limit)
 
-## Whether `prefill_slots(g, slots, prompts)` would run its graph now: a sealed generator without its plan, or plans
-## busy past the lookup's wait, refuse it, and a caller then runs the prompts alone instead of losing `slots`.
+## Whether `prefill_slots(g, slots, prompts)` would run its graph now: slots too short for the prompts, a sealed
+## generator without its plan, or plans busy past the lookup's wait refuse it, and a caller then runs the prompts
+## alone instead of losing `slots`.
 def prefill_ready?(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> Bool
   return false if prompts.empty?
+  return false if grows?(slots, prefill_room(g, slots, prompts.map { |p| p.ids.size }.max.unwrap!))
   Stepping.ready?(core(g).plans, prefill_key(g, slots, prompts))
 end
+
+def grows?(slots: Slots, room: Int) -> Bool = !slots.keys.empty? and slot_room(slots) < room
 
 ## The rows of every slot after `prefill_slots` of prompts of at most `longest` ids into `slots`.
 def prefill_room(g: Generator, slots: Slots, longest: Int) -> Int
