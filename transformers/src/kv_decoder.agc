@@ -676,8 +676,27 @@ def attend_cached(
     key = try Tensor.set_rows(old.unwrap!.key, heads.key, reading.positions)
     value = try Tensor.set_rows(old.unwrap!.value, heads.value, reading.positions)
   else
-    key = try Padded.written(try Stepping.widened(old.map { |kv| kv.key }), heads.key, reading.spread.unwrap!, 2)
-    value = try Padded.written(try Stepping.widened(old.map { |kv| kv.value }), heads.value, reading.spread.unwrap!, 2)
+    heads_axis: Optional[Int] = none
+    if req.split
+      heads_axis = some(HEADS)
+    end
+
+    key = try Padded.written(
+      try Stepping.widened(old.map { |kv| kv.key }),
+      heads.key,
+      reading.spread.unwrap!,
+      2,
+      split: heads_axis,
+    )
+
+    value = try Padded.written(
+      try Stepping.widened(old.map { |kv| kv.value }),
+      heads.value,
+      reading.spread.unwrap!,
+      2,
+      split: heads_axis,
+    )
+
     # a cache made here lies split by heads over a group of devices; one written in place lies as the cache it was
     # written into
     key = try kept(key, req.split)

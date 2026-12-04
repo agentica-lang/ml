@@ -200,7 +200,7 @@ def last_readers(order: List[Types.Tensor]) -> Result[Map[Ref, Int]]
 end
 
 ## The nodes whose values `evaluate` does not free after their last reader: the inputs it was given, the outputs, the
-## constants (a caller's tensor), and `stop_grad` and `to_device`, which answer the tensor they were given.
+## constants (a caller's tensor), and `stop_grad`, `keep_split` and `to_device`, which answer the tensor they were given.
 def pinned(order: List[Types.Tensor], outs: List[Types.Tensor], env: Map[Ref, Types.Tensor]) -> Result[Set[Ref]]
   kept = Set.new(env.keys)
   for o in outs
@@ -213,6 +213,7 @@ def pinned(order: List[Types.Tensor], outs: List[Types.Tensor], env: Map[Ref, Ty
     case n.op
       Types.Op.Constant(_) -> kept = kept.add(n.id)
       Types.Op.StopGrad -> alias = true
+      Types.Op.KeepSplit(_) -> alias = true
       Types.Op.ToDevice(_) -> alias = true
       _ -> nil
     end

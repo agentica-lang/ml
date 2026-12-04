@@ -30,6 +30,7 @@ def test_functions_over_split_tensors_answer_as_on_one_device() -> Result[Void]
       "round trip of a middle axis true",
       "by columns true",
       "by rows true",
+      "heads true",
       "mlp true",
       "to one device true true",
       "one device in a split run input 0: the compiled function takes it whole on each of Neuron(0), Neuron(1), got it on one device",

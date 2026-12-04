@@ -103,6 +103,7 @@ def project(
     none -> nil
   end
 
+  q = try Tensor.keep_split(q, 1)
   ok(Heads(query: q, key: k, value: v, gate: try head_gate_of(p, q, queries, asked.gate)))
 end
 
@@ -266,7 +267,7 @@ def split_heads(x: Tensor.Tensor, heads: Int, norm: Optional[Norm.LayerNorm] = n
   shape = Tensor.shape(x)
   return error("attention needs a rank-3 input, got #{shape}") if shape.size != 3
   return error("attention needs width #{shape[2]} divisible by #{heads} heads") if heads < 1 or shape[2] % heads != 0
-  split = try Tensor.reshape(x, [shape[0], shape[1], heads, shape[2] / heads])
+  split = try Tensor.reshape(try Tensor.keep_split(x, 2), [shape[0], shape[1], heads, shape[2] / heads])
   Tensor.permute(try normalized(norm, split), [0, 2, 1, 3])
 end
 
@@ -282,7 +283,7 @@ def query_heads(p: Attention, queries: Tensor.Tensor) -> Result[Asked]
   end
 
   head = shape[2] / (2 * p.heads)
-  pairs = try Tensor.reshape(projected, [shape[0], shape[1], p.heads, 2 * head])
+  pairs = try Tensor.reshape(try Tensor.keep_split(projected, 2), [shape[0], shape[1], p.heads, 2 * head])
   query = try Tensor.slice(pairs, [0, 0, 0, 0], [shape[0], shape[1], p.heads, head])
   gate = try Tensor.slice(pairs, [0, 0, 0, head], [shape[0], shape[1], p.heads, 2 * head])
   ok(
@@ -295,7 +296,10 @@ end
 
 def merge_heads(x: Tensor.Tensor) -> Result[Tensor.Tensor]
   shape = Tensor.shape(x)
-  Tensor.reshape(try Tensor.permute(x, [0, 2, 1, 3]), [shape[0], shape[2], shape[1] * shape[3]])
+  Tensor.reshape(
+    try Tensor.keep_split(try Tensor.permute(x, [0, 2, 1, 3]), 2),
+    [shape[0], shape[2], shape[1] * shape[3]],
+  )
 end
 
 def normalized(norm: Optional[Norm.LayerNorm], x: Tensor.Tensor) -> Result[Tensor.Tensor]

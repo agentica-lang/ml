@@ -245,6 +245,56 @@ def test_the_qwen4_fused_splits_cover_their_fused_dims_with_no_gap_or_overlap() 
   Test.assert(not ShapeRules.splits_cover?([], 6), "empty list refused")
 end
 
+## The device that holds the element at row-major offset `i` of `shape` split along `axis` over `parts` devices.
+def holder(shape: List[Int], axis: Int, parts: Int, i: Int) -> Int
+  after = 1
+  for k in (axis + 1)...shape.size
+    after *= shape[k]
+  end
+
+  ((i / after) % shape[axis]) / (shape[axis] / parts)
+end
+
+## A reshape keeps a split where `split_landing` says: every element lies on the same device before and after, the
+## heads of a projection, a GQA fold, a merge and the rows of a cache write included. A reshape whose parts do not
+## land whole has no landing.
+def test_a_split_lands_where_every_element_keeps_its_device() -> Result[Void]
+  # from, to, axis, parts
+  cases = [
+    [[1, 4096], [1, 1, 32, 128], [1], [2]],
+    [[2, 1, 32, 128], [2, 1, 4096], [2], [2]],
+    [[1, 32, 1, 128], [1, 8, 4, 128], [1], [2]],
+    [[2, 32, 3, 8], [2, 8, 12, 8], [1], [4]],
+    [[8, 1, 8, 16], [8, 128], [2], [2]],
+    [[6, 64], [6, 1, 8, 8], [1], [2]],
+  ]
+
+  for c in cases
+    from = c[0]
+    to = c[1]
+    axis = c[2][0]
+    parts = c[3][0]
+    at = ShapeRules.split_landing(from, to, axis, parts)
+    try Test.assert(at >= 0, "no landing for #{c}")
+    n = 1
+    for d in from
+      n *= d
+    end
+
+    for i in 0...n
+      try Test.eq(holder(to, at, parts, i), holder(from, axis, parts, i))
+    end
+  end
+
+  # the split axis is not the leading factor, an uneven length, and an axis out of range
+  try Test.eq(ShapeRules.split_landing([4, 6], [24], 1, 2), -1)
+  try Test.eq(ShapeRules.split_landing([2, 6], [2, 2, 3], 1, 2), 1)
+  try Test.eq(ShapeRules.split_landing([2, 6], [2, 3, 2], 1, 2), -1)
+  try Test.eq(ShapeRules.split_landing([2, 6], [12], 1, 2), -1)
+  try Test.eq(ShapeRules.split_landing([2, 3], [2, 3], 1, 2), -1)
+  Test.eq(ShapeRules.split_landing([2, 4], [2, 4], 2, 2), -1)
+end
+
 def test_the_ple_table_offsets_and_row_bounds() -> Result[Void]
   # Real Qwen4-35B-A3B Q5_0 table: width 128 in 32-value, 22-byte blocks = 88 bytes/row
   row_bytes = ShapeRules.ple_row_bytes(128, 32, 22)
