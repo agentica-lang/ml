@@ -1229,3 +1229,13 @@ may take the other one, so a seed gives the host's ids up to that rounding
 node A/B with `bench_qwen` `SAMPLE=1` measures it). A window over
 `Sample.MAX_CANDIDATES` (a larger `top_k`) draws on the host: the sums are `[K,
 K]`. `AGENTICA_ML_HOST_DRAW=1` draws on the host instead.
+
+On XLA `generate` also reads each id one step behind (ml#493,
+`KvDecoder.step_held`, `Stepping.Held`): a step's head (the pick or the draw,
+`[1]` floats) stays on the device and is the next step's input, converted to
+`I32` in the graph (a plan of its own, tagged `carried`), and the host reads it
+once the next step is asked for. A stop id is found one step late and the step
+after it is thrown away; no step starts past `max_new`. The run of a program
+waits for the device (`xla.c`), so what this saves is the read and the upload of
+the id between two steps, not an overlap of host and device.
+`AGENTICA_ML_READ_BEHIND=0` reads each id before the next step.
