@@ -643,7 +643,7 @@ end
 
 ## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id (`stop`, such as `<|im_end|>`).
 ## Greedy (the choice runs in the graph) unless `sampling` says how to draw (`Stepping.generate`): then each step reads
-## the largest logits and `Sample.pick_top` draws among them. The prompt and the new ids must fit
+## the largest logits and `Sample.pick_top` draws among them, or on XLA draws in the graph (`step_draw`). The prompt and the new ids must fit
 ## `max_position_embeddings`. `sight` is the images of the prompt (`start`).
 def generate[M](
   g: Core[M],

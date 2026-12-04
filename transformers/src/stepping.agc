@@ -176,7 +176,7 @@ end
 ## the temperature and `top_p`. The ids more than `Sample.SPAN` below the largest scaled logit are cut, then those
 ## whose mass before them reaches `top_p`, and the draw is the first id whose cumulative mass passes the uniform share
 ## of what is left. The sums are a matmul by a triangle of ones, in F32 where the host draws in F64: a draw within
-## rounding of the edge between two ids may take the other one.
+## rounding of the edge between two ids may take the other one. A largest logit that is not finite draws -1.
 def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Tensor]
   backend = Tensor.backend(top)
   f32 = Tensor.Dtype.F32
@@ -216,7 +216,18 @@ def drawn(top: Tensor.Tensor, k: Int, inputs: Tensor.Tensor) -> Result[Tensor.Te
   )
 
   chosen_at = try Tensor.where(try Tensor.lt(at, last), at, last)
-  Tensor.gather(ids, try Tensor.to_dtype(chosen_at, Tensor.Dtype.I32))
+  id = try Tensor.gather(ids, try Tensor.to_dtype(chosen_at, Tensor.Dtype.I32))
+  # a NaN among the candidates, or a largest one that is not finite (nothing but -inf), draws -1, which `chosen`
+  # refuses, as the host refuses them
+  nans = try Tensor.sum(try Tensor.sub(ones, try Tensor.to_dtype(try Tensor.eq(values, values), f32)), some([0]), true)
+  first = try Tensor.max(scaled, some([0]), true)
+  zero = try Tensor.full([1], Tensor.Values.Float(0.0), f32, backend)
+  finite = try Tensor.to_dtype(try Tensor.eq(try Tensor.sub(first, first), zero), f32)
+  clean = try Tensor.to_dtype(try Tensor.eq(nans, zero), f32)
+  one = try Tensor.full([1], Tensor.Values.Float(1.0), f32, backend)
+  some_left = try Tensor.sub(one, try Tensor.to_dtype(try Tensor.lt(last, zero), f32))
+  usable = try Tensor.mul(try Tensor.mul(finite, clean), some_left)
+  Tensor.where(try Tensor.eq(usable, zero), try Tensor.full([1], Tensor.Values.Float(-1.0), f32, backend), id)
 end
 
 ## The sums of `weights` (`[k]`) by `triangle` (`[k, k]`): entry `j` is the sum of the weights `i` whose row `i` of
@@ -605,7 +616,8 @@ end
 
 ## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id (`stop`, such as `<|im_end|>`).
 ## Greedy (the choice runs in the graph) unless `sampling` says how to draw: then each step reads the largest logits
-## (cut in the graph) and `Sample.pick_top` draws among them, the same ids for the same seed (up to float noise). An
+## (cut in the graph) and `Sample.pick_top` draws among them, or, with `Decoder.draw` (XLA), the graph draws by the same
+## rules and only the id is read; the same ids for the same seed (up to float noise). An
 ## unusable `sampling` (`Sample.check`) is an error before the first step, also at temperature 0. The prompt and the new
 ## ids must fit the positions of the model (`Decoder.limit`).
 def generate[C](

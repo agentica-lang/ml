@@ -26,6 +26,9 @@ import XlaDevice from "pkg/tensor/xla_device"
 ## How far from the edge of two ids a draw lies for the graph's F32 draw to be the host's.
 DRAW_MARGIN = 1.0e-4
 
+## A masked logit: the float overflows to it.
+MINUS_INF = 0.0 - 1.0e308 * 10.0
+
 ABS = 0.000000001
 REL = 0.000000001
 
@@ -1228,61 +1231,88 @@ end
 ## uniform number lies more than `DRAW_MARGIN` from the edge of two ids (most of them), it is the id `Sample.pick_top`
 ## draws on the host. The graph sums in F32, the host in F64, so a draw nearer the edge may take the other id.
 def test_a_draw_in_the_graph_is_the_draw_of_the_host() -> Result[Void]
-  for backend in [S.REF] + try S.xla_backends()
-    # the reference backend runs each sum element by element: fewer ids and draws
-    vocab = 256
-    rounds = 40
-    if backend == S.REF
-      vocab = 24
-      rounds = 4
-    end
+  # the reference backend runs each sum element by element: few ids and draws
+  draw_cases(S.REF, 24, 4)
+end
 
-    state = 7
-    logits: List[Float] = []
-    for _ in 0...vocab
-      state = Sample.next(state)
-      logits = logits.push((state % 10007).to_f / 1000.0)
-    end
+## `test_a_draw_in_the_graph_is_the_draw_of_the_host` on XLA, with masked ids, and a NaN or nothing but masked ids
+## as an error.
+def test_a_draw_in_the_graph_is_the_draw_of_the_host_on_xla() -> Result[Void]
+  for backend in try S.xla_backends()
+    try draw_cases(backend, 256, 20)
+  end
 
-    x = try Tensor.from_list(logits.map { |v| Tensor.Values.Float(v) }, [vocab], Tensor.Dtype.F32, backend)
-    samplings = [
-      Sample.Sampling(temperature: 0.7, seed: 1),
-      Sample.Sampling(temperature: 1.0, top_k: 12, seed: 2),
-      Sample.Sampling(temperature: 1.3, top_p: 0.9, seed: 3),
-    ]
+  ok()
+end
 
-    checked = 0
-    for s in samplings
-      k = Sample.window(s, vocab)
-      top = try Trace.eval([x], ->(xs: List[Tensor.Tensor]) { Stepping.top_candidates(xs[0], k) })
-      ranked = try Stepping.ranked(try Tensor.to_list(top), k, vocab)
-      draws = Sample.start(s)
-      for _ in 0...rounds
-        next_state = Sample.next(draws)
-        host = try Sample.pick_top(ranked.ids, ranked.logits, s, draws)
-        inputs = try Tensor.from_list(
-          Sample.draw_inputs(s, next_state).map { |v| Tensor.Values.Float(v) },
-          [3],
-          Tensor.Dtype.F32,
-          backend,
-        )
+## The draws of `test_a_draw_in_the_graph_is_the_draw_of_the_host` over `vocab` logits, `rounds` per sampling.
+def draw_cases(backend: Tensor.Backend, vocab: Int, rounds: Int) -> Result[Void]
+  state = 7
+  logits: List[Float] = []
+  for _ in 0...vocab
+    state = Sample.next(state)
+    logits = logits.push((state % 10007).to_f / 1000.0)
+  end
 
-        drawn = try Trace.eval([top, inputs], ->(xs: List[Tensor.Tensor]) { Stepping.drawn(xs[0], k, xs[1]) })
-        id = try Stepping.chosen(try Tensor.to_list(drawn), vocab)
-        Lift.close([inputs, drawn])
-        if try edge_margin(ranked.logits, s, next_state) > DRAW_MARGIN
-          try Test.eq(id, host.id)
-          checked += 1
-        end
+  if backend != S.REF
+    # masked ids, which the reference backend refuses as inputs
+    logits = logits.set(3, MINUS_INF).set(17, MINUS_INF)
+  end
 
-        draws = next_state
+  x = try Tensor.from_list(logits.map { |v| Tensor.Values.Float(v) }, [vocab], Tensor.Dtype.F32, backend)
+  samplings = [
+    Sample.Sampling(temperature: 0.7, seed: 1),
+    # SPAN times 0.2 is 6, under the spread of the logits: the lowest are cut
+    Sample.Sampling(temperature: 0.2, seed: 4),
+    Sample.Sampling(temperature: 1.0, top_k: 12, seed: 2),
+    Sample.Sampling(temperature: 1.3, top_p: 0.9, seed: 3),
+  ]
+
+  checked = 0
+  for s in samplings
+    k = Sample.window(s, vocab)
+    top = try Trace.eval([x], ->(xs: List[Tensor.Tensor]) { Stepping.top_candidates(xs[0], k) })
+    ranked = try Stepping.ranked(try Tensor.to_list(top), k, vocab)
+    draws = Sample.start(s)
+    for _ in 0...rounds
+      next_state = Sample.next(draws)
+      host = try Sample.pick_top(ranked.ids, ranked.logits, s, draws)
+      inputs = try Tensor.from_list(
+        Sample.draw_inputs(s, next_state).map { |v| Tensor.Values.Float(v) },
+        [3],
+        Tensor.Dtype.F32,
+        backend,
+      )
+
+      drawn = try Trace.eval([top, inputs], ->(xs: List[Tensor.Tensor]) { Stepping.drawn(xs[0], k, xs[1]) })
+      id = try Stepping.chosen(try Tensor.to_list(drawn), vocab)
+      Lift.close([inputs, drawn])
+      if try edge_margin(ranked.logits, s, next_state) > DRAW_MARGIN
+        try Test.eq(id, host.id)
+        checked += 1
       end
 
-      Lift.close([top])
+      draws = next_state
     end
 
-    Lift.close([x])
-    try Test.assert(checked * 10 >= rounds * 3 * 9, "only #{checked} of #{rounds * 3} draws were away from an edge")
+    Lift.close([top])
+  end
+
+  Lift.close([x])
+  try Test.assert(checked * 10 >= rounds * 4 * 9, "only #{checked} of #{rounds * 4} draws were away from an edge")
+  return ok() if backend == S.REF
+
+  # a NaN among the largest logits, or nothing but masked ids, is an error, as on the host
+  for bad in [logits.set(5, MINUS_INF - MINUS_INF), logits.map { |_| MINUS_INF }]
+    y = try Tensor.from_list(bad.map { |v| Tensor.Values.Float(v) }, [vocab], Tensor.Dtype.F32, backend)
+    inputs = try Tensor.from_list([0.5, 1.0, 1.0].map { |v| Tensor.Values.Float(v) }, [3], Tensor.Dtype.F32, backend)
+    drawn = try Trace.eval(
+      [y, inputs],
+      ->(xs: List[Tensor.Tensor]) { Stepping.drawn(try Stepping.top_candidates(xs[0], vocab), vocab, xs[1]) },
+    )
+
+    try Test.error?(Stepping.chosen(try Tensor.to_list(drawn), vocab))
+    Lift.close([y, inputs, drawn])
   end
 
   ok()
