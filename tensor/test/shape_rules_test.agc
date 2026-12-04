@@ -172,17 +172,28 @@ def test_the_qwen4_v_head_order_and_its_inverse_undo_each_other() -> Result[Void
       try Test.assert(inv[i] >= 0 and inv[i] < v, "inverse in range")
       try Test.eq(inv[order[i]], i)
       try Test.eq(order[inv[i]], i)
+      try Test.eq(ShapeRules.tiled_key_head(inv[i], k), ShapeRules.gqa_kv_head(i, v / k))
+    end
+
+    tiled = ShapeRules.tiled_key_heads(k, v)
+    try Test.eq(tiled.size, v)
+    for i in 0...v
+      try Test.eq(tiled[inv[i]], ShapeRules.gqa_kv_head(i, v / k))
     end
   end
 
   # Concrete asymmetric case: k=2, v=6 (group=3)
   try Test.eq(ShapeRules.v_head_order(2, 6), [0, 3, 1, 4, 2, 5])
   try Test.eq(ShapeRules.v_head_inverse(2, 6), [0, 2, 4, 1, 3, 5])
+  try Test.eq(ShapeRules.tiled_key_heads(2, 6), [0, 1, 0, 1, 0, 1])
 
-  # Bad inputs return [] without crashing
+  # Bad inputs return [] / -1 without crashing
+  try Test.eq(ShapeRules.tiled_key_head(-1, 2), -1)
+  try Test.eq(ShapeRules.tiled_key_head(0, 0), -1)
   for bad in [[0, 4], [2, 0], [-1, 4], [3, 4]]
     try Test.eq(ShapeRules.v_head_order(bad[0], bad[1]), [])
     try Test.eq(ShapeRules.v_head_inverse(bad[0], bad[1]), [])
+    try Test.eq(ShapeRules.tiled_key_heads(bad[0], bad[1]), [])
   end
 
   ok()
@@ -282,4 +293,40 @@ def test_a_split_lands_where_every_element_keeps_its_device() -> Result[Void]
   try Test.eq(ShapeRules.split_landing([2, 6], [12], 1, 2), -1)
   try Test.eq(ShapeRules.split_landing([2, 3], [2, 3], 1, 2), -1)
   Test.eq(ShapeRules.split_landing([2, 4], [2, 4], 2, 2), -1)
+end
+
+def test_the_ple_table_offsets_and_row_bounds() -> Result[Void]
+  # Real Qwen4-35B-A3B Q5_0 table: width 128 in 32-value, 22-byte blocks = 88 bytes/row
+  row_bytes = ShapeRules.ple_row_bytes(128, 32, 22)
+  try Test.eq(row_bytes, 88)
+  try Test.eq(ShapeRules.ple_row_bytes(2, 1, 4), 8)
+  try Test.eq(ShapeRules.ple_row_bytes(32, 32, 22), 22)
+  try Test.eq(ShapeRules.ple_row_bytes(33, 32, 22), 0)
+  try Test.eq(ShapeRules.ple_row_bytes(0, 32, 22), 0)
+
+  table_off = ShapeRules.ple_table_offset(11_005_056, 4096)
+  try Test.eq(table_off, 11_009_152)
+  try Test.eq(ShapeRules.ple_table_offset(-1, 4096), -1)
+  try Test.eq(ShapeRules.ple_table_offset(100, -1), -1)
+
+  try Test.eq(ShapeRules.ple_row_offset(table_off, row_bytes, 0), table_off)
+  try Test.eq(ShapeRules.ple_row_offset(table_off, row_bytes, 10), table_off + 880)
+  try Test.eq(ShapeRules.ple_row_offset(table_off, row_bytes, -1), -1)
+  try Test.eq(ShapeRules.ple_row_offset(table_off, 0, 1), -1)
+
+  offsets = [0, 53, 112, 173]
+  sizes = [53, 59, 61, 67]
+  try Test.eq(ShapeRules.ple_bad_head(offsets, sizes, 240), -1)
+  try Test.eq(ShapeRules.ple_bad_head(offsets, sizes, 239), 3)
+  try Test.eq(ShapeRules.ple_bad_head([0, 53], [53, 0], 240), 1)
+  try Test.eq(ShapeRules.ple_bad_head([-1, 53], [53, 59], 240), 0)
+  try Test.eq(ShapeRules.ple_bad_head([], [], 240), 0)
+
+  id0 = ShapeRules.ple_row_id(100, sizes[0], offsets[0])
+  id1 = ShapeRules.ple_row_id(100, sizes[3], offsets[3])
+  try Test.eq([id0, id1], [47, 206])
+  try Test.assert(ShapeRules.ple_row_ids_valid?([id0, id1, 0, 239], 240), "ids in bounds")
+  try Test.assert(not ShapeRules.ple_row_ids_valid?([id0, 240], 240), "id == rows refused")
+  try Test.assert(not ShapeRules.ple_row_ids_valid?([-1], 240), "negative id refused")
+  Test.eq(ShapeRules.ple_row_id(-1, 53, 0), -1)
 end

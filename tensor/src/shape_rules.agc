@@ -163,8 +163,9 @@ end
 # HF grouped order (`[k_heads, v_heads / k_heads]`) to tiled order (`[v_heads / k_heads, k_heads]`), and merges paired
 # projections along axis 0 (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`).
 
-## The HF value head index stored at GGUF head `g`, when `v_heads` value heads are reordered from grouped (`k_heads`
-## groups of `v_heads / k_heads`) to tiled order (`[v_heads / k_heads, k_heads]`). Returns `[]` for bad inputs.
+## Spec function (no production caller): the HF value head index stored at GGUF head `g`, when `v_heads` value heads are
+## reordered from grouped (`k_heads` groups of `v_heads / k_heads`) to tiled order (`[v_heads / k_heads, k_heads]`).
+## Returns `[]` for bad inputs.
 def v_head_order(k_heads: Int, v_heads: Int) -> List[Int]
   return [] if k_heads < 1 or v_heads < 1 or v_heads % k_heads != 0
   group = v_heads / k_heads
@@ -176,8 +177,9 @@ def v_head_order(k_heads: Int, v_heads: Int) -> List[Int]
   out
 end
 
-## The GGUF head index of HF value head `h`: the inverse of `v_head_order`, which restores HF grouped order from GGUF
-## tiled order. Returns `[]` for bad inputs.
+## Spec function (no production caller): the GGUF head index of HF value head `h`, the inverse of `v_head_order` that
+## restores HF grouped order from GGUF tiled order. Replaced in production by `tiled_key_head` / in-graph `tiled_v`.
+## Returns `[]` for bad inputs.
 def v_head_inverse(k_heads: Int, v_heads: Int) -> List[Int]
   return [] if k_heads < 1 or v_heads < 1 or v_heads % k_heads != 0
   group = v_heads / k_heads
@@ -189,8 +191,29 @@ def v_head_inverse(k_heads: Int, v_heads: Int) -> List[Int]
   out
 end
 
-## The `[offset, size, ...]` splits of `attn_qkv_gate` (`[qkv | gate]`) along axis 0 from its GGUF row-major shape
-## `[rows, hidden]` and linear-attention config, or `[]` when the shape or config is invalid.
+## Spec function (no production caller): the key head index read by GGUF linear value head `v_index` in tiled order
+## (`[v_heads / k_heads, k_heads]`): `v_index % k_heads`, or `-1` on invalid inputs (`v_index < 0` or `k_heads < 1`),
+## checked against `Delta.repeated(..., tiled: true)` and `v_head_inverse`.
+def tiled_key_head(v_index: Int, k_heads: Int) -> Int
+  return -1 if v_index < 0 or k_heads < 1
+  v_index % k_heads
+end
+
+## Spec function (no production caller): the key head indices read by GGUF linear value heads `0...v_heads` in tiled
+## order (`[v_heads / k_heads, k_heads]`), or `[]` for invalid inputs; checked against `Delta.repeated(..., tiled: true)`.
+def tiled_key_heads(k_heads: Int, v_heads: Int) -> List[Int]
+  return [] if k_heads < 1 or v_heads < 1 or v_heads % k_heads != 0
+  out: List[Int] = []
+  for v in 0...v_heads
+    out = out.push(tiled_key_head(v, k_heads))
+  end
+
+  out
+end
+
+## Spec function (no production caller): `[offset, size, ...]` splits of `attn_qkv_gate` (`[qkv | gate]`) along axis 0
+## from its GGUF row-major shape `[rows, hidden]` and linear-attention config, or `[]` when invalid (production slices
+## `qkv_gate` in-graph instead of at load time).
 def attn_qkv_gate_splits(
   shape: List[Int],
   hidden: Int,
@@ -207,8 +230,9 @@ def attn_qkv_gate_splits(
   [0, qkv, qkv, gate]
 end
 
-## The `[offset, size, ...]` splits of `attn_qkv` or `ssm_conv1d` (`[qk | v]`) along axis 0 from its row-major shape
-## `[rows, cols]` and linear-attention config, or `[]` when the shape or config is invalid.
+## Spec function (unused by any path, including unmerged layouts where `attn_qkv` is already loaded whole):
+## `[offset, size, ...]` splits of `attn_qkv` or `ssm_conv1d` (`[qk | v]`) along axis 0 from its row-major shape
+## `[rows, cols]` and linear-attention config, or `[]` when invalid.
 def ssm_qkv_splits(shape: List[Int], k_heads: Int, k_dim: Int, v_heads: Int, v_dim: Int) -> List[Int]
   return [] if shape.size != 2 or shape[1] < 1 or k_heads < 1 or k_dim < 1 or v_heads < 1 or v_dim < 1
   return [] if v_heads % k_heads != 0
@@ -272,4 +296,56 @@ def split_landing(from: List[Int], to: List[Int], axis: Int, parts: Int) -> Int
   end
 
   -1
+end
+
+# The lazy PLE n-gram table of `qwen4exp` (ml#576): each token hashes to `heads` rows in one shared table
+# `[rows, width]` starting at `base + start` in the GGUF file, with `row_bytes` bytes per row.
+
+## The byte offset of the PLE table in a GGUF file whose data section starts at `base` and whose tensor starts at
+## `start`, or -1 for negative inputs.
+def ple_table_offset(base: Int, start: Int) -> Int
+  return -1 if base < 0 or start < 0
+  base + start
+end
+
+## The bytes per row of a PLE table of `width` values per row in blocks of `block_values` values and `block_bytes`
+## bytes, or 0 for invalid inputs or a width that is not a multiple of `block_values`.
+def ple_row_bytes(width: Int, block_values: Int, block_bytes: Int) -> Int
+  return 0 if width < 1 or block_values < 1 or block_bytes < 1 or width % block_values != 0
+  (width / block_values) * block_bytes
+end
+
+## Spec of `Tensor.rows_from_file`'s byte read offset for row `row_id` in a PLE table starting at `table_offset` with
+## `row_bytes` bytes per row, or `-1` for invalid inputs (test oracle, no production caller).
+def ple_row_offset(table_offset: Int, row_bytes: Int, row_id: Int) -> Int
+  return -1 if table_offset < 0 or row_bytes < 1 or row_id < 0
+  table_offset + row_id * row_bytes
+end
+
+## The first PLE head index whose range `[offsets[k], offsets[k] + sizes[k])` is empty or leaves `0...rows` (`0` when
+## `offsets` or `sizes` is empty, mismatched in size, or `rows < 1`), or `-1` when every head fits.
+def ple_bad_head(offsets: List[Int], sizes: List[Int], rows: Int) -> Int
+  return 0 if offsets.size == 0 or offsets.size != sizes.size or rows < 1
+  for k in 0...offsets.size
+    return k if sizes[k] < 1 or offsets[k] < 0 or offsets[k] + sizes[k] > rows
+  end
+
+  -1
+end
+
+## The table row id of hash `mixed` in a PLE head of `head_size` rows starting at `head_offset`, or -1 for invalid
+## inputs.
+def ple_row_id(mixed: Int, head_size: Int, head_offset: Int) -> Int
+  return -1 if mixed < 0 or head_size < 1 or head_offset < 0
+  mixed % head_size + head_offset
+end
+
+## True when every requested row id in `ids` lies within `0...rows`.
+def ple_row_ids_valid?(ids: List[Int], rows: Int) -> Bool
+  return false if rows < 1
+  for id in ids
+    return false if id < 0 or id >= rows
+  end
+
+  true
 end
