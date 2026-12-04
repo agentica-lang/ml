@@ -249,11 +249,11 @@ def error_text[T](r: Result[T]) -> String
   end
 end
 
-## `linear(ones, w)` of the 320 x 320 `w`: the sum of each of its rows, which `peer.py` wrote as `sums` (reading the
-## 102400 values back one by one would be 100000 steps).
-def row_sums(w: Tensor.Tensor, backend: Tensor.Backend) -> Result[List[Float]]
+## `dense(d, ones)` of the 320 x 320 layer `d`: the sum of each row of its checkpoint weight, held either way, which
+## `peer.py` wrote as `sums` (reading the 102400 values back one by one would be 100000 steps).
+def row_sums(d: Nn.Dense, backend: Tensor.Backend) -> Result[List[Float]]
   ones = try Tensor.from_list((0...320).map { |_| Tensor.Values.Float(1.0) }, [1, 320], Tensor.Dtype.F32, backend)
-  y = try Trace.eval([ones, w]) do |a| Tensor.linear(a[0], a[1], none, true) end
+  y = try Trace.eval([ones, d.w]) do |a| Tensor.linear(a[0], a[1], none, d.out_in) end
   S.floats_of(y)
 end
 
@@ -266,14 +266,14 @@ def test_f16_weights_keep_the_big_matrices_half_on_ggml() -> Result[Void]
       try Test.eq(Tensor.dtype(dense.w), Tensor.Dtype.F16)
       try Test.eq(Tensor.shape(dense.w), [320, 320])
       try Test.eq(Tensor.dtype(dense.b.unwrap!), Tensor.Dtype.F32)
-      try Test.eq(try row_sums(dense.w, backend), sums)
+      try Test.eq(try row_sums(dense, backend), sums)
       # the same values from an F16 file and from a BF16 one
-      try Test.eq(try row_sums((try Load.dense(c, "f16", backend, Tensor.Dtype.F16)).w, backend), sums)
-      try Test.eq(try row_sums((try Load.dense(c, "bf16", backend, Tensor.Dtype.F16)).w, backend), sums)
+      try Test.eq(try row_sums(try Load.dense(c, "f16", backend, Tensor.Dtype.F16), backend), sums)
+      try Test.eq(try row_sums(try Load.dense(c, "bf16", backend, Tensor.Dtype.F16), backend), sums)
       # an F64 file has no half form: it stays F32
       f64 = try Load.dense(c, "f64", backend, Tensor.Dtype.F16)
       try Test.eq(Tensor.dtype(f64.w), Tensor.Dtype.F32)
-      try Test.eq(try row_sums(f64.w, backend), sums)
+      try Test.eq(try row_sums(f64, backend), sums)
       # the threshold: HALF_MIN_ELEMENTS elements are half, one fewer is not
       try Test.eq(
         Tensor.dtype((try Load.embedding(c, "edge.weight", backend, Tensor.Dtype.F16)).table),
@@ -296,7 +296,7 @@ def test_f16_weights_keep_the_big_matrices_half_on_ggml() -> Result[Void]
       # F32 is the default, and gives the same sums
       f32 = try Load.dense(c, "big", backend)
       try Test.eq(Tensor.dtype(f32.w), Tensor.Dtype.F32)
-      try Test.eq(try row_sums(f32.w, backend), sums)
+      try Test.eq(try row_sums(f32, backend), sums)
       # a value beyond F16 is an error that names the tensor and the element
       refused = Load.dense(c, "huge", backend, Tensor.Dtype.F16)
       try Test.error?(refused)
@@ -325,11 +325,11 @@ def test_bf16_weights_keep_the_big_matrices_bf16_on_xla_and_f16_on_ggml() -> Res
       try Test.eq(Tensor.dtype(bf16.w), held)
       try Test.eq(Tensor.shape(bf16.w), [320, 320])
       try Test.assert(bf16.b.none?, "bf16.bias was not expected")
-      try Test.eq(try row_sums(bf16.w, backend), sums)
+      try Test.eq(try row_sums(bf16, backend), sums)
       big = try Load.dense(c, "big", backend, Tensor.Dtype.BF16)
       try Test.eq(Tensor.dtype(big.w), held)
       try Test.eq(Tensor.dtype(big.b.unwrap!), Tensor.Dtype.F32)
-      try Test.eq(try row_sums(big.w, backend), sums)
+      try Test.eq(try row_sums(big, backend), sums)
       try Test.eq(Tensor.dtype((try Load.embedding(c, "tok.weight", backend, Tensor.Dtype.BF16)).table), held)
       try Test.eq(Tensor.dtype((try Load.dense(c, "small", backend, Tensor.Dtype.BF16)).w), Tensor.Dtype.F32)
       try Test.eq(Tensor.dtype(try Load.weight(c, "norm.weight", 1, backend)), Tensor.Dtype.F32)

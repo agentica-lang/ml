@@ -98,7 +98,7 @@ def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[B
         backend,
       )
 
-      try expect_shape("layer #{i} up", block.mlp.up.w, [config.intermediate_size, width])
+      try Load.expect_dense("layer #{i} up", block.mlp.up, [config.intermediate_size, width])
       blocks = blocks.push(block.with(norm_first: false))
     end
 
@@ -186,8 +186,9 @@ end
 
 ## The weights of `m` by their names in the checkpoint (`encoder.layer.0.attention.self.query.weight`, under `bert.`
 ## when the file has it), for training the model or part of it (`Params.split` of `train`). The layer norms are named
-## `weight` and `bias`, also for a file that stores `gamma` and `beta`. The pooler is there when the model has one.
-def weights(m: Bert) -> Map[String, Tensor.Tensor]
+## `weight` and `bias`, also for a file that stores `gamma` and `beta`. The pooler is there when the model has one. An
+## error when `Load.dense` held a weight `[in, out]` (16 bits on XLA): a square one would pass for `[out, in]`.
+def weights(m: Bert) -> Result[Map[String, Tensor.Tensor]]
   e = "#{m.prefix}embeddings."
   out = {
     "#{e}word_embeddings.weight": m.words.table,
@@ -197,12 +198,12 @@ def weights(m: Bert) -> Map[String, Tensor.Tensor]
 
   out = Named.norm(out, "#{e}LayerNorm", m.norm)
   for i in 0...m.stack.blocks.size
-    out = Named.block(out, block_names("#{m.prefix}encoder.layer.#{i}."), m.stack.blocks[i])
+    out = try Named.block(out, block_names("#{m.prefix}encoder.layer.#{i}."), m.stack.blocks[i])
   end
 
   case m.pooler
     some(p) -> Named.dense(out, "#{m.prefix}pooler.dense", p)
-    none -> out
+    none -> ok(out)
   end
 end
 
@@ -210,7 +211,7 @@ end
 ## fewer, each with the shape the model holds. Inside a loss the tensors are traced and `pooled` of the result is part
 ## of the trace. The result shares the tensors of `weights`, with no copy: `close_model` of it closes them.
 def with_weights(m: Bert, weights: Map[String, Tensor.Tensor]) -> Result[Bert]
-  try Named.check(weights(m), weights)
+  try Named.check(try weights(m), weights)
   e = "#{m.prefix}embeddings."
   blocks: List[Nn.EncoderBlock] = []
   for i in 0...m.stack.blocks.size

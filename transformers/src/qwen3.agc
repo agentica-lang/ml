@@ -374,32 +374,33 @@ def embeddings(_m: Qwen3) -> List[String] = ["model.embed_tokens.weight"]
 
 ## The weights of `m` by their Hugging Face names (`model.layers.0.self_attn.q_proj.weight`), for training part of the
 ## model (`Params.split` of `train`). A tied head is the embedding table and has no name of its own.
-def weights(m: Qwen3) -> Map[String, Tensor.Tensor]
+## An error when `Load.dense` held a weight `[in, out]` (16 bits on XLA): a square one would pass for `[out, in]`.
+def weights(m: Qwen3) -> Result[Map[String, Tensor.Tensor]]
   out = {"model.embed_tokens.weight": m.tokens.table}
   if not m.config.tie_word_embeddings
-    out = dense_weights(out, "lm_head", m.head)
+    out = try dense_weights(out, "lm_head", m.head)
   end
 
   for i in 0...m.stack.blocks.size
     b = m.stack.blocks[i]
     p = "model.layers.#{i}."
-    out = dense_weights(out, "#{p}self_attn.q_proj", b.attention.query)
-    out = dense_weights(out, "#{p}self_attn.k_proj", b.attention.key)
-    out = dense_weights(out, "#{p}self_attn.v_proj", b.attention.value)
-    out = dense_weights(out, "#{p}self_attn.o_proj", b.attention.output)
+    out = try dense_weights(out, "#{p}self_attn.q_proj", b.attention.query)
+    out = try dense_weights(out, "#{p}self_attn.k_proj", b.attention.key)
+    out = try dense_weights(out, "#{p}self_attn.v_proj", b.attention.value)
+    out = try dense_weights(out, "#{p}self_attn.o_proj", b.attention.output)
     out = norm_weights(out, "#{p}self_attn.q_norm", b.attention.query_norm)
     out = norm_weights(out, "#{p}self_attn.k_norm", b.attention.key_norm)
     out = norm_weights(out, "#{p}input_layernorm", some(b.norm1))
     out = norm_weights(out, "#{p}post_attention_layernorm", some(b.norm2))
-    out = dense_weights(out, "#{p}mlp.up_proj", b.mlp.up)
-    out = dense_weights(out, "#{p}mlp.down_proj", b.mlp.down)
+    out = try dense_weights(out, "#{p}mlp.up_proj", b.mlp.up)
+    out = try dense_weights(out, "#{p}mlp.down_proj", b.mlp.down)
     case b.mlp.gate
-      some(g) -> out = dense_weights(out, "#{p}mlp.gate_proj", g)
+      some(g) -> out = try dense_weights(out, "#{p}mlp.gate_proj", g)
       none -> nil
     end
   end
 
-  norm_weights(out, "model.norm", m.stack.final_norm)
+  ok(norm_weights(out, "model.norm", m.stack.final_norm))
 end
 
 ## `m` with the tensors of `weights` in place of its own: the names must be those of `weights(m)`, no more and no
@@ -531,7 +532,7 @@ end
 
 ## An error when `given` has a name `m` lacks or a tensor of another shape than the model's.
 def fitting(m: Qwen3, given: Map[String, Tensor.Tensor]) -> Result[Void]
-  own = weights(m)
+  own = try weights(m)
   for name in given.keys.sort
     old = try own.get(name).to_result("the model has no weight #{name}")
     if Tensor.shape(given[name]) != Tensor.shape(old)
@@ -542,11 +543,11 @@ def fitting(m: Qwen3, given: Map[String, Tensor.Tensor]) -> Result[Void]
   ok()
 end
 
-def dense_weights(out: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense) -> Map[String, Tensor.Tensor]
-  named = out.put("#{prefix}.weight", d.w)
+def dense_weights(out: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense) -> Result[Map[String, Tensor.Tensor]]
+  named = out.put("#{prefix}.weight", try Load.checkpoint_weight("#{prefix}.weight", d))
   case d.b
-    some(b) -> named.put("#{prefix}.bias", b)
-    none -> named
+    some(b) -> ok(named.put("#{prefix}.bias", b))
+    none -> ok(named)
   end
 end
 
@@ -608,7 +609,7 @@ def head_of(
   end
 
   head = try Load.dense(c, "lm_head", backend, weights)
-  try expect_shape("lm_head.weight", head.w, [config.vocab_size, config.hidden_size])
+  try Load.expect_dense("lm_head.weight", head, [config.vocab_size, config.hidden_size])
   ok(head)
 end
 
@@ -659,10 +660,10 @@ def block(
     key_norm: key_norm,
   )
 
-  try expect_shape("#{a}q_proj.weight", attention.query.w, [q_width, width])
-  try expect_shape("#{a}k_proj.weight", attention.key.w, [kv_width, width])
-  try expect_shape("#{a}v_proj.weight", attention.value.w, [kv_width, width])
-  try expect_shape("#{a}o_proj.weight", attention.output.w, [width, q_width])
+  try Load.expect_dense("#{a}q_proj.weight", attention.query, [q_width, width])
+  try Load.expect_dense("#{a}k_proj.weight", attention.key, [kv_width, width])
+  try Load.expect_dense("#{a}v_proj.weight", attention.value, [kv_width, width])
+  try Load.expect_dense("#{a}o_proj.weight", attention.output, [width, q_width])
   m = "#{p}mlp."
   mlp = Nn.Mlp(
     up: try dense(c, "#{m}up_proj", backend, weights),
@@ -671,9 +672,9 @@ def block(
     gate: some(try dense(c, "#{m}gate_proj", backend, weights)),
   )
 
-  try expect_shape("#{m}up_proj.weight", mlp.up.w, [config.intermediate_size, width])
-  try expect_shape("#{m}gate_proj.weight", mlp.gate.unwrap!.w, [config.intermediate_size, width])
-  try expect_shape("#{m}down_proj.weight", mlp.down.w, [width, config.intermediate_size])
+  try Load.expect_dense("#{m}up_proj.weight", mlp.up, [config.intermediate_size, width])
+  try Load.expect_dense("#{m}gate_proj.weight", mlp.gate.unwrap!, [config.intermediate_size, width])
+  try Load.expect_dense("#{m}down_proj.weight", mlp.down, [width, config.intermediate_size])
   ok(
     Nn.EncoderBlock(
       norm1: try rms(c, "#{p}input_layernorm", eps, backend),

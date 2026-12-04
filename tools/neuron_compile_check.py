@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import struct
@@ -28,6 +29,7 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
+from math import prod
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -257,8 +259,52 @@ def arguments(module):
 
 def replicated(module, vocab, hidden):
     """The arguments of the post-SPMD `module` that hold a whole `vocab` x `hidden` table on every part: the head, and
-    the embedding when the model has its own."""
-    return [f"tensor<{vocab}x{hidden}x{kind}>" for shape, kind in arguments(module) if shape == (vocab, hidden)]
+    the embedding when the model has its own, in either layout (`Load.dense` holds a 16-bit head `[hidden, vocab]`)."""
+    return [f"tensor<{'x'.join(map(str, shape))}x{kind}>" for shape, kind in arguments(module)
+            if shape in ((vocab, hidden), (hidden, vocab))]
+
+
+def transposed(bir):
+    """The elements the TensorE moves through transposes in one run of a compiled program, from the `sg00/bir.json`
+    `neuronx-cc` keeps under `SaveTemps`: the moving operand of every `Matmult` marked `is_transpose`."""
+    total = 0
+    stack = [bir]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, dict):
+            if o.get("opcode") == "Matmult" and o.get("is_transpose"):
+                total += prod(o["ins"][1]["access_shape"])
+            stack.extend(o.values())
+        elif isinstance(o, list):
+            stack.extend(o)
+    return total
+
+
+def smallest_weight(module):
+    """The elements of the smallest half rank-2 argument of the post-SPMD `module` (a weight of one part), none when
+    the module has none."""
+    return min((prod(shape) for shape, kind in arguments(module) if len(shape) == 2 and kind in ("bf16", "f16")),
+               default=None)
+
+
+def compile_transposes(home, pin, module, flags, where):
+    """`transposed` of the post-SPMD `module` (a file) compiled again by the pin's `neuronx-cc` with its temporaries
+    kept, in the empty folder `where`, and the error, if any."""
+    shutil.rmtree(where, ignore_errors=True)
+    where.mkdir(parents=True)
+    env = dict(clean_env(), PATH=f"{home / f'cc-{pin}' / 'bin'}:{os.environ['PATH']}")
+    cmd = ["neuronx-cc", "compile", str(module), "--framework", "XLA", "--target", "trn1", *shlex.split(flags),
+           "--output", "m.neff", "--pipeline", "compile", "SaveTemps"]
+    try:
+        subprocess.run(cmd, cwd=where, env=env, capture_output=True, text=True, check=True, timeout=COMPILE_TIMEOUT_S)
+    except subprocess.CalledProcessError as e:
+        return None, (e.stdout + e.stderr)[-2000:]
+    except subprocess.TimeoutExpired:
+        return None, f"no answer in {COMPILE_TIMEOUT_S} s"
+    bir = where / "sg00" / "bir.json"
+    if not bir.exists():
+        return None, "no sg00/bir.json among the temporaries"
+    return transposed(json.loads(bir.read_text())), None
 
 
 def audit(phase, text, module, layers=MODEL["num_hidden_layers"], parts=PARTS):
@@ -321,8 +367,13 @@ def check(home, out, pins):
             module, error = compile_one(home, pin, path, flags, work / f"cache-{pin}")
             step = {"flags": flags, "error": error}
             if module:
-                (work / f"{name}.{pin}.spmd.mlir").write_text(module)
+                spmd = work / f"{name}.{pin}.spmd.mlir"
+                spmd.write_text(module)
                 step.update(audit(phase, path.read_text(), module))
+                moved, why = compile_transposes(home, pin, spmd, flags, work / f"temps-{pin}")
+                step.update(transposed=moved, smallest_weight=smallest_weight(module))
+                if why:
+                    step["unread"].append(f"no TensorE transposes: {why}")
             steps[name] = step
             failed = failed or error is not None or bool(step.get("unread", ["no module"]))
             print(summary(pin, name, step), flush=True)
@@ -341,6 +392,8 @@ def summary(pin, name, step):
         parts.append(f"AUDIT UNREAD: {'; '.join(step['unread'])}")
     if step["widened"]:
         parts.append(f"widens a cache to f32 ({len(step['widened'])}; {step['widened_in_input']} already in our text)")
+    if step.get("transposed") is not None:
+        parts.append(f"transposes {step['transposed']} elements (smallest weight {step['smallest_weight']})")
     if step["replicated_head"]:
         parts.append(f"warning: {len(step['replicated_head'])} x {step['replicated_head'][0]} whole on every part")
     return " ".join(parts)

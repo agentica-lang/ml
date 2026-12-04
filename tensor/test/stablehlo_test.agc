@@ -539,6 +539,26 @@ def test_the_audit_finds_a_weight_widened_and_transposed() -> Result[Void]
   Test.eq(now.transposes.size + now.widens.size + now.f32_dots.size + now.bad_dots.size, 0)
 end
 
+## A half product over an `[out, in]` weight contracts its last axis, which Neuron transposes on every run (ml#587);
+## over the same weight held `[in, out]` it does not.
+def test_the_audit_finds_a_product_over_the_last_axis_of_a_weight() -> Result[Void]
+  x = spec([2, 3], Tensor.Dtype.F32)
+  out_in = try Trace.stablehlo(
+    [x, spec([4, 3], Tensor.Dtype.BF16)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1], none, true)]) },
+  )
+
+  in_out = try Trace.stablehlo(
+    [x, spec([3, 4], Tensor.Dtype.BF16)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.linear(xs[0], xs[1])]) },
+  )
+
+  try Test.eq((try StablehloAudit.audit(out_in.text, 1)).last_axis_dots.map { |f| f.bytes }, [24])
+  found = try StablehloAudit.audit(in_out.text, 1)
+  try Test.eq(found.half_dots, 1)
+  Test.eq(found.last_axis_dots.size, 0)
+end
+
 ## The audit counts a cache repeated per query head, a broadcast from rank 4 to rank 5, with its bytes (ml#556).
 def test_the_audit_counts_a_repeat_per_head() -> Result[Void]
   repeated = <<~MLIR

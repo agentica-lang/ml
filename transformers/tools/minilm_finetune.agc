@@ -111,7 +111,7 @@ def run(args: List[String]) -> Result[Void]
   tok = try WordPiece.open("#{args[0]}/tokenizer.json")
   puts("loaded #{m.config.num_hidden_layers} layers of width #{m.config.hidden_size} on #{backend}")
   try expect_paraphrase_closer(m, tok)
-  split = try Params.split(Bert.weights(m), ->(_name: String) { true })
+  split = try Params.split(try Bert.weights(m), ->(_name: String) { true })
   watched = WATCHED.map { |name: String| split.names.index(name).unwrap! }
   before = try snapshot(watched.map { |i: Int| split.trainable[i] })
   ids = try encoded(m, tok, count)

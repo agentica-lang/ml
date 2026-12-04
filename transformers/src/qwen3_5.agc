@@ -246,7 +246,7 @@ def load(
     head = Nn.Dense(w: tokens.table, b: none, out_in: true)
     if not tied
       head = try Load.dense(c, "lm_head", side.head, weights)
-      try expect_shape("lm_head.weight", head.w, [config.vocab_size, config.hidden_size])
+      try Load.expect_dense("lm_head.weight", head, [config.vocab_size, config.hidden_size])
     elsif Tensor.backend(tokens.table) != side.head
       head = Nn.Dense(w: (try Load.embedding(c, table, side.head, weights)).table, b: none, out_in: true)
     end
@@ -393,9 +393,9 @@ def layer(
     gate: some(try Load.dense(c, "#{m}gate_proj", backend, weights)),
   )
 
-  try expect_shape("#{m}up_proj.weight", mlp.up.w, [config.intermediate_size, width])
-  try expect_shape("#{m}gate_proj.weight", mlp.gate.unwrap!.w, [config.intermediate_size, width])
-  try expect_shape("#{m}down_proj.weight", mlp.down.w, [width, config.intermediate_size])
+  try Load.expect_dense("#{m}up_proj.weight", mlp.up, [config.intermediate_size, width])
+  try Load.expect_dense("#{m}gate_proj.weight", mlp.gate.unwrap!, [config.intermediate_size, width])
+  try Load.expect_dense("#{m}down_proj.weight", mlp.down, [width, config.intermediate_size])
   mixer = try mixer_of(c, p, kind, config, backend, weights)
 
   ok(
@@ -454,11 +454,11 @@ def linear(
     eps: config.rms_norm_eps,
   )
 
-  try expect_shape("#{a}in_proj_qkv.weight", p.qkv.w, [channels, width])
-  try expect_shape("#{a}in_proj_z.weight", p.z.w, [values, width])
-  try expect_shape("#{a}in_proj_b.weight", p.b.w, [config.linear_num_value_heads, width])
-  try expect_shape("#{a}in_proj_a.weight", p.a.w, [config.linear_num_value_heads, width])
-  try expect_shape("#{a}out_proj.weight", p.output.w, [width, values])
+  try Load.expect_dense("#{a}in_proj_qkv.weight", p.qkv, [channels, width])
+  try Load.expect_dense("#{a}in_proj_z.weight", p.z, [values, width])
+  try Load.expect_dense("#{a}in_proj_b.weight", p.b, [config.linear_num_value_heads, width])
+  try Load.expect_dense("#{a}in_proj_a.weight", p.a, [config.linear_num_value_heads, width])
+  try Load.expect_dense("#{a}out_proj.weight", p.output, [width, values])
   ok(p)
 end
 
@@ -493,10 +493,10 @@ def full(
     gate: true,
   )
 
-  try expect_shape("#{a}q_proj.weight", attention.query.w, [2 * q_width, width])
-  try expect_shape("#{a}k_proj.weight", attention.key.w, [kv_width, width])
-  try expect_shape("#{a}v_proj.weight", attention.value.w, [kv_width, width])
-  try expect_shape("#{a}o_proj.weight", attention.output.w, [width, q_width])
+  try Load.expect_dense("#{a}q_proj.weight", attention.query, [2 * q_width, width])
+  try Load.expect_dense("#{a}k_proj.weight", attention.key, [kv_width, width])
+  try Load.expect_dense("#{a}v_proj.weight", attention.value, [kv_width, width])
+  try Load.expect_dense("#{a}o_proj.weight", attention.output, [width, q_width])
   try expect_shape("#{a}q_norm.weight", attention.query_norm.unwrap!.gamma, [config.head_dim])
   try expect_shape("#{a}k_norm.weight", attention.key_norm.unwrap!.gamma, [config.head_dim])
   ok(attention)

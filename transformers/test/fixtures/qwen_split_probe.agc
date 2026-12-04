@@ -1,11 +1,13 @@
 ## Runs the tiny Qwen3 of `test/qwen_peer.py` (the folder of the first argument) on the first device of the XLA plugin
 ## and split by heads over two (ml#250), and prints what each answers (`xla_split_test.agc`): the logits of a prompt,
 ## the greedy ids with the cache, after a rollback, in a batch of two rows and over slots (ml#557), the weights that do not lie on the
-## axis of the Megatron split, the same for a Qwen2 with biases and two key heads, and a model whose heads cannot split.
+## axis of the Megatron split, the same for a Qwen2 with biases and two key heads, a model whose heads cannot split, and
+## a weight split along each axis laid `[in, out]` (`Trace.in_out`): its transpose, split along the other axis.
 
 import Generate from "../../src/generate"
 import Qwen3 from "../../src/qwen3"
 import Tensor from "pkg/tensor/tensor"
+import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
 
 ## The ids of two batched rows and how the cache of the first lies after the batch steps.
@@ -25,7 +27,7 @@ def checks(dir: String) -> Result[List[String]]
   devices = Xla.devices()
   one = try Qwen3.open("#{dir}/tiny", Tensor.Backend.Xla(devices[0]))
   split = try Qwen3.open("#{dir}/tiny", Tensor.Backend.Xla(Tensor.Device.Group(devices)))
-  out = ["devices #{devices.size}", "misplaced #{misplaced(split)}"]
+  out = ["devices #{devices.size}", "misplaced #{try misplaced(split)}"]
   want = try values(try Qwen3.run(one, [[1, 5, 2]]))
   got = try values(try Qwen3.run(split, [[1, 5, 2]]))
   out = out.push("logits #{close?(want, got)}")
@@ -45,7 +47,21 @@ def checks(dir: String) -> Result[List[String]]
   Qwen3.close_model(split)
   out = out.concat(try qwen2_heads(dir, devices))
   out = out.push("qwen2 #{Qwen3.open("#{dir}/qwen2", Tensor.Backend.Xla(Tensor.Device.Group(devices))).message}")
-  ok(out)
+  ok(out.push("in_out #{try laid(devices, 0)} #{try laid(devices, 1)}"))
+end
+
+## A `[4, 6]` weight split along `axis` and laid `[in, out]`: whether it is its transpose, and the axis it lies along.
+def laid(devices: List[Tensor.Device], axis: Int) -> Result[String]
+  rows = (0...4).map { |i| (0...6).map { |j| (10 * i + j).to_f } }
+  w = try Tensor.split_over(
+    try Tensor.from_list(rows.flat_map { |r| r }.map { |x| Tensor.Values.Float(x) }, [4, 6]),
+    devices,
+    some(axis),
+  )
+
+  t = try (try Trace.in_out(w)).to_result("no layout on XLA")
+  want = (0...6).flat_map { |j| (0...4).map { |i| rows[i][j] } }
+  ok("#{Tensor.shape(t) == [6, 4] and try values(t) == want}:#{axis_of(t)}")
 end
 
 ## Two prompts in slots 0 and 1, then ten steps of both over the slots (`Generate.step_slots`), past the first room:
@@ -125,7 +141,7 @@ def qwen2_heads(dir: String, devices: List[Tensor.Device]) -> Result[List[String
   split = try Qwen3.open("#{dir}/qwen2_heads", Tensor.Backend.Xla(Tensor.Device.Group(devices)))
   want = try values(try Qwen3.run(one, [[1, 5, 2]]))
   got = try values(try Qwen3.run(split, [[1, 5, 2]]))
-  out = ["qwen2 misplaced #{misplaced(split)}", "qwen2 logits #{close?(want, got)}"]
+  out = ["qwen2 misplaced #{try misplaced(split)}", "qwen2 logits #{close?(want, got)}"]
   Qwen3.close_model(one)
   Qwen3.close_model(split)
   ok(out)
@@ -133,9 +149,9 @@ end
 
 ## The weights of `m` whose split differs from Megatron's: the projections into heads and the MLP's along their
 ## outputs (0), the projections out of them along their inputs (1), everything else whole on each device (-1).
-def misplaced(m: Qwen3.Qwen3) -> List[String]
-  given = Qwen3.weights(m)
-  given.keys.sort.select { |name| axis_of(given[name]) != megatron(name) }
+def misplaced(m: Qwen3.Qwen3) -> Result[List[String]]
+  given = try Qwen3.weights(m)
+  ok(given.keys.sort.select { |name| axis_of(given[name]) != megatron(name) })
 end
 
 def megatron(name: String) -> Int

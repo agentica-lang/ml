@@ -2,8 +2,8 @@
 
 ## Train part of a model
 
-`Params` splits a model's weights (a `Map[String, Tensor]` by name, such as `Qwen3.weights(m)` or
-`DistilBert.weights(m)` gives) into the trainable ones and the frozen ones. `fit` trains the list `split.trainable`;
+`Params` splits a model's weights (a `Map[String, Tensor]` by name, such as `try Qwen3.weights(m)` or
+`try DistilBert.weights(m)` gives) into the trainable ones and the frozen ones. `fit` trains the list `split.trainable`;
 inside the loss `Params.join(split, ps)` puts the traced tensors back by name, and the frozen weights enter the trace as
 constants, so they get no gradient and the optimizer keeps no state for them.
 
@@ -56,7 +56,7 @@ true
   `frozen`. A selection that matches no name is an error.
 - `Params.named(split, ps)` gives the trained weights alone by name: what to save with `SafetensorsWrite.write`.
 - `Params.update(weights, changed)` puts tensors in place of the ones of the same name: load a saved part with
-  `Params.update(Qwen3.weights(m), try Hub.tensors(try Hub.open(path), backend))`, then `Qwen3.with_weights`.
+  `Params.update(try Qwen3.weights(m), try Hub.tensors(try Hub.open(path), backend))`, then `Qwen3.with_weights`.
 - With `AdamW`, `decay` follows `split.names`. Hugging Face's rule leaves out biases and layer norms:
   `decay = split.names.map { |n: String| !(n.end_with?(".bias") or n.include?("LayerNorm") or n.include?("layer_norm")) }`.
 
@@ -336,7 +336,7 @@ def main() -> Void
   rows = all.take(4)
   held = batch(all.drop(4), pad, backend).unwrap!
 
-  weights = DistilBert.weights(m)
+  weights = try DistilBert.weights(m)
   config = Lora.Config(targets: ["q_lin", "v_lin"], r: 8, alpha: 16.0)
   adapter = Lora.init(weights, config, 1, backend).unwrap!
   puts("validation loss before: #{validated(m, weights, adapter, Lora.params(adapter).unwrap!, held).unwrap!}")
@@ -405,7 +405,7 @@ def main() -> Void
   tok = Bpe.open("Qwen3-0.6B/tokenizer.json").unwrap!
   base = Qwen3.open("Qwen3-0.6B", backend).unwrap!
   adapter = Lora.open("adapter", backend).unwrap!
-  merged = Qwen3.with_weights(base, Lora.merged(Qwen3.weights(base), adapter).unwrap!).unwrap!
+  merged = Qwen3.with_weights(base, Lora.merged(Qwen3.weights(base).unwrap!, adapter).unwrap!).unwrap!
   g = Generate.open(merged).unwrap!
   prompt = Bpe.encode(tok, "The capital of France is").unwrap!
   puts(Bpe.decode(tok, Generate.generate(g, prompt, 16).unwrap!).unwrap!)

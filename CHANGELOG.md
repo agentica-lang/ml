@@ -10,12 +10,14 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### hub
 
+- On XLA `Load.dense` holds a weight it keeps in 16 bits as `[in, out]`, transposed once at load, so Neuron no longer transposes every weight on the TensorE at each step; `Load.expect_dense` and `Load.stored` check and give the checkpoint shape in either layout (ml#587).
 - `Gguf.bools` reads GGUF boolean arrays, `Gguf.tensor_entry`, `Gguf.has_tensor?` and `Gguf.has_any_bias?` inspect GGUF tensor entries, `Hub.gguf_checkpoint` opens a parsed header with raw GGUF tensor names, and `GgufWrite.Meta` adds `Bools` and `I64s` (ml#576).
 - `Load.weight(..., weights:)` accepts `weights: Q8_0` or `Q4_K` for rank-2 and rank-3 weights (keeping quantized blocks on ggml), and `Load.held_bytes` counts rank-3 quantized blocks (ml#576).
 - `Hub.tensor(..., split: some(axis))` and `Load.dense(..., split:)` load a weight split over `Backend.Xla(Group(...))`, each device reading only its part of the file (ml#250).
 
 ### tensor
 
+- `Trace.in_out(w)` transposes a checkpoint weight once on XLA, a split one staying split on the other axis, and `StablehloAudit` counts the half products that contract the last axis of a weight (`last_axis_dots`), which Neuron transposes on every run (ml#587).
 - On XLA a sigmoid is written as `1 / (1 + exp(-x))`, the form jax-neuronx emits, so the bf16 programs of ml#562 compile on neuronx-cc 2.29 (ml#585).
 - `ShapeRules` gains the pure V-head permutation and fused-split helpers of `qwen4exp` GGUF checkpoints (`v_head_order`, `v_head_inverse`, `attn_qkv_gate_splits`, `ssm_qkv_splits`, `ssm_beta_alpha_splits`, `hc_down_inject_splits`, `splits_cover?`; ml#576).
 - Rank-3 quantized weights (`Q8_0`, `Q4_K`, `Q6_K`) stay as blocks on ggml in `Tensor.from_file`, `Load.weight` and `Tensor.expert_matmul` (`ggml_mul_mat_id`), without dequantizing to `F32` (ml#576).
@@ -54,6 +56,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- **Breaking:** `weights(m)` of `Qwen3`, `Llama`, `Bert` and `DistilBert` answers a `Result`, an error for a model whose 16-bit weights are held `[in, out]` on XLA, so a square weight is never given in the wrong layout (ml#587).
 - `Qwen4Gguf.open` loads `qwen4exp` F32 GGUF checkpoints into `Qwen4Exp` (ml#576).
 - `Bpe.open_gguf` reads the `qwen4` pre-tokenizer (`PATTERN_MARKS`, `ignore_merges`, no NFC normalization), and `Chat.apply("qwen4_moe", ...)` formats its chat prompt with `reasoning_effort` (ml#576).
 - On XLA `generate` reads each id one step behind: the id stays on the device as the next step's input (`Generate.step_held`), a stop is found one step late and that step thrown away; `AGENTICA_ML_READ_BEHIND=0` waits for each id (ml#493).

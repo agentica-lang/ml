@@ -43,7 +43,8 @@ The layer's weight is stored as `[out, in]` and comes back as it is, with `out_i
 
 Each `Load` function reads a layer by the prefix of its tensor names. It gives a `Result` of the `nn` struct.
 
-- `Load.dense(c, prefix, backend, weights)` reads `{prefix}.weight` as `[out, in]` and keeps it so: the `Nn.Dense` has `out_in` set. It reads `{prefix}.bias` when the file has one.
+- `Load.dense(c, prefix, backend, weights)` reads `{prefix}.weight` as `[out, in]` and keeps it so: the `Nn.Dense` has `out_in` set. On XLA a weight kept in 16 bits is held `[in, out]` instead, transposed once at load (`Trace.in_out`; a split one lies split along the other axis), because Neuron transposes a `[out, in]` weight on the TensorE at every step ([ml#587](https://github.com/agentica-lang/ml/issues/587)); `out_in` is then not set. It reads `{prefix}.bias` when the file has one.
+- `Load.stored(d)` is the `[out, in]` shape of a layer's weight in either layout, `Load.expect_dense(name, d, want)` checks it, and `Load.checkpoint_weight(name, d)` gives the weight for a map by name, or an error when it is held `[in, out]`.
 - `Load.layer_norm(c, prefix, eps, backend)` reads `{prefix}.weight` and `{prefix}.bias`, or `{prefix}.gamma` and `{prefix}.beta` when the checkpoint has no `{prefix}.weight` (the names `bert-base-uncased` keeps).
 - `Load.embedding(c, name, backend, weights)` reads one table by its full name.
 - `Load.weight(c, name, rank, backend, weights)` reads one weight tensor by its full name as `F32` (or, for rank 2 or 3 under `weights: Dtype.Q8_0` or `Dtype.Q4_K` when stored so, as its quantized blocks; `weights` must be `F32`, `Q8_0` or `Q4_K`), and checks that it has `rank` dimensions.

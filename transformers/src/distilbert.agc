@@ -82,7 +82,7 @@ def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[D
         backend,
       )
 
-      try expect_shape("layer #{i} lin1", block.mlp.up.w, [config.hidden_dim, width])
+      try Load.expect_dense("layer #{i} lin1", block.mlp.up, [config.hidden_dim, width])
       blocks = blocks.push(block.with(norm_first: false))
     end
 
@@ -140,23 +140,24 @@ def embeddings(m: DistilBert) -> List[String]
 end
 
 ## The weights of `m` by their names in the checkpoint (`transformer.layer.0.attention.q_lin.weight`, under
-## `distilbert.` when the file has it), for training the model or part of it (`Params.split` of `train`).
-def weights(m: DistilBert) -> Map[String, Tensor.Tensor]
+## `distilbert.` when the file has it), for training the model or part of it (`Params.split` of `train`). An error when
+## `Load.dense` held a weight `[in, out]` (16 bits on XLA): a square one would pass for `[out, in]`.
+def weights(m: DistilBert) -> Result[Map[String, Tensor.Tensor]]
   e = "#{m.prefix}embeddings."
   out = {"#{e}word_embeddings.weight": m.words.table, "#{e}position_embeddings.weight": m.positions.table}
   out = Named.norm(out, "#{e}LayerNorm", m.norm)
   for i in 0...m.stack.blocks.size
-    out = Named.block(out, block_names("#{m.prefix}transformer.layer.#{i}."), m.stack.blocks[i])
+    out = try Named.block(out, block_names("#{m.prefix}transformer.layer.#{i}."), m.stack.blocks[i])
   end
 
-  out
+  ok(out)
 end
 
 ## `m` with the tensors of `weights` in place of its own: the names must be those of `weights(m)`, no more and no
 ## fewer, each with the shape the model holds. Inside a loss the tensors are traced and `pooled` of the result is part
 ## of the trace. The result shares the tensors of `weights`, with no copy: `close_model` of it closes them.
 def with_weights(m: DistilBert, weights: Map[String, Tensor.Tensor]) -> Result[DistilBert]
-  try Named.check(weights(m), weights)
+  try Named.check(try weights(m), weights)
   e = "#{m.prefix}embeddings."
   blocks: List[Nn.EncoderBlock] = []
   for i in 0...m.stack.blocks.size
