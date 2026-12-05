@@ -1153,8 +1153,9 @@ def lane_pass(a: Args, st: State) -> State
     t0 = Time.monotonic_ms()
     case Generate.lane_next(r.lane.unwrap!)
       ok(p) ->
-        case p.id
-          some(id) ->
+        case p.ids
+          some(ids) ->
+            id = ids[0]
             t1 = Time.monotonic_ms()
             decode_ms = [t1 - t0, 0].max.unwrap!
             stats = stats.with(

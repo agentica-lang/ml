@@ -898,7 +898,7 @@ def generate_lane[C](
     ),
   )
 
-  return ok(ended.ids) if ended.why == "done" or ended.why == "stopped"
+  return ok(ended.ids.map { |row| row[0] }) if ended.why == "done" or ended.why == "stopped"
   return error(ended.problem) if ended.problem != ""
   return error(ended.why) if ended.why != ""
   error("the decode ended before its last step with no reason")
