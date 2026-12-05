@@ -138,14 +138,13 @@ def step(s: State, e: Event) -> Moved
   settled(after, [])
 end
 
-## What to wait for next, none when nothing is in flight (the decode is over, or `Close` came).
+## What to wait for next: the oldest step with something in flight, its run before its readback (a readback ends after
+## its run). None when nothing is in flight (the decode is over, or `Close` came). Following it, a decode holds at most
+## `depth` + 1 steps.
 def waiting(s: State) -> Optional[Wait]
   for f in s.flights
-    return some(Wait.ForRead(f.step)) if f.reading
-  end
-
-  for f in s.flights
     return some(Wait.ForExecuted(f.step)) if f.executing
+    return some(Wait.ForRead(f.step)) if f.reading
   end
 
   none

@@ -98,6 +98,33 @@ def test_an_id_outside_the_usable_ones_fails_the_decode() -> Result[Void]
   Test.eq(after.actions.select { |a| emits?(a) }.size, 0)
 end
 
+## The loop that waits as `waiting` says holds at most `depth` + 1 steps however long the decode is: the run of a step is
+## answered before the ones after it, so its buffers and the arguments the device holds for it are let go at once.
+def test_waiting_in_the_order_it_says_keeps_the_steps_in_flight_few() -> Result[Void]
+  for depth in [1, 2, 3]
+    m = DecodeCore.open(depth, 300, USABLE, [])
+    s = m.state
+    most = 0
+    said = 0
+    while !DecodeCore.ended?(s)
+      most = [most, s.flights.size].max.unwrap!
+      case DecodeCore.waiting(s)
+        some(DecodeCore.Wait.ForRead(n)) -> m = DecodeCore.step(s, DecodeCore.Event.Read(n, true, id_of(n)))
+        some(DecodeCore.Wait.ForExecuted(n)) -> m = DecodeCore.step(s, DecodeCore.Event.Executed(n, true))
+        none -> return error("the decode waits for nothing and has not ended: #{s}")
+      end
+
+      said += m.actions.select { |a| emits?(a) }.size
+      s = m.state
+    end
+
+    try Test.eq(said, 301)
+    try Test.assert(most <= depth + 1, "depth #{depth} held #{most} steps")
+  end
+
+  ok()
+end
+
 def test_the_state_is_all_there_is_the_same_events_give_the_same_outcome() -> Result[Void]
   run = Run(depth: 3, last: 7, stop: [], fail_step: -1, cancel_after: -1, seed: 77)
   a = try played(run)
