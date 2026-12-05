@@ -855,7 +855,7 @@ node A/B with `bench_qwen` `SAMPLE=1` measures it). A window over
 `Sample.MAX_CANDIDATES` (a larger `top_k`) draws on the host: the sums are `[K,
 K]`. `AGENTICA_ML_HOST_DRAW=1` draws on the host instead.
 
-On one XLA device `generate` keeps steps in flight (ml#493, `KvDecoder.lane`,
+On XLA, one device or a group (`--split`), `generate` keeps steps in flight (ml#493, `KvDecoder.lane`,
 `Stepping.generate_lane`). `src/decode_core.agc` is the scheduler, a function
 `step(state, event) -> (state, actions)` over plain data with no I/O: it issues
 step n + 1 on the head and the carry of step n (the cache and the position of the
@@ -882,3 +882,21 @@ back to the loop one step behind (`step_held`) with `AGENTICA_ML_LANE=0`, and to
 reading each id before the next step with `AGENTICA_ML_READ_BEHIND=0`.
 `tools/bench_xla_host.agc` counts, per decode step, the uploads, readbacks, runs
 and buffers made (`Xla.stats`) and the host time outside the plugin's calls.
+
+A caller that does other work between two ids drives the same core with a pull API (`DecodeLane.open`, `next`,
+`suspend`, `close`): `Lane` holds the core's state, the device port and the world of buffers, and `next` gives the next
+id, running the actions the core asks for until one is emitted, so the steps in flight go on while the caller works.
+`suspend` is the hand-over back to steps with a cache: it cancels the core, keeps the carry of the last step issued
+(the one buffer the core would free) and gives it with the ids of the steps the lane ran ahead (`Suspended`), in order,
+the last of which is the id to feed next; it is refused once the last step was issued (`suspendable?`). On a group
+`Trace.start` takes the arguments of each device in turn and starts one run with an event per device; a readback of a
+tensor whole on each device reads the first, one split along an axis reads every part (`Xla.read_start`). The server
+scheduler (`Serving.round`) opens a lane (`KvDecoder.lane_open`, over the cache of a sequence whose prompt ran) for a
+sequence that runs alone with a cache of its own, takes one id of it per round (`lane_pass`), and suspends it to a cache
+when a second sequence is live (`unlaned`), delivering the ids it ran ahead through the same `settle_row`. The core is
+given no stop ids there: a stop id ends the sequence in `settle_row` as ever, and `close` throws the steps after it
+away. A lane starts only when every plan it needs, its steps by room and the growths between rooms, would run now
+(`KvDecoder.lane_ready?`), so sealed plans never fail a sequence in a lane; the server's warm-up compiles the lane steps
+(`decoded`). A slot cache (`Serving.slotted?`, the default with two rows or more) and a pool keep the shared steps: a
+sequence in a slot has no cache of its own to hand to a lane, and a batch of two rows or more runs one program for all
+its rows. So the lane serves `--max-batch 1`; multi-row lanes are not built yet.
