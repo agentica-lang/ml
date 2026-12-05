@@ -168,7 +168,11 @@ end
 ## waited for, their ids read, and only the head of each is freed. An error, with everything freed, when the lane
 ## cannot be suspended (`suspendable?`), a step failed, or an id was not read.
 def suspend[H, C, E, R](lane: Lane[H, C, E, R]) -> Result[Suspended[C]]
-  return error("the lane cannot be suspended: its last step was issued") if !suspendable?(lane)
+  if !suspendable?(lane)
+    drained(lane, false)
+    return error("the lane cannot be suspended: its last step was issued")
+  end
+
   l = drained(lane, true)
   w = l.world
   ahead: List[Int] = []

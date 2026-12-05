@@ -190,8 +190,8 @@ def test_a_lane_whose_last_step_was_issued_cannot_be_suspended() -> Result[Void]
   lane = try opened(log, -1, 2)
   got = try pulled(lane, 1)
   try Test.assert(!DecodeLane.suspendable?(got.lane), "every step of the lane was issued")
+  # the refusal ends the lane: every buffer is freed, with no close after it
   try Test.error?(DecodeLane.suspend(got.lane))
-  DecodeLane.close(got.lane)
   final = try log.recv(1000)
   Test.eq(final.freed, final.made)
 end
