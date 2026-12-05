@@ -662,14 +662,21 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
 end
 
 ## `execute`, started and not waited for: the outputs come at once and the plugin orders a later run that reads them
-## after this one, so a step can be asked for before the one it follows is done. `finished` waits for the run and says
+## after this one, so a step can be asked for before the one it follows is done. A closed program is compiled again, as
+## `execute` does; the call keeps what it needs of it. `finished` waits for the run and says
 ## whether it failed; until then the call holds the arguments. Only a program of one device without the flag of an
 ## index outside the rows (`Trace.compile` with `checked: false`) can be started this way: there is nothing to read
 ## before the outputs are given out.
 def execute_start(p: Program, args: List[Types.Tensor]) -> Result[Started]
   return error("a split program is run with execute, not execute_start") if !p.splits.empty?
   return error("a program with the flag of an index outside the rows is run with execute") if p.checked
-  return error("execute_start: the program is closed") if Native.closed?(p.program)
+  if Native.closed?(p.program)
+    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices, p.flags, p.splits)
+    started = execute_start(again, args)
+    Native.close(again.program)
+    return started
+  end
+
   Native.arena do
     c = XlaRaw.call(p.program)
     for t in args + p.constants
