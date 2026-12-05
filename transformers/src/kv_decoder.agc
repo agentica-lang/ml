@@ -632,10 +632,10 @@ def lane[M](g: Core[M], first: Cache, r: Stepping.LaneRun) -> Result[DecodeLane.
   )
 end
 
-## Whether the steps of `g` may leave their id on the device (`step_held`): on one XLA device (a group is not
-## tested), for a model without `Stepper.inputs`.
+## Whether the steps of `g` may leave their id on the device (`step_held`): on XLA, one device or a group, for a model
+## without `Stepper.inputs`.
 def holds?[M](g: Core[M]) -> Bool
-  buckets?(g.stepper.backend) and !grouped?(g.stepper.backend) and g.stepper.inputs.none?
+  buckets?(g.stepper.backend) and g.stepper.inputs.none?
 end
 
 ## Why `step_held` refuses its arguments, "" when it takes them: a `Head.Pick` with no draw inputs, or a `Head.Draw(k)`
@@ -648,7 +648,7 @@ def held_problem[M](
   mode: Stepping.Head,
   draw: List[Float],
 ) -> String
-  return "it needs one XLA device and a model without Stepper.inputs, got #{g.stepper.backend}" if !holds?(g)
+  return "it needs XLA and a model without Stepper.inputs, got #{g.stepper.backend}" if !holds?(g)
   most = [g.usable, Sample.MAX_CANDIDATES].min.unwrap!
   fits = case mode
     Stepping.Head.Pick -> draw.empty?

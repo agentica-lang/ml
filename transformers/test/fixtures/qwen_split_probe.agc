@@ -44,6 +44,7 @@ def checks(dir: String) -> Result[List[String]]
   g2 = try Generate.open(split)
   ids = try Generate.generate(g1, prompt, 7)
   out = out.push("greedy #{try Generate.generate(g2, prompt, 7) == ids} #{ids.size}")
+  out = out.push("lane #{try laned(g2, prompt, ids)}")
   out = out.push("rollback #{try rolled(g2, prompt) == try rolled(g1, prompt)}")
   pair = try paired(g2)
   out = out.push("batch #{pair.ids == (try paired(g1)).ids} #{pair.lie}")
@@ -162,6 +163,17 @@ def paired(g: Generate.Generator) -> Result[Paired]
   end
 
   ok(Paired(ids: ids, lie: lie))
+end
+
+## Whether `Generate.generate` on a group runs the lane (a step that takes its id on the devices), gives `ids` again, and
+## uploads nothing for the steps after the first (its prompt and its position are the few uploads), reading one id back
+## per step from the device that holds it.
+def laned(g: Generate.Generator, prompt: List[Int], ids: List[Int]) -> Result[String]
+  before = Xla.stats()
+  again = try Generate.generate(g, prompt, ids.size)
+  used = (0...before.size).map { |i| Xla.stats()[i] - before[i] }
+  keys = (try Generate.plan_texts(g)).keys
+  ok("#{again == ids} #{keys.any? { |key| key.end_with?(" lane") }} #{used[0] <= 12} #{used[1] == ids.size}")
 end
 
 ## The greedy ids of three steps after `prompt`, a rollback of the last two, and two steps again.

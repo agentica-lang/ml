@@ -39,6 +39,7 @@ def test_qwen3_split_by_heads_answers_as_on_one_device() -> Result[Void]
           "misplaced []",
           "logits true",
           "greedy true 7",
+          "lane true true true true",
           "rollback true",
           "batch true some(1)",
           "slots true some(1)",
