@@ -92,6 +92,10 @@ struct Limits
   ## on, so that the slots never grow while the sequences fit (a warmed server sets the room of its `warm` tokens); 0
   ## grows them as the sequences do.
   slot_room: Int = 0
+  ## How many steps a lone sequence's lane keeps in flight (`laned_start`): 0 takes `AGENTICA_ML_LANE_DEPTH`, 2 when it
+  ## is not set. A depth at or above the ids a sequence still needs issues every step at once, and then the lane cannot
+  ## be handed back (`Generate.lane_suspendable?`).
+  lane_depth: Int = 0
   ## One line per step on standard output (`step_line`): what ran, on which device, and where its time went.
   debug: Bool = false
 end
@@ -136,6 +140,8 @@ struct Server
 end
 
 ## Scheduler serving metrics snapshot:
+## - `lane_opens`: sequences whose steps went into a lane (`laned_start`): a lone sequence with a cache of its own.
+## - `lane_handovers`: lanes given back to the shared steps because a second sequence arrived (`unlaned`).
 ## - `pair_runs`: completed shared decode steps of two or more rows, prefills excluded.
 ## - `padded_runs`: those of them whose graph had padding rows (`graph_width`).
 ## - `pending_requests`: requests currently waiting in the pending queue (`0` when idle or stopped).
@@ -169,6 +175,8 @@ end
 ## - `step_ms_p50`, `step_ms_p95`: the median and the 95th percentile of the last `STEP_WINDOW` prefill and decode
 ##   steps, in ms.
 struct Stats
+  lane_opens: Int = 0
+  lane_handovers: Int = 0
   pair_runs: Int = 0
   padded_runs: Int = 0
   pending_requests: Int = 0
@@ -280,6 +288,12 @@ def start(
     try prepared.send("", COMMAND_WAIT_MS)
   end
 
+  # a bad `AGENTICA_ML_LANE_DEPTH` fails the start, as it fails `generate`, where lanes run
+  depth = limits.lane_depth
+  if depth == 0 and Generate.lanes?(g)
+    depth = try Stepping.lane_depth(System.env("AGENTICA_ML_LANE_DEPTH"))
+  end
+
   width = batch_width(g, limits)
   slots_on = slotted?(g, limits)
   inbox: Channel[Command] = Channel.new(limits.max_pending + 1)
@@ -303,6 +317,7 @@ def start(
           steps: steps,
           pool: pool,
           slotted: slots_on,
+          lane_depth: depth,
           prepare: prepare,
           prepared: prepared,
         ),
@@ -372,6 +387,8 @@ def check_limits(limits: Limits) -> Result[Void]
   end
 
   return error("serving: kv_block_size is #{limits.kv_block_size}, needs 1 or more") if limits.kv_block_size < 1
+
+  return error("serving: lane_depth is #{limits.lane_depth}, needs 0 or more") if limits.lane_depth < 0
 
   return error("serving: reuse_prefixes needs kv_blocks, a pool") if limits.reuse_prefixes and limits.kv_blocks == 0
 
@@ -526,6 +543,8 @@ struct Args
   ## A sequence that runs alone may keep its steps in flight in a lane (`laned_start`): the backend has lanes and the
   ## run keeps a cache per sequence.
   lanes: Bool = false
+  ## How many steps a lane keeps in flight (`Limits.lane_depth`, else the variable), checked by `start`.
+  lane_depth: Int = 2
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
   prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none
   prepared: Channel[String]
@@ -549,6 +568,8 @@ struct Live
   slot: Int = -1
   ## The lane that runs it while it is alone (`laned_start`): its cache is in the lane then and `cache` is empty.
   lane: Optional[KvDecoder.Lane] = none
+  ## The plans of a lane were not all there when it was asked (`Generate.lane_ready?`): it is not asked again.
+  lane_refused: Bool = false
 end
 
 ## A waiting request, its submission timestamp, and the monotonic millisecond deadline after which it expires.
@@ -1058,13 +1079,16 @@ end
 def laned_start(a: Args, st: State) -> State
   return st if st.active.size != 1
   r = st.active[0]
-  return st if r.lane.some? or !r.fed or r.ids.empty?
+  return st if r.lane.some? or r.lane_refused or !r.fed or r.ids.empty?
   remaining = r.want.max_new - r.ids.size
-  return st if !Generate.lane_ready?(a.g, r.cache, remaining)
-  depth = Stepping.lane_depth(System.env("AGENTICA_ML_LANE_DEPTH"))
-  return st if !depth.ok?
-  case Generate.lane_open(a.g, r.cache, r.last, remaining, depth.unwrap!)
-    ok(l) -> st.with(active: [r.with(cache: Generate.start(), lane: some(l))])
+  return st.with(active: [r.with(lane_refused: true)]) if !Generate.lane_ready?(a.g, r.cache, remaining)
+
+  case Generate.lane_open(a.g, r.cache, r.last, remaining, a.lane_depth)
+    ok(l) ->
+      st.with(
+        active: [r.with(cache: Generate.start(), lane: some(l))],
+        stats: st.stats.with(lane_opens: st.stats.lane_opens + 1),
+      )
     error(e) ->
       active = fail_row(r, e.message, 0, st.active)
       st.with(active: active, stats: st.stats.with(failed_requests: st.stats.failed_requests + 1))
@@ -1090,6 +1114,7 @@ def unlaned(a: Args, st: State) -> State
     case Generate.lane_suspend(r.lane.unwrap!)
       ok(h) ->
         now = Time.monotonic_ms()
+        stats = stats.with(lane_handovers: stats.lane_handovers + 1)
         active = active.set(i, r.with(lane: none, cache: h.cache))
         removed = false
         for id in h.ahead

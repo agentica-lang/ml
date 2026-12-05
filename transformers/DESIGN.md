@@ -900,3 +900,11 @@ away. A lane starts only when every plan it needs, its steps by room and the gro
 (`decoded`). A slot cache (`Serving.slotted?`, the default with two rows or more) and a pool keep the shared steps: a
 sequence in a slot has no cache of its own to hand to a lane, and a batch of two rows or more runs one program for all
 its rows. So the lane serves `--max-batch 1`; multi-row lanes are not built yet.
+
+`lane_ready?` asks for the worst case, every room the sequence can reach (`cache.length + remaining`), so a sequence
+that would cross a room whose plans are not compiled stays on plain steps, and the answer is remembered per sequence
+(`Live.lane_refused`) instead of asked every round. A lane step is a plan of its own per room (`... Phase.Decode lane`,
+`KvDecoder.lane_tag`): the warm-up compiles one more plan per room, which is one more Neuron compile per room.
+`lane_open` is greedy only (`Head.Pick`, no draws). A sampled lane must index its draws by the step of the whole
+sequence (the count of ids it has produced), not by the lane's own step, which restarts at every open: a sequence that
+is handed over and laned again would otherwise repeat the draws of its first steps.

@@ -1616,7 +1616,8 @@ def test_the_depth_of_the_lane_is_a_positive_integer() -> Result[Void]
 end
 
 ## The ids of the lane at depth 1 (each id read before the next step starts) and 3 are those of the waiting loop, and a
-## depth that is not a positive integer is an error before any step (a process of its own reads the variable).
+## depth that is not a positive integer is an error before any step, and refuses a server's start (a process of its
+## own reads the variable).
 def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
@@ -1631,6 +1632,10 @@ def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result
 
       got = try probed(dir, "0")
       try Test.assert(got.start_with?("error: AGENTICA_ML_LANE_DEPTH is a positive integer"), got)
+      # the server refuses it at its start, where a lane would run
+      try Test.eq(try probed(dir, "3", true), "served")
+      served = try probed(dir, "0", true)
+      try Test.assert(served.start_with?("error: AGENTICA_ML_LANE_DEPTH is a positive integer"), served)
     end
 
     ok()
@@ -1638,10 +1643,15 @@ def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result
 end
 
 ## The last line `test/lane_depth_probe.agc` prints with `AGENTICA_ML_LANE_DEPTH` set to `depth`.
-def probed(dir: String, depth: String) -> Result[String]
+def probed(dir: String, depth: String, serve: Bool = false) -> Result[String]
+  words = [dir]
+  if serve
+    words = [dir, "serve"]
+  end
+
   p = try Process.spawn_captured(
     "agentica",
-    ["--max-steps", "200000000", "test/lane_depth_probe.agc", dir],
+    ["--max-steps", "200000000", "test/lane_depth_probe.agc"] + words,
     Process.Options(timeout_ms: 300_000, env: {"AGENTICA_ML_LANE_DEPTH": depth}),
   )
 
