@@ -120,6 +120,26 @@ def test_the_warm_up_compiles_the_slot_lane_of_every_width() -> Result[Void]
   end
 end
 
+def test_slot_lane_warmup_skips_an_unsupported_backend_without_consuming_slots() -> Result[Void]
+  with_chat do |dir|
+    m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
+    g = try Generate.open(m)
+    key = try Tensor.ones([2, 1, 8, 1], Tensor.Dtype.F32, Tensor.Backend.Reference)
+    value = try Tensor.zeros([2, 1, 8, 1], Tensor.Dtype.F32, Tensor.Backend.Reference)
+    slots = Generate.Slots(keys: [key], values: [value], lengths: [2, -1], positions: [2, -1], reserve: 8)
+    back = try Server.slot_laned_decode(g, slots, 1)
+    try Test.eq(back.lengths, slots.lengths)
+    try Test.eq(back.positions, slots.positions)
+    try Test.eq(back.reserve, slots.reserve)
+    try Test.eq(try Tensor.to_list(back.keys[0]), try Tensor.to_list(key))
+    try Test.eq(try Tensor.to_list(back.values[0]), try Tensor.to_list(value))
+    Generate.close_slots(back)
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
 ## True when our XLA plugin loads; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
 def xla_present() -> Result[Bool]
   return ok(true) if Tensor.available(Tensor.Backend.Xla(Tensor.xla_device()))
