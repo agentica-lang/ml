@@ -1018,9 +1018,8 @@ def warmed_by(g: Generate.Generator, device: String, what: String, body: Fn[Resu
   ok()
 end
 
-## One decode step of `w` rows whose prompts are `length` tokens, in a batch of `w` (alone for one).
-## The lane that a lone sequence takes after a step that gave `id` over `cache` (`Serving.laned_start`): its plan is compiled too, over the cache of
-## the step before, with two steps in flight and read. The cache is consumed.
+## The lane that a lone sequence takes after a step that gave `id` over `cache` (`Serving.laned_start`): its plan is
+## compiled too, over the cache of the step before, with two steps in flight and read. The cache is consumed.
 def laned_decode(g: Generate.Generator, cache: Generate.Cache, id: Int) -> Result[Void]
   lane = try Generate.lane_open(g, cache, id, 2, 2)
   for _ in 0...2
@@ -1031,6 +1030,7 @@ def laned_decode(g: Generate.Generator, cache: Generate.Cache, id: Int) -> Resul
   ok()
 end
 
+## One decode step of `w` rows whose prompts are `length` tokens, in a batch of `w` (alone for one).
 def decoded(g: Generate.Generator, w: Int, length: Int) -> Result[Void]
   caches: List[Generate.Cache] = []
   for _ in 0...w

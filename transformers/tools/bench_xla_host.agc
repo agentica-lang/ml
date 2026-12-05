@@ -164,10 +164,21 @@ end
 def served(g: Generate.Generator, prompt: List[Int], n: Int, clients: Int, max_batch: Int) -> Result[Taken]
   limits = Serving.Limits(max_active: clients, max_pending: clients, max_batch: max_batch)
   server = try Serving.start(g, limits)
-  replies: List[Channel[Serving.Event]] = []
   before = Xla.stats()
   counted_before = counted(g)
   started = Time.monotonic_ns
+  waited = through(server, prompt, n, clients)
+  took = Time.monotonic_ns - started
+  after = Xla.stats()
+  stopped = Serving.stop(server)
+  return error(waited.message) if !waited.ok?
+  try stopped
+  ok(Taken(wall_us: took / 1000, stats: delta(before, after), counters: delta(counted_before, counted(g))))
+end
+
+## `clients` requests of `n` ids, each read to its end; the first failure ends it, and the caller stops the server.
+def through(server: Serving.Server, prompt: List[Int], n: Int, clients: Int) -> Result[Void]
+  replies: List[Channel[Serving.Event]] = []
   for _ in 0...clients
     reply: Channel[Serving.Event] = Channel.new(n + 2)
     try Serving.submit(server, prompt, n, [], reply)
@@ -185,10 +196,7 @@ def served(g: Generate.Generator, prompt: List[Int], n: Int, clients: Int, max_b
     end
   end
 
-  took = Time.monotonic_ns - started
-  after = Xla.stats()
-  try Serving.stop(server)
-  ok(Taken(wall_us: took / 1000, stats: delta(before, after), counters: delta(counted_before, counted(g))))
+  ok()
 end
 
 ## `Generate.step_held`: each step asked for before the id of the one before is read.
