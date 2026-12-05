@@ -737,6 +737,16 @@ def generate[C](
   ok(out)
 end
 
+## How many steps a lane keeps in flight, from the value of `AGENTICA_ML_LANE_DEPTH`: 2 when it is not set, else a
+## positive integer.
+def lane_depth(raw: Result[String]) -> Result[Int]
+  return ok(2) if !raw.ok?
+  v = raw.unwrap!
+  parsed = v.to_i
+  return error("AGENTICA_ML_LANE_DEPTH is a positive integer, got #{v}") if !parsed.ok? or try parsed < 1
+  ok(parsed.unwrap!)
+end
+
 ## The id of the head of a held step (`Held.head`), which it closes: an error for a NaN or an id outside `usable`.
 def read_held(head: Tensor.Tensor, usable: Int) -> Result[Int]
   values = Tensor.to_list(head)
@@ -861,15 +871,7 @@ def generate_lane[C](
   sampling: Optional[Sample.Sampling],
   mode: Head,
 ) -> Result[List[Int]]
-  depth = 2
-  case System.env("AGENTICA_ML_LANE_DEPTH")
-    ok(v) ->
-      parsed = v.to_i
-      return error("AGENTICA_ML_LANE_DEPTH is a positive integer, got #{v}") if !parsed.ok? or try parsed < 1
-      depth = parsed.unwrap!
-    error(_) -> nil
-  end
-
+  depth = try lane_depth(System.env("AGENTICA_ML_LANE_DEPTH"))
   state = 0
   case sampling
     some(s) -> state = Sample.start(s)

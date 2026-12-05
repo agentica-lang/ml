@@ -37,6 +37,16 @@ struct Run
   seed: Int
 end
 
+## What the fake device answers in a script: the step whose read fails (-1 for none), the step whose run fails, the step
+## whose read gives `odd_id`, and whether a read is answered before the run of its step.
+struct Script
+  read_fails: Int = -1
+  run_fails: Int = -1
+  odd_at: Int = -1
+  odd_id: Int = 0
+  reads_first: Bool = false
+end
+
 private
 
 ## The id the fake device reads for step `n`.
@@ -96,6 +106,49 @@ def test_an_id_outside_the_usable_ones_fails_the_decode() -> Result[Void]
   after = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, USABLE))
   try Test.eq(after.state.phase, DecodeCore.Phase.Failed)
   Test.eq(after.actions.select { |a| emits?(a) }.size, 0)
+end
+
+## A read that fails while its run is good gives the ids before it, and the decode closes with every buffer freed.
+def test_a_failed_read_of_a_step_whose_run_is_good_ends_the_decode() -> Result[Void]
+  w = try scripted(3, 6, Script(read_fails: 2))
+  try Test.eq(w.problem, "")
+  try Test.eq(w.said, [0, 1])
+  try Test.eq(w.closes, 1)
+  Test.eq(w.live, [])
+end
+
+## An id below 0 or from `USABLE` up fails the decode before its id is given out; the last usable id is fine.
+def test_an_id_outside_the_usable_ones_is_not_given_out() -> Result[Void]
+  for odd in [-1, USABLE, USABLE + 5]
+    w = try scripted(2, 5, Script(odd_at: 3, odd_id: odd))
+    try Test.eq(w.problem, "")
+    try Test.eq(w.said, [0, 1, 2])
+    try Test.eq(w.closes, 1)
+    try Test.eq(w.live, [])
+  end
+
+  w = try scripted(2, 5, Script(odd_at: 3, odd_id: USABLE - 1))
+  try Test.eq(w.said, [0, 1, 2, 3, 4, 5])
+  Test.eq(w.closes, 1)
+end
+
+## The run of a step that fails after its id was given out ends the decode: no id comes after the failed step, and the
+## buffers are freed once.
+def test_a_run_that_fails_after_its_id_was_given_out_ends_the_decode() -> Result[Void]
+  w = try scripted(2, 6, Script(run_fails: 1, reads_first: true))
+  try Test.eq(w.problem, "")
+  try Test.assert(w.said.size >= 2, "gave #{w.said}")
+  try Test.eq(w.said, (0...w.said.size).to_a)
+  try Test.eq(w.closes, 1)
+  try Test.eq(w.live, [])
+
+  m = DecodeCore.open(2, 6, USABLE, [])
+  read = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, id_of(0)))
+  got = DecodeCore.step(read.state, DecodeCore.Event.Read(1, true, id_of(1)))
+  try Test.eq(got.actions.select { |a| emits?(a) }.size, 1)
+  failed = DecodeCore.step(got.state, DecodeCore.Event.Executed(1, false))
+  try Test.eq(failed.state.phase, DecodeCore.Phase.Failed)
+  Test.assert(failed.state.why.start_with?("failed"), failed.state.why)
 end
 
 ## The loop that waits as `waiting` says holds at most `depth` + 1 steps however long the decode is: the run of a step is
@@ -212,6 +265,47 @@ def emits?(a: DecodeCore.Action) -> Bool
     DecodeCore.Action.Emit(_, _) -> true
     _ -> false
   end
+end
+
+## The decode of `script` against the fake device, which answers in the order the actions came (the reads first when the
+## script says so).
+def scripted(depth: Int, last: Int, script: Script) -> Result[World]
+  m = DecodeCore.open(depth, last, USABLE, [])
+  w = World(live: [0, 1], pending: [], said: [], ids: [], closes: 0, problem: "", last_action: 0)
+  w = apply(w, m.actions)
+  s = m.state
+  events = 0
+  while !DecodeCore.ended?(s) and w.problem == ""
+    return error("the decode waits for nothing and has not closed: #{s}") if w.pending.empty?
+    chosen = w.pending[0]
+    if script.reads_first
+      for p in w.pending
+        if p.reading
+          chosen = p
+          break
+        end
+      end
+    end
+
+    w = w.with(pending: w.pending.select { |p| !(p.step == chosen.step and p.reading == chosen.reading) })
+    event = DecodeCore.Event.Executed(chosen.step, chosen.step != script.run_fails)
+    if chosen.reading
+      id = id_of(chosen.step)
+      if chosen.step == script.odd_at
+        id = script.odd_id
+      end
+
+      event = DecodeCore.Event.Read(chosen.step, chosen.step != script.read_fails, id)
+    end
+
+    moved = DecodeCore.step(s, event)
+    s = moved.state
+    w = apply(w, moved.actions)
+    events += 1
+    return error("the decode did not end in 500 events: #{s}") if events > 500
+  end
+
+  ok(w)
 end
 
 ## The decode of `run` against the fake device: its events come in an order of the seed, and every rule is checked as
