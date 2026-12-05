@@ -1672,6 +1672,72 @@ def test_an_xla_lane_runs_to_the_last_position_of_the_model() -> Result[Void]
   end
 end
 
+## A lane over the cache of a sequence that is already running (`Generate.lane_open`, which a server uses between its
+## rounds) gives the ids of the waiting loop one at a time, and a lane suspended after some of them gives the cache and
+## the ids its steps ran ahead, so that the classic steps go on to the same ids. Nothing is left on the device.
+def test_a_lane_over_a_running_sequence_gives_the_ids_of_the_waiting_loop_and_can_be_suspended() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      prompt = [1, 5, 2]
+      want = try waited(g, prompt, 10, none)
+      before = Xla.buffers()
+      first = try Generate.step(g, Generate.start(), prompt)
+      second = try Generate.step(g, first.cache, [first.id])
+      try Test.assert(Generate.lane_ready?(g, second.cache, 8), "an unsealed generator can run a lane")
+      lane = try Generate.lane_open(g, second.cache, second.id, 8, 2)
+      ids = [first.id, second.id]
+      for _ in 0...3
+        pulled = try Generate.lane_next(lane)
+        lane = pulled.lane
+        ids = ids.push(pulled.id.unwrap!)
+      end
+
+      try Test.eq(ids, want.take(5))
+      held = try Generate.lane_suspend(lane)
+      try Test.assert(!held.ahead.empty?, "no step ran ahead")
+      ids = ids + held.ahead
+      try Test.eq(ids, want.take(ids.size))
+      cache = held.cache
+      while ids.size < 10
+        p = try Generate.step(g, cache, [ids[ids.size - 1]])
+        cache = p.cache
+        ids = ids.push(p.id)
+      end
+
+      Generate.finish(cache)
+      try Test.eq(ids, want)
+
+      # a lane run to its end gives its ids and then none, and a lane closed midway frees what it holds
+      third = try Generate.step(g, Generate.start(), prompt)
+      lane = try Generate.lane_open(g, third.cache, third.id, 4, 2)
+      got = [third.id]
+      for _ in 0...4
+        pulled = try Generate.lane_next(lane)
+        lane = pulled.lane
+        got = got.push(pulled.id.unwrap!)
+      end
+
+      try Test.eq(got, want.take(5))
+      try Test.assert(
+        (try Generate.lane_next(lane)).id.none? or !Generate.lane_suspendable?(lane),
+        "a lane past its end",
+      )
+
+      Generate.lane_close(lane)
+      fourth = try Generate.step(g, Generate.start(), prompt)
+      lane = try Generate.lane_open(g, fourth.cache, fourth.id, 6, 2)
+      Generate.lane_close(lane)
+      try Test.eq(Xla.buffers(), before)
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
 ## `max_new` ids after `prompt` by a loop that reads each id before the next step: greedy (`Generate.step`) or drawn in
 ## the graph (`Generate.step_draw`) under `sampling`.
 def waited(
