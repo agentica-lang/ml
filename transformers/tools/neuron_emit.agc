@@ -1,12 +1,13 @@
 ## Writes the StableHLO of the steps of the Qwen3 in DIR with `bf16` weights, split by heads over the two host devices
 ## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode,
-## the same two sampled, a two-row decode over slots, the slot fills and two prompts prefilled into slots together.
+## the same two sampled, the decode steps of a lane, a two-row decode over slots, the slot fills and two prompts prefilled into slots together.
 ## Each plan gets `<plan key>.mlir`, its phase in `<plan key>.phase` (`Prompt`, `Decode` or `Any`) and the flags of
 ## Neuron's compiler for that phase in `<plan key>.flags`. The text does not depend on the device, so
 ## `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
 ## `agentica tools/neuron_emit.agc DIR OUT`.
 
 import Generate from "../src/generate"
+import KvDecoder from "../src/kv_decoder"
 import Qwen3 from "../src/qwen3"
 import Sample from "../src/sample"
 import Tensor from "pkg/tensor/tensor"
@@ -62,12 +63,13 @@ def emit(dir: String, out: String) -> Result[List[String]]
   ok(texts.keys.map { |k| file_name(k) }.sort)
 end
 
-## The phase of the plan `key`: the one its key names (`... Phase.Prompt`, `... Phase.Decode`), a decode for a step over
+## The phase of the plan `key`: the one its key names (`... Phase.Prompt`, `... Phase.Decode`), a decode for a step of a
+## lane (`KvDecoder.lane_plan?`), a decode for a step over
 ## slots (`slots WIDTH ROOM CAPACITY`), a prompt for prompts prefilled into slots (`slots prefill ...`), else `Any` (a
 ## slot's fill or growth), as `Generate` compiles them.
 def phase_of(key: String) -> Trace.Phase
   return Trace.Phase.Prompt if key.end_with?("Prompt") or key.start_with?("slots prefill ")
-  return Trace.Phase.Decode if key.end_with?("Decode")
+  return Trace.Phase.Decode if key.end_with?("Decode") or KvDecoder.lane_plan?(key)
   words = key.split(" ")
   return Trace.Phase.Decode if words.size == 4 and words[0] == "slots" and words[1].to_i.ok?
   Trace.Phase.Any

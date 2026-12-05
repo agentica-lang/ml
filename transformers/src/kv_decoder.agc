@@ -45,6 +45,10 @@ import Placement from "placement"
 import Sample from "sample"
 import Stepping from "stepping"
 
+## The end of the key of the plan of a lane step, after its phase (`lane_tag`): the keys that `Generate.plan_texts`
+## lists end in it, so a tool that sorts plans by phase (`tools/neuron_emit.agc`) reads them with `lane_plan?`.
+LANE_SUFFIX = " lane"
+
 ## The axis of the heads of a cache tensor `[1, heads, rows, width]`: on a group of XLA devices the cache is split
 ## along it, as the model's heads are (ml#250).
 HEADS = 1
@@ -653,7 +657,11 @@ def lanes?[M](g: Core[M]) -> Bool
 end
 
 ## The part of the key of a lane step's plan that follows `Stepping.plan_key(1, room, room, room, Head.Pick)`.
-def lane_tag(cache: Cache) -> String = " #{phase_of(cache)} lane"
+def lane_tag(cache: Cache) -> String = " #{phase_of(cache)}#{LANE_SUFFIX}"
+
+## Whether `key` is the key of the plan of a lane step, which is always a decode step (a lane runs over a cache that
+## holds a prompt).
+def lane_plan?(key: String) -> Bool = key.end_with?(LANE_SUFFIX)
 
 ## Whether a sequence with `cache` (its prompt and the tokens after it run) can go on in a lane for `remaining` more
 ## tokens: its steps may leave the id on the device (`lanes?`), the cache is a plain one on the device, and every plan
@@ -684,6 +692,8 @@ def grow_key(rows: Int, room: Int, tensors: Int) -> String = "grow #{rows} #{roo
 ## A lane over the `cache` of a sequence whose prompt ran and whose last id, `token`, was given out already and is the
 ## one to feed next: `remaining` more ids follow it, with `depth` steps in flight. The cache is consumed, also when this
 ## fails; `lane_ready?` says whether it can run. The id of `token` is read and dropped, as the lane gives it first.
+## Greedy only: the steps pick the largest logit and take no draws, which a sampled lane would need indexed by the
+## step of the whole sequence, not by the lane's own (see DESIGN.md).
 def lane_open[M](g: Core[M], cache: Cache, token: Int, remaining: Int, depth: Int) -> Result[Lane]
   if !holds?(g) or remaining < 1 or cache.length < 1 or cache.delta != 0 or !cache.states.empty?
     finish(cache)
@@ -733,7 +743,8 @@ def lane_next(lane: Lane) -> Result[Pulled] = DecodeLane.next(lane)
 def lane_suspendable?(lane: Lane) -> Bool = DecodeLane.suspendable?(lane)
 
 ## Ends `lane` and gives the sequence back as a cache and the ids its steps ran ahead (`Resumed`), so that its next
-## step can be any other one. An error, with everything closed, when a step failed or the lane has issued its last one.
+## step can be any other one. An error, with everything closed (the sequence is lost), when a step failed or the lane
+## has issued its last one: ask `lane_suspendable?` first.
 def lane_suspend(lane: Lane) -> Result[Resumed]
   held = try DecodeLane.suspend(lane)
   Lift.close([held.carry.at])
