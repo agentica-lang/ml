@@ -96,9 +96,10 @@ def open(
   backend: Tensor.Backend,
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   layers_on_device: Optional[Int] = none,
+  compute: Tensor.Dtype = Tensor.Dtype.BF16,
 ) -> Result[Qwen3]
   found = try opened(dir)
-  load(found.checkpoint, found.config, backend, weights, layers_on_device)
+  load(found.checkpoint, found.config, backend, weights, layers_on_device, compute: compute)
 end
 
 ## The `layers_on_device` for `open` on a Vulkan device that fills the card: the most blocks whose layout, with the
@@ -274,7 +275,14 @@ def load(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   layers_on_device: Optional[Int] = none,
   root: String = "model",
+  compute: Tensor.Dtype = Tensor.Dtype.BF16,
 ) -> Result[Qwen3]
+  if compute == Tensor.Dtype.F8E4M3
+    return error("compute: F8E4M3 requires weights: F8E4M3") if weights != Tensor.Dtype.F8E4M3
+  elsif compute != Tensor.Dtype.BF16
+    return error("compute must be BF16 or F8E4M3, got #{compute}")
+  end
+
   config = try with_head_dim(config)
   try check_config(config)
   if weights == Tensor.Dtype.F8E4M3
@@ -301,7 +309,9 @@ def load(
   end
 
   # a weight that fails closes every tensor loaded before it, which only the model would hold
-  Native.arena do loaded_weights(c, config, backend, weights, layers_on_device, root) end
+  Native.arena do
+    loaded_weights(c, config, backend, weights, layers_on_device, root, compute == Tensor.Dtype.F8E4M3)
+  end
 end
 
 ## The batch `rows` of token ids (all of one length), through the model.
@@ -471,6 +481,7 @@ def loaded_weights(
   weights: Tensor.Dtype,
   layers_on_device: Optional[Int],
   root: String,
+  fp8_compute: Bool,
 ) -> Result[Qwen3]
   width = config.hidden_size
   side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
@@ -484,9 +495,8 @@ def loaded_weights(
   try expect_shape(table, tokens.table, [config.vocab_size, width])
   blocks: List[Nn.EncoderBlock] = []
   for i in 0...config.num_hidden_layers
-    blocks = blocks.push(
-      try block(c, "#{root}.layers.#{i}.", config, Placement.layer_backend(backend, i, layers_on_device), weights),
-    )
+    layer = Placement.layer_backend(backend, i, layers_on_device)
+    blocks = blocks.push(try block(c, "#{root}.layers.#{i}.", config, layer, weights, fp8_compute))
   end
 
   head = try head_of(c, config, tokens, side.head, outer, table)
@@ -515,12 +525,20 @@ end
 
 ## The dense layer `prefix` of `c`, split by heads (`split_axis`) on a group of XLA devices, each device reading its part
 ## of the file.
-def dense(c: Hub.Checkpoint, prefix: String, backend: Tensor.Backend, weights: Tensor.Dtype) -> Result[Nn.Dense]
-  case backend
+def dense(
+  c: Hub.Checkpoint,
+  prefix: String,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype,
+  fp8_compute: Bool,
+) -> Result[Nn.Dense]
+  p = case backend
     Tensor.Backend.Xla(Tensor.Device.Group(_)) ->
-      Load.dense(c, prefix, backend, weights, split_axis("#{prefix}.weight"))
-    _ -> Load.dense(c, prefix, backend, weights)
+      try Load.dense(c, prefix, backend, weights, split_axis("#{prefix}.weight"))
+    _ -> try Load.dense(c, prefix, backend, weights)
   end
+
+  ok(p.with(fp8_compute: fp8_compute))
 end
 
 ## The axis a group of devices splits the weight `name` along: the output rows of the query, key, value, gate and up
@@ -657,6 +675,7 @@ def block(
   config: Config,
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  fp8_compute: Bool,
 ) -> Result[Nn.EncoderBlock]
   width = config.hidden_size
   q_width = config.num_attention_heads * config.head_dim
@@ -673,10 +692,10 @@ def block(
   end
 
   attention = Nn.Attention(
-    query: try dense(c, "#{a}q_proj", backend, weights),
-    key: try dense(c, "#{a}k_proj", backend, weights),
-    value: try dense(c, "#{a}v_proj", backend, weights),
-    output: try dense(c, "#{a}o_proj", backend, weights),
+    query: try dense(c, "#{a}q_proj", backend, weights, fp8_compute),
+    key: try dense(c, "#{a}k_proj", backend, weights, fp8_compute),
+    value: try dense(c, "#{a}v_proj", backend, weights, fp8_compute),
+    output: try dense(c, "#{a}o_proj", backend, weights, fp8_compute),
     heads: config.num_attention_heads,
     kv_heads: some(config.num_key_value_heads),
     rope: some(Nn.Rope(base: config.rope_theta)),
@@ -690,10 +709,10 @@ def block(
   try Load.expect_dense("#{a}o_proj.weight", attention.output, [width, q_width])
   m = "#{p}mlp."
   mlp = Nn.Mlp(
-    up: try dense(c, "#{m}up_proj", backend, weights),
-    down: try dense(c, "#{m}down_proj", backend, weights),
+    up: try dense(c, "#{m}up_proj", backend, weights, fp8_compute),
+    down: try dense(c, "#{m}down_proj", backend, weights, fp8_compute),
     activation: Nn.Activation.Silu,
-    gate: some(try dense(c, "#{m}gate_proj", backend, weights)),
+    gate: some(try dense(c, "#{m}gate_proj", backend, weights, fp8_compute)),
   )
 
   try Load.expect_dense("#{m}up_proj.weight", mlp.up, [config.intermediate_size, width])

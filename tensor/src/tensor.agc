@@ -845,7 +845,12 @@ def matmul(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
     Types.Backend.Reference -> Reference.matmul(a, b)
     Types.Backend.Torch(device) -> Torch.matmul(device, a, b)
     Types.Backend.Trace ->
-      ok(Graph.record(Types.Op.Matmul, [a, b], ShapeRules.matmul_shape(a.shape, b.shape, 0), a.dtype))
+      dtype = a.dtype
+      if dtype == Types.Dtype.F8E4M3
+        dtype = Types.Dtype.F32
+      end
+
+      ok(Graph.record(Types.Op.Matmul, [a, b], ShapeRules.matmul_shape(a.shape, b.shape, 0), dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("matmul")
     Types.Backend.Xla(_) -> Xla.compiled_only("matmul")
   end

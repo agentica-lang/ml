@@ -534,11 +534,15 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.RmsNorm(eps) -> normalized(t, a[0], eps, false, first)
     Types.Op.Rope(base, dims, neox, inverse) -> rope(t, n.args, a, base, dims, neox, inverse, first)
     Types.Op.Pow -> elementwise("power", a, out, first)
+    # Neuron's PJRT `ConstantSliceClampSimplifier` aborts under SPMD on a 1-element float `stablehlo.clamp` (including
+    # one sharded down to 1 element) when comparing its float literal against `U32`; `minimum` of `maximum` matches
+    # `clamp` for `lo <= hi` (`Tensor.clamp`) without triggering it.
     Types.Op.Clamp(lo, hi) ->
       ok([
         try fill(lo, t),
         try fill(hi, t),
-        try ir_op("stablehlo.clamp", ["%#{first}", a[0], "%#{first + 1}"], [out, out, out], out, [], first + 2),
+        try ir_op("stablehlo.maximum", [a[0], "%#{first}"], [out, out], out, [], first + 2),
+        try ir_op("stablehlo.minimum", ["%#{first + 2}", "%#{first + 1}"], [out, out], out, [], first + 3),
       ])
     Types.Op.ToDtype -> convert(t, n.args[0], a[0], first, on.by_bits)
     Types.Op.Relu ->

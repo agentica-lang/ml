@@ -325,6 +325,24 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   ok()
 end
 
+def test_cli_fp8_compute_requires_fp8_weights() -> Result[Void]
+  defaults = try OP.parse(Server.parser(), [])
+  compute = OP.optional_string(defaults, "compute")
+  try Test.eq(try Server.compute_from(compute, Tensor.Dtype.F8E4M3), Tensor.Dtype.BF16)
+  refused = try OP.parse(Server.parser(), ["--compute", "fp8"])
+  want = Server.compute_from(
+    OP.optional_string(refused, "compute"),
+    try Server.weights_from(OP.string(refused, "weights")),
+  )
+
+  try Test.error?(want)
+  try Test.eq(want.message, "--compute fp8 requires --weights fp8")
+  enabled = try OP.parse(Server.parser(), ["--compute", "fp8", "--weights", "fp8"])
+  weights = try Server.weights_from(OP.string(enabled, "weights"))
+  try Test.eq(try Server.compute_from(OP.optional_string(enabled, "compute"), weights), Tensor.Dtype.F8E4M3)
+  Test.error?(Server.compute_from(some("f8"), weights))
+end
+
 ## The command line takes the backend and compile-cache flags of `main`: each maps, through the helper `main` hands it
 ## to, to the value `start` and `prepare` take (`--backend xla` only by name: it needs the plugin), and the defaults
 ## serve on the reference backend from the local cache alone. `--prepare` without a `--compile-cache` store is refused
