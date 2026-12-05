@@ -523,6 +523,9 @@ struct Args
   pool: Optional[Generate.Pool] = none
   ## The decode steps run over a slot cache (`slotted?`).
   slotted: Bool = false
+  ## A sequence that runs alone may keep its steps in flight in a lane (`laned_start`): the backend has lanes and the
+  ## run keeps a cache per sequence.
+  lanes: Bool = false
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
   prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none
   prepared: Channel[String]
@@ -544,6 +547,8 @@ struct Live
   last_ms: Int = 0
   ## Its slot of the slot cache (`slotted?`), -1 before its prompt ran or without one.
   slot: Int = -1
+  ## The lane that runs it while it is alone (`laned_start`): its cache is in the lane then and `cache` is empty.
+  lane: Optional[KvDecoder.Lane] = none
 end
 
 ## A waiting request, its submission timestamp, and the monotonic millisecond deadline after which it expires.
@@ -646,6 +651,7 @@ def serve(a: Args) -> Result[Void]
   end
 
   st = State(active: [], pending: [], stopped: false, stats: Stats(), pool: pool, slots: try opened_slots(a))
+  a = a.with(lanes: Generate.lanes?(a.g) and a.limits.kv_blocks == 0 and !a.slotted)
   while true
     if not st.pending.empty?
       st = expire(st)
@@ -929,7 +935,7 @@ end
 def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], stopped: Bool, stats: Stats) -> State
   for i in 0...active.size
     if active[i].want.reply == addr
-      Generate.finish(active[i].cache)
+      release(active[i])
       _ = addr.send(Event.Failed("serving: cancelled"), 0)
       return State(
         active: active.take(i) + active.drop(i + 1),
@@ -963,7 +969,7 @@ end
 ## Fails every live sequence (finishing its cache) and every waiting one with the stop reason.
 def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: Stats) -> State
   for live in active
-    Generate.finish(live.cache)
+    release(live)
     _ = live.want.reply.send(Event.Failed("serving: the server is stopped"), 0)
   end
 
@@ -1031,6 +1037,141 @@ def admit(a: Args, st: State) -> State
   st.with(active: active, pending: pending, stats: stats)
 end
 
+## One round: a sequence that runs alone keeps its steps in flight in a lane (`laned_start`), and each round takes the
+## next id of every lane (`lane_pass`); the other sequences take `plain_round`. A lane gives its sequence back to
+## `plain_round` as soon as a second sequence is live (`unlaned`), so batching is as without lanes. A lane whose last
+## step is issued cannot be handed back (`Generate.lane_suspendable?`): it runs to its end beside the others.
+def round(a: Args, st: State) -> State
+  return plain_round(a, st) if !a.lanes
+  st = laned_start(a, unlaned(a, st))
+  laned = st.active.select { |r| r.lane.some? }
+  return plain_round(a, st) if laned.empty?
+  stepped = lane_pass(a, st.with(active: laned))
+  plain = st.active.select { |r| r.lane.none? }
+  return stepped if plain.empty?
+  after = plain_round(a, stepped.with(active: plain))
+  after.with(active: after.active + stepped.active)
+end
+
+## `st` with its only live sequence in a lane (`Generate.lane_open`) when its prompt ran, it is the only one and the
+## plans of a lane exist (`Generate.lane_ready?`).
+def laned_start(a: Args, st: State) -> State
+  return st if st.active.size != 1
+  r = st.active[0]
+  return st if r.lane.some? or !r.fed or r.ids.empty?
+  remaining = r.want.max_new - r.ids.size
+  return st if !Generate.lane_ready?(a.g, r.cache, remaining)
+  depth = Stepping.lane_depth(System.env("AGENTICA_ML_LANE_DEPTH"))
+  return st if !depth.ok?
+  case Generate.lane_open(a.g, r.cache, r.last, remaining, depth.unwrap!)
+    ok(l) -> st.with(active: [r.with(cache: Generate.start(), lane: some(l))])
+    error(e) ->
+      active = fail_row(r, e.message, 0, st.active)
+      st.with(active: active, stats: st.stats.with(failed_requests: st.stats.failed_requests + 1))
+  end
+end
+
+## `st` where the lanes of the sequences that are no longer alone gave their sequences back: the ids their steps ran
+## ahead go to their consumers (`settle_row`, so a stop id or `max_new` ends the sequence there), and the sequence goes
+## on as one with a cache.
+def unlaned(a: Args, st: State) -> State
+  return st if st.active.size <= 1
+  active = st.active
+  stats = st.stats
+  ended = st.ended
+  i = 0
+  while i < active.size
+    r = active[i]
+    if r.lane.none? or !Generate.lane_suspendable?(r.lane.unwrap!)
+      i += 1
+      next
+    end
+
+    case Generate.lane_suspend(r.lane.unwrap!)
+      ok(h) ->
+        now = Time.monotonic_ms()
+        active = active.set(i, r.with(lane: none, cache: h.cache))
+        removed = false
+        for id in h.ahead
+          break if removed
+          moved = Moved(ids: [id], caches: [h.cache], tables: [r.table], pool: none)
+          settled = settle_row(active[i], moved, 0, i, active, stats, now)
+          active = settled.active
+          stats = settled.stats
+          ended = ended + settled.ended
+          removed = settled.removed
+        end
+
+        if !removed
+          i += 1
+        end
+
+      error(e) ->
+        active = fail_row(r, e.message, i, active)
+        stats = stats.with(failed_requests: stats.failed_requests + 1)
+    end
+  end
+
+  st.with(active: active, stats: stats, ended: ended)
+end
+
+## The next id of each sequence of `st.active`, all in lanes: it goes to the consumer as a decode step does
+## (`settle_row`), and a sequence that ends closes its lane.
+def lane_pass(a: Args, st: State) -> State
+  active = st.active
+  stats = st.stats
+  ended = st.ended
+  i = 0
+  while i < active.size
+    r = active[i]
+    before = counted_before(a)
+    t0 = Time.monotonic_ms()
+    case Generate.lane_next(r.lane.unwrap!)
+      ok(p) ->
+        case p.id
+          some(id) ->
+            t1 = Time.monotonic_ms()
+            decode_ms = [t1 - t0, 0].max.unwrap!
+            stats = stats.with(
+              decode_steps: stats.decode_steps + 1,
+              total_decode_ms: stats.total_decode_ms + decode_ms,
+            )
+
+            moved = Moved(ids: [id], caches: [Generate.start()], tables: [r.table], pool: none)
+            number = stats.prefill_requests + stats.decode_steps
+            noted(a, t1 - t0, -> { note(a, "decode", [r], moved, t0 - r.last_ms, t0, t1) }, before, number)
+            settled = settle_row(r.with(lane: some(p.lane)), moved, 0, i, active, stats, t1)
+            if settled.removed
+              Generate.lane_close(p.lane)
+            end
+
+            active = settled.active
+            i = settled.next
+            stats = settled.stats
+            ended = ended + settled.ended
+          none ->
+            active = fail_row(r, "serving: the lane ended before its sequence did", i, active)
+            stats = stats.with(failed_requests: stats.failed_requests + 1)
+        end
+
+      error(e) ->
+        active = fail_row(r, e.message, i, active)
+        stats = stats.with(failed_requests: stats.failed_requests + 1)
+    end
+  end
+
+  st.with(active: active, stats: stats, ended: ended)
+end
+
+## Ends the sequence `r`: its cache is finished and its lane, if it has one, is closed.
+def release(r: Live) -> Void
+  Generate.finish(r.cache)
+  case r.lane
+    some(l) -> Generate.lane_close(l)
+    none -> nil
+  end
+end
+
 ## One step of every active sequence, in order: each prompt first (together over slots, `prefilled_together`, else
 ## alone through `Generate.step`), then one decode step
 ## per batch: where the backend batches (`Generate.pairs`), every decode-ready row shares a graph through
@@ -1044,7 +1185,7 @@ end
 ## sequence without stalling the rest.
 ## A failing step already consumed its cache, so there is nothing to finish; a failing batch step consumed every cache
 ## of the batch, so every sequence of it ends.
-def round(a: Args, st: State) -> State
+def plain_round(a: Args, st: State) -> State
   st = prefilled_together(a, st)
   return st if st.broken.some?
   active = st.active

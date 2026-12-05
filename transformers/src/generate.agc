@@ -167,6 +167,9 @@ def step_held(
   KvDecoder.step_held(core(g), cache, ids, token, mode, draw)
 end
 
+## Whether the steps of `g` may run in a lane (`KvDecoder.lanes?`).
+def lanes?(g: Generator) -> Bool = KvDecoder.lanes?(core(g))
+
 ## Whether a sequence with `cache` can go on in a lane (`lane_open`) for `remaining` more ids (`KvDecoder.lane_ready?`).
 def lane_ready?(g: Generator, cache: Cache, remaining: Int) -> Bool = KvDecoder.lane_ready?(core(g), cache, remaining)
 
