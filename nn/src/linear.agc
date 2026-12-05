@@ -48,6 +48,17 @@ def dense(p: Dense, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   Tensor.reshape(y, lead.push(Tensor.shape(y)[1]))
 end
 
+## A `Dense` with a Glorot-uniform weight and, unless `bias` is false, a zero
+## bias.
+def init_dense(inputs: Int, outputs: Int, seed: Int, backend: Tensor.Backend, bias: Bool = true) -> Result[Dense]
+  w = try Init.glorot_uniform([inputs, outputs], seed, backend)
+  return ok(Dense(w: w, b: none)) if !bias
+  b = try Tensor.zeros([outputs], Tensor.Dtype.F32, backend)
+  ok(Dense(w: w, b: some(b)))
+end
+
+private
+
 def dense_rows(p: Dense, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   case p.weight_scale
     some(scale) -> scaled_dense_rows(p, x, scale)
@@ -83,17 +94,11 @@ def scaled_dense_rows(p: Dense, x: Tensor.Tensor, scale: Tensor.Tensor) -> Resul
   case p.b
     some(bias) ->
       outer = out_shape[1]
-      return error("linear needs a bias of shape [#{outer}], got #{Tensor.shape(bias)}") if Tensor.shape(bias) != [outer]
+      if Tensor.shape(bias) != [outer]
+        return error("linear needs a bias of shape [#{outer}], got #{Tensor.shape(bias)}")
+      end
+
       Tensor.add(scaled, try Tensor.broadcast_to(bias, out_shape))
     none -> ok(scaled)
   end
-end
-
-## A `Dense` with a Glorot-uniform weight and, unless `bias` is false, a zero
-## bias.
-def init_dense(inputs: Int, outputs: Int, seed: Int, backend: Tensor.Backend, bias: Bool = true) -> Result[Dense]
-  w = try Init.glorot_uniform([inputs, outputs], seed, backend)
-  return ok(Dense(w: w, b: none)) if !bias
-  b = try Tensor.zeros([outputs], Tensor.Dtype.F32, backend)
-  ok(Dense(w: w, b: some(b)))
 end

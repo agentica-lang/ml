@@ -16,7 +16,7 @@ def test_xla_fp8_dense_uses_one_scale_per_output() -> Result[Void]
   result
 end
 
-def test_xla_fp8_dense_dequantizes_before_rounding_to_f16() -> Result[Void]
+def test_xla_fp8_dense_scales_in_f32_before_rounding_output_to_f16() -> Result[Void]
   return ok() if (try S.xla_backends()).empty? or Tensor.xla_device() != Tensor.Device.Cpu
   Native.arena do
     backend = S.xla()
@@ -26,7 +26,15 @@ def test_xla_fp8_dense_dequantizes_before_rounding_to_f16() -> Result[Void]
     p = Nn.Dense(w: w, b: none, weight_scale: some(scale))
     y = try Trace.eval([x], ->(xs: List[Tensor.Tensor]) { Nn.dense(Lift.dense(p), xs[0]) })
     try Test.eq(Tensor.dtype(y), Tensor.Dtype.F16)
-    Test.eq(try S.floats_of(y), [240.0 / 33554432.0])
+    want = 240.0 / 33554432.0
+    try Test.eq(try S.floats_of(y), [want])
+
+    bias = try Tensor.full([1], Tensor.Values.Float(1.0 / 1024.0), Tensor.Dtype.F16, backend)
+    biased = p.with(b: some(bias), out_in: true)
+    row = try Tensor.full([1, 1, 1], Tensor.Values.Float(128.0), Tensor.Dtype.F16, backend)
+    out = try Trace.eval([row], ->(xs: List[Tensor.Tensor]) { Nn.dense(Lift.dense(biased), xs[0]) })
+    try Test.eq(Tensor.shape(out), [1, 1, 1])
+    Test.eq(try S.floats_of(out), [1.0 / 1024.0 + 240.0 / 262144.0])
   end
 end
 
@@ -61,9 +69,21 @@ def check_dense(path: String) -> Result[Void]
   }
 
   hlo = try Trace.stablehlo([Trace.spec_of(x)], run)
-  try Test.assert(hlo.text.include?("tensor<5x3xf8E4M3>"), hlo.text)
-  try Test.assert(hlo.text.include?("stablehlo.convert"), hlo.text)
-  try Test.assert(hlo.text.include?("stablehlo.multiply"), hlo.text)
+  lines = hlo.text.split("\n")
+  converts = lines.select { |line|
+    line.include?("stablehlo.convert") and line.include?("(tensor<5x3xf8E4M3>) -> (tensor<5x3xbf16>)")
+  }
+
+  try Test.assert(converts.size == 1, hlo.text)
+  weight = converts[0].split(" = ")[0].strip
+  signature = "(tensor<5x5xbf16>, tensor<5x3xbf16>) -> (tensor<5x3xf32>)"
+  dots = lines.select { |line|
+    line.include?("stablehlo.dot_general") and line.include?(", #{weight})") and line.include?(signature)
+  }
+
+  try Test.assert(dots.size == 1, hlo.text)
+  result = dots[0].split(" = ")[0].strip
+  try Test.assert(hlo.text.include?("\"stablehlo.multiply\"(#{result}, "), hlo.text)
   compiled = try Trace.compile([Trace.spec_of(x)], run)
   out = Trace.run(compiled, [x])
   Trace.close(compiled)
