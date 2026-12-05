@@ -119,6 +119,30 @@ def test_a_gather_index_outside_the_rows_is_an_error() -> Result[Void]
   ok()
 end
 
+## A program compiled with `checked: false` has no flag to read: a run reads nothing back, and the rows are the table's.
+def test_an_unchecked_gather_reads_nothing_back() -> Result[Void]
+  return ok() if !try Support.present()
+  table = try Support.floats(Support.uniform(15, 31, 1.0), [5, 3], Support.xla())
+  ids = try Support.labels([4, 0], Support.xla())
+  specs = [Trace.spec_of(table), Trace.spec_of(ids)]
+  checked = try Trace.compile(specs, ->(xs: List[Tensor.Tensor]) { gathered(xs) })
+  unchecked = try Trace.compile(specs, ->(xs: List[Tensor.Tensor]) { gathered(xs) }, checked: false)
+  before = Xla.stats()
+  want = try Trace.run(checked, [table, ids])
+  mid = Xla.stats()
+  got = try Trace.run(unchecked, [table, ids])
+  after = Xla.stats()
+  try Test.eq(try Tensor.to_list(got[0]), try Tensor.to_list(want[0]))
+  # the checked run reads its flag, the unchecked one nothing (the values are read after both)
+  try Test.eq(mid[1] - before[1], 1)
+  try Test.eq(after[1] - mid[1], 0)
+  Trace.close(checked)
+  Trace.close(unchecked)
+  ok()
+end
+
+def gathered(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]] = ok([try Tensor.gather(xs[0], xs[1])])
+
 ## A dtype that cannot hold the row count of the table needs no upper bound: U8 ids on 300 rows match the reference,
 ## a negative I8 id on 200 rows and a U8 id of 200 on 100 rows are still errors.
 def test_a_narrow_index_dtype_gathers_from_a_larger_table_and_checks_its_bounds() -> Result[Void]

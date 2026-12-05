@@ -267,7 +267,7 @@ end
 ## `phase` picks the flags of Neuron's compiler (`Trace.compile`). When the plans cannot be taken in `wait_ms`, the
 ## step is refused (`NOT_WARMED`) and logged, and counted as `refused` when the counters can be taken (a server counts
 ## the request as failed either way): whether the plans are sealed cannot be told without them, so nothing is
-## compiled (ml#520).
+## compiled (ml#520). `checked: false` compiles it without the flag of an index outside the rows (`Trace.compile`).
 def planned(
   plans: Channel[Plans],
   key: String,
@@ -277,6 +277,7 @@ def planned(
   f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
   phase: Trace.Phase = Trace.Phase.Any,
   wait_ms: Int = PLANS_LOOKUP_MS,
+  checked: Bool = true,
 ) -> Result[Trace.Compiled]
   case take_plans(plans, wait_ms)
     some(p) ->
@@ -302,7 +303,7 @@ def planned(
   end
 
   started = Time.monotonic_ms
-  compiled = try Trace.compile(specs, f, phase)
+  compiled = try Trace.compile(specs, f, phase, checked)
   took = Time.monotonic_ms - started
   case take_plans(plans, wait_ms)
     some(p) ->

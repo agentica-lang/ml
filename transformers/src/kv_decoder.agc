@@ -1215,6 +1215,7 @@ def compiled_step[M](
       end
     },
     phase,
+    checked: false,
   )
 
   outs = try Stepping.run_plan(g.plans, plan, args)
