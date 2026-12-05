@@ -848,3 +848,28 @@ def test_split_arguments_must_lie_over_the_same_devices() -> Result[Void]
     "mixed",
   )
 end
+
+## `Tensor.clamp` lowers to `maximum` then `minimum` rather than `stablehlo.clamp`: Neuron's PJRT plugin aborts
+## under SPMD when `ConstantSliceClampSimplifier` sees a 1-element float `stablehlo.clamp`.
+def test_clamp_lowers_to_maximum_and_minimum() -> Result[Void]
+  m = try Trace.stablehlo(
+    [spec([1, 1], Tensor.Dtype.F32)],
+    ->(xs: List[Tensor.Tensor]) { ok([try Tensor.clamp(xs[0], 0.5, 4.0)]) },
+  )
+
+  try Test.assert(!m.text.include?("stablehlo.clamp"), m.text)
+  Test.eq(
+    m.text,
+    <<~MLIR,
+      module {
+        func.func public @main(%arg0: tensor<1x1xf32>) -> (tensor<1x1xf32>) {
+          %0 = "stablehlo.constant"() {value = dense<0.5> : tensor<1x1xf32>} : () -> (tensor<1x1xf32>)
+          %1 = "stablehlo.constant"() {value = dense<4.0> : tensor<1x1xf32>} : () -> (tensor<1x1xf32>)
+          %2 = "stablehlo.maximum"(%arg0, %0) : (tensor<1x1xf32>, tensor<1x1xf32>) -> (tensor<1x1xf32>)
+          %3 = "stablehlo.minimum"(%2, %1) : (tensor<1x1xf32>, tensor<1x1xf32>) -> (tensor<1x1xf32>)
+          func.return %3 : tensor<1x1xf32>
+        }
+      }
+    MLIR
+  )
+end
