@@ -102,6 +102,19 @@ def test_a_weight_of_the_wrong_kind_is_refused() -> Result[Void]
   end
 end
 
+def test_fp8_dense_weights_require_xla() -> Result[Void]
+  S.with_fixtures("layer") do |dir|
+    c = try Hub.open("#{dir}/layer.safetensors")
+    for backend in [S.REF, Tensor.Backend.Ggml(Tensor.Device.Cpu), S.TORCH]
+      r = Load.dense(c, "enc.fc", backend, Tensor.Dtype.F8E4M3)
+      try Test.error?(r)
+      try Test.eq(r.message, "weights: F8E4M3 needs the XLA backend")
+    end
+
+    ok()
+  end
+end
+
 def test_a_whisper_style_encoder_block_loads_layer_by_layer() -> Result[Void]
   S.with_fixtures("block") do |dir|
     c = try Hub.open("#{dir}/block.safetensors")

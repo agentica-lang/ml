@@ -2,6 +2,10 @@
 
 All packages are released together at one version, each on its own tag, `<package>-X.Y.Z`. Release 0.2.0 is the first one and covers everything shipped so far (milestones 0.1.0 and 0.2.0).
 
+## Unreleased
+
+- On XLA, `Qwen3.open(..., weights: Tensor.Dtype.F8E4M3)` and the server's `--weights fp8` keep attention and MLP projection weights in FP8 E4M3 with one F32 scale per output channel.
+
 ## [0.9.0] - 2026-12-04
 
 ### tensor

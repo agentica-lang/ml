@@ -117,6 +117,15 @@ an_term xla_result_Buffer_ok(an_env *env, an_term value);
 
 typedef struct {
   an_list_builder builder;
+} xla_list_Buffer_builder;
+void xla_list_Buffer_begin(an_env *env, xla_list_Buffer_builder *b, size_t hint);
+void xla_list_Buffer_push(an_env *env, xla_list_Buffer_builder *b, an_term value);
+an_term xla_list_Buffer_end(an_env *env, xla_list_Buffer_builder *b);
+
+an_term xla_result_list_Buffer_ok(an_env *env, an_term value);
+
+typedef struct {
+  an_list_builder builder;
 } xla_list_Float_builder;
 void xla_list_Float_begin(an_env *env, xla_list_Float_builder *b, size_t hint);
 void xla_list_Float_push(an_env *env, xla_list_Float_builder *b, double value);
@@ -125,15 +134,6 @@ an_term xla_list_Float_end(an_env *env, xla_list_Float_builder *b);
 an_term xla_result_list_Float_ok(an_env *env, an_term value);
 
 an_term xla_result_Program_ok(an_env *env, an_term value);
-
-typedef struct {
-  an_list_builder builder;
-} xla_list_Buffer_builder;
-void xla_list_Buffer_begin(an_env *env, xla_list_Buffer_builder *b, size_t hint);
-void xla_list_Buffer_push(an_env *env, xla_list_Buffer_builder *b, an_term value);
-an_term xla_list_Buffer_end(an_env *env, xla_list_Buffer_builder *b);
-
-an_term xla_result_list_Buffer_ok(an_env *env, an_term value);
 
 an_term xla_result_Int_ok(an_env *env, int64_t value);
 
@@ -156,6 +156,8 @@ an_term xla_upload(an_env *env, xla_list_Int shape, xla_list_Float data, int64_t
    the call reads and widens it in C, and checks the range against the file. `dtype` is the code of `F32` (0) or
    `F16` (8): a half buffer is made from the widened values, and a value beyond 65504 is an error. */
 an_term xla_load(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, int64_t format, int64_t dtype, int64_t device);
+
+an_term xla_load_fp8(an_env *env, ng_str path, int64_t offset, xla_list_Int shape, int64_t format, xla_list_Int part_shape, xla_list_Int start, int64_t device);
 
 /* The same from `data`, the bytes of the range that Agentica read: they must be exactly the range. */
 an_term xla_from_bytes(an_env *env, ng_buf data, xla_list_Int shape, int64_t format, int64_t dtype, int64_t device);
@@ -395,6 +397,18 @@ an_term xla_result_Buffer_ok(an_env *env, an_term value) {
   return an_ok(env, value);
 }
 
+void xla_list_Buffer_begin(an_env *env, xla_list_Buffer_builder *b, size_t hint) { an_list_begin(env, &b->builder, hint); }
+
+void xla_list_Buffer_push(an_env *env, xla_list_Buffer_builder *b, an_term value) {
+  an_list_push(env, &b->builder, value);
+}
+
+an_term xla_list_Buffer_end(an_env *env, xla_list_Buffer_builder *b) { return an_list_end(env, &b->builder); }
+
+an_term xla_result_list_Buffer_ok(an_env *env, an_term value) {
+  return an_ok(env, value);
+}
+
 void xla_list_Float_begin(an_env *env, xla_list_Float_builder *b, size_t hint) { an_list_begin(env, &b->builder, hint); }
 
 void xla_list_Float_push(an_env *env, xla_list_Float_builder *b, double value) {
@@ -408,18 +422,6 @@ an_term xla_result_list_Float_ok(an_env *env, an_term value) {
 }
 
 an_term xla_result_Program_ok(an_env *env, an_term value) {
-  return an_ok(env, value);
-}
-
-void xla_list_Buffer_begin(an_env *env, xla_list_Buffer_builder *b, size_t hint) { an_list_begin(env, &b->builder, hint); }
-
-void xla_list_Buffer_push(an_env *env, xla_list_Buffer_builder *b, an_term value) {
-  an_list_push(env, &b->builder, value);
-}
-
-an_term xla_list_Buffer_end(an_env *env, xla_list_Buffer_builder *b) { return an_list_end(env, &b->builder); }
-
-an_term xla_result_list_Buffer_ok(an_env *env, an_term value) {
   return an_ok(env, value);
 }
 
@@ -484,6 +486,32 @@ static an_term xla_native_load(an_env *env, int argc, const an_term *argv) {
   int64_t a5;
   if (!an_get_int(env, argv[5], &a5)) return an_badarg(env, 5);
   return xla_load(env, a0, a1, a2, a3, a4, a5);
+}
+
+static an_term xla_native_load_fp8(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_fail fail;
+  ng_str a0;
+  if (!an_get_string(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
+  int64_t a1;
+  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  xla_list_Int a2;
+  if (!xla_native_open_list_Int(env, argv[2], &a2, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 2);
+  a2.argument = 3;
+  int64_t a3;
+  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
+  xla_list_Int a4;
+  if (!xla_native_open_list_Int(env, argv[4], &a4, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 4);
+  a4.argument = 5;
+  xla_list_Int a5;
+  if (!xla_native_open_list_Int(env, argv[5], &a5, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 5);
+  a5.argument = 6;
+  int64_t a6;
+  if (!an_get_int(env, argv[6], &a6)) return an_badarg(env, 6);
+  return xla_load_fp8(env, a0, a1, a2, a3, a4, a5, a6);
 }
 
 static an_term xla_native_from_bytes(an_env *env, int argc, const an_term *argv) {
@@ -647,6 +675,7 @@ static const an_function xla_native_functions[] = {
   {"devices", "() -> Int", xla_native_devices, AN_SHORT},
   {"upload", "(List[Int], List[Float], Int, Int) -> Result[Buffer]", xla_native_upload, AN_DIRTY},
   {"load", "(String, Int, List[Int], Int, Int, Int) -> Result[Buffer]", xla_native_load, AN_DIRTY},
+  {"load_fp8", "(String, Int, List[Int], Int, List[Int], List[Int], Int) -> Result[List[Buffer]]", xla_native_load_fp8, AN_DIRTY},
   {"from_bytes", "(Bytes, List[Int], Int, Int, Int) -> Result[Buffer]", xla_native_from_bytes, AN_DIRTY},
   {"load_rows", "(String, Int, Int, Int, List[Int], Bool, Int, Int) -> Result[Buffer]", xla_native_load_rows, AN_DIRTY},
   {"filled", "(List[Int], Float, Int, Int) -> Result[Buffer]", xla_native_filled, AN_DIRTY},
@@ -672,5 +701,5 @@ static const an_function xla_native_functions[] = {
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 20, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 21, NULL, 0, xla_native_resources, 3, LOAD)
 #endif

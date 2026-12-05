@@ -15,6 +15,7 @@ enum Element
   U8
   F16
   BF16
+  F8E4M3
   F32
   F64
 end
@@ -111,6 +112,7 @@ def show_type(t: TensorType) -> String
     Element.U8 -> "ui8"
     Element.F16 -> "f16"
     Element.BF16 -> "bf16"
+    Element.F8E4M3 -> "f8E4M3"
     Element.F32 -> "f32"
     Element.F64 -> "f64"
   end

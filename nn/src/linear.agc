@@ -14,6 +14,7 @@ struct Dense
   w: Tensor.Tensor
   b: Optional[Tensor.Tensor]
   out_in: Bool = false
+  weight_scale: Optional[Tensor.Tensor] = none
 end
 
 ## The cosine of each pair of rows of `a` and `b` (`[batch, width]` both), as `[batch]`:
@@ -39,11 +40,11 @@ end
 ## are folded into rows for `Tensor.linear` and unfolded after.
 def dense(p: Dense, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   shape = Tensor.shape(x)
-  return Tensor.linear(x, p.w, p.b, p.out_in) if shape.size == 2
   return error("dense needs rank >= 1, got #{shape}") if shape.size == 0
+  return dense_rows(p, x) if shape.size == 2
   lead = shape.take(shape.size - 1)
   rows = lead.reduce(1) do |acc, d| acc * d end
-  y = try Tensor.linear(try Tensor.reshape(x, [rows, shape[shape.size - 1]]), p.w, p.b, p.out_in)
+  y = try dense_rows(p, try Tensor.reshape(x, [rows, shape[shape.size - 1]]))
   Tensor.reshape(y, lead.push(Tensor.shape(y)[1]))
 end
 
@@ -54,4 +55,50 @@ def init_dense(inputs: Int, outputs: Int, seed: Int, backend: Tensor.Backend, bi
   return ok(Dense(w: w, b: none)) if !bias
   b = try Tensor.zeros([outputs], Tensor.Dtype.F32, backend)
   ok(Dense(w: w, b: some(b)))
+end
+
+private
+
+def dense_rows(p: Dense, x: Tensor.Tensor) -> Result[Tensor.Tensor]
+  case p.weight_scale
+    some(scale) -> scaled_dense_rows(p, x, scale)
+    none -> Tensor.linear(x, p.w, p.b, p.out_in)
+  end
+end
+
+def scaled_dense_rows(p: Dense, x: Tensor.Tensor, scale: Tensor.Tensor) -> Result[Tensor.Tensor]
+  dtype = Tensor.dtype(x)
+  weight_dtype = dtype
+  if dtype == Tensor.Dtype.F32 and Tensor.dtype(p.w) == Tensor.Dtype.F8E4M3
+    weight_dtype = Tensor.Dtype.BF16
+  end
+
+  w = try Tensor.to_dtype(p.w, weight_dtype)
+  y = try Tensor.linear(x, w, none, p.out_in)
+  wide = y
+  if dtype != Tensor.Dtype.F32
+    wide = try Tensor.to_dtype(y, Tensor.Dtype.F32)
+  end
+
+  gain = scale
+  if Tensor.dtype(scale) != Tensor.Dtype.F32
+    gain = try Tensor.to_dtype(scale, Tensor.Dtype.F32)
+  end
+
+  out_shape = Tensor.shape(y)
+  scaled = try Tensor.mul(wide, try Tensor.broadcast_to(gain, out_shape))
+  if dtype != Tensor.Dtype.F32
+    scaled = try Tensor.to_dtype(scaled, dtype)
+  end
+
+  case p.b
+    some(bias) ->
+      outer = out_shape[1]
+      if Tensor.shape(bias) != [outer]
+        return error("linear needs a bias of shape [#{outer}], got #{Tensor.shape(bias)}")
+      end
+
+      Tensor.add(scaled, try Tensor.broadcast_to(bias, out_shape))
+    none -> ok(scaled)
+  end
 end

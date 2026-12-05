@@ -101,6 +101,18 @@ def test_f16_weights_need_ggml_or_xla_and_leave_a_tiny_model_alone() -> Result[V
   end
 end
 
+def test_fp8_qwen3_weights_require_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in [S.REF, Tensor.Backend.Ggml(Tensor.Device.Cpu), Tensor.Backend.Torch(Tensor.Device.Cpu)]
+      r = Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F8E4M3)
+      try Test.error?(r)
+      try Test.eq(r.message, "weights: F8E4M3 needs the XLA backend")
+    end
+
+    ok()
+  end
+end
+
 ## `layers_on_device: n` loads the blocks from the `n`th on on the CPU, and the model computes the same logits whichever
 ## `n` it is (no block on the device, one of two, both); a negative `n` is an error.
 def test_layers_on_device_do_not_change_the_logits() -> Result[Void]

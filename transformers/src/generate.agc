@@ -1235,7 +1235,7 @@ def stepper(m: Qwen3.Qwen3, kv: Placement.Kv) -> KvDecoder.Stepper[Qwen3.Qwen3]
   )
 end
 
-## Whether `m` reads `BF16` weights (`--weights bf16`): a projection of a block, or the head, is `BF16`.
+## Whether a projection or the head uses BF16 or FP8 storage and the XLA cache can use BF16.
 def half_weights?(m: Qwen3.Qwen3) -> Bool
   dense = [m.head]
   for b in m.stack.blocks
@@ -1243,7 +1243,7 @@ def half_weights?(m: Qwen3.Qwen3) -> Bool
     dense = dense + [a.query, a.key, a.value, a.output, b.mlp.up, b.mlp.down]
   end
 
-  dense.any? { |d| Tensor.dtype(d.w) == Tensor.Dtype.BF16 }
+  dense.any? { |d| [Tensor.Dtype.BF16, Tensor.Dtype.F8E4M3].include?(Tensor.dtype(d.w)) }
 end
 
 ## The step: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose

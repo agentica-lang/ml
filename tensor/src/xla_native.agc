@@ -31,6 +31,15 @@ extern module "xla"
   ## the call reads and widens it in C, and checks the range against the file. `dtype` is the code of `F32` (0) or
   ## `F16` (8): a half buffer is made from the widened values, and a value beyond 65504 is an error.
   compute def load(path: String, offset: Int, shape: List[Int], format: Int, dtype: Int, device: Int) -> Result[Buffer]
+  compute def load_fp8(
+    path: String,
+    offset: Int,
+    shape: List[Int],
+    format: Int,
+    part_shape: List[Int],
+    start: List[Int],
+    device: Int,
+  ) -> Result[List[Buffer]]
   ## The same from `data`, the bytes of the range that Agentica read: they must be exactly the range.
   compute def from_bytes(data: Bytes, shape: List[Int], format: Int, dtype: Int, device: Int) -> Result[Buffer]
   ## An `F32` buffer `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
