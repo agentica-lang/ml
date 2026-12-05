@@ -4,6 +4,9 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- On XLA `generate` runs a decode scheduler (`DecodeCore`, `DecodeLane`): the id, the cache and the next position stay on the device from step to step with two steps in flight, so a greedy step uploads nothing and reads one id back, and the host reads an id while the next step runs; `AGENTICA_ML_LANE_DEPTH` sets how many steps are in flight (a positive integer, 2 when unset), and `AGENTICA_ML_LANE=0` keeps the loop one step behind; it is a temporary kill switch, to be removed once Neuron confirms the lane (ml#493).
+- Decode steps on XLA are compiled without the flag of an index outside the rows (`Trace.compile(..., checked: false)`): one readback and one buffer less per step.
+- `Trace.start`, `Trace.finish`, `Xla.read_start` and `Xla.read_values` start a run and a readback without waiting for them; `Xla.stats()` counts the uploads, readbacks, runs and buffers made and the ns inside the plugin's calls; `tools/bench_xla_host.agc` measures the host gap of a decode step.
 - On XLA, `Qwen3.open(..., weights: Tensor.Dtype.F8E4M3)` and the server's `--weights fp8` keep attention and MLP projection weights in FP8 E4M3 with one F32 scale per output channel.
 
 ## [0.9.0] - 2026-12-04

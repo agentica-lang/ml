@@ -1557,7 +1557,7 @@ def test_a_wide_top_k_draws_on_the_host() -> Result[Void]
   Test.error?(Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(seed: 1))))
 end
 
-## On XLA `generate` reads each id one step behind (ml#493): the next step starts from the id still on the device. The
+## On XLA `generate` runs the scheduler of `decode_core.agc` (ml#493): the next step starts from the id still on the device. The
 ## ids, greedy and drawn in the graph, are those of the loop that waits for each id, a stop id ends the answer where it
 ## does there (the step after it is thrown away), and `max_new` starts no step past it.
 def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> Result[Void]
@@ -1569,7 +1569,13 @@ def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> 
       s = Sample.Sampling(temperature: 0.8, top_p: 0.95, seed: 21)
       greedy = try waited(g, prompt, 10, none)
       drawn = try waited(g, prompt, 10, some(s))
+      stats = Xla.stats()
       try Test.eq(try Generate.generate(g, prompt, 10), greedy)
+      used = (0...stats.size).map { |i| Xla.stats()[i] - stats[i] }
+      # the prompt uploads its ids, positions and one-hot and the lane its first position: no step after them uploads,
+      # and each id is the one value read back
+      try Test.assert(used[0] <= 4, "a greedy lane of 10 ids uploaded #{used[0]} buffers")
+      try Test.eq(used[1], 10)
       try Test.eq(try Generate.generate(g, prompt, 10, [], some(s)), drawn)
       try Test.eq(try Generate.generate(g, prompt, 1), greedy.take(1))
       # a stop id in the middle: the ids before it, as the waiting loop gives them, and the step after it closed
@@ -1585,7 +1591,81 @@ def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> 
       keys = (try Generate.plan_texts(g)).keys
       Generate.close(g)
       Qwen3.close_model(m)
-      try Test.assert(keys.any? { |key| key.include?(" carried") }, "no step took the id on the device: #{keys}")
+      try Test.assert(keys.any? { |key| key.end_with?(" lane") }, "no step took the id on the device: #{keys}")
+    end
+
+    ok()
+  end
+end
+
+## The lane keeps `AGENTICA_ML_LANE_DEPTH` steps in flight (2 when it is not set): a positive integer, anything else is
+## an error.
+def test_the_depth_of_the_lane_is_a_positive_integer() -> Result[Void]
+  try Test.eq(try Stepping.lane_depth(error("not set")), 2)
+  for v in ["1", "2", "3", "16"]
+    try Test.eq(try Stepping.lane_depth(ok(v)), v.to_i.unwrap!)
+  end
+
+  for v in ["0", "-1", "", "two", "1.5"]
+    got = Stepping.lane_depth(ok(v))
+    try Test.error?(got)
+    try Test.assert(got.message.include?("AGENTICA_ML_LANE_DEPTH"), got.message)
+  end
+
+  ok()
+end
+
+## The ids of the lane at depth 1 (each id read before the next step starts) and 3 are those of the waiting loop, and a
+## depth that is not a positive integer is an error before any step (a process of its own reads the variable).
+def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      greedy = try waited(g, [1, 5, 2], 8, none)
+      Generate.close(g)
+      Qwen3.close_model(m)
+      for depth in ["1", "3"]
+        try Test.eq(try probed(dir, depth), "ids #{greedy}")
+      end
+
+      got = try probed(dir, "0")
+      try Test.assert(got.start_with?("error: AGENTICA_ML_LANE_DEPTH is a positive integer"), got)
+    end
+
+    ok()
+  end
+end
+
+## The last line `test/lane_depth_probe.agc` prints with `AGENTICA_ML_LANE_DEPTH` set to `depth`.
+def probed(dir: String, depth: String) -> Result[String]
+  p = try Process.spawn_captured(
+    "agentica",
+    ["--max-steps", "200000000", "test/lane_depth_probe.agc", dir],
+    Process.Options(timeout_ms: 300_000, env: {"AGENTICA_ML_LANE_DEPTH": depth}),
+  )
+
+  out = try Process.output(p, 300_000)
+  code = try Process.wait(p, 300_000)
+  return error("the probe exited with #{code}: #{out.stdout} #{out.stderr}") if code != 0
+  ok(out.stdout.strip.split("\n").last)
+end
+
+## The lane takes a prompt and new ids up to the last position of the model (`ids.size + max_new - 1` is the limit) and
+## refuses one more, as the waiting loop does.
+def test_an_xla_lane_runs_to_the_last_position_of_the_model() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      prompt = [1, 5, 2]
+      room = 32 - prompt.size + 1
+      before = Xla.buffers()
+      try Test.eq(try Generate.generate(g, prompt, room), try waited(g, prompt, room, none))
+      try Test.error?(Generate.generate(g, prompt, room + 1))
+      try Test.eq(Xla.buffers(), before)
+      Generate.close(g)
+      Qwen3.close_model(m)
     end
 
     ok()

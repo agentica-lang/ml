@@ -14,6 +14,7 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Trace from "pkg/tensor/trace"
+import DecodeLane from "decode_lane"
 import Lift from "lift"
 import Sample from "sample"
 
@@ -92,6 +93,24 @@ struct Decoder[C]
   ## in place of the ids, a `Head.Pick` or `Head.Draw` with its inputs. With it `generate` starts each step before it
   ## reads the id of the one before.
   held: Optional[Fn[C, List[Int], Optional[Tensor.Tensor], Head, List[Float], Result[Held[C]]]] = none
+  ## The decode run by the scheduler of `decode_core.agc` on the device of the backend (`KvDecoder.lane`) from the cache
+  ## `empty`: the prompt, the head of the steps, the inputs of the draw of each step, how many steps are in flight, the
+  ## last step, the stop ids and the sink of the ids. With it `generate` keeps `depth` steps in flight, and nothing but
+  ## the id of a step crosses to the host.
+  lane: Optional[Fn[C, LaneRun, Result[DecodeLane.Ended]]] = none
+end
+
+## What `Decoder.lane` runs: the prompt, the head of the steps, the inputs of the draw of each step (an empty list for a
+## pick), how many steps are in flight, the last step (steps 0...`last` give an id each), the stop ids, and the sink that
+## takes each id (step and id) and answers whether to go on.
+struct LaneRun
+  ids: List[Int]
+  mode: Head
+  draws: List[List[Float]]
+  depth: Int
+  last: Int
+  stop: List[Int]
+  sink: Fn[Int, Int, Bool]
 end
 
 ## A step whose id is still on the device: `head` (`[1]` floats, `read_held`) and the cache after it.
@@ -267,7 +286,7 @@ end
 ## `phase` picks the flags of Neuron's compiler (`Trace.compile`). When the plans cannot be taken in `wait_ms`, the
 ## step is refused (`NOT_WARMED`) and logged, and counted as `refused` when the counters can be taken (a server counts
 ## the request as failed either way): whether the plans are sealed cannot be told without them, so nothing is
-## compiled (ml#520).
+## compiled (ml#520). `checked: false` compiles it without the flag of an index outside the rows (`Trace.compile`).
 def planned(
   plans: Channel[Plans],
   key: String,
@@ -277,6 +296,7 @@ def planned(
   f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
   phase: Trace.Phase = Trace.Phase.Any,
   wait_ms: Int = PLANS_LOOKUP_MS,
+  checked: Bool = true,
 ) -> Result[Trace.Compiled]
   case take_plans(plans, wait_ms)
     some(p) ->
@@ -302,7 +322,7 @@ def planned(
   end
 
   started = Time.monotonic_ms
-  compiled = try Trace.compile(specs, f, phase)
+  compiled = try Trace.compile(specs, f, phase, checked)
   took = Time.monotonic_ms - started
   case take_plans(plans, wait_ms)
     some(p) ->
@@ -678,6 +698,13 @@ def generate[C](
   end
 
   return ok([]) if max_new == 0
+  if d.lane.some?
+    case behind_mode(d, sampling)
+      some(mode) -> return generate_lane(d, d.lane.unwrap!, ids, max_new, stop, sampling, mode)
+      none -> nil
+    end
+  end
+
   if d.held.some?
     case behind_mode(d, sampling)
       some(mode) -> return generate_behind(d, d.held.unwrap!, ids, max_new, stop, sampling, mode)
@@ -708,6 +735,16 @@ def generate[C](
 
   d.finish.call(cache)
   ok(out)
+end
+
+## How many steps a lane keeps in flight, from the value of `AGENTICA_ML_LANE_DEPTH`: 2 when it is not set, else a
+## positive integer.
+def lane_depth(raw: Result[String]) -> Result[Int]
+  return ok(2) if !raw.ok?
+  v = raw.unwrap!
+  parsed = v.to_i
+  return error("AGENTICA_ML_LANE_DEPTH is a positive integer, got #{v}") if !parsed.ok? or try parsed < 1
+  ok(parsed.unwrap!)
 end
 
 ## The id of the head of a held step (`Held.head`), which it closes: an error for a NaN or an id outside `usable`.
@@ -820,6 +857,51 @@ def generate_behind[C](
   end
 
   ok(out)
+end
+
+## `generate` over `Decoder.lane`: the scheduler keeps `AGENTICA_ML_LANE_DEPTH` steps (2 when unset) in flight, the
+## greedy pick or the draw in the graph of each step with its inputs made here, as `generate_behind` makes them. The ids
+## are the ones of the waiting loop; a stop id is found while the steps after it run, and those are thrown away.
+def generate_lane[C](
+  d: Decoder[C],
+  lane: Fn[C, LaneRun, Result[DecodeLane.Ended]],
+  ids: List[Int],
+  max_new: Int,
+  stop: List[Int],
+  sampling: Optional[Sample.Sampling],
+  mode: Head,
+) -> Result[List[Int]]
+  depth = try lane_depth(System.env("AGENTICA_ML_LANE_DEPTH"))
+  state = 0
+  case sampling
+    some(s) -> state = Sample.start(s)
+    none -> nil
+  end
+
+  draws: List[List[Float]] = []
+  for _ in 0...max_new
+    inputs = draw_step(mode, sampling, state)
+    draws = draws.push(inputs.inputs)
+    state = inputs.state
+  end
+
+  ended = try lane.call(
+    d.empty,
+    LaneRun(
+      ids: ids,
+      mode: mode,
+      draws: draws,
+      depth: depth,
+      last: max_new - 1,
+      stop: stop,
+      sink: ->(_n: Int, _id: Int) { true },
+    ),
+  )
+
+  return ok(ended.ids) if ended.why == "done" or ended.why == "stopped"
+  return error(ended.problem) if ended.problem != ""
+  return error(ended.why) if ended.why != ""
+  error("the decode ended before its last step with no reason")
 end
 
 ## The inputs of the draw of the next step of `mode` and the state after it: none for a pick.

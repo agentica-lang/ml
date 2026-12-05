@@ -57,6 +57,17 @@ struct Program
   splits: List[Types.Split] = []
 end
 
+## A run that `execute_start` began: its outputs, which may not be ready yet, and the call that `finished` waits on.
+struct Started
+  outs: List[Types.Tensor]
+  call: XlaRaw.Call
+end
+
+## A readback that `read_start` began, which `read_values` finishes.
+struct Reading
+  read: XlaRaw.Read
+end
+
 ## What a native creation takes: the code of the dtype and the index of the device.
 struct Target
   code: Int
@@ -650,6 +661,70 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
   ok(out)
 end
 
+## `execute`, started and not waited for: the outputs come at once and the plugin orders a later run that reads them
+## after this one, so a step can be asked for before the one it follows is done. A closed program is compiled again, as
+## `execute` does; the call keeps what it needs of it. `finished` waits for the run and says
+## whether it failed; until then the call holds the arguments. Only a program of one device without the flag of an
+## index outside the rows (`Trace.compile` with `checked: false`) can be started this way: there is nothing to read
+## before the outputs are given out.
+def execute_start(p: Program, args: List[Types.Tensor]) -> Result[Started]
+  return error("a split program is run with execute, not execute_start") if !p.splits.empty?
+  return error("a program with the flag of an index outside the rows is run with execute") if p.checked
+  if Native.closed?(p.program)
+    again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices, p.flags, p.splits)
+    started = execute_start(again, args)
+    Native.close(again.program)
+    return started
+  end
+
+  Native.arena do
+    c = XlaRaw.call(p.program)
+    for t in args + p.constants
+      try XlaRaw.arg(c, try handle_of(t))
+    end
+
+    buffers = try XlaRaw.execute_start(c)
+    if buffers.size != p.outs.size
+      for b in buffers
+        Native.close(b)
+      end
+
+      return error("the run gave #{buffers.size} buffers, the program has #{p.outs.size} outputs")
+    end
+
+    ok(
+      Started(
+        outs: (0...buffers.size).map { |i| tensor_of(p.devices[0], p.outs[i].shape, p.outs[i].dtype, buffers[i]) },
+        call: c,
+      ),
+    )
+  end
+end
+
+## Waits for the run of `s`: an error when it failed. Its outputs are the ones of `s`.
+def finished(s: Started) -> Result[Void]
+  r = XlaRaw.execute_wait(s.call)
+  return error("the run failed: #{r.message}") if !r.ok?
+  ok()
+end
+
+## Starts the readback of `t` (an unsplit tensor) and answers at once: the copy waits for the tensor to be ready.
+def read_start(t: Types.Tensor) -> Result[Reading]
+  h = try handle_of(t)
+  Native.arena do
+    r = XlaRaw.read_start(h)
+    return error("to_list: #{r.message}") if !r.ok?
+    ok(Reading(read: r.unwrap!))
+  end
+end
+
+## Waits for `r` and gives the row-major values of the tensor, as `read` does.
+def read_values(r: Reading) -> Result[List[Float]]
+  v = XlaRaw.read_wait(r.read)
+  return error("to_list: #{v.message}") if !v.ok?
+  ok(v.unwrap!)
+end
+
 ## How many programs the process has compiled, the misses of its cache, for a test; 0 without the module.
 def compiles() -> Int
   return 0 if !loaded?()
@@ -690,6 +765,13 @@ end
 def buffers() -> Int
   return 0 if !loaded?()
   XlaRaw.buffers()
+end
+
+## What the host asked of the plugin since the process began: the uploads, the readbacks, the runs and the buffers made,
+## then the ns inside the uploads, the readbacks and the runs; zeros without the module. `tools/bench_xla_host.agc` reads it.
+def stats() -> List[Int]
+  return [0, 0, 0, 0, 0, 0, 0] if !loaded?()
+  XlaRaw.stats()
 end
 
 ## The plugin loaded, or an error that says how to install it.

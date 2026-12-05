@@ -87,9 +87,25 @@ extern module "xla"
   ## then those of the next, each that device's shard, and answers its outputs the same way. The call runs once:
   ## after the run it holds no buffer and no program, whatever the outputs keep it for.
   compute def execute(c: Call) -> Result[List[Buffer]]
+  ## Starts the run of `c` and answers its outputs at once, without waiting for the program: they are buffers that
+  ## become ready, and a run that takes one as an argument is ordered after it by the plugin. The call keeps its
+  ## arguments and its program until `execute_wait`. A program that donates an input has consumed it from here on.
+  ## The error of the run is in `execute_wait`, and in what reads an output (a failed run makes them fail).
+  compute def execute_start(c: Call) -> Result[List[Buffer]]
+  ## Waits for the run `execute_start` began, and lets go of what the call held: an error when the run failed.
+  compute def execute_wait(c: Call) -> Result[Void]
+  ## A readback of `b` that is started and not waited for: the plugin copies it to the host once the buffer is ready.
+  resource Read
+  ## Starts the readback of `b`, which `read_wait` finishes.
+  compute def read_start(b: Buffer) -> Result[Read]
+  ## Waits for the readback and answers the values (`readback`'s); the `Read` is spent.
+  compute def read_wait(r: Read) -> Result[List[Float]]
   ## The free bytes of `device`, its memory limit less what is in use, or -1 when the plugin does not tell its limit
   ## (our CPU plugin, or `UNIMPLEMENTED`) or there is no such device; another failure of the plugin is an error.
   def free_bytes(device: Int) -> Result[Int]
+  ## What the host asked of the plugin since the process began, for the host-gap benchmark (`tools/bench_xla_host.agc`):
+  ## the uploads, the readbacks, the runs, the buffers made, then the ns inside the uploads, the readbacks and the runs.
+  def stats() -> List[Int]
   ## How many buffers are alive in the process, for a test.
   def buffers() -> Int
   ## How many programs the process has compiled (the misses of the cache), for a test.

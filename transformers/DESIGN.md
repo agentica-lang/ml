@@ -855,12 +855,30 @@ node A/B with `bench_qwen` `SAMPLE=1` measures it). A window over
 `Sample.MAX_CANDIDATES` (a larger `top_k`) draws on the host: the sums are `[K,
 K]`. `AGENTICA_ML_HOST_DRAW=1` draws on the host instead.
 
-On one XLA device `generate` also reads each id one step behind (ml#493,
-`KvDecoder.step_held`, `Stepping.Held`): a step's head (the pick or the draw,
-`[1]` floats) stays on the device and is the next step's input, converted to
-`I32` in the graph (a plan of its own, tagged `carried`), and the host reads it
-once the next step is asked for. A stop id is found one step late and the step
-after it is thrown away; no step starts past `max_new`. The run of a program
-waits for the device (`xla.c`), so what this saves is the read and the upload of
-the id between two steps, not an overlap of host and device.
-`AGENTICA_ML_READ_BEHIND=0` reads each id before the next step.
+On one XLA device `generate` keeps steps in flight (ml#493, `KvDecoder.lane`,
+`Stepping.generate_lane`). `src/decode_core.agc` is the scheduler, a function
+`step(state, event) -> (state, actions)` over plain data with no I/O: it issues
+step n + 1 on the head and the carry of step n (the cache and the position of the
+next token) before the id of n is read, gives the ids out in order, stops at a
+stop id, a failed step or a cancel, and frees every buffer once (its invariants
+are the list at the top of the file, checked over scripts and random runs of a
+fake device by `test/decode_core_test.agc`). `src/decode_lane.agc` is the loop
+that runs its actions against a `Device` (start a step, wait for its run, start and
+wait for a readback, free) and a sink; `KvDecoder.lane_device` is the XLA device,
+on `Trace.start` (a run the plugin has taken, whose outputs a later run may read)
+and `Xla.read_start`. A step takes the id as a float on the device (converted to
+`I32` in the graph), builds its one-hot in the graph and answers the next position
+(`at + 1`), so a greedy step uploads nothing and a drawn one its three inputs; the
+cache is donated from step to step. The lane starts from the first cache `generate`
+gives it, so a prompt with images (`Sight`) takes its images in the prompt step, and
+when the images leave a `delta` the carry holds it as a `[1]` tensor that each step
+adds to the position for the rope, as `rotation` does for a step on the host. Up to `AGENTICA_ML_LANE_DEPTH` (2) steps are
+in flight; a stop id is found while the steps after it run, and those are thrown
+away. The decode steps are compiled without the flag of an index outside the rows
+(`Trace.compile(..., checked: false)`), since their ids and positions are checked
+on the host, so a step reads one value back and no run waits for a flag. The
+ggml backend, whose run is synchronous, fits the same `Device`. `generate` falls
+back to the loop one step behind (`step_held`) with `AGENTICA_ML_LANE=0`, and to
+reading each id before the next step with `AGENTICA_ML_READ_BEHIND=0`.
+`tools/bench_xla_host.agc` counts, per decode step, the uploads, readbacks, runs
+and buffers made (`Xla.stats`) and the host time outside the plugin's calls.

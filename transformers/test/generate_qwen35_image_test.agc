@@ -11,8 +11,10 @@ import Generate from "../src/generate_qwen35"
 import KvDecoder from "../src/kv_decoder"
 import Mrope from "../src/mrope"
 import Qwen3_5 from "../src/qwen3_5"
+import Stepping from "../src/stepping"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
+import Xla from "pkg/tensor/xla"
 
 ## The golden is in `float32`, the reference in doubles; ggml keeps its cache in `F16`.
 ABS = 0.0001
@@ -25,6 +27,10 @@ DELTA_WIDTH = 4
 VOCAB = 32
 HIDDEN = 16
 IMAGE = 28
+
+## How much larger the test makes the `delta` of the images, so that a rope that ignored it would give other ids.
+SHIFT = 5000
+SHIFTED_IDS = 24
 
 struct Golden
   config: String
@@ -199,6 +205,79 @@ def test_the_prompt_and_greedy_generation_match_hugging_face_on_ggml() -> Result
   end
 
   ok()
+end
+
+## On XLA `generate` of a prompt with images runs the lane (`KvDecoder.lane`): its first step takes the sight, and the
+## steps after it turn the rope by the `delta` of the images. The ids are Hugging Face's, and with a `delta` made larger
+## (so that the rope shows it) those of the loop that waits for each id.
+def test_an_xla_lane_from_a_prompt_with_images_gives_the_ids_of_the_waiting_loop() -> Result[Void]
+  g = try golden()
+  for backend in try S.xla_backends()
+    try with_model(g) do |dir|
+      m = try Qwen3_5.open(dir, backend)
+      gen = try Generate.open(m)
+      before = Xla.buffers()
+      made = try generated_with_images(g, gen, backend, 0, g.generated.size)
+      shifted = try generated_with_images(g, gen, backend, SHIFT, SHIFTED_IDS)
+      waiting = try waited_with_images(g, gen, backend, SHIFT, SHIFTED_IDS)
+      keys = (try Stepping.texts(gen.plans)).keys
+      left = Xla.buffers()
+      Generate.close(gen)
+      Qwen3_5.close_model(m)
+      try Test.eq(made, g.generated)
+      try Test.eq(shifted, waiting)
+      try Test.assert(g.delta != 0, "the golden has no delta to turn the rope by")
+      try Test.assert(keys.any? { |key| key.include?(" delta") and key.end_with?(" lane") }, "no lane step: #{keys}")
+      try Test.eq(left, before)
+      ok()
+    end
+  end
+
+  ok()
+end
+
+## The sight of the golden with its `delta` made larger by `by`.
+def shifted_sight(g: Golden, backend: Tensor.Backend, by: Int) -> Result[KvDecoder.Sight]
+  sight = try sight_of(g, backend)
+  ok(sight.with(layout: sight.layout.with(delta: sight.layout.delta + by)))
+end
+
+## The ids of `Generate.generate` of the prompt with its images.
+def generated_with_images(
+  g: Golden,
+  gen: Generate.Generator,
+  backend: Tensor.Backend,
+  by: Int,
+  count: Int,
+) -> Result[List[Int]]
+  sight = try shifted_sight(g, backend, by)
+  made = Generate.generate(gen, g.ids, count, [], none, some(sight))
+  Lift.close([sight.features])
+  made
+end
+
+## The ids of the prompt with its images and then of each id after it, one step at a time.
+def waited_with_images(
+  g: Golden,
+  gen: Generate.Generator,
+  backend: Tensor.Backend,
+  by: Int,
+  count: Int,
+) -> Result[List[Int]]
+  sight = try shifted_sight(g, backend, by)
+  cache = Generate.start(some(sight))
+  feed = g.ids
+  out: List[Int] = []
+  for _ in 0...count
+    s = try Generate.step(gen, cache, feed)
+    cache = s.cache
+    out = out.push(s.id)
+    feed = [s.id]
+  end
+
+  Generate.finish(cache)
+  Lift.close([sight.features])
+  ok(out)
 end
 
 ## The images change the answer: the same ids without a sight are a text prompt, whose logits differ.

@@ -56,6 +56,20 @@ static int64_t opened_cpu_devices;
 static const PJRT_Api *initialized; /* the plugin whose Plugin_Initialize ran, under `open_lock` */
 static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
 
+/* What the host asked of the plugin since the process began, for the host-gap benchmark (`xla_stats`): the
+   counts and the ns spent inside the plugin's calls. Atomic and relaxed, one clock read at each end of a call. */
+enum { ST_UPLOADS, ST_READBACKS, ST_EXECUTES, ST_BUFFERS, ST_UPLOAD_NS, ST_READBACK_NS, ST_EXECUTE_NS, ST_COUNT };
+static int64_t stats[ST_COUNT];
+
+static void stat_add(int what, int64_t n) { __atomic_add_fetch(&stats[what], n, __ATOMIC_RELAXED); }
+
+static int64_t now_ns(void) {
+  struct timespec t;
+
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
 /* Neuron's plugin (C++, no Python) reads NEURON_CC_FLAGS for `neuronx-cc`, and its compile cache keys a module by a
    hash of the flags; that it reads the variable at each compile, not once, is still to be checked on inf2 (ml#490).
    So a compile whose flags differ from `opened_cc_flags` sets the variable to them and puts the opened value back
@@ -143,6 +157,17 @@ struct xla_Call_state {
   int64_t device;
   struct buffer **args;
   size_t count, cap;
+  PJRT_Event **done; /* the completion events of a run started and not waited for (`xla_execute_start`) */
+  size_t ndone;
+};
+
+/* A readback started and not waited for (`xla_read_start`): the host bytes the plugin writes, until its event fires. */
+struct xla_Read_state {
+  void *bytes;
+  int64_t count;
+  int dtype;
+  PJRT_Event *event;
+  struct buffer *source; /* held until the copy is done */
 };
 
 static const PJRT_Api *loaded(void) { return __atomic_load_n(&api, __ATOMIC_ACQUIRE); }
@@ -219,6 +244,7 @@ static struct buffer *buffer_new(PJRT_Buffer *pb, int64_t device) {
   b->b = pb;
   b->device = device;
   __atomic_add_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
+  stat_add(ST_BUFFERS, 1);
   return b;
 }
 
@@ -344,7 +370,14 @@ CC_SHORT static void xla_Program_free(void *state) {
    nothing after the run. */
 static void call_clear(struct xla_Call_state *c) {
   size_t i;
+  const PJRT_Api *a = loaded();
 
+  for (i = 0; i < c->ndone; i++) {
+    if (c->done[i] == NULL) continue;
+    PJRT_Event_Destroy_Args d = {.struct_size = PJRT_Event_Destroy_Args_STRUCT_SIZE, .event = c->done[i]};
+    a->PJRT_Event_Destroy(&d);
+  }
+  free(c->done);
   for (i = 0; i < c->count; i++) buffer_release(c->args[i]);
   free(c->args);
   program_release(c->program);
@@ -352,6 +385,77 @@ static void call_clear(struct xla_Call_state *c) {
 }
 
 CC_SHORT static void xla_Call_free(void *state) { call_clear((struct xla_Call_state *)state); }
+
+/* What an orphaned readback keeps until the plugin has written its bytes. Two parties reach it, the callback of its
+   event and the code that registered the callback, and the last of them frees it: a plugin may call back inline for an
+   event that is ready, inside the registration, and the event must not be destroyed while the plugin is still in it. */
+struct orphan {
+  void *bytes;
+  struct buffer *source;
+  PJRT_Event *event;
+  int arrived;
+};
+
+static void event_drop(PJRT_Event *event) {
+  PJRT_Event_Destroy_Args d = {.struct_size = PJRT_Event_Destroy_Args_STRUCT_SIZE, .event = event};
+  loaded()->PJRT_Event_Destroy(&d);
+}
+
+static void orphan_arrive(struct orphan *o) {
+  if (__atomic_add_fetch(&o->arrived, 1, __ATOMIC_ACQ_REL) != 2) return;
+  event_drop(o->event);
+  free(o->bytes);
+  buffer_release(o->source);
+  free(o);
+}
+
+static void orphan_done(PJRT_Error *err, void *arg) {
+  if (err != NULL) {
+    char ignored[8];
+    message_of(loaded(), err, ignored, sizeof ignored);
+  }
+  orphan_arrive((struct orphan *)arg);
+}
+
+/* A readback freed before its wait: the plugin may still be writing `bytes`, so they go when the event fires, never
+   under a wait (a free hook does not block). */
+CC_SHORT static void xla_Read_free(void *state) {
+  struct xla_Read_state *r = (struct xla_Read_state *)state;
+  struct orphan *o;
+
+  if (r->event != NULL) {
+    o = (struct orphan *)malloc(sizeof *o);
+    if (o != NULL) {
+      o->bytes = r->bytes;
+      o->source = r->source;
+      o->event = r->event;
+      o->arrived = 0;
+      PJRT_Event_OnReady_Args on = {.struct_size = PJRT_Event_OnReady_Args_STRUCT_SIZE,
+                                    .event = r->event,
+                                    .callback = orphan_done,
+                                    .user_arg = o};
+      PJRT_Error *err = loaded()->PJRT_Event_OnReady(&on);
+      if (err == NULL) {
+        memset(r, 0, sizeof *r);
+        orphan_arrive(o);
+        return;
+      }
+      char ignored[8];
+      message_of(loaded(), err, ignored, sizeof ignored);
+      free(o);
+    }
+    /* no callback to be had: the bytes stay, a leak the size of one id, and not a write into freed memory; the event
+       and the hold on the buffer go */
+    event_drop(r->event);
+    buffer_release(r->source);
+    memset(r, 0, sizeof *r);
+    return;
+  }
+  free(r->bytes);
+  buffer_release(r->source);
+  memset(r, 0, sizeof *r);
+}
+#define XLA_Read_FREE xla_Read_free
 #define XLA_Buffer_FREE xla_Buffer_free
 #define XLA_Program_FREE xla_Program_free
 #define XLA_Call_FREE xla_Call_free
@@ -790,8 +894,11 @@ static bool upload_buffer(an_env *env, const void *bytes, int dtype, const int64
       .host_buffer_semantics = PJRT_HostBufferSemantics_kImmutableOnlyDuringCall,
       .device = devices[device],
   };
+  int64_t started = now_ns();
   err = a->PJRT_Client_BufferFromHostBuffer(&args);
   if (err == NULL) err = await_event(args.done_with_host_buffer);
+  stat_add(ST_UPLOADS, 1);
+  stat_add(ST_UPLOAD_NS, now_ns() - started);
   if (err != NULL) {
     if (args.buffer != NULL) {
       buffer_drop(a, args.buffer);
@@ -1125,8 +1232,11 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b) {
                                       .src = b->buffer->b,
                                       .dst = bytes,
                                       .dst_size = (size_t)count * SIZES[dtype]};
+  int64_t started = now_ns();
   err = a->PJRT_Buffer_ToHostBuffer(&th);
   if (err == NULL) err = await_event(th.event);
+  stat_add(ST_READBACKS, 1);
+  stat_add(ST_READBACK_NS, now_ns() - started);
   if (err != NULL) {
     free(bytes);
     return pjrt_failed(env, err, "readback");
@@ -1134,6 +1244,86 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b) {
   xla_list_Float_begin(env, &out, (size_t)count);
   for (i = 0; i < count; i++) xla_list_Float_push(env, &out, load(bytes, dtype, i));
   free(bytes);
+  return xla_result_list_Float_ok(env, xla_list_Float_end(env, &out));
+}
+
+/* The element type and the number of elements of `b`; false with the error term in `failure`. */
+static bool buffer_shape(an_env *env, const struct buffer *b, int *dtype, int64_t *count, an_term *failure) {
+  const PJRT_Api *a = loaded();
+  PJRT_Error *err;
+  size_t k;
+
+  *count = 1;
+  PJRT_Buffer_ElementType_Args et = {.struct_size = PJRT_Buffer_ElementType_Args_STRUCT_SIZE, .buffer = b->b};
+  err = a->PJRT_Buffer_ElementType(&et);
+  if (err != NULL) return *failure = pjrt_failed(env, err, "readback"), false;
+  for (*dtype = 0; *dtype < DT_COUNT && TYPES[*dtype] != et.type; (*dtype)++) {
+  }
+  if (*dtype == DT_COUNT) {
+    return *failure = failed(env, "readback of a buffer of an element type the backend does not hold"), false;
+  }
+  PJRT_Buffer_Dimensions_Args dm = {.struct_size = PJRT_Buffer_Dimensions_Args_STRUCT_SIZE, .buffer = b->b};
+  err = a->PJRT_Buffer_Dimensions(&dm);
+  if (err != NULL) return *failure = pjrt_failed(env, err, "readback"), false;
+  for (k = 0; k < dm.num_dims; k++) *count *= dm.dims[k];
+  return true;
+}
+
+an_term xla_read_start(an_env *env, struct xla_Buffer_state *b) {
+  const PJRT_Api *a = loaded();
+  struct xla_Read_state *r;
+  an_term term, failure;
+  PJRT_Error *err;
+  int dtype;
+  int64_t count;
+  void *bytes;
+
+  if (b->buffer == NULL) return failed(env, "readback of a closed buffer");
+  if (!buffer_shape(env, b->buffer, &dtype, &count, &failure)) return failure;
+  bytes = host(count, dtype);
+  if (bytes == NULL) return failed(env, "out of memory");
+  PJRT_Buffer_ToHostBuffer_Args th = {.struct_size = PJRT_Buffer_ToHostBuffer_Args_STRUCT_SIZE,
+                                      .src = b->buffer->b,
+                                      .dst = bytes,
+                                      .dst_size = (size_t)count * SIZES[dtype]};
+  int64_t started = now_ns();
+  err = a->PJRT_Buffer_ToHostBuffer(&th);
+  stat_add(ST_READBACKS, 1);
+  stat_add(ST_READBACK_NS, now_ns() - started);
+  if (err != NULL) {
+    free(bytes);
+    return pjrt_failed(env, err, "readback");
+  }
+  r = xla_Read_new(env, &term);
+  r->bytes = bytes;
+  r->count = count;
+  r->dtype = dtype;
+  r->event = th.event;
+  __atomic_add_fetch(&b->buffer->refs, 1, __ATOMIC_RELAXED);
+  r->source = b->buffer;
+  return xla_result_Read_ok(env, term);
+}
+
+an_term xla_read_wait(an_env *env, struct xla_Read_state *r) {
+  xla_list_Float_builder out;
+  PJRT_Error *err;
+  int64_t i, started = now_ns();
+
+  if (r->bytes == NULL) return failed(env, "a readback that was waited for already");
+  err = await_event(r->event);
+  r->event = NULL;
+  stat_add(ST_READBACK_NS, now_ns() - started);
+  if (err != NULL) {
+    free(r->bytes);
+    buffer_release(r->source);
+    memset(r, 0, sizeof *r);
+    return pjrt_failed(env, err, "readback");
+  }
+  xla_list_Float_begin(env, &out, (size_t)r->count);
+  for (i = 0; i < r->count; i++) xla_list_Float_push(env, &out, load(r->bytes, r->dtype, i));
+  free(r->bytes);
+  buffer_release(r->source);
+  memset(r, 0, sizeof *r);
   return xla_result_list_Float_ok(env, xla_list_Float_end(env, &out));
 }
 
@@ -1529,7 +1719,11 @@ an_term xla_arg(an_env *env, struct xla_Call_state *c, struct xla_Buffer_state *
   return xla_result_Void_ok(env, an_void(env));
 }
 
-an_term xla_execute(an_env *env, struct xla_Call_state *c) {
+/* The run of `c`. With `wait` it ends when the program has: `xla_execute`. Without, it ends when the plugin has taken
+   it: the outputs are there, as buffers that become ready, and `c` keeps its arguments, its program and the completion
+   events until `xla_execute_wait`. A later run may take those outputs as arguments (the plugin orders them), and a
+   program that donates an input has consumed it from here on. */
+static an_term execute_call(an_env *env, struct xla_Call_state *c, bool wait) {
   const PJRT_Api *a = loaded();
   PJRT_Buffer **args, **outs, *const **arg_lists;
   PJRT_Buffer ***out_lists;
@@ -1538,7 +1732,7 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   xla_list_Buffer_builder list;
   int64_t *kept, *on;
   size_t i, j, d, n, per, parts, nkept = 0;
-  bool short_of_memory = false, donated, c_portable;
+  bool short_of_memory = false, donated, c_portable, keeping;
   int64_t one;
   an_term term;
 
@@ -1603,8 +1797,11 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
                                            .device_complete_events = done,
                                            .execute_device =
                                                c->program->device == ANY_DEVICE ? devices[c->device] : NULL};
+  int64_t started = now_ns();
   err = a->PJRT_LoadedExecutable_Execute(&ex);
-  for (d = 0; d < parts; d++) {
+  /* a run that failed to start has no events to keep, and one that was not asked to wait keeps them for the wait */
+  keeping = !wait && err == NULL;
+  for (d = 0; d < parts && !keeping; d++) {
     waited = await_event(done[d]);
     if (waited != NULL && err == NULL) {
       err = waited;
@@ -1613,11 +1810,13 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
       message_of(a, waited, ignored, sizeof ignored);
     }
   }
+  stat_add(ST_EXECUTES, 1);
+  stat_add(ST_EXECUTE_NS, now_ns() - started);
   free(args);
   free(kept);
   free(arg_lists);
   free(out_lists);
-  free(done);
+  if (!keeping) free(done);
   c_portable = c->program->device == ANY_DEVICE;
   xla_list_Buffer_begin(env, &list, n * parts);
   for (i = 0; i < n * parts; i++) {
@@ -1634,7 +1833,12 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
     xla_list_Buffer_push(env, &list, term);
   }
   free(outs);
-  call_clear(c);
+  if (keeping) {
+    c->done = done;
+    c->ndone = parts;
+  } else {
+    call_clear(c);
+  }
   c->ran = true;
   if (err != NULL) {
     /* A plugin that compiles a portable program but cannot run it where `execute_device` says: later compiles are
@@ -1649,6 +1853,33 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
   }
   if (short_of_memory) return failed(env, "out of memory");
   return xla_result_list_Buffer_ok(env, xla_list_Buffer_end(env, &list));
+}
+
+an_term xla_execute(an_env *env, struct xla_Call_state *c) { return execute_call(env, c, true); }
+
+an_term xla_execute_start(an_env *env, struct xla_Call_state *c) { return execute_call(env, c, false); }
+
+an_term xla_execute_wait(an_env *env, struct xla_Call_state *c) {
+  PJRT_Error *err = NULL, *waited;
+  size_t i;
+  int64_t started = now_ns();
+
+  if (!c->ran) return failed(env, "the run of a call that did not start");
+  for (i = 0; i < c->ndone; i++) {
+    waited = await_event(c->done[i]);
+    c->done[i] = NULL;
+    if (waited != NULL && err == NULL) {
+      err = waited;
+    } else if (waited != NULL) {
+      char ignored[8];
+      message_of(loaded(), waited, ignored, sizeof ignored);
+    }
+  }
+  stat_add(ST_EXECUTE_NS, now_ns() - started);
+  call_clear(c);
+  c->ran = true;
+  if (err != NULL) return pjrt_failed(env, err, "the run failed");
+  return xla_result_Void_ok(env, an_void(env));
 }
 
 /* The free bytes of `device` (its limit less what is in use, `PJRT_Device_MemoryStats`), -1 when the plugin does not
@@ -1677,6 +1908,15 @@ an_term xla_free_bytes(an_env *env, int64_t device) {
   }
   if (!m.bytes_limit_is_set || m.bytes_limit <= 0) return xla_result_Int_ok(env, -1);
   return xla_result_Int_ok(env, m.bytes_limit > m.bytes_in_use ? m.bytes_limit - m.bytes_in_use : 0);
+}
+
+an_term xla_stats(an_env *env) {
+  xla_list_Int_builder out;
+  int i;
+
+  xla_list_Int_begin(env, &out, ST_COUNT);
+  for (i = 0; i < ST_COUNT; i++) xla_list_Int_push(env, &out, __atomic_load_n(&stats[i], __ATOMIC_RELAXED));
+  return xla_list_Int_end(env, &out);
 }
 
 an_term xla_buffers(an_env *env) { return an_int(env, __atomic_load_n(&live_buffers, __ATOMIC_RELAXED)); }

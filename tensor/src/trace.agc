@@ -295,10 +295,14 @@ def spec_of(t: Types.Tensor) -> Spec = Spec(shape: t.shape, dtype: t.dtype, back
 ## `src/xla_device.agc`), which are part of what the program is: the same text with other flags is another program.
 ## The other backends do not read it. On XLA, inputs split over several devices (`Spec.split`) make one program split
 ## over them (`Stablehlo.emit`): its constants must be split over the same devices, and a run answers split tensors.
+## With `checked` (the default) a program with a `gather` or a `scatter_add` answers one more output, whether an index
+## was outside the rows, which a run reads (it waits for the run) and makes an error; `checked: false` is for a caller
+## that has proved its indices, as the decode steps do, and the program then has no flag to read.
 def compile(
   specs: List[Spec],
   f: Fn[List[Types.Tensor], Result[List[Types.Tensor]]],
   phase: Types.Phase = Types.Phase.Any,
+  checked: Bool = true,
 ) -> Result[Compiled]
   return error("a compiled function needs at least one input") if specs.empty?
   backend = try Types.shared_backend(specs.map { |s| s.backend })
@@ -323,7 +327,16 @@ def compile(
         ),
       )
     Types.Backend.Xla(device) ->
-      m = try Stablehlo.emit(inputs, outs, true, true, some(device), some(Xla.compiler_flags(phase)), splits_of(specs))
+      m = try Stablehlo.emit(
+        inputs,
+        outs,
+        true,
+        checked,
+        some(device),
+        some(Xla.compiler_flags(phase)),
+        splits_of(specs),
+      )
+
       on = m.devices
       if on.empty?
         on = [device]
@@ -424,6 +437,20 @@ def run(
       evaluate(compiled.outs, bind(compiled.inputs, args), compiled.backend)
   end
 end
+
+## `run` on XLA started and not waited for (`Xla.execute_start`): the outputs at once, and a later run that reads them
+## is ordered after this one by the plugin. `finish` waits for the run. The function must have been compiled with
+## `checked: false`; the arguments follow the rules of `run`.
+def start(compiled: Compiled, args: List[Types.Tensor]) -> Result[Xla.Started]
+  try matches(compiled.specs, args)
+  case compiled.xla
+    some(p) -> Xla.execute_start(p, args)
+    none -> error("start: a started run needs a function compiled on XLA")
+  end
+end
+
+## Waits for the run `start` began: an error when it failed.
+def finish(started: Xla.Started) -> Result[Void] = Xla.finished(started)
 
 ## What the program of a function compiled on XLA does with its weights, the constants it read
 ## (`StablehloAudit.audit`, ml#555); a weight passed as an input is not counted as one.
