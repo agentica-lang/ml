@@ -1279,6 +1279,7 @@ def slot_unlane(a: Args, st: State) -> State
 
       slots = back.slots
       for r in active
+        next if r.slot < 0
         held = r.want.prompt.size + r.ids.size - 1
         slots = slots.with(lengths: slots.lengths.set(r.slot, held), positions: slots.positions.set(r.slot, held))
       end

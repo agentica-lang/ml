@@ -277,6 +277,174 @@ def test_a_slotted_run_fails_cancels_and_stops_cleanly_on_xla() -> Result[Void]
   end
 end
 
+## Over the slots of XLA the decode runs in a slot lane (ml#604): 1, 4 and 10 clients, each with a prompt and a length of
+## its own, hear the ids each gets alone, the lane ran, and no buffer stays alive after the stop. A lone client of 25 ids
+## uploads far fewer inputs than a step each: the state of its slot stays on the device.
+def test_a_slot_lane_answers_each_client_as_it_is_alone_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      for clients in [1, 4, 10]
+        prompts = (0...clients).map { |i| [1 + i % 7, 2 + i % 5, 3] + [4, 5].take(i % 3) }
+        news = (0...clients).map { |i| 6 + (i * 5) % 14 }
+        if clients == 1
+          news = [25]
+        end
+
+        want: List[List[Int]] = []
+        for i in 0...clients
+          want = want.push(try standalone(dir, prompts[i], news[i], some(backend)))
+        end
+
+        m = try Qwen3.open("#{dir}/tiny", backend)
+        g = try Generate.open(m)
+        before = Xla.buffers()
+        width = [clients, 4].max.unwrap!
+        limits = Serving.Limits(max_active: width, max_batch: width, max_pending: clients, slot_room: 32)
+        try Test.assert(Serving.slotted?(g, limits), "no slots on #{backend}")
+        server = try Serving.start(g, limits)
+        # the plans of the first rounds are compiled before the count of uploads starts
+        warm: Channel[Serving.Event] = Channel.new(32)
+        try Serving.submit(server, prompts[0], news[0], [], warm)
+        _ = try collect(warm)
+        uploads = Xla.stats()[0]
+        replies: List[Channel[Serving.Event]] = []
+        for i in 0...clients
+          reply: Channel[Serving.Event] = Channel.new(40)
+          try Serving.submit(server, prompts[i], news[i], [], reply)
+          replies = replies.push(reply)
+        end
+
+        got: List[List[Int]] = []
+        for reply in replies
+          got = got.push(try collect(reply))
+        end
+
+        uploaded = Xla.stats()[0] - uploads
+        stats = try Serving.stats(server)
+        try Serving.stop(server)
+        Generate.close(g)
+        Qwen3.close_model(m)
+        try Test.eq(got, want)
+        try Test.assert(stats.lane_opens >= 1, "no lane opened for #{clients} clients")
+        if clients == 1
+          try Test.assert(uploaded < news[0], "#{uploaded} uploads for #{news[0]} ids")
+        end
+
+        try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive after #{clients} clients")
+      end
+    end
+
+    ok()
+  end
+end
+
+## Clients come and go while the slot lane runs: one that arrives takes the lane's slots back (a handover) and a prompt of
+## its own, one that ends frees its slot for the next, and one that meets a stop id ends without it. Every client hears
+## the ids it gets alone, and no buffer stays alive.
+def test_clients_join_leave_and_stop_while_a_slot_lane_runs_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want_a = try standalone(dir, [1, 5, 2], 25, some(backend))
+      want_b = try standalone(dir, [4, 4, 9], 5, some(backend))
+      want_c = try standalone(dir, [2, 6], 12, some(backend))
+      want_d = try standalone(dir, [3, 3, 7, 1], 8, some(backend))
+      want_e = try standalone(dir, [5, 1, 1], 14, some(backend))
+      stop = want_e[5]
+      cut = (0...want_e.size).select { |i| want_e[i] == stop }[0]
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      server = try Serving.start(g, Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4, slot_room: 32))
+      a_ch: Channel[Serving.Event] = Channel.new(40)
+      b_ch: Channel[Serving.Event] = Channel.new(40)
+      try Serving.submit(server, [1, 5, 2], 25, [], a_ch)
+      try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
+      got_a = [try expect_token(a_ch), try expect_token(a_ch), try expect_token(a_ch), try expect_token(a_ch)]
+      # two more arrive while A and B are in the lane
+      c_ch: Channel[Serving.Event] = Channel.new(40)
+      e_ch: Channel[Serving.Event] = Channel.new(40)
+      try Serving.submit(server, [2, 6], 12, [], c_ch)
+      try Serving.submit(server, [5, 1, 1], 14, [stop], e_ch)
+      got_b = try collect(b_ch)
+      # B ended: D takes its slot while the others run
+      d_ch: Channel[Serving.Event] = Channel.new(40)
+      try Serving.submit(server, [3, 3, 7, 1], 8, [], d_ch)
+      got_d = try collect(d_ch)
+      got_c = try collect(c_ch)
+      got_e = try collect(e_ch)
+      got_a = got_a + try collect(a_ch)
+      stats = try Serving.stats(server)
+      try Serving.stop(server)
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.eq(got_a, want_a)
+      try Test.eq(got_b, want_b)
+      try Test.eq(got_c, want_c)
+      try Test.eq(got_d, want_d)
+      try Test.eq(got_e, want_e.take(cut))
+      try Test.assert(
+        stats.lane_opens >= 2 and stats.lane_handovers >= 1,
+        "lane #{stats.lane_opens} #{stats.lane_handovers}",
+      )
+
+      try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive, #{before} before")
+    end
+
+    ok()
+  end
+end
+
+## A sequence cancelled and a server stopped while steps of the slot lane are in flight: the others go on and answer
+## the ids they get alone, the freed slot serves the next prompt, and the stop fails what is live and leaves no buffer.
+def test_cancel_and_stop_with_steps_in_flight_in_a_slot_lane_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want_a = try standalone(dir, [1, 5, 2], 25, some(backend))
+      want_c = try standalone(dir, [2, 6], 25, some(backend))
+      want_d = try standalone(dir, [3, 3, 7, 1], 6, some(backend))
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      server = try Serving.start(g, Serving.Limits(max_active: 3, max_batch: 3, max_pending: 4, slot_room: 32))
+      a_ch: Channel[Serving.Event] = Channel.new(40)
+      b_ch: Channel[Serving.Event] = Channel.new(40)
+      c_ch: Channel[Serving.Event] = Channel.new(40)
+      try Serving.submit(server, [1, 5, 2], 25, [], a_ch)
+      try Serving.submit(server, [4, 4, 9], 25, [], b_ch)
+      try Serving.submit(server, [2, 6], 25, [], c_ch)
+      got_a = [try expect_token(a_ch), try expect_token(a_ch), try expect_token(a_ch)]
+      _ = try expect_token(b_ch)
+      got_c = [try expect_token(c_ch), try expect_token(c_ch)]
+      try Serving.cancel(server, b_ch)
+      try expect_failed(b_ch, "cancelled")
+      d_ch: Channel[Serving.Event] = Channel.new(40)
+      try Serving.submit(server, [3, 3, 7, 1], 6, [], d_ch)
+      got_d = try collect(d_ch)
+      got_a = got_a + try collect(a_ch)
+      got_c = got_c + try collect(c_ch)
+      try Test.eq(got_a, want_a)
+      try Test.eq(got_c, want_c)
+      try Test.eq(got_d, want_d)
+
+      # three long sequences, stopped with their steps in flight
+      x_ch: Channel[Serving.Event] = Channel.new(40)
+      y_ch: Channel[Serving.Event] = Channel.new(40)
+      try Serving.submit(server, [1, 5, 2], 25, [], x_ch)
+      try Serving.submit(server, [4, 4, 9], 25, [], y_ch)
+      _ = try expect_token(x_ch)
+      _ = try expect_token(y_ch)
+      try Serving.stop(server)
+      try expect_failed(x_ch, "stopped")
+      try expect_failed(y_ch, "stopped")
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive, #{before} before")
+    end
+
+    ok()
+  end
+end
+
 ## The debug line of a step names the plan it took: a compile, a hit, or none on a backend that does not compile.
 def test_the_step_line_names_the_plan_and_splits_the_time() -> Result[Void]
   n = Serving.StepNote(
