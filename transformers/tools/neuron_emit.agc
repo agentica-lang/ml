@@ -1,6 +1,7 @@
 ## Writes the StableHLO of the steps of the Qwen3 in DIR with `bf16` weights, split by heads over the two host devices
 ## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode,
-## the same two sampled, the decode steps of a lane, a two-row decode over slots, the slot fills and two prompts prefilled into slots together.
+## the same two sampled, the decode steps of a lane, a two-row decode over slots and the step of a lane over them, the slot
+## fills and two prompts prefilled into slots together.
 ## Each plan gets `<plan key>.mlir`, its phase in `<plan key>.phase` (`Prompt`, `Decode` or `Any`) and the flags of
 ## Neuron's compiler for that phase in `<plan key>.flags`. The text does not depend on the device, so
 ## `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
@@ -47,7 +48,12 @@ def emit(dir: String, out: String) -> Result[List[String]]
   end
 
   picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r]) })
-  slots = Generate.release_slot(Generate.release_slot(picked.slots, 0), 1)
+  slots = picked.slots
+  rows = (0...2).map { |r| Generate.LaneRow(slot: r, id: picked.ids[r], steps: 3) }
+  lane = try Generate.slot_lane_open(g, slots, rows, 2)
+  lane = (try Generate.slot_lane_next(lane)).lane
+  slots = (try Generate.slot_lane_suspend(lane, slots.with(keys: [], values: []))).slots
+  slots = Generate.release_slot(Generate.release_slot(slots, 0), 1)
   prompts = [Generate.SlotPrompt(slot: 0, ids: [1, 2]), Generate.SlotPrompt(slot: 1, ids: [3, 4, 5])]
   Generate.close_slots((try Generate.prefill_slots(g, slots, prompts)).slots)
   texts = try Generate.plan_texts(g)
@@ -64,8 +70,8 @@ def emit(dir: String, out: String) -> Result[List[String]]
 end
 
 ## The phase of the plan `key`: the one its key names (`... Phase.Prompt`, `... Phase.Decode`), a decode for a step of a
-## lane (`KvDecoder.lane_plan?`), a decode for a step over
-## slots (`slots WIDTH ROOM CAPACITY`), a prompt for prompts prefilled into slots (`slots prefill ...`), else `Any` (a
+## lane (`KvDecoder.lane_plan?`: the one of a sequence and the one over slots, `slots WIDTH ROOM CAPACITY lane`), a decode
+## for a step over slots (`slots WIDTH ROOM CAPACITY`), a prompt for prompts prefilled into slots (`slots prefill ...`), else `Any` (a
 ## slot's fill or growth), as `Generate` compiles them.
 def phase_of(key: String) -> Trace.Phase
   return Trace.Phase.Prompt if key.end_with?("Prompt") or key.start_with?("slots prefill ")

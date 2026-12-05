@@ -10,9 +10,12 @@
 ## Without a folder it makes the `roomy` fixture of `test/qwen_peer.py` (one layer, 4096 positions); `FIXTURE=tiny` is
 ## two layers and 32 positions (`NEW` at most 20). `MODES` is a comma list of `greedy`, `draw`, `behind`, `generate` and
 ## `generate_draw`, all of them but the `serve` ones when unset; `NEW` is the steps of a timed pass (60), run once before to compile its plans.
-## The server path (`serve1`, `serve4`, `serve4b`) runs the scheduler of `Serving` for 1 client and for 4 clients (one
-## with a cache each, `serve4`, and 4 over a batch of 4, `serve4b`), each asking for `NEW` ids: its numbers are per id
-## given, prompts included. `AGENTICA_ML_LANE=0` runs them without the lane of a lone sequence (the step before the lane).
+## The server path (`serve1`, `serve1b`, `serve4`, `serve4b`, `serve16b`) runs the scheduler of `Serving` for 1 client and
+## for 4 or 16 clients, each asking for `NEW` ids: its numbers are per id given, prompts included. `serve1` and `serve4`
+## keep a cache per sequence (`max_batch` 1, the lone sequence's lane); `serve1b`, `serve4b` and `serve16b` run over a slot
+## cache of 4, 4 and 16 slots (the default of a server with `--max-batch`, whose slot lane keeps the state of the slots on
+## the device). `SLOT_ROOM` is the rows each slot holds from the start (a warmed server's `--warm-context`; 0 grows them as
+## the sequences do). `AGENTICA_ML_LANE=0` runs them without lanes (the steps before them).
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
@@ -94,6 +97,7 @@ end
 def clients_of(mode: String) -> Int
   return 1 if mode == "serve1"
   return 4 if mode == "serve4" or mode == "serve4b"
+  return 16 if mode == "serve16b"
   1
 end
 
@@ -155,14 +159,27 @@ end
 
 ## The width of the batch of a `serve` mode: 4 for `serve4b`, one cache per sequence for the others.
 def if_batched(mode: String) -> Int
-  return 4 if mode == "serve4b"
+  return 4 if mode == "serve4b" or mode == "serve1b"
+  return 16 if mode == "serve16b"
   1
 end
 
 ## `clients` requests of `n` ids each through the scheduler of `Serving` (`max_batch` rows per step), counted from the
 ## first submit to the last id: the prompts, the steps and what the scheduler reads.
 def served(g: Generate.Generator, prompt: List[Int], n: Int, clients: Int, max_batch: Int) -> Result[Taken]
-  limits = Serving.Limits(max_active: clients, max_pending: clients, max_batch: max_batch)
+  slot_room = 0
+  case System.env("SLOT_ROOM")
+    ok(v) -> slot_room = try v.to_i
+    error(_) -> nil
+  end
+
+  limits = Serving.Limits(
+    max_active: [clients, max_batch].max.unwrap!,
+    max_pending: clients,
+    max_batch: max_batch,
+    slot_room: slot_room,
+  )
+
   server = try Serving.start(g, limits)
   before = Xla.stats()
   counted_before = counted(g)
@@ -170,6 +187,13 @@ def served(g: Generate.Generator, prompt: List[Int], n: Int, clients: Int, max_b
   waited = through(server, prompt, n, clients)
   took = Time.monotonic_ns - started
   after = Xla.stats()
+  ran = Serving.stats(server)
+  if ran.ok?
+    puts(
+      "SERVED clients=#{clients} lane_opens=#{ran.unwrap!.lane_opens} lane_handovers=#{ran.unwrap!.lane_handovers} decode_steps=#{ran.unwrap!.decode_steps} prefill_batches=#{ran.unwrap!.prefill_batches} refused=#{ran.unwrap!.refused_plans}",
+    )
+  end
+
   stopped = Serving.stop(server)
   return error(waited.message) if !waited.ok?
   try stopped

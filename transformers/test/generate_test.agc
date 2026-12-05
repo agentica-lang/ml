@@ -1286,6 +1286,184 @@ def test_an_xla_batch_over_slots_gives_the_ids_of_each_row_alone() -> Result[Voi
   end
 end
 
+## A slot lane on XLA keeps the state of its rows on the device: its ids are those each row gives alone, in `BF16` and in
+## `F32`, whatever the depth; a row stops after its steps (its id is -1 from then on) and the others go on; the lane gives
+## the slots back after the steps in flight, which `step_slots` goes on from; its step is one program that uploads and
+## reads nothing but its state; and every buffer is closed at the end.
+def test_an_xla_slot_lane_gives_the_ids_of_each_row_alone_and_gives_the_slots_back() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      for dtype in [Tensor.Dtype.BF16, Tensor.Dtype.F32]
+        for depth in [1, 3]
+          before = Xla.buffers()
+          m = try Qwen3.open("#{dir}/half_bf16", backend, dtype)
+          g = try Generate.open(m)
+          prompts = [[4, 4, 9], [1, 5, 2, 8, 8, 3, 1, 9, 4], [2, 6]]
+          want: List[List[Int]] = []
+          for p in prompts
+            want = want.push(try Generate.generate(g, p, 20))
+          end
+
+          slots = try Generate.open_slots(4, 32)
+          got: List[List[Int]] = []
+          for i in 0...3
+            first = try Generate.step(g, Generate.start(), prompts[i])
+            slots = try Generate.fill_slot(g, slots, Generate.free_slot(slots), first.cache)
+            got = got.push([first.id])
+          end
+
+          steps = [12, 5, 14]
+          rows = (0...3).map { |i| Generate.LaneRow(slot: i, id: got[i].last, steps: steps[i]) }
+          try Test.assert(Generate.slot_lane_ready?(g, slots, rows), "an unsealed generator can run a slot lane")
+          try Test.assert(!Generate.slot_lane_ready?(g, slots, rows.take(2)), "a live slot has no row")
+          try Test.assert(!Generate.slot_lane_ready?(g, slots, [rows[0], rows[1], rows[2].with(steps: 0)]), "no step")
+          lane = try Generate.slot_lane_open(g, slots, rows, depth)
+          taken = 0
+          for _ in 0...6
+            pulled = try Generate.slot_lane_next(lane)
+            lane = pulled.lane
+            taken += 1
+            for i in 0...3
+              id = pulled.ids.unwrap![i]
+              if taken <= steps[i]
+                try Test.assert(id >= 0, "slot #{i} gave no id in step #{taken}")
+                got = got.set(i, got[i].push(id))
+              else
+                try Test.eq(id, -1)
+              end
+            end
+          end
+
+          # the row of 5 steps is over: its slot repeats nothing and the others go on
+          try Test.eq(got[1].size, 6)
+          back = try Generate.slot_lane_suspend(lane, slots)
+          for ids in back.ahead
+            taken += 1
+            for i in 0...3
+              if taken <= steps[i]
+                got = got.set(i, got[i].push(ids[i]))
+              else
+                try Test.eq(ids[i], -1)
+              end
+            end
+          end
+
+          for i in 0...3
+            n = [taken, steps[i]].min.unwrap!
+            try Test.eq(got[i], want[i].take(n + 1))
+          end
+
+          # the slots go on with `step_slots` from where the lane left them
+          slots = back.slots
+          for i in 0...3
+            n = [taken, steps[i]].min.unwrap!
+            slots = slots.with(
+              lengths: slots.lengths.set(i, slots.lengths[i] + n),
+              positions: slots.positions.set(i, slots.positions[i] + n),
+            )
+          end
+
+          rest = (0...3).select { |i| got[i].size < 12 }
+          while !rest.empty?
+            stepped = try Generate.step_slots(g, slots, rest.map { |i| Generate.SlotRow(slot: i, id: got[i].last) })
+            slots = stepped.slots
+            for k in 0...rest.size
+              got = got.set(rest[k], got[rest[k]].push(stepped.ids[k]))
+            end
+
+            rest = rest.select { |i| got[i].size < 12 }
+          end
+
+          for i in 0...3
+            try Test.eq(got[i], want[i].take(got[i].size))
+          end
+
+          Generate.close_slots(slots)
+          texts = try Generate.plan_texts(g)
+          lanes = texts.keys.select { |k| KvDecoder.lane_plan?(k) and k.start_with?("slots ") }
+          try Test.assert(!lanes.empty?, "no slot lane step in #{texts.keys}")
+          for key in lanes
+            aliased = texts[key].split("tf.aliasing_output").size - 1
+            try Test.eq(aliased, 2 * m.config.num_hidden_layers)
+          end
+
+          Generate.close(g)
+          Qwen3.close_model(m)
+          try Test.eq(Xla.buffers(), before)
+        end
+      end
+    end
+
+    ok()
+  end
+end
+
+def test_xla_slot_lane_preserves_room_edge_cache() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      before = Xla.buffers()
+      m = try Qwen3.open("#{dir}/half_bf16", backend)
+      g = try Generate.open(m)
+      slots = try Generate.open_slots(2, 8)
+      baseline = try Generate.open_slots(2, 8)
+      prompts = [[4, 4, 9], [2, 6]]
+      ids: List[Int] = []
+      for i in 0...2
+        a = try Generate.step(g, Generate.start(), prompts[i])
+        b = try Generate.step(g, Generate.start(), prompts[i])
+        slots = try Generate.fill_slot(g, slots, i, a.cache)
+        baseline = try Generate.fill_slot(g, baseline, i, b.cache)
+        ids = ids.push(a.id)
+      end
+
+      rows = (0...2).map { |i| Generate.LaneRow(slot: i, id: ids[i], steps: 20) }
+      lane = try Generate.slot_lane_open(g, slots, rows, 3)
+      lane_id = ids[0]
+      for n in 0...6
+        pulled = try Generate.slot_lane_next(lane)
+        lane = pulled.lane
+        if n < 4
+          lane_id = pulled.ids.unwrap![0]
+        end
+      end
+
+      back = try Generate.slot_lane_suspend(lane, slots)
+      for _ in 0...4
+        b = try Generate.step_slots(g, baseline, [Generate.SlotRow(slot: 0, id: ids[0])])
+        baseline = b.slots
+        ids = ids.set(0, b.ids[0])
+      end
+
+      try Test.eq(lane.valid.get(0, 0), 4)
+      for i in 0...back.slots.keys.size
+        shape = Tensor.shape(back.slots.keys[i])
+        actual_keys = try Tensor.to_list(back.slots.keys[i])
+        expected_keys = try Tensor.to_list(baseline.keys[i])
+        actual_values = try Tensor.to_list(back.slots.values[i])
+        expected_values = try Tensor.to_list(baseline.values[i])
+        for head in 0...shape[1]
+          start = head * shape[2] * shape[3]
+          try Test.eq(actual_keys.drop(start).take(7 * shape[3]), expected_keys.drop(start).take(7 * shape[3]))
+          try Test.eq(actual_values.drop(start).take(7 * shape[3]), expected_values.drop(start).take(7 * shape[3]))
+        end
+      end
+
+      resumed = back.slots.with(lengths: back.slots.lengths.set(0, 7), positions: back.slots.positions.set(0, 7))
+      continued = try Generate.step_slots(g, resumed, [Generate.SlotRow(slot: 0, id: lane_id)])
+      expected = try Generate.step_slots(g, baseline, [Generate.SlotRow(slot: 0, id: ids[0])])
+      try Test.eq(continued.ids, expected.ids)
+      baseline = expected.slots
+      Generate.close_slots(continued.slots)
+      Generate.close_slots(baseline)
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.eq(Xla.buffers(), before)
+    end
+
+    ok()
+  end
+end
+
 ## With `weights: BF16` on XLA, the prompt and decode steps read every half weight as it is stored: both inputs of its
 ## product are bf16, and no weight is widened to `F32` or transposed on a run (ml#555). Only the matrices the loader
 ## keeps `F32` (fewer than `Load.HALF_MIN_ELEMENTS`) are read in `F32`.

@@ -47,6 +47,7 @@ def checks(dir: String) -> Result[List[String]]
   out = out.push("greedy #{try Generate.generate(g2, prompt, 7) == ids} #{ids.size}")
   out = out.push("lane #{try laned(g2, prompt, ids)}")
   out = out.push("serving #{try served(g2, prompt, ids, try Generate.generate(g1, [4, 4, 9, 2, 7, 1], 5))}")
+  out = out.push("slot serving #{try slot_served(g2, [[1, 5, 2], [4, 4, 9, 2, 7, 1], [2, 6]], g1)}")
   out = out.push("rollback #{try rolled(g2, prompt) == try rolled(g1, prompt)}")
   pair = try paired(g2)
   out = out.push("batch #{pair.ids == (try paired(g1)).ids} #{pair.lie}")
@@ -192,6 +193,28 @@ def served(g: Generate.Generator, prompt: List[Int], want_a: List[Int], want_b: 
   try Serving.stop(server)
   keys = (try Generate.plan_texts(g)).keys
   ok("#{got_a == want_a} #{got_b == want_b} #{keys.any? { |key| key.end_with?(" lane") }}")
+end
+
+## Whether the scheduler of `Serving` over the group, with slots, gives each of the clients of `prompts` the ids of one
+## device (`g1`), twelve each, whether a slot lane opened and its step was compiled.
+def slot_served(g: Generate.Generator, prompts: List[List[Int]], g1: Generate.Generator) -> Result[String]
+  server = try Serving.start(g, Serving.Limits(max_active: 4, max_pending: 4, max_batch: 4, slot_room: 32))
+  replies: List[Channel[Serving.Event]] = []
+  for p in prompts
+    reply: Channel[Serving.Event] = Channel.new(32)
+    try Serving.submit(server, p, 12, [], reply)
+    replies = replies.push(reply)
+  end
+
+  same = true
+  for i in 0...prompts.size
+    same = same and try tokens(replies[i], 12) == try Generate.generate(g1, prompts[i], 12)
+  end
+
+  opened = (try Serving.stats(server)).lane_opens
+  try Serving.stop(server)
+  keys = (try Generate.plan_texts(g)).keys
+  ok("#{same} #{opened > 0} #{keys.any? { |key| key.start_with?("slots ") and key.end_with?(" lane") }}")
 end
 
 def token(reply: Channel[Serving.Event]) -> Result[Int]

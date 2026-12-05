@@ -279,7 +279,11 @@ end
 ## a sequence whose prompt ran, which a server keeps between its rounds.
 type Lane = DecodeLane.Lane[Tensor.Tensor, Carry, Xla.Started, Xla.Reading]
 
-type Pulled = DecodeLane.Pulled[Tensor.Tensor, Carry, Xla.Started, Xla.Reading]
+## What `lane_next` gives: the lane after it and the next id, none when the lane ended.
+struct Pulled
+  lane: Lane
+  id: Optional[Int]
+end
 
 ## What `lane_suspend` gives back: the cache of the sequence after the steps the lane ran, and the ids of the steps that
 ## were not given out (`lane_next`), the last of which is the id to feed next.
@@ -645,7 +649,7 @@ def lane[M](g: Core[M], first: Cache, r: Stepping.LaneRun) -> Result[DecodeLane.
     r.last,
     g.usable,
     r.stop,
-    r.sink,
+    ->(n: Int, ids: List[Int]) { r.sink.call(n, ids[0]) },
   )
 end
 
@@ -728,16 +732,22 @@ def lane_open[M](g: Core[M], cache: Cache, token: Int, remaining: Int, depth: In
   )
 
   first = try DecodeLane.next(opened)
-  if first.id != some(token)
+  if first.ids != some([token])
     DecodeLane.close(first.lane)
-    return error("lane_open: step 0 read #{first.id}, not the id #{token} that was fed")
+    return error("lane_open: step 0 read #{first.ids}, not the id #{token} that was fed")
   end
 
   ok(first.lane)
 end
 
 ## The next id of `lane` and the lane after it (`DecodeLane.next`): none when it ended, an error when a step failed.
-def lane_next(lane: Lane) -> Result[Pulled] = DecodeLane.next(lane)
+def lane_next(lane: Lane) -> Result[Pulled]
+  p = try DecodeLane.next(lane)
+  case p.ids
+    some(ids) -> ok(Pulled(lane: p.lane, id: some(ids[0])))
+    none -> ok(Pulled(lane: p.lane, id: none))
+  end
+end
 
 ## Whether `lane_suspend` can still give the sequence back (`DecodeLane.suspendable?`).
 def lane_suspendable?(lane: Lane) -> Bool = DecodeLane.suspendable?(lane)
@@ -748,7 +758,7 @@ def lane_suspendable?(lane: Lane) -> Bool = DecodeLane.suspendable?(lane)
 def lane_suspend(lane: Lane) -> Result[Resumed]
   held = try DecodeLane.suspend(lane)
   Lift.close([held.carry.at])
-  ok(Resumed(cache: held.carry.cache, ahead: held.ahead))
+  ok(Resumed(cache: held.carry.cache, ahead: held.ahead.map { |ids| ids[0] }))
 end
 
 ## Ends `lane` without its ids: the steps in flight are waited for and every buffer is closed.
@@ -2119,11 +2129,11 @@ def carry_own(c: Carry) -> List[Tensor.Tensor]
   end
 end
 
-## The id that a readback of a head holds: an error for a NaN or an id outside `usable`.
-def lane_id(r: Xla.Reading, usable: Int) -> Result[Int]
+## The ids that a readback of a head holds: one, an error for a NaN or an id outside `usable`.
+def lane_id(r: Xla.Reading, usable: Int) -> Result[List[Int]]
   values = try Xla.read_values(r)
   return error("the head of a step has #{values.size} values, not 1") if values.size != 1
-  Stepping.chosen([Tensor.Values.Float(values[0])], usable)
+  ok([try Stepping.chosen([Tensor.Values.Float(values[0])], usable)])
 end
 
 ## One step of a lane over `carry` and the `head` of the step before, started and not waited for. The step reads the

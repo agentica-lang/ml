@@ -109,9 +109,16 @@ sequence, written in place, so a step copies no cache. A step runs the slots up 
 a power of two, and with `--warm-context` the slots hold the room of `N` tokens from the start; without it they grow
 as the sequences do, and on a server sealed without `--warm-context` a growth past the basic warm-up fails the rows of
 that step.
+Once every live sequence has its prompt run, their decode steps run in a slot lane (ml#604): the id last picked, the
+position and the last position of every slot stay on the device, so a steady round uploads nothing, reads back one vector of ids
+and keeps `AGENTICA_ML_LANE_DEPTH` (2) rounds in flight; stop ids and `max_tokens` are settled on the host one round
+behind, and a sequence that ended costs the same graph until the lane gives the slots back, which it does when a
+sequence arrives (its prompt runs as before), or the rooms or the width change. It is the default on XLA, one device or a
+group (`--split`), and `AGENTICA_ML_LANE=0` turns it off. Its step is one more plan per width and room, which
+`--warm-context` compiles (on Neuron, one more compile each).
 `--warm-context N` compiles every plan of prompts and answers up to `N` tokens before the listener starts: the prefill
 of each room, the growth of each smaller room to it, and the decode step of each width at each room (over a slot
-cache: the write of each prompt into a slot, and the decode step of each width), each compile
+cache: the write of each prompt into a slot, and the decode step and the lane step of each width), each compile
 logged as `warming DEVICE: ... compile_ms=...`. On Neuron, where a plan compiles for a minute or more the first time
 (the Neuron compile cache keeps it for the next start), serving without it compiles while requests wait. The flag
 works on XLA only (elsewhere it does nothing) and is refused with `--kv-blocks`, whose paged steps it does not cover.
@@ -234,7 +241,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `replicas` (so `tokens_per_second` is the sum of their rates, and `rejected_requests` counts each replica's
   refusals, one request refused by two counting twice): `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,
-  `rejected_requests`, `prefill_requests`, `prefill_batches` (graphs of prompts prefilled together over slots), `lane_opens` and `lane_handovers` (a lone sequence's steps kept in a lane, and the lanes given back when a second sequence arrived), `decode_steps`, `pair_runs`, `padded_runs`, `first_token_requests`, `generated_tokens`,
+  `rejected_requests`, `prefill_requests`, `prefill_batches` (graphs of prompts prefilled together over slots), `lane_opens` and `lane_handovers` (steps kept in a lane, a lone sequence's or the slots', and the lanes given back when a sequence arrived or the rows changed), `decode_steps`, `pair_runs`, `padded_runs`, `first_token_requests`, `generated_tokens`,
   `total_queue_wait_ms`, `total_prefill_ms`, `total_decode_ms`, `total_ttft_ms` (all timings in monotonic ms), and
   `tokens_per_second` (each replica's `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when zero).
   The compiled steps of each replica's device add `compiles` (each a shape without a plan), `plan_hits`,

@@ -6,6 +6,7 @@
 import DecodeCore from "../src/decode_core"
 
 USABLE = 11
+ROWS = 3
 
 ## What the fake device holds: the buffers that are live, the actions it was given that no event has answered, the ids
 ## given out, the `Close`s and the first rule that an action or a state broke.
@@ -13,7 +14,7 @@ struct World
   live: List[Int]
   pending: List[Pending]
   said: List[Int]
-  ids: List[Int]
+  ids: List[List[Int]]
   closes: Int
   problem: String
   last_action: Int
@@ -52,11 +53,14 @@ private
 ## The id the fake device reads for step `n`.
 def id_of(n: Int) -> Int = (n * 7 + 3) % USABLE
 
+## The ids of step `n` of a batch of `ROWS` rows: its id, then the ones that follow it.
+def row_ids(n: Int) -> List[Int] = (0...ROWS).map { |r| (id_of(n) + r) % USABLE }
+
 def test_a_greedy_decode_gives_every_id_in_order_and_frees_every_buffer() -> Result[Void]
   w = try played(Run(depth: 2, last: 4, stop: [], fail_step: -1, cancel_after: -1, seed: 1))
   try Test.eq(w.problem, "")
   try Test.eq(w.said, [0, 1, 2, 3, 4])
-  try Test.eq(w.ids, (0...5).map { |n| id_of(n) })
+  try Test.eq(w.ids, (0...5).map { |n| row_ids(n) })
   try Test.eq(w.closes, 1)
   Test.eq(w.live, [])
 end
@@ -69,7 +73,7 @@ def test_depth_one_waits_for_each_id_and_depth_three_runs_ahead() -> Result[Void
     _ -> try Test.assert(false, "the first action is the read of step 0")
   end
 
-  after = DecodeCore.step(one.state, DecodeCore.Event.Read(0, true, 5))
+  after = DecodeCore.step(one.state, DecodeCore.Event.Read(0, true, [5]))
   try Test.eq(issued_steps(after.actions), [1])
   three = DecodeCore.open(3, 5, USABLE, [])
   try Test.eq(issued_steps(three.actions), [1, 2])
@@ -103,8 +107,29 @@ end
 
 def test_an_id_outside_the_usable_ones_fails_the_decode() -> Result[Void]
   m = DecodeCore.open(2, 3, USABLE, [])
-  after = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, USABLE))
+  after = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, [USABLE]))
   try Test.eq(after.state.phase, DecodeCore.Phase.Failed)
+  Test.eq(after.actions.select { |a| emits?(a) }.size, 0)
+end
+
+## A step gives one id per row: every id is checked, and a step that gave none is a failed one.
+def test_the_ids_of_a_step_are_checked_all_together() -> Result[Void]
+  m = DecodeCore.open(2, 4, USABLE, [])
+  bad = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, [1, USABLE, 2]))
+  try Test.eq(bad.state.phase, DecodeCore.Phase.Failed)
+  try Test.eq(bad.actions.select { |a| emits?(a) }.size, 0)
+  empty = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, []))
+  try Test.eq(empty.state.phase, DecodeCore.Phase.Failed)
+  good = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, [1, USABLE - 1, 2]))
+  try Test.eq(good.state.phase, DecodeCore.Phase.Running)
+  Test.eq(good.actions.select { |a| emits?(a) }.size, 1)
+end
+
+## A stop id among the ids of a step, in any row, ends the decode before that step is given out.
+def test_a_stop_id_in_any_row_of_a_step_stops_the_decode() -> Result[Void]
+  m = DecodeCore.open(2, 4, USABLE, [9])
+  after = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, [1, 9, 2]))
+  try Test.eq(after.state.phase, DecodeCore.Phase.Stopped)
   Test.eq(after.actions.select { |a| emits?(a) }.size, 0)
 end
 
@@ -143,8 +168,8 @@ def test_a_run_that_fails_after_its_id_was_given_out_ends_the_decode() -> Result
   try Test.eq(w.live, [])
 
   m = DecodeCore.open(2, 6, USABLE, [])
-  read = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, id_of(0)))
-  got = DecodeCore.step(read.state, DecodeCore.Event.Read(1, true, id_of(1)))
+  read = DecodeCore.step(m.state, DecodeCore.Event.Read(0, true, row_ids(0)))
+  got = DecodeCore.step(read.state, DecodeCore.Event.Read(1, true, row_ids(1)))
   try Test.eq(got.actions.select { |a| emits?(a) }.size, 1)
   failed = DecodeCore.step(got.state, DecodeCore.Event.Executed(1, false))
   try Test.eq(failed.state.phase, DecodeCore.Phase.Failed)
@@ -162,7 +187,7 @@ def test_waiting_in_the_order_it_says_keeps_the_steps_in_flight_few() -> Result[
     while !DecodeCore.ended?(s)
       most = [most, s.flights.size].max.unwrap!
       case DecodeCore.waiting(s)
-        some(DecodeCore.Wait.ForRead(n)) -> m = DecodeCore.step(s, DecodeCore.Event.Read(n, true, id_of(n)))
+        some(DecodeCore.Wait.ForRead(n)) -> m = DecodeCore.step(s, DecodeCore.Event.Read(n, true, row_ids(n)))
         some(DecodeCore.Wait.ForExecuted(n)) -> m = DecodeCore.step(s, DecodeCore.Event.Executed(n, true))
         none -> return error("the decode waits for nothing and has not ended: #{s}")
       end
@@ -217,7 +242,7 @@ def test_random_runs_keep_the_invariants() -> Result[Void]
     try Test.eq(w.live, [])
     try Test.eq(w.pending, [])
     try Test.assert(w.said == (0...w.said.size).to_a, "the ids came out of order: #{w.said} in #{run}")
-    try Test.eq(w.ids, w.said.map { |n| id_of(n) })
+    try Test.eq(w.ids, w.said.map { |n| row_ids(n) })
     try prefix(run, w)
   end
 
@@ -229,7 +254,7 @@ end
 def prefix(run: Run, w: World) -> Result[Void]
   most = run.last + 1
   for n in 0...(run.last + 1)
-    if run.stop.include?(id_of(n)) and n < most
+    if row_ids(n).any? { |id| run.stop.include?(id) } and n < most
       most = n
     end
   end
@@ -290,12 +315,12 @@ def scripted(depth: Int, last: Int, script: Script) -> Result[World]
     w = w.with(pending: w.pending.select { |p| !(p.step == chosen.step and p.reading == chosen.reading) })
     event = DecodeCore.Event.Executed(chosen.step, chosen.step != script.run_fails)
     if chosen.reading
-      id = id_of(chosen.step)
+      ids = row_ids(chosen.step)
       if chosen.step == script.odd_at
-        id = script.odd_id
+        ids = ids.set(1, script.odd_id)
       end
 
-      event = DecodeCore.Event.Read(chosen.step, chosen.step != script.read_fails, id)
+      event = DecodeCore.Event.Read(chosen.step, chosen.step != script.read_fails, ids)
     end
 
     moved = DecodeCore.step(s, event)
@@ -333,7 +358,7 @@ def played(run: Run) -> Result[World]
     good = chosen.step != run.fail_step
     event = DecodeCore.Event.Executed(chosen.step, good)
     if chosen.reading
-      event = DecodeCore.Event.Read(chosen.step, good, id_of(chosen.step))
+      event = DecodeCore.Event.Read(chosen.step, good, row_ids(chosen.step))
     end
 
     next_move = DecodeCore.step(s, event)
@@ -371,9 +396,9 @@ def one(w: World, a: DecodeCore.Action) -> World
     DecodeCore.Action.StartRead(n, head) ->
       return broke(w, "the read of step #{n} is of a buffer that is not live: #{head}") if !w.live.include?(head)
       w.with(pending: w.pending.push(Pending(step: n, reading: true, uses: [head])))
-    DecodeCore.Action.Emit(n, id) ->
+    DecodeCore.Action.Emit(n, ids) ->
       return broke(w, "step #{n} given out after #{w.said}") if n != w.said.size
-      w.with(said: w.said.push(n), ids: w.ids.push(id))
+      w.with(said: w.said.push(n), ids: w.ids.push(ids))
     DecodeCore.Action.Free(b) ->
       return broke(w, "buffer #{b} freed and not live") if !w.live.include?(b)
       return broke(w, "buffer #{b} freed while an action uses it") if w.pending.any? { |p| p.uses.include?(b) }

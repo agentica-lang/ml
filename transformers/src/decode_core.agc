@@ -10,7 +10,9 @@
 ##
 ## Invariants, which `test/decode_core_test.agc` checks over scripts and random runs:
 ##
-## 1. Ids are emitted in step order, each once, and none after the stop id, a cancel or a failed step.
+## 1. The ids of a step are emitted in step order, each step once, and none after the stop id, a cancel or a failed
+##    step. A step with a stop id among its ids ends the decode (`stop` is for a decode of one row: with more rows the
+##    caller settles stop ids itself and gives none).
 ## 2. A buffer is used (`Execute`, `StartRead`) only while it is live, and freed or consumed exactly once: a head by
 ##    `Free`, a carry by the `Execute` of the next step or by `Free`. When `Close` comes no buffer is live.
 ## 3. A buffer is freed only after every action that reads or writes it has reported back (`Executed`, `Read`).
@@ -36,8 +38,9 @@ struct Flight
   ## `Execute` is issued and `Executed` has not come; `StartRead` and `Read`.
   executing: Bool
   reading: Bool
-  ## The id read, -1 until then.
-  id: Int = -1
+  ## The ids read, none until `got`.
+  ids: List[Int] = []
+  got: Bool = false
   failed: Bool = false
   head_freed: Bool = false
   ## The carry was consumed by the next step or freed.
@@ -73,16 +76,16 @@ end
 enum Event
   ## The run of a step ended, well or not.
   Executed(Int, Bool)
-  ## The readback of a step ended: whether it did well, and the id.
-  Read(Int, Bool, Int)
+  ## The readback of a step ended: whether it did well, and the ids.
+  Read(Int, Bool, List[Int])
   Cancel
 end
 
 enum Action
   Execute(Launch)
   StartRead(Int, Int)
-  ## The id of a step, for the sink.
-  Emit(Int, Int)
+  ## The ids of a step, for the sink.
+  Emit(Int, List[Int])
   Free(Int)
   ## The end, with its reason (`State.why`).
   Close(String)
@@ -131,7 +134,7 @@ def step(s: State, e: Event) -> Moved
 
   after = case e
     Event.Executed(n, good) -> executed(s, n, good)
-    Event.Read(n, good, id) -> read(s, n, good, id)
+    Event.Read(n, good, ids) -> read(s, n, good, ids)
     Event.Cancel -> cancelled(s)
   end
 
@@ -161,12 +164,14 @@ def executed(s: State, n: Int, good: Bool) -> State
   failed(s, n, "the run of step #{n} failed")
 end
 
-def read(s: State, n: Int, good: Bool, id: Int) -> State
-  within = id >= 0 and id < s.usable
+def read(s: State, n: Int, good: Bool, ids: List[Int]) -> State
+  bad = ids.select { |id| id < 0 or id >= s.usable }
+  within = !ids.empty? and bad.empty?
   s = touched(s, n, ->(f: Flight) { f.with(reading: false, failed: f.failed or !good or !within) })
   return failed(s, n, "the read of step #{n} failed") if !good
-  return failed(s, n, "step #{n} gave the id #{id}, not one of 0...#{s.usable}") if !within
-  touched(s, n, ->(f: Flight) { f.with(id: id) })
+  return failed(s, n, "step #{n} gave no ids") if ids.empty?
+  return failed(s, n, "step #{n} gave the id #{bad[0]}, not one of 0...#{s.usable}") if !within
+  touched(s, n, ->(f: Flight) { f.with(ids: ids, got: true) })
 end
 
 def cancelled(s: State) -> State
@@ -190,15 +195,15 @@ def settled(s: State, before: List[Action]) -> Moved
   Moved(state: out.state, actions: before + out.actions)
 end
 
-## The ids that are read and next in order, as `Emit`; the stop id ends the decode, and so does the last one.
+## The steps whose ids are read and next in order, as `Emit`; the stop id ends the decode, and so does the last one.
 def emitted_all(s: State) -> Moved
   actions: List[Action] = []
   while may_emit?(s)
     f = flight(s, s.emitted)
-    if s.stop.include?(f.id)
+    if f.ids.any? { |id| s.stop.include?(id) }
       s = s.with(phase: Phase.Stopped, why: "stopped")
     else
-      actions = actions.push(Action.Emit(f.step, f.id))
+      actions = actions.push(Action.Emit(f.step, f.ids))
       s = s.with(emitted: s.emitted + 1)
       if s.emitted > s.last
         s = s.with(phase: Phase.Finished, why: "done")
@@ -209,12 +214,12 @@ def emitted_all(s: State) -> Moved
   Moved(state: s, actions: actions)
 end
 
-## Whether the step `s.emitted` can be given out: its id is read, and the decode runs or failed after it.
+## Whether the step `s.emitted` can be given out: its ids are read, and the decode runs or failed after it.
 def may_emit?(s: State) -> Bool
   return false if s.phase != Phase.Running and (s.phase != Phase.Failed or s.emitted >= s.failed_at)
   return false if s.emitted > s.last
   f = flight(s, s.emitted)
-  f.step == s.emitted and !f.reading and !f.failed and f.id >= 0
+  f.step == s.emitted and !f.reading and !f.failed and f.got
 end
 
 ## The flight of step `n`, or one of step -1 when it is not in flight.

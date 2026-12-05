@@ -1,9 +1,10 @@
 ## Runs a decode on a device with the scheduler of `decode_core.agc`: the core says what to do, the `Device` does it and
-## answers, the sink takes the ids. The loop is only glue: it runs the core's actions in order, then asks the core what
+## answers, the sink takes the ids of each step: a vector with one id per row of the batch the step runs (one for a
+## sequence, one per slot for a lane over a slot cache). The loop is only glue: it runs the core's actions in order, then asks the core what
 ## to wait for and feeds it the answer.
 ##
-## The `Device` is the port to a backend. `H` is what it holds of a step's head (the token, which stays on the device
-## and feeds the next step), `C` its carry (the cache and what else the next step consumes), `E` the handle of a run
+## The `Device` is the port to a backend. `H` is what it holds of a step's head (the tokens, which stay on the device
+## and feed the next step), `C` its carry (the cache and what else the next step consumes), `E` the handle of a run
 ## that was started and `R` of a readback. The ggml backend, which runs a graph before it answers, fits the same
 ## port: its `execute` runs the step and its `executed` and `read` have nothing left to wait for.
 
@@ -23,8 +24,8 @@ struct Device[H, C, E, R]
   executed: Fn[E, Result[Void]]
   ## Starts the readback of a head.
   start_read: Fn[H, Result[R]]
-  ## Waits for a readback and gives the id.
-  read: Fn[R, Result[Int]]
+  ## Waits for a readback and gives the ids of the step, one per row.
+  read: Fn[R, Result[List[Int]]]
   free_head: Fn[H, Void]
   free_carry: Fn[C, Void]
 end
@@ -37,13 +38,14 @@ struct World[H, C, E, R]
   carries: Map[Int, C]
   runs: Map[Int, E]
   reads: Map[Int, R]
-  ids: List[Int]
+  ids: List[List[Int]]
   problem: String
   cancelled: Bool
   events: List[DecodeCore.Event]
   launching: List[Int]
-  ## The id of every step whose readback ended well, by step: what `suspend` gives for the steps not pulled yet.
-  seen: Map[Int, Int] = {}
+  ## The ids of every step whose readback ended well and that was not pulled yet, by step: what `suspend` gives for the
+  ## steps not pulled yet.
+  seen: Map[Int, List[Int]] = {}
   ## `suspend` is running: the carry of the last step is kept in `spared` and not freed.
   spare: Bool = false
   spared: Optional[C] = none
@@ -56,32 +58,32 @@ struct Lane[H, C, E, R]
   dev: Device[H, C, E, R]
   core: DecodeCore.State
   world: World[H, C, E, R]
-  ## The ids given out by `next`.
+  ## The steps given out by `next`.
   pulled: Int = 0
 end
 
-## What `next` gives: the lane after it and the next id, none when the decode has ended (every buffer is freed then).
+## What `next` gives: the lane after it and the ids of the next step, none when the decode has ended (every buffer is freed then).
 struct Pulled[H, C, E, R]
   lane: Lane[H, C, E, R]
-  id: Optional[Int]
+  ids: Optional[List[Int]]
 end
 
 ## What `suspend` hands back: the carry of the last step issued (nobody else holds it any more), and the ids of the
-## steps not given out yet, in order, as they were read: the last one is the head of the step that made the carry,
+## steps not given out yet, in order, as they were read: the last ones are the head of the step that made the carry,
 ## which the carry has not consumed. A stop id is among them when a step read it.
 struct Suspended[C]
   carry: C
-  ahead: List[Int]
+  ahead: List[List[Int]]
 end
 
 ## What `run` found at its end: the ids given to the sink, and why it ended.
 struct Ended
-  ids: List[Int]
+  ids: List[List[Int]]
   why: String
   problem: String
 end
 
-## Runs steps 1...`last` after step 0, whose head and carry are given and whose id is read first. `sink` takes each id
+## Runs steps 1...`last` after step 0, whose head and carry are given and whose id is read first. `sink` takes the ids of each step
 ## in order and answers whether to go on (false cancels). `depth` steps are in flight at most. The device frees
 ## everything it was given, also when the run fails, so the caller closes nothing of it. An error is a step that failed
 ## and the first problem that the device reported.
@@ -93,7 +95,7 @@ def run[H, C, E, R](
   last: Int,
   usable: Int,
   stop: List[Int],
-  sink: Fn[Int, Int, Bool],
+  sink: Fn[Int, List[Int], Bool],
 ) -> Result[Ended]
   m = DecodeCore.open(depth, last, usable, stop)
   w: World[H, C, E, R] = world_of(head, carry)
@@ -122,25 +124,27 @@ def open[H, C, E, R](
   stop: List[Int],
 ) -> Lane[H, C, E, R]
   m = DecodeCore.open(depth, last, usable, stop)
-  w = perform(dev, ->(_n: Int, _id: Int) { true }, world_of(head, carry), m.actions)
+  w = perform(dev, ->(_n: Int, _ids: List[Int]) { true }, world_of(head, carry), m.actions)
   Lane(dev: dev, core: m.state, world: w)
 end
 
-## The next id of `lane`, waiting for it. When the decode failed, the ids before the failure come first and then the
+## The ids of the next step of `lane`, waiting for them. When the decode failed, the ids before the failure come first and then the
 ## error: the first problem the device reported. The lane must be given back to `next` (it is not changed in place).
 def next[H, C, E, R](lane: Lane[H, C, E, R]) -> Result[Pulled[H, C, E, R]]
   l = lane
   while true
-    if l.pulled < l.world.ids.size
-      return ok(Pulled(lane: l.with(pulled: l.pulled + 1), id: some(l.world.ids[l.pulled])))
+    if !l.world.ids.empty?
+      ids = l.world.ids[0]
+      w = l.world.with(ids: l.world.ids.drop(1), seen: l.world.seen.delete(l.pulled))
+      return ok(Pulled(lane: l.with(pulled: l.pulled + 1, world: w), ids: some(ids)))
     end
 
     if DecodeCore.ended?(l.core)
       return error(first(l.world.problem, l.core.why)) if l.core.why.start_with?("failed")
-      return ok(Pulled(lane: l, id: none))
+      return ok(Pulled(lane: l, ids: none))
     end
 
-    t = turned(l.dev, ->(_n: Int, _id: Int) { true }, l.core, l.world)
+    t = turned(l.dev, ->(_n: Int, _ids: List[Int]) { true }, l.core, l.world)
     if t.stuck
       release(l.dev, t.world)
       return error(t.world.problem)
@@ -175,7 +179,7 @@ def suspend[H, C, E, R](lane: Lane[H, C, E, R]) -> Result[Suspended[C]]
 
   l = drained(lane, true)
   w = l.world
-  ahead: List[Int] = []
+  ahead: List[List[Int]] = []
   for n in l.pulled...l.core.issued
     if w.seen.has_key?(n)
       ahead = ahead.push(w.seen[n])
@@ -199,7 +203,7 @@ end
 def drained[H, C, E, R](lane: Lane[H, C, E, R], spare: Bool) -> Lane[H, C, E, R]
   l = lane
   if !DecodeCore.ended?(l.core)
-    sink = ->(_n: Int, _id: Int) { true }
+    sink = ->(_n: Int, _ids: List[Int]) { true }
     m = DecodeCore.step(l.core, DecodeCore.Event.Cancel)
     l = l.with(core: m.state, world: perform(l.dev, sink, l.world.with(spare: spare), m.actions))
     while !DecodeCore.ended?(l.core)
@@ -232,7 +236,7 @@ end
 def world_of[H, C, E, R](head: H, carry: C) -> World[H, C, E, R]
   no_runs: Map[Int, E] = {}
   no_reads: Map[Int, R] = {}
-  no_ids: List[Int] = []
+  no_ids: List[List[Int]] = []
   no_events: List[DecodeCore.Event] = []
   no_steps: List[Int] = []
   World(
@@ -252,7 +256,7 @@ end
 ## answer the core asks for (`DecodeCore.waiting`) and gives it that.
 def turned[H, C, E, R](
   dev: Device[H, C, E, R],
-  sink: Fn[Int, Int, Bool],
+  sink: Fn[Int, List[Int], Bool],
   s: DecodeCore.State,
   w: World[H, C, E, R],
 ) -> Turn[H, C, E, R]
@@ -281,16 +285,16 @@ end
 ## `w` that remembers the id of a readback that ended well.
 def noted[H, C, E, R](w: World[H, C, E, R], e: DecodeCore.Event) -> World[H, C, E, R]
   case e
-    DecodeCore.Event.Read(n, true, id) -> w.with(seen: w.seen.put(n, id))
+    DecodeCore.Event.Read(n, true, ids) -> w.with(seen: w.seen.put(n, ids))
     _ -> w
   end
 end
 
 ## The event of the readback of step `n`.
 def answered_read[H, C, E, R](dev: Device[H, C, E, R], w: World[H, C, E, R], n: Int) -> Answer
-  id = dev.read.call(w.reads[n])
-  return Answer(event: DecodeCore.Event.Read(n, false, -1), problem: id.message) if !id.ok?
-  Answer(event: DecodeCore.Event.Read(n, true, id.unwrap!), problem: "")
+  ids = dev.read.call(w.reads[n])
+  return Answer(event: DecodeCore.Event.Read(n, false, []), problem: ids.message) if !ids.ok?
+  Answer(event: DecodeCore.Event.Read(n, true, ids.unwrap!), problem: "")
 end
 
 ## The event of the end of the run of step `n`.
@@ -322,7 +326,7 @@ end
 
 def perform[H, C, E, R](
   dev: Device[H, C, E, R],
-  sink: Fn[Int, Int, Bool],
+  sink: Fn[Int, List[Int], Bool],
   w: World[H, C, E, R],
   actions: List[DecodeCore.Action],
 ) -> World[H, C, E, R]
@@ -335,7 +339,7 @@ end
 
 def one[H, C, E, R](
   dev: Device[H, C, E, R],
-  sink: Fn[Int, Int, Bool],
+  sink: Fn[Int, List[Int], Bool],
   w: World[H, C, E, R],
   a: DecodeCore.Action,
 ) -> World[H, C, E, R]
@@ -364,17 +368,17 @@ def one[H, C, E, R](
       if !w.heads.has_key?(head)
         return w.with(
           problem: first(w.problem, "no head to read for step #{n}"),
-          events: w.events + [DecodeCore.Event.Read(n, false, -1)],
+          events: w.events + [DecodeCore.Event.Read(n, false, [])],
         )
       end
 
       reading = dev.start_read.call(w.heads[head])
       return w.with(reads: w.reads.put(n, reading.unwrap!)) if reading.ok?
-      w.with(problem: first(w.problem, reading.message), events: w.events + [DecodeCore.Event.Read(n, false, -1)])
-    DecodeCore.Action.Emit(n, id) ->
+      w.with(problem: first(w.problem, reading.message), events: w.events + [DecodeCore.Event.Read(n, false, [])])
+    DecodeCore.Action.Emit(n, ids) ->
       return w if w.cancelled
-      w = w.with(ids: w.ids.push(id))
-      return w if sink.call(n, id)
+      w = w.with(ids: w.ids.push(ids))
+      return w if sink.call(n, ids)
       w.with(cancelled: true, events: w.events + [DecodeCore.Event.Cancel])
     DecodeCore.Action.Free(b) ->
       if w.heads.has_key?(b)
@@ -400,7 +404,7 @@ def unstarted[H, C, E, R](w: World[H, C, E, R], l: DecodeCore.Launch, why: Strin
   w.with(
     problem: first(w.problem, why),
     launching: w.launching.push(l.step),
-    events: w.events + [DecodeCore.Event.Executed(l.step, false), DecodeCore.Event.Read(l.step, false, -1)],
+    events: w.events + [DecodeCore.Event.Executed(l.step, false), DecodeCore.Event.Read(l.step, false, [])],
   )
 end
 

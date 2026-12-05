@@ -354,6 +354,15 @@ def ready?(plans: Channel[Plans], key: String) -> Bool
   end
 end
 
+def compiled?(plans: Channel[Plans], key: String) -> Bool
+  case take_plans(plans, PLANS_LOOKUP_MS)
+    some(p) ->
+      _ = plans.send(p, 0)
+      p.graphs.has_key?(key)
+    none -> false
+  end
+end
+
 ## `Trace.run` of `plan` over `args`, counted in `plans`.
 def run_plan(plans: Channel[Plans], plan: Trace.Compiled, args: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   started = Time.monotonic_ms
@@ -898,7 +907,7 @@ def generate_lane[C](
     ),
   )
 
-  return ok(ended.ids) if ended.why == "done" or ended.why == "stopped"
+  return ok(ended.ids.map { |row| row[0] }) if ended.why == "done" or ended.why == "stopped"
   return error(ended.problem) if ended.problem != ""
   return error(ended.why) if ended.why != ""
   error("the decode ended before its last step with no reason")

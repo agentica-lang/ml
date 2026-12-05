@@ -768,7 +768,8 @@ def filled_slot(g: Generate.Generator, slots: Generate.Slots, slot: Int, tokens:
 end
 
 ## One decode step of the first `width` slots of `slots`, the slots past them freed first and the free ones of them
-## given a 1-token prompt, as a serving step of `width` rows; consumed, even when this fails.
+## given a 1-token prompt, as a serving step of `width` rows, then the lane step of those slots (`slot_laned_decode`);
+## consumed, even when this fails.
 def slot_decoded(g: Generate.Generator, slots: Generate.Slots, width: Int) -> Result[Generate.Slots]
   q = slots
   for slot in 0...q.lengths.size
@@ -780,11 +781,33 @@ def slot_decoded(g: Generate.Generator, slots: Generate.Slots, width: Int) -> Re
   end
 
   case Generate.step_slots(g, q, (0...width).map { |r| Generate.SlotRow(slot: r, id: 0) })
-    ok(b) -> ok(b.slots)
+    ok(b) -> slot_laned_decode(g, b.slots, width)
     error(e) ->
       Generate.close_slots(q)
       error(e.message)
   end
+end
+
+## The slot lane that a step of `width` slots takes in serving (`Serving.slot_laned`): its plan is compiled too, with two
+## steps in flight and read, and the slots come back. None where the run has no lane (`Generate.slot_lane_ready?`).
+## Consumed, even when this fails.
+def slot_laned_decode(g: Generate.Generator, slots: Generate.Slots, width: Int) -> Result[Generate.Slots]
+  rows = (0...width).map { |r| Generate.LaneRow(slot: r, id: 0, steps: 4) }
+  if !Generate.slot_lane_ready?(g, slots, rows)
+    IO.warn("warm-up: slot lane skipped width=#{width} room=#{Generate.slot_room(slots)}")
+    return ok(slots)
+  end
+
+  lane = try Generate.slot_lane_open(g, slots, rows, 2)
+  for _ in 0...2
+    case Generate.slot_lane_next(lane)
+      ok(p) -> lane = p.lane
+      error(e) -> return error(e.message)
+    end
+  end
+
+  back = try Generate.slot_lane_suspend(lane, slots.with(keys: [], values: []))
+  ok(back.slots)
 end
 
 def label(job: WarmJob) -> String
