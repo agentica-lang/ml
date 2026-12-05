@@ -681,9 +681,6 @@ def slot_lane_next(lane: SlotLane) -> Result[SlotLanePulled]
   end
 end
 
-## Whether `slot_lane_suspend` can still give the slots back (`DecodeLane.suspendable?`).
-def slot_lane_suspendable?(lane: SlotLane) -> Bool = DecodeLane.suspendable?(lane.lane)
-
 ## Ends `lane` and gives its slots back: the steps in flight are waited for, and `slots` (the lengths and positions
 ## the caller keeps) gets the tensors of the last step, with the ids those steps gave, in order (`SlotLaneBack`). An
 ## error, with everything closed, when a step failed.
