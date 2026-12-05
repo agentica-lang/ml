@@ -85,17 +85,20 @@ def run[H, C, E, R](
         w = w.with(events: [], problem: "the decode waits for nothing and has not ended: #{s}")
         break
       some(DecodeCore.Wait.ForRead(n)) ->
-        m = DecodeCore.step(s, answered_read(dev, w, n))
-        w = w.with(reads: w.reads.delete(n))
+        a = answered_read(dev, w, n)
+        m = DecodeCore.step(s, a.event)
+        w = w.with(reads: w.reads.delete(n), problem: first(w.problem, a.problem))
       some(DecodeCore.Wait.ForExecuted(n)) ->
-        m = DecodeCore.step(s, answered_run(dev, w, n))
-        w = w.with(runs: w.runs.delete(n))
+        a = answered_run(dev, w, n)
+        m = DecodeCore.step(s, a.event)
+        w = w.with(runs: w.runs.delete(n), problem: first(w.problem, a.problem))
     end
 
     s = m.state
     w = perform(dev, sink, w, m.actions)
   end
 
+  release(dev, w)
   ok(Ended(ids: w.ids, why: s.why, problem: w.problem))
 end
 
@@ -116,17 +119,44 @@ struct World[H, C, E, R]
   launching: List[Int]
 end
 
+## What the device answered to a wait: the event for the core and the message of its error, "" when it had none.
+struct Answer
+  event: DecodeCore.Event
+  problem: String
+end
+
 ## The event of the readback of step `n`.
-def answered_read[H, C, E, R](dev: Device[H, C, E, R], w: World[H, C, E, R], n: Int) -> DecodeCore.Event
+def answered_read[H, C, E, R](dev: Device[H, C, E, R], w: World[H, C, E, R], n: Int) -> Answer
   id = dev.read.call(w.reads[n])
-  return DecodeCore.Event.Read(n, false, -1) if !id.ok?
-  DecodeCore.Event.Read(n, true, id.unwrap!)
+  return Answer(event: DecodeCore.Event.Read(n, false, -1), problem: id.message) if !id.ok?
+  Answer(event: DecodeCore.Event.Read(n, true, id.unwrap!), problem: "")
 end
 
 ## The event of the end of the run of step `n`.
-def answered_run[H, C, E, R](dev: Device[H, C, E, R], w: World[H, C, E, R], n: Int) -> DecodeCore.Event
+def answered_run[H, C, E, R](dev: Device[H, C, E, R], w: World[H, C, E, R], n: Int) -> Answer
   done = dev.executed.call(w.runs[n])
-  DecodeCore.Event.Executed(n, done.ok?)
+  return Answer(event: DecodeCore.Event.Executed(n, false), problem: done.message) if !done.ok?
+  Answer(event: DecodeCore.Event.Executed(n, true), problem: "")
+end
+
+## Lets go of what the core did not free when the loop ends before it does (it waits for nothing): the runs and
+## readbacks are waited for, so the device holds nothing of them, and the heads and carries are freed.
+def release[H, C, E, R](dev: Device[H, C, E, R], w: World[H, C, E, R]) -> Void
+  for n in w.runs.keys
+    _ = dev.executed.call(w.runs[n])
+  end
+
+  for n in w.reads.keys
+    _ = dev.read.call(w.reads[n])
+  end
+
+  for b in w.heads.keys
+    dev.free_head.call(w.heads[b])
+  end
+
+  for b in w.carries.keys
+    dev.free_carry.call(w.carries[b])
+  end
 end
 
 def perform[H, C, E, R](
