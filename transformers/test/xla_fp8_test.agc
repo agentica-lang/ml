@@ -38,6 +38,36 @@ def test_xla_fp8_dense_scales_in_f32_before_rounding_output_to_f16() -> Result[V
   end
 end
 
+def test_xla_fp8_projection_quantizes_activations_per_row() -> Result[Void]
+  return ok() if (try S.xla_backends()).empty? or Tensor.xla_device() != Tensor.Device.Cpu
+  Native.arena do
+    backend = S.xla()
+    identity = try S.f32([1.0, 0.0, 0.0, 1.0], [2, 2], backend)
+    w = try Trace.eval([identity], ->(xs: List[Tensor.Tensor]) { Tensor.to_dtype(xs[0], Tensor.Dtype.F8E4M3) })
+    scale = try S.f32([0.5, 2.0], [2], backend)
+    x = try S.f32([240.0, -17.0, -480.0, 70.0, 0.0, 0.0], [3, 2], backend)
+    p = Lift.dense(Nn.Dense(w: w, b: none, weight_scale: some(scale), fp8_compute: true))
+    run: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]] = ->(xs: List[Tensor.Tensor]) {
+      ok([try Nn.dense(p, xs[0])])
+    }
+
+    hlo = try Trace.stablehlo([Trace.spec_of(x)], run)
+    signature = "(tensor<3x2xf8E4M3>, tensor<2x2xf8E4M3>) -> (tensor<3x2xf32>)"
+    dots = hlo.text.split("\n").select { |line| line.include?("stablehlo.dot_general") and line.include?(signature) }
+    try Test.assert(dots.size == 1, hlo.text)
+    compiled = try Trace.compile([Trace.spec_of(x)], run)
+    out = Trace.run(compiled, [x])
+    Trace.close(compiled)
+    S.expect_close(
+      try S.floats_of((try out)[0]),
+      [120.0, -32.0, -240.0, 144.0, 0.0, 0.0],
+      0.000001,
+      0.000001,
+      "FP8 compute",
+    )
+  end
+end
+
 private
 
 def check_dense(path: String) -> Result[Void]
