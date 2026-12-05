@@ -93,11 +93,11 @@ struct Decoder[C]
   ## in place of the ids, a `Head.Pick` or `Head.Draw` with its inputs. With it `generate` starts each step before it
   ## reads the id of the one before.
   held: Optional[Fn[C, List[Int], Optional[Tensor.Tensor], Head, List[Float], Result[Held[C]]]] = none
-  ## The decode run by the scheduler of `decode_core.agc` on the device of the backend (`KvDecoder.lane`): the prompt,
-  ## the head of the steps, the inputs of the draw of each step, how many steps are in flight, the last step, the stop
-  ## ids and the sink of the ids. With it `generate` keeps `depth` steps in flight, and nothing but the id of a step
-  ## crosses to the host.
-  lane: Optional[Fn[LaneRun, Result[DecodeLane.Ended]]] = none
+  ## The decode run by the scheduler of `decode_core.agc` on the device of the backend (`KvDecoder.lane`) from the cache
+  ## `empty`: the prompt, the head of the steps, the inputs of the draw of each step, how many steps are in flight, the
+  ## last step, the stop ids and the sink of the ids. With it `generate` keeps `depth` steps in flight, and nothing but
+  ## the id of a step crosses to the host.
+  lane: Optional[Fn[C, LaneRun, Result[DecodeLane.Ended]]] = none
 end
 
 ## What `Decoder.lane` runs: the prompt, the head of the steps, the inputs of the draw of each step (an empty list for a
@@ -854,7 +854,7 @@ end
 ## are the ones of the waiting loop; a stop id is found while the steps after it run, and those are thrown away.
 def generate_lane[C](
   d: Decoder[C],
-  lane: Fn[LaneRun, Result[DecodeLane.Ended]],
+  lane: Fn[C, LaneRun, Result[DecodeLane.Ended]],
   ids: List[Int],
   max_new: Int,
   stop: List[Int],
@@ -884,6 +884,7 @@ def generate_lane[C](
   end
 
   ended = try lane.call(
+    d.empty,
     LaneRun(
       ids: ids,
       mode: mode,
@@ -895,12 +896,10 @@ def generate_lane[C](
     ),
   )
 
-  if ended.why.start_with?("failed")
-    return error(ended.problem) if ended.problem != ""
-    return error(ended.why)
-  end
-
-  ok(ended.ids)
+  return ok(ended.ids) if ended.why == "done" or ended.why == "stopped"
+  return error(ended.problem) if ended.problem != ""
+  return error(ended.why) if ended.why != ""
+  error("the decode ended before its last step with no reason")
 end
 
 ## The inputs of the draw of the next step of `mode` and the state after it: none for a pick.

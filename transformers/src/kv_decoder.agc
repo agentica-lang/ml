@@ -267,6 +267,8 @@ end
 struct Carry
   cache: Cache
   at: Tensor.Tensor
+  ## `[1]` integers, the `delta` of the cache, which the rope adds to `at` (none when it is 0): the same tensor in every carry.
+  delta: Optional[Tensor.Tensor] = none
 end
 
 ## The `Core` of `model`. `usable` is how many ids it may answer (see `Core.usable`); the whole vocabulary when it is 0.
@@ -579,30 +581,49 @@ def step_held[M](
   ok(Stepping.Held(head: s.held.unwrap!, cache: s.cache))
 end
 
-## The decode of `ids` run by the scheduler of `decode_core.agc` on the device (`Stepping.Decoder.lane`): the prompt
-## is one step whose id stays on the device, and each step after it takes the head and the carry of the step before on
-## the device, so that nothing is uploaded for it (`mode` `Draw` uploads its three inputs) and the host reads the id of
-## a step while the next ones run. Steps 0...`last` give their ids to the sink of `r`. For the models that `step_held` takes. The
-## cache is closed when it ends, also on an error.
-def lane[M](g: Core[M], r: Stepping.LaneRun) -> Result[DecodeLane.Ended]
-  bad = held_problem(g, start(), r.ids, none, r.mode, r.draws[0])
-  return error("lane: #{bad}") if bad != ""
+## The decode of `ids` run by the scheduler of `decode_core.agc` on the device (`Stepping.Decoder.lane`) from the cache
+## `first` (`start`, with its `Sight` if the prompt has images): the prompt is one step whose id stays on the device, and
+## each step after it takes the head and the carry of the step before on the device, so that nothing is uploaded for it
+## (`mode` `Draw` uploads its three inputs) and the host reads the id of a step while the next ones run. Steps 0...`last`
+## give their ids to the sink of `r`. For the models that `step_held` takes. The cache is closed when it ends, also on
+## an error.
+def lane[M](g: Core[M], first: Cache, r: Stepping.LaneRun) -> Result[DecodeLane.Ended]
   if r.draws.size <= r.last
+    finish(first)
     return error("lane needs draw inputs for each of the steps 0...#{r.last}, got #{r.draws.size}")
   end
 
-  first = try advance(g, start(), r.ids, r.mode, false, r.draws[0], none, true)
-  at = Tensor.from_list([Tensor.Values.Int(first.cache.length)], [1], Tensor.Dtype.I32, g.stepper.backend)
+  bad = held_problem(g, first, r.ids, none, r.mode, r.draws[0])
+  if bad != ""
+    finish(first)
+    return error("lane: #{bad}")
+  end
+
+  prompt = try advance(g, first, r.ids, r.mode, false, r.draws[0], none, true)
+  backend = g.stepper.backend
+  at = Tensor.from_list([Tensor.Values.Int(prompt.cache.length)], [1], Tensor.Dtype.I32, backend)
   if not at.ok?
-    Lift.close([first.held.unwrap!])
-    finish(first.cache)
+    Lift.close([prompt.held.unwrap!])
+    finish(prompt.cache)
     return error(at.message)
+  end
+
+  delta: Optional[Tensor.Tensor] = none
+  if prompt.cache.delta != 0
+    made = Tensor.from_list([Tensor.Values.Int(prompt.cache.delta)], [1], Tensor.Dtype.I32, backend)
+    if not made.ok?
+      Lift.close([prompt.held.unwrap!, at.unwrap!])
+      finish(prompt.cache)
+      return error(made.message)
+    end
+
+    delta = some(made.unwrap!)
   end
 
   DecodeLane.run(
     lane_device(g, r.mode, r.draws),
-    first.held.unwrap!,
-    Carry(cache: first.cache, at: at.unwrap!),
+    prompt.held.unwrap!,
+    Carry(cache: prompt.cache, at: at.unwrap!, delta: delta),
     r.depth,
     r.last,
     g.usable,
@@ -1056,13 +1077,13 @@ def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
     )
   end
 
-  laned: Optional[Fn[Stepping.LaneRun, Result[DecodeLane.Ended]]] = none
+  laned: Optional[Fn[Cache, Stepping.LaneRun, Result[DecodeLane.Ended]]] = none
   if (
     holds?(g) and
     System.env("AGENTICA_ML_READ_BEHIND").unwrap_or("") != "0" and
     System.env("AGENTICA_ML_LANE").unwrap_or("") != "0"
   )
-    laned = some(->(r: Stepping.LaneRun) { lane(g, r) })
+    laned = some(->(c: Cache, r: Stepping.LaneRun) { lane(g, c, r) })
   end
 
   Stepping.Decoder(
@@ -1961,9 +1982,23 @@ def lane_device[M](
     free_head: ->(head: Tensor.Tensor) { Lift.close([head]) },
     free_carry: ->(c: Carry) {
       finish(c.cache)
-      Lift.close([c.at])
+      Lift.close(carry_own(c))
     },
   )
+end
+
+## The sum of the integers `a` and `b`, which `add` takes as floats: exact below 2^24, as a position is.
+def summed(a: Tensor.Tensor, b: Tensor.Tensor) -> Result[Tensor.Tensor]
+  both = try Tensor.add(try Tensor.to_dtype(a, Tensor.Dtype.F32), try Tensor.to_dtype(b, Tensor.Dtype.F32))
+  Tensor.to_dtype(both, Tensor.Dtype.I32)
+end
+
+## The tensors of `c` besides its cache.
+def carry_own(c: Carry) -> List[Tensor.Tensor]
+  case c.delta
+    some(d) -> [c.at, d]
+    none -> [c.at]
+  end
 end
 
 ## The id that a readback of a head holds: an error for a NaN or an id outside `usable`.
@@ -1997,7 +2032,12 @@ def lane_step[M](
   end
 
   own: List[Tensor.Tensor] = []
-  feed = Feed(rotary: none, splice: none, own: own, tag: "")
+  # a cache with a `delta` turns the rope by `at` plus it, as `rotation` does: the tensor is an input, one plan for all
+  feed = Feed(rotary: carry.delta, splice: none, own: own, tag: "")
+  if carry.delta.some?
+    feed = feed.with(tag: " delta")
+  end
+
   if !draw.empty?
     inputs = Tensor.from_list(draw.map { |v| Tensor.Values.Float(v) }, [draw.size], Tensor.Dtype.F32, backend)
     if not inputs.ok?
@@ -2027,6 +2067,12 @@ def lane_step[M](
       end
 
       pick = try Tensor.full([1, 1], Tensor.Values.Float(1.0), Tensor.Dtype.F32, Tensor.backend(xs[0]))
+      rotary: Optional[Tensor.Tensor] = none
+      case seen.rotary
+        some(delta) -> rotary = some(try summed(xs[1], delta))
+        none -> nil
+      end
+
       outs = try s.stepped.call(
         s.traced.call(g.model),
         Request(
@@ -2037,7 +2083,7 @@ def lane_step[M](
           mode: asked,
           in_place: in_place,
           half: cache_dtype(s),
-          rotary: seen.rotary,
+          rotary: rotary,
           splice: seen.splice,
           split: grouped?(backend),
         ),
@@ -2049,11 +2095,7 @@ def lane_step[M](
         _ -> outs
       end
 
-      # an integer position is exact as a float below 2^24
-      next_at = try Tensor.to_dtype(
-        try Tensor.add(try Tensor.to_dtype(xs[1], Tensor.Dtype.F32), one),
-        Tensor.Dtype.I32,
-      )
+      next_at = try summed(xs[1], one)
 
       ok(answered + [next_at])
     },
@@ -2078,10 +2120,11 @@ def lane_step[M](
   outs = run.outs
   want = 2 + 2 * s.layers + s.states
   if outs.size != want
-    Lift.close(outs.drop(1))
+    Lift.close(outs)
+    _ = Trace.finish(run)
     return error("a step gave #{outs.size} tensors, a lane step of its Stepper has #{want}")
   end
 
   after = cache_of(s, outs.drop(1).take(want - 2)).with(length: cache.length + 1, delta: cache.delta)
-  ok(DecodeLane.Started(head: outs[0], carry: Carry(cache: after, at: outs[want - 1]), run: run))
+  ok(DecodeLane.Started(head: outs[0], carry: Carry(cache: after, at: outs[want - 1], delta: carry.delta), run: run))
 end
