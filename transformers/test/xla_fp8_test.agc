@@ -58,13 +58,7 @@ def test_xla_fp8_projection_quantizes_activations_per_row() -> Result[Void]
     compiled = try Trace.compile([Trace.spec_of(x)], run)
     out = Trace.run(compiled, [x])
     Trace.close(compiled)
-    S.expect_close(
-      try S.floats_of((try out)[0]),
-      [120.0, -32.0, -240.0, 144.0, 0.0, 0.0],
-      0.000001,
-      0.000001,
-      "FP8 compute",
-    )
+    Test.eq(try S.floats_of((try out)[0]), [120.0, -32.0, -240.0, 144.0, 0.0, 0.0])
   end
 end
 
