@@ -1557,7 +1557,7 @@ def test_a_wide_top_k_draws_on_the_host() -> Result[Void]
   Test.error?(Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(seed: 1))))
 end
 
-## On XLA `generate` reads each id one step behind (ml#493): the next step starts from the id still on the device. The
+## On XLA `generate` runs the scheduler of `decode_core.agc` (ml#493): the next step starts from the id still on the device. The
 ## ids, greedy and drawn in the graph, are those of the loop that waits for each id, a stop id ends the answer where it
 ## does there (the step after it is thrown away), and `max_new` starts no step past it.
 def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> Result[Void]
@@ -1569,7 +1569,13 @@ def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> 
       s = Sample.Sampling(temperature: 0.8, top_p: 0.95, seed: 21)
       greedy = try waited(g, prompt, 10, none)
       drawn = try waited(g, prompt, 10, some(s))
+      stats = Xla.stats()
       try Test.eq(try Generate.generate(g, prompt, 10), greedy)
+      used = (0...stats.size).map { |i| Xla.stats()[i] - stats[i] }
+      # the prompt uploads its ids, positions and one-hot and the lane its first position: no step after them uploads,
+      # and each id is the one value read back
+      try Test.assert(used[0] <= 4, "a greedy lane of 10 ids uploaded #{used[0]} buffers")
+      try Test.eq(used[1], 10)
       try Test.eq(try Generate.generate(g, prompt, 10, [], some(s)), drawn)
       try Test.eq(try Generate.generate(g, prompt, 1), greedy.take(1))
       # a stop id in the middle: the ids before it, as the waiting loop gives them, and the step after it closed
@@ -1585,7 +1591,7 @@ def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> 
       keys = (try Generate.plan_texts(g)).keys
       Generate.close(g)
       Qwen3.close_model(m)
-      try Test.assert(keys.any? { |key| key.include?(" carried") }, "no step took the id on the device: #{keys}")
+      try Test.assert(keys.any? { |key| key.end_with?(" lane") }, "no step took the id on the device: #{keys}")
     end
 
     ok()

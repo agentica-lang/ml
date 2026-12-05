@@ -8,8 +8,8 @@
 ##   agentica tools/bench_xla_host.agc [MODEL_DIR]
 ##
 ## Without a folder it makes the `roomy` fixture of `test/qwen_peer.py` (one layer, 4096 positions); `FIXTURE=tiny` is
-## two layers and 32 positions (`NEW` at most 20). `MODES` is a comma list of `greedy`, `draw` and `behind`, all of them
-## when unset; `NEW` is the steps of a timed pass (60), run once before to compile its plans.
+## two layers and 32 positions (`NEW` at most 20). `MODES` is a comma list of `greedy`, `draw`, `behind`, `generate` and `generate_draw`, all
+## of them when unset; `NEW` is the steps of a timed pass (60), run once before to compile its plans.
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
@@ -65,7 +65,7 @@ def measured(dir: String, backend: Tensor.Backend) -> Result[Void]
     error(_) -> nil
   end
 
-  modes = ["greedy", "draw", "behind"]
+  modes = ["greedy", "draw", "behind", "generate", "generate_draw"]
   case System.env("MODES")
     ok(v) -> modes = v.split(",")
     error(_) -> nil
@@ -113,6 +113,8 @@ def pass(g: Generate.Generator, mode: String, prompt: List[Int], n: Int) -> Resu
   k = Sample.window(sampling, g.model.config.vocab_size)
   vocab = g.model.config.vocab_size
   return behind(g, prompt, n, vocab) if mode == "behind"
+  return generated(g, prompt, n, none) if mode == "generate"
+  return generated(g, prompt, n, some(sampling)) if mode == "generate_draw"
 
   first = try Generate.step(g, Generate.start(), prompt)
   cache = first.cache
@@ -155,6 +157,18 @@ def behind(g: Generate.Generator, prompt: List[Int], n: Int, vocab: Int) -> Resu
   _ = try Stepping.read_held(pending.head, vocab)
   took = Time.monotonic_ns - started
   Generate.finish(pending.cache)
+  ok(Taken(wall_us: took / 1000, stats: delta(before, Xla.stats()), counters: delta(counted_before, counted(g))))
+end
+
+## `Generate.generate` of the prompt and `n` more ids (the scheduler's lane on XLA, `AGENTICA_ML_LANE=0` for the loop one
+## step behind): the steps counted are the prompt's and the `n` after it, so the per step numbers hold the prompt once.
+def generated(g: Generate.Generator, prompt: List[Int], n: Int, sampling: Optional[Sample.Sampling]) -> Result[Taken]
+  before = Xla.stats()
+  counted_before = counted(g)
+  started = Time.monotonic_ns
+  ids = try Generate.generate(g, prompt, n + 1, [], sampling)
+  took = Time.monotonic_ns - started
+  return error("generate gave #{ids.size} ids, not #{n + 1}") if ids.size != n + 1
   ok(Taken(wall_us: took / 1000, stats: delta(before, Xla.stats()), counters: delta(counted_before, counted(g))))
 end
 
