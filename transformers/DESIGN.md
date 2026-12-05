@@ -897,9 +897,38 @@ when a second sequence is live (`unlaned`), delivering the ids it ran ahead thro
 given no stop ids there: a stop id ends the sequence in `settle_row` as ever, and `close` throws the steps after it
 away. A lane starts only when every plan it needs, its steps by room and the growths between rooms, would run now
 (`KvDecoder.lane_ready?`), so sealed plans never fail a sequence in a lane; the server's warm-up compiles the lane steps
-(`decoded`). A slot cache (`Serving.slotted?`, the default with two rows or more) and a pool keep the shared steps: a
-sequence in a slot has no cache of its own to hand to a lane, and a batch of two rows or more runs one program for all
-its rows. So the lane serves `--max-batch 1`; multi-row lanes are not built yet.
+(`decoded`). A pool keeps the shared steps, and so does a run with a cache per sequence once a second sequence arrives.
+
+A step of the core gives a vector of ids, one per row of the batch it runs (`Event.Read(step, good, ids)`,
+`Action.Emit(step, ids)`; the checks of `usable` hold for every id, and a `stop` id in any row ends a decode of one row, which
+is the only use of `stop`): a sequence is one row. The pull API carries the vectors, and `KvDecoder.lane_next` gives the one
+id of a sequence's lane.
+
+A slot cache (`Serving.slotted?`, the default with two rows or more, `--max-batch 64` on inf2) decodes in a slot lane
+(`Generate.slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`, `slot_lane_close`, ml#604), after the persistent batch of
+vLLM's model runner: the state of every slot stays on the device and a steady round uploads nothing and reads back one small
+vector. The state is one `F32` tensor `[3, width]`, the head of the core: the id last picked, the position and the last
+position (`end`) of each slot, with the keys and values of the slots as the carry. A step (`Generate.slot_lane_batch`, the plan
+`slots WIDTH ROOM CAPACITY lane`, a decode plan like the lane step of a sequence, compiled with no flag) derives in the graph the
+ids, the positions and the `[slot, position]` pairs of the writes from the state, runs the forward of `step_slots`
+(`slot_forward`), and answers the next state: a slot whose position is short of its `end` takes its pick and moves one on, any
+other keeps its id and position, so a sequence that ended, or one that the host has not yet noticed ended, costs the same graph
+and nothing else, and a free slot is a row of zeros. The host reads the state back (3 * width floats) and takes the ids of the
+first row, one round behind the steps in flight (`AGENTICA_ML_LANE_DEPTH`, 2). Stop ids, `max_new` and the consumers stay on the
+host, as in `settle_row`, so the ids of a step a sequence did not need are dropped: a sequence's `end` is its last step, or the
+last row of the room, whichever is first, and the lane gives -1 for a slot after it (`SlotLane.valid`).
+
+`Serving.slot_round` runs a round: the lane opens when every live sequence has its prompt run and its plan is ready
+(`slot_laned`, an upload of the state and a read of it, to check it), and each round takes the next ids (`slot_lane_pass`).
+Anything that changes the rows gives the slots back through a drain (`slot_unlane`, `Generate.slot_lane_suspend`: the steps
+in flight are waited for and their ids settled in order, the lengths of the slots are set from the tokens each sequence
+holds): a sequence that arrives (its prompt runs as without a lane, together with others when it can), a sequence that outran
+the room (the slots grow in the plain step), a width that shrinks (`slot_width` of the highest live slot), or none left. A
+sequence that ends in the lane (stop id, `max_new`, cancel) needs nothing of the device: its slot is reclaimed on the host and
+the state of the lane keeps stepping it harmlessly until the next drain. So a steady decode round costs no upload, one
+readback and one run, and an admission costs a drain, a prompt and an upload of the state. A step that fails loses the slots,
+as a plain step does. The warm-up compiles the lane plan for every width and room (`Server.slot_laned_decode`); `Stats.lane_opens`
+and `lane_handovers` count the opens and the drains; `AGENTICA_ML_LANE=0` turns the lane off.
 
 `lane_ready?` asks for the worst case, every room the sequence can reach (`cache.length + remaining`), so a sequence
 that would cross a room whose plans are not compiled stays on plain steps, and the answer is remembered per sequence

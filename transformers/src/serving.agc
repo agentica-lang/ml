@@ -92,9 +92,9 @@ struct Limits
   ## on, so that the slots never grow while the sequences fit (a warmed server sets the room of its `warm` tokens); 0
   ## grows them as the sequences do.
   slot_room: Int = 0
-  ## How many steps a lone sequence's lane keeps in flight (`laned_start`): 0 takes `AGENTICA_ML_LANE_DEPTH`, 2 when it
-  ## is not set. A depth at or above the ids a sequence still needs issues every step at once, and then the lane cannot
-  ## be handed back (`Generate.lane_suspendable?`).
+  ## How many steps a lane keeps in flight (a lone sequence's, `laned_start`, or the slots', `slot_laned`): 0 takes
+  ## `AGENTICA_ML_LANE_DEPTH`, 2 when it is not set. A depth at or above the ids a sequence still needs issues every step
+  ## at once, and then a lone sequence's lane cannot be handed back (`Generate.lane_suspendable?`).
   lane_depth: Int = 0
   ## One line per step on standard output (`step_line`): what ran, on which device, and where its time went.
   debug: Bool = false
@@ -140,8 +140,10 @@ struct Server
 end
 
 ## Scheduler serving metrics snapshot:
-## - `lane_opens`: sequences whose steps went into a lane (`laned_start`): a lone sequence with a cache of its own.
-## - `lane_handovers`: lanes given back to the shared steps because a second sequence arrived (`unlaned`).
+## - `lane_opens`: lanes opened: one for a lone sequence with a cache of its own (`laned_start`), and one over the slots
+##   of a slotted run, for every live sequence (`slot_laned`).
+## - `lane_handovers`: lanes given back to the shared steps: a lone sequence's because a second sequence arrived
+##   (`unlaned`), a slot lane's because the rows changed (`slot_unlaned`).
 ## - `pair_runs`: completed shared decode steps of two or more rows, prefills excluded.
 ## - `padded_runs`: those of them whose graph had padding rows (`graph_width`).
 ## - `pending_requests`: requests currently waiting in the pending queue (`0` when idle or stopped).
