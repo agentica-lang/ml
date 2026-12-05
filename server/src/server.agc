@@ -136,11 +136,11 @@ def start(
   put_all: Bool = false,
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   warm_jobs: Int = 0,
+  compute: Tensor.Dtype = Tensor.Dtype.BF16,
 ) -> Result[Running]
   try check_auth(host, auth)
 
   try Serving.check_limits(limits)
-  tok = try Bpe.open("#{dir}/tokenizer.json")
   on = backends
   if on.empty?
     on = [Tensor.Backend.Reference]
@@ -152,6 +152,7 @@ def start(
 
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
   try jobs_for(warm_jobs, [], -> { 1 })
+  tok = try Bpe.open("#{dir}/tokenizer.json")
   root = cache_root
   if root == "" and (!CompileCache.local?(compile_cache) or require_precompiled)
     root = try CompileCache.local_root()
@@ -166,7 +167,7 @@ def start(
   cached = try CompileCache.entries(root)
   opened: List[Opened] = []
   for backend in on
-    case open_replica(dir, backend, weights)
+    case open_replica(dir, backend, weights, compute)
       ok(o) -> opened = opened.push(o)
       error(e) ->
         close_opened(opened)
@@ -321,8 +322,13 @@ def start(
   end
 end
 
-def open_replica(dir: String, backend: Tensor.Backend, weights: Tensor.Dtype = Tensor.Dtype.F32) -> Result[Opened]
-  model = try Qwen3.open(dir, backend, weights)
+def open_replica(
+  dir: String,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
+  compute: Tensor.Dtype = Tensor.Dtype.BF16,
+) -> Result[Opened]
+  model = try Qwen3.open(dir, backend, weights, compute: compute)
   generator = try undone(model, Generate.open(model))
   ok(Opened(model: model, generator: generator, backend: backend))
 end
@@ -461,6 +467,7 @@ def prepare(
   cache_root: String = "",
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   warm_jobs: Int = 0,
+  compute: Tensor.Dtype = Tensor.Dtype.BF16,
 ) -> Result[List[String]]
   if CompileCache.local?(compile_cache)
     return error("--prepare needs --compile-cache file:///path or s3://BUCKET/PREFIX")
@@ -480,6 +487,7 @@ def prepare(
     put_all: true,
     weights: weights,
     warm_jobs: warm_jobs,
+    compute: compute,
   )
 
   stopped = stop(running)
@@ -1075,6 +1083,7 @@ def parser() -> OP.Parser
         default: "f32",
         help: "store weights as f32, bf16, f16, or fp8 (XLA attention and MLP projections)",
       ),
+      Opt(name: "compute", help: "fp8 enables FP8 projection matmuls on XLA with --weights fp8"),
       Opt(
         name: "warm-context",
         kind: Kind.Int,
@@ -1219,6 +1228,16 @@ def weights_from(name: String) -> Result[Tensor.Dtype]
   end
 end
 
+def compute_from(name: Optional[String], weights: Tensor.Dtype) -> Result[Tensor.Dtype]
+  case name
+    none -> ok(Tensor.Dtype.BF16)
+    some(value) ->
+      return error("expected fp8 for --compute, got #{value}") if value != "fp8"
+      return error("--compute fp8 requires --weights fp8") if weights != Tensor.Dtype.F8E4M3
+      ok(Tensor.Dtype.F8E4M3)
+  end
+end
+
 ## The tokens `--warm-context` warms: 0 or more.
 def context_from(n: Int) -> Result[Int]
   return error("--warm-context is #{n}: 0 or more tokens") if n < 0
@@ -1290,6 +1309,8 @@ end
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
+  weights = weights_from(OP.string(options, "weights")).unwrap!
+  compute = compute_from(OP.optional_string(options, "compute"), weights).unwrap!
   limits = Serving.Limits(
     max_active: OP.int(options, "max-active"),
     max_batch: OP.int(options, "max-batch"),
@@ -1314,8 +1335,9 @@ def main() -> Void
       backends_from(OP.string(options, "backend"), OP.int(options, "split")).unwrap!,
       context_from(OP.int(options, "warm-context")).unwrap!,
       store,
-      weights: weights_from(OP.string(options, "weights")).unwrap!,
+      weights: weights,
       warm_jobs: OP.int(options, "warm-jobs"),
+      compute: compute,
     ).unwrap!
 
     puts("prepared: #{stored.size} programs stored")
@@ -1334,8 +1356,9 @@ def main() -> Void
     compile_on_demand: on_demand_from(OP.flag(options, "compile-on-demand")),
     compile_cache: store,
     require_precompiled: OP.flag(options, "require-precompiled"),
-    weights: weights_from(OP.string(options, "weights")).unwrap!,
+    weights: weights,
     warm_jobs: OP.int(options, "warm-jobs"),
+    compute: compute,
   ).unwrap!
 
   model_dir = OP.string(options, "model")
