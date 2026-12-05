@@ -386,26 +386,35 @@ static void call_clear(struct xla_Call_state *c) {
 
 CC_SHORT static void xla_Call_free(void *state) { call_clear((struct xla_Call_state *)state); }
 
-/* What an orphaned readback keeps until the plugin has written its bytes: the callback of its event frees it. */
+/* What an orphaned readback keeps until the plugin has written its bytes. Two parties reach it, the callback of its
+   event and the code that registered the callback, and the last of them frees it: a plugin may call back inline for an
+   event that is ready, inside the registration, and the event must not be destroyed while the plugin is still in it. */
 struct orphan {
   void *bytes;
   struct buffer *source;
   PJRT_Event *event;
+  int arrived;
 };
 
-static void orphan_done(PJRT_Error *err, void *arg) {
-  struct orphan *o = (struct orphan *)arg;
-  const PJRT_Api *a = loaded();
+static void event_drop(PJRT_Event *event) {
+  PJRT_Event_Destroy_Args d = {.struct_size = PJRT_Event_Destroy_Args_STRUCT_SIZE, .event = event};
+  loaded()->PJRT_Event_Destroy(&d);
+}
 
-  if (err != NULL) {
-    char ignored[8];
-    message_of(a, err, ignored, sizeof ignored);
-  }
-  PJRT_Event_Destroy_Args d = {.struct_size = PJRT_Event_Destroy_Args_STRUCT_SIZE, .event = o->event};
-  a->PJRT_Event_Destroy(&d);
+static void orphan_arrive(struct orphan *o) {
+  if (__atomic_add_fetch(&o->arrived, 1, __ATOMIC_ACQ_REL) != 2) return;
+  event_drop(o->event);
   free(o->bytes);
   buffer_release(o->source);
   free(o);
+}
+
+static void orphan_done(PJRT_Error *err, void *arg) {
+  if (err != NULL) {
+    char ignored[8];
+    message_of(loaded(), err, ignored, sizeof ignored);
+  }
+  orphan_arrive((struct orphan *)arg);
 }
 
 /* A readback freed before its wait: the plugin may still be writing `bytes`, so they go when the event fires, never
@@ -420,6 +429,7 @@ CC_SHORT static void xla_Read_free(void *state) {
       o->bytes = r->bytes;
       o->source = r->source;
       o->event = r->event;
+      o->arrived = 0;
       PJRT_Event_OnReady_Args on = {.struct_size = PJRT_Event_OnReady_Args_STRUCT_SIZE,
                                     .event = r->event,
                                     .callback = orphan_done,
@@ -427,13 +437,17 @@ CC_SHORT static void xla_Read_free(void *state) {
       PJRT_Error *err = loaded()->PJRT_Event_OnReady(&on);
       if (err == NULL) {
         memset(r, 0, sizeof *r);
+        orphan_arrive(o);
         return;
       }
       char ignored[8];
       message_of(loaded(), err, ignored, sizeof ignored);
       free(o);
     }
-    /* no callback to be had: the bytes stay, a leak the size of one id, and not a write into freed memory */
+    /* no callback to be had: the bytes stay, a leak the size of one id, and not a write into freed memory; the event
+       and the hold on the buffer go */
+    event_drop(r->event);
+    buffer_release(r->source);
     memset(r, 0, sizeof *r);
     return;
   }
