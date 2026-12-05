@@ -9,11 +9,15 @@
 ##
 ## Without a folder it makes the `roomy` fixture of `test/qwen_peer.py` (one layer, 4096 positions); `FIXTURE=tiny` is
 ## two layers and 32 positions (`NEW` at most 20). `MODES` is a comma list of `greedy`, `draw`, `behind`, `generate` and
-## `generate_draw`, all of them when unset; `NEW` is the steps of a timed pass (60), run once before to compile its plans.
+## `generate_draw`, all of them but the `serve` ones when unset; `NEW` is the steps of a timed pass (60), run once before to compile its plans.
+## The server path (`serve1`, `serve4`, `serve4b`) runs the scheduler of `Serving` for 1 client and for 4 clients (one
+## with a cache each, `serve4`, and 4 over a batch of 4, `serve4b`), each asking for `NEW` ids: its numbers are per id
+## given, prompts included. `AGENTICA_ML_LANE=0` runs them without the lane of a lone sequence (the step before the lane).
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
 import Sample from "../src/sample"
+import Serving from "../src/serving"
 import Stepping from "../src/stepping"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
@@ -78,12 +82,19 @@ def measured(dir: String, backend: Tensor.Backend) -> Result[Void]
     # a first pass of the same steps compiles what the timed one runs
     _ = try pass(g, mode, prompt, new_steps)
     t = try pass(g, mode, prompt, new_steps)
-    puts(line(mode, new_steps, t))
+    puts(line(mode, new_steps * clients_of(mode), t))
   end
 
   Generate.close(g)
   Qwen3.close_model(m)
   ok()
+end
+
+## How many clients a `serve` mode runs: the ids it counts are those of all of them.
+def clients_of(mode: String) -> Int
+  return 1 if mode == "serve1"
+  return 4 if mode == "serve4" or mode == "serve4b"
+  1
 end
 
 def line(mode: String, n: Int, t: Taken) -> String
@@ -113,6 +124,7 @@ def pass(g: Generate.Generator, mode: String, prompt: List[Int], n: Int) -> Resu
   k = Sample.window(sampling, g.model.config.vocab_size)
   vocab = g.model.config.vocab_size
   return behind(g, prompt, n, vocab) if mode == "behind"
+  return served(g, prompt, n, clients_of(mode), if_batched(mode)) if mode.start_with?("serve")
   return generated(g, prompt, n, none) if mode == "generate"
   return generated(g, prompt, n, some(sampling)) if mode == "generate_draw"
 
@@ -139,6 +151,44 @@ def pass(g: Generate.Generator, mode: String, prompt: List[Int], n: Int) -> Resu
   took = Time.monotonic_ns - started
   Generate.finish(cache)
   ok(Taken(wall_us: took / 1000, stats: delta(before, Xla.stats()), counters: delta(counted_before, counted(g))))
+end
+
+## The width of the batch of a `serve` mode: 4 for `serve4b`, one cache per sequence for the others.
+def if_batched(mode: String) -> Int
+  return 4 if mode == "serve4b"
+  1
+end
+
+## `clients` requests of `n` ids each through the scheduler of `Serving` (`max_batch` rows per step), counted from the
+## first submit to the last id: the prompts, the steps and what the scheduler reads.
+def served(g: Generate.Generator, prompt: List[Int], n: Int, clients: Int, max_batch: Int) -> Result[Taken]
+  limits = Serving.Limits(max_active: clients, max_pending: clients, max_batch: max_batch)
+  server = try Serving.start(g, limits)
+  replies: List[Channel[Serving.Event]] = []
+  before = Xla.stats()
+  counted_before = counted(g)
+  started = Time.monotonic_ns
+  for _ in 0...clients
+    reply: Channel[Serving.Event] = Channel.new(n + 2)
+    try Serving.submit(server, prompt, n, [], reply)
+    replies = replies.push(reply)
+  end
+
+  for reply in replies
+    got = 0
+    while got < n
+      case try reply.recv(60000)
+        Serving.Event.Token(_) -> got += 1
+        Serving.Event.Done -> return error("a client got #{got} ids, not #{n}")
+        Serving.Event.Failed(why) -> return error("a client failed: #{why}")
+      end
+    end
+  end
+
+  took = Time.monotonic_ns - started
+  after = Xla.stats()
+  try Serving.stop(server)
+  ok(Taken(wall_us: took / 1000, stats: delta(before, after), counters: delta(counted_before, counted(g))))
 end
 
 ## `Generate.step_held`: each step asked for before the id of the one before is read.

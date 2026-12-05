@@ -8,6 +8,7 @@
 import Generate from "../../src/generate"
 import Qwen3 from "../../src/qwen3"
 import Sample from "../../src/sample"
+import Serving from "../../src/serving"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
@@ -45,6 +46,7 @@ def checks(dir: String) -> Result[List[String]]
   ids = try Generate.generate(g1, prompt, 7)
   out = out.push("greedy #{try Generate.generate(g2, prompt, 7) == ids} #{ids.size}")
   out = out.push("lane #{try laned(g2, prompt, ids)}")
+  out = out.push("serving #{try served(g2, prompt, ids, try Generate.generate(g1, [4, 4, 9, 2, 7, 1], 5))}")
   out = out.push("rollback #{try rolled(g2, prompt) == try rolled(g1, prompt)}")
   pair = try paired(g2)
   out = out.push("batch #{pair.ids == (try paired(g1)).ids} #{pair.lie}")
@@ -174,6 +176,39 @@ def laned(g: Generate.Generator, prompt: List[Int], ids: List[Int]) -> Result[St
   used = (0...before.size).map { |i| Xla.stats()[i] - before[i] }
   keys = (try Generate.plan_texts(g)).keys
   ok("#{again == ids} #{keys.any? { |key| key.end_with?(" lane") }} #{used[0] <= 12} #{used[1] == ids.size}")
+end
+
+## Whether the scheduler of `Serving` over the group, with a cache per sequence, gives `want_a` to a client that runs
+## alone in a lane and `want_b` to one that joins it, and whether the lane ran.
+def served(g: Generate.Generator, prompt: List[Int], want_a: List[Int], want_b: List[Int]) -> Result[String]
+  server = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 1))
+  a: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, prompt, want_a.size, [], a)
+  got_a = [try token(a), try token(a)]
+  b: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, [4, 4, 9, 2, 7, 1], want_b.size, [], b)
+  got_a = got_a + try tokens(a, want_a.size - 2)
+  got_b = try tokens(b, want_b.size)
+  try Serving.stop(server)
+  keys = (try Generate.plan_texts(g)).keys
+  ok("#{got_a == want_a} #{got_b == want_b} #{keys.any? { |key| key.end_with?(" lane") }}")
+end
+
+def token(reply: Channel[Serving.Event]) -> Result[Int]
+  case try reply.recv(60000)
+    Serving.Event.Token(id) -> ok(id)
+    Serving.Event.Done -> error("done before a token")
+    Serving.Event.Failed(why) -> error("failed: #{why}")
+  end
+end
+
+def tokens(reply: Channel[Serving.Event], n: Int) -> Result[List[Int]]
+  out: List[Int] = []
+  for _ in 0...n
+    out = out.push(try token(reply))
+  end
+
+  ok(out)
 end
 
 ## The greedy ids of three steps after `prompt`, a rollback of the last two, and two steps again.

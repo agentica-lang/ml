@@ -685,9 +685,11 @@ def grow_key(rows: Int, room: Int, tensors: Int) -> String = "grow #{rows} #{roo
 ## one to feed next: `remaining` more ids follow it, with `depth` steps in flight. The cache is consumed, also when this
 ## fails; `lane_ready?` says whether it can run. The id of `token` is read and dropped, as the lane gives it first.
 def lane_open[M](g: Core[M], cache: Cache, token: Int, remaining: Int, depth: Int) -> Result[Lane]
-  if !holds?(g) or remaining < 1 or cache.length < 1
+  if !holds?(g) or remaining < 1 or cache.length < 1 or cache.delta != 0 or !cache.states.empty?
     finish(cache)
-    return error("lane_open: it needs a prompt run, an id to follow and one more, on XLA")
+    return error(
+      "lane_open: it needs a plain cache of a prompt that ran (no rotary delta, no states), an id and one more",
+    )
   end
 
   backend = g.stepper.backend
