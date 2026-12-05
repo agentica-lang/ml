@@ -1616,7 +1616,8 @@ def test_the_depth_of_the_lane_is_a_positive_integer() -> Result[Void]
 end
 
 ## The ids of the lane at depth 1 (each id read before the next step starts) and 3 are those of the waiting loop, and a
-## depth that is not a positive integer is an error before any step (a process of its own reads the variable).
+## depth that is not a positive integer is an error before any step, and refuses a server's start (a process of its
+## own reads the variable).
 def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
@@ -1631,6 +1632,10 @@ def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result
 
       got = try probed(dir, "0")
       try Test.assert(got.start_with?("error: AGENTICA_ML_LANE_DEPTH is a positive integer"), got)
+      # the server refuses it at its start, where a lane would run
+      try Test.eq(try probed(dir, "3", true), "served")
+      served = try probed(dir, "0", true)
+      try Test.assert(served.start_with?("error: AGENTICA_ML_LANE_DEPTH is a positive integer"), served)
     end
 
     ok()
@@ -1638,10 +1643,15 @@ def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result
 end
 
 ## The last line `test/lane_depth_probe.agc` prints with `AGENTICA_ML_LANE_DEPTH` set to `depth`.
-def probed(dir: String, depth: String) -> Result[String]
+def probed(dir: String, depth: String, serve: Bool = false) -> Result[String]
+  words = [dir]
+  if serve
+    words = [dir, "serve"]
+  end
+
   p = try Process.spawn_captured(
     "agentica",
-    ["--max-steps", "200000000", "test/lane_depth_probe.agc", dir],
+    ["--max-steps", "200000000", "test/lane_depth_probe.agc"] + words,
     Process.Options(timeout_ms: 300_000, env: {"AGENTICA_ML_LANE_DEPTH": depth}),
   )
 
@@ -1663,6 +1673,72 @@ def test_an_xla_lane_runs_to_the_last_position_of_the_model() -> Result[Void]
       before = Xla.buffers()
       try Test.eq(try Generate.generate(g, prompt, room), try waited(g, prompt, room, none))
       try Test.error?(Generate.generate(g, prompt, room + 1))
+      try Test.eq(Xla.buffers(), before)
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## A lane over the cache of a sequence that is already running (`Generate.lane_open`, which a server uses between its
+## rounds) gives the ids of the waiting loop one at a time, and a lane suspended after some of them gives the cache and
+## the ids its steps ran ahead, so that the classic steps go on to the same ids. Nothing is left on the device.
+def test_a_lane_over_a_running_sequence_gives_the_ids_of_the_waiting_loop_and_can_be_suspended() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      prompt = [1, 5, 2]
+      want = try waited(g, prompt, 10, none)
+      before = Xla.buffers()
+      first = try Generate.step(g, Generate.start(), prompt)
+      second = try Generate.step(g, first.cache, [first.id])
+      try Test.assert(Generate.lane_ready?(g, second.cache, 8), "an unsealed generator can run a lane")
+      lane = try Generate.lane_open(g, second.cache, second.id, 8, 2)
+      ids = [first.id, second.id]
+      for _ in 0...3
+        pulled = try Generate.lane_next(lane)
+        lane = pulled.lane
+        ids = ids.push(pulled.id.unwrap!)
+      end
+
+      try Test.eq(ids, want.take(5))
+      held = try Generate.lane_suspend(lane)
+      try Test.assert(!held.ahead.empty?, "no step ran ahead")
+      ids = ids + held.ahead
+      try Test.eq(ids, want.take(ids.size))
+      cache = held.cache
+      while ids.size < 10
+        p = try Generate.step(g, cache, [ids[ids.size - 1]])
+        cache = p.cache
+        ids = ids.push(p.id)
+      end
+
+      Generate.finish(cache)
+      try Test.eq(ids, want)
+
+      # a lane run to its end gives its ids and then none, and a lane closed midway frees what it holds
+      third = try Generate.step(g, Generate.start(), prompt)
+      lane = try Generate.lane_open(g, third.cache, third.id, 4, 2)
+      got = [third.id]
+      for _ in 0...4
+        pulled = try Generate.lane_next(lane)
+        lane = pulled.lane
+        got = got.push(pulled.id.unwrap!)
+      end
+
+      try Test.eq(got, want.take(5))
+      try Test.assert(
+        (try Generate.lane_next(lane)).id.none? or !Generate.lane_suspendable?(lane),
+        "a lane past its end",
+      )
+
+      Generate.lane_close(lane)
+      fourth = try Generate.step(g, Generate.start(), prompt)
+      lane = try Generate.lane_open(g, fourth.cache, fourth.id, 6, 2)
+      Generate.lane_close(lane)
       try Test.eq(Xla.buffers(), before)
       Generate.close(g)
       Qwen3.close_model(m)

@@ -326,6 +326,159 @@ def test_max_batch_one_steps_rows_alone_on_xla_and_libtorch() -> Result[Void]
   end
 end
 
+## On XLA a sequence that runs alone keeps its steps in flight in a lane (ml#1319), and goes back to the shared steps
+## when a second one arrives: the ids are the standalone ones, in the lane and across the hand-over, a stop id ends the
+## sequence where the waiting loop ends it, a cancel closes the lane, and a run leaves no buffer behind.
+def test_a_lone_sequence_runs_in_a_lane_and_hands_over_when_another_arrives() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want_a = try standalone(dir, [1, 5, 2], 12, some(backend))
+      want_b = try standalone(dir, [4, 4, 9, 2, 7, 1], 5, some(backend))
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      # the first run compiles the plans and leaves the buffers they keep
+      try laned_session(g, want_a, want_b)
+      before = Xla.buffers()
+      try laned_session(g, want_a, want_b)
+      try Test.eq(Xla.buffers(), before)
+      keys = (try Generate.plan_texts(g)).keys
+      try Test.assert(keys.any? { |key| key.end_with?(" lane") }, "no step ran in a lane: #{keys}")
+      # a stop id found while the steps after it run ends the sequence before it, as the waiting loop does, and the
+      # steps thrown away leave nothing
+      stopping = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 1))
+      stopped: Channel[Serving.Event] = Channel.new(32)
+      try Serving.submit(stopping, [1, 5, 2], 12, [want_a[5]], stopped)
+      got = try collect(stopped)
+      try Serving.stop(stopping)
+      try Test.eq(got, want_a.take(want_a.index(want_a[5]).unwrap!))
+      try Test.eq(Xla.buffers(), before)
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## One scheduler with a cache per sequence (`max_batch: 1`) over `g`: A alone, then B joins after two tokens of A, then
+## a cancelled C.
+def laned_session(g: Generate.Generator, want_a: List[Int], want_b: List[Int]) -> Result[Void]
+  server = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 1))
+  a_ch: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, [1, 5, 2], 12, [], a_ch)
+  first = try expect_token(a_ch)
+  second = try expect_token(a_ch)
+  b_ch: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, [4, 4, 9, 2, 7, 1], 5, [], b_ch)
+  got_a = [first, second] + try collect(a_ch)
+  got_b = try collect(b_ch)
+  # alone again: a lane is opened for C, which is cancelled while its steps run
+  c_ch: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, [1, 5, 2], 12, [], c_ch)
+  try expect_token(c_ch)
+  try expect_token(c_ch)
+  try Serving.cancel(server, c_ch)
+  try expect_failed(c_ch, "cancelled")
+  try Serving.stop(server)
+  try Test.eq(got_a, want_a)
+  Test.eq(got_b, want_b)
+end
+
+## Over a long sequence, so that the second one certainly arrives while the lane runs: the lane is handed over once
+## (`lane_handovers`), the sequence goes on beside the other one with the ids of the standalone run, a stop id found
+## among the steps in flight ends it before the id, a lane whose steps were all issued at once stays to its end beside
+## a plain sequence, and a stop of the server with a lane live ends it. Each leaves the buffers as they were.
+def test_a_lane_is_handed_over_ends_or_stays_beside_a_second_sequence() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want_a = try standalone(dir, [1, 5, 2], 200, some(backend), "roomy")
+      want_b = try standalone(dir, [4, 4, 9, 2, 7, 1], 5, some(backend), "roomy")
+      m = try Qwen3.open("#{dir}/roomy", backend)
+      g = try Generate.open(m)
+      try handed_over(g, want_a, want_b, [])
+      before = Xla.buffers()
+      try handed_over(g, want_a, want_b, [])
+      for at in [6, 7, 8, 9]
+        try handed_over(g, want_a, want_b, [want_a[at]])
+      end
+
+      try kept_to_the_end(g, want_a.take(100), want_b)
+      try stopped_with_a_lane(g)
+      try Test.eq(Xla.buffers(), before)
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## A runs alone with its lane open, B arrives, both answers are the standalone ids (A's up to its stop id).
+def handed_over(g: Generate.Generator, want_a: List[Int], want_b: List[Int], stop: List[Int]) -> Result[Void]
+  server = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 1))
+  a_ch: Channel[Serving.Event] = Channel.new(256)
+  try Serving.submit(server, [1, 5, 2], 200, stop, a_ch)
+  first = try expect_token(a_ch)
+  try await_lane(server)
+  b_ch: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, [4, 4, 9, 2, 7, 1], 5, [], b_ch)
+  got_a = [first] + try collect(a_ch)
+  got_b = try collect(b_ch)
+  stats = try Serving.stats(server)
+  try Serving.stop(server)
+  want = want_a
+  if !stop.empty?
+    want = want_a.take(want_a.index(stop[0]).unwrap!)
+  else
+    try Test.eq(stats.lane_handovers, 1)
+  end
+
+  try Test.assert(stats.lane_opens >= 1, "no lane was opened")
+  try Test.eq(got_a, want)
+  Test.eq(got_b, want_b)
+end
+
+## Every step of A is issued when its lane opens (`lane_depth` over its length), so the lane cannot be given back: it
+## runs to its end beside B, which the plain rounds step, and nothing is handed over.
+def kept_to_the_end(g: Generate.Generator, want_a: List[Int], want_b: List[Int]) -> Result[Void]
+  limits = Serving.Limits(max_active: 2, max_pending: 4, max_batch: 1, lane_depth: 1000)
+  server = try Serving.start(g, limits)
+  a_ch: Channel[Serving.Event] = Channel.new(256)
+  try Serving.submit(server, [1, 5, 2], want_a.size, [], a_ch)
+  first = try expect_token(a_ch)
+  try await_lane(server)
+  b_ch: Channel[Serving.Event] = Channel.new(32)
+  try Serving.submit(server, [4, 4, 9, 2, 7, 1], 5, [], b_ch)
+  got_a = [first] + try collect(a_ch)
+  got_b = try collect(b_ch)
+  stats = try Serving.stats(server)
+  try Serving.stop(server)
+  try Test.eq(stats.lane_handovers, 0)
+  try Test.eq(got_a, want_a)
+  Test.eq(got_b, want_b)
+end
+
+## The server stops with the lane of A live: A is told, and the lane and its cache are closed.
+def stopped_with_a_lane(g: Generate.Generator) -> Result[Void]
+  server = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4, max_batch: 1))
+  a_ch: Channel[Serving.Event] = Channel.new(256)
+  try Serving.submit(server, [1, 5, 2], 200, [], a_ch)
+  try expect_token(a_ch)
+  try await_lane(server)
+  try Serving.stop(server)
+  expect_failed(a_ch, "stop")
+end
+
+## The scheduler has opened a lane: the stats it publishes after each round are read until they say so.
+def await_lane(server: Serving.Server) -> Result[Void]
+  deadline = Time.monotonic_ms() + TIMEOUT_MS
+  while Time.monotonic_ms() < deadline
+    return ok() if (try Serving.stats(server)).lane_opens >= 1
+  end
+
+  error("no lane was opened in #{TIMEOUT_MS}ms")
+end
+
 ## A stop id in a paired round ends only its row: A hears Done after its token before the stop id, B runs on with the
 ## same ids, and the count holds the single shared graph that ended A.
 def test_a_stop_id_in_a_paired_round_ends_only_that_row() -> Result[Void]
@@ -439,7 +592,13 @@ end
 ## ids on the backend it runs on. `generate_test.agc` pins the reference backend's ids to these ones
 ## (`test_a_paired_step_matches_the_rows_decoded_alone`), so no case here pays a reference prefill and a reference
 ## decode per row again.
-def standalone(dir: String, ids: List[Int], n: Int, on: Optional[Tensor.Backend] = none) -> Result[List[Int]]
+def standalone(
+  dir: String,
+  ids: List[Int],
+  n: Int,
+  on: Optional[Tensor.Backend] = none,
+  model: String = "tiny",
+) -> Result[List[Int]]
   backends = try S.ggml_backends()
   backend = S.REF
   if backends.size > 0
@@ -451,7 +610,7 @@ def standalone(dir: String, ids: List[Int], n: Int, on: Optional[Tensor.Backend]
     none -> nil
   end
 
-  m = try Qwen3.open("#{dir}/tiny", backend)
+  m = try Qwen3.open("#{dir}/#{model}", backend)
   g = try Generate.open(m)
   out = try Generate.generate(g, ids, n)
   Generate.close(g)
@@ -684,17 +843,29 @@ def pair_errors(dir: String, backend: Tensor.Backend) -> Result[Void]
   ok()
 end
 
+## A warm-up that ends when `gate` says so.
+def held(gate: Channel[String]) -> Result[Void]
+  got = gate.recv(TIMEOUT_MS)
+  return error("no go in #{TIMEOUT_MS}ms") if !got.ok?
+  ok()
+end
+
 ## A's second standalone id is the stop: the first paired round ends A after its first token (the stop id is never a
 ## token) while B decodes on in the same graph, then B singles to its end. One shared graph ran, and neither answer
 ## changed.
 def stopped_pair(dir: String, backend: Tensor.Backend, want_a: List[Int], want_b: List[Int]) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
-  server = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4))
+  # the scheduler serves after its warm-up, which waits for both requests to be submitted: they are in its first round
+  gate: Channel[String] = Channel.new(1)
+  hold = ->(_g: Generate.Generator) { held(gate) }
+
+  server = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4), prepare: some(hold))
   a_ch: Channel[Serving.Event] = Channel.new(32)
   b_ch: Channel[Serving.Event] = Channel.new(32)
   try Serving.submit(server, [1, 5, 2], 12, [want_a[1]], a_ch)
   try Serving.submit(server, [4, 4, 9, 2, 7, 1], 5, [], b_ch)
+  try gate.send("go", TIMEOUT_MS)
   got_a = try collect(a_ch)
   got_b = try collect(b_ch)
   try Serving.stop(server)

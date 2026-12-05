@@ -63,9 +63,12 @@ struct Started
   call: XlaRaw.Call
 end
 
-## A readback that `read_start` began, which `read_values` finishes.
+## A readback that `read_start` began, which `read_values` finishes: one read per device that holds a part of the tensor
+## (the first one for a tensor whole on each), and how the parts lie.
 struct Reading
-  read: XlaRaw.Read
+  reads: List[XlaRaw.Read]
+  shape: List[Int]
+  axis: Optional[Int]
 end
 
 ## What a native creation takes: the code of the dtype and the index of the device.
@@ -641,8 +644,14 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
     end
   end
 
+  ok(outputs_of(p, buffers, each, parts))
+end
+
+## The tensors of the buffers a run of `p` gave, `each` per device over `parts` devices, device-major: a tensor of one
+## device, or a split one that holds its buffer on each device.
+def outputs_of(p: Program, buffers: List[XlaRaw.Buffer], each: Int, parts: Int) -> List[Types.Tensor]
   if p.splits.empty?
-    return ok((0...buffers.size).map { |i| tensor_of(p.devices[0], p.outs[i].shape, p.outs[i].dtype, buffers[i]) })
+    return (0...buffers.size).map { |i| tensor_of(p.devices[0], p.outs[i].shape, p.outs[i].dtype, buffers[i]) }
   end
 
   out: List[Types.Tensor] = []
@@ -658,17 +667,16 @@ def execute(p: Program, args: List[Types.Tensor]) -> Result[List[Types.Tensor]]
     )
   end
 
-  ok(out)
+  out
 end
 
 ## `execute`, started and not waited for: the outputs come at once and the plugin orders a later run that reads them
 ## after this one, so a step can be asked for before the one it follows is done. A closed program is compiled again, as
-## `execute` does; the call keeps what it needs of it. `finished` waits for the run and says
-## whether it failed; until then the call holds the arguments. Only a program of one device without the flag of an
-## index outside the rows (`Trace.compile` with `checked: false`) can be started this way: there is nothing to read
-## before the outputs are given out.
+## `execute` does; the call keeps what it needs of it. `finished` waits for the run, on every device of a split program,
+## and says whether it failed; until then the call holds the arguments. Only a program without the flag of an index
+## outside the rows (`Trace.compile` with `checked: false`) can be started this way: there is nothing to read before the
+## outputs are given out.
 def execute_start(p: Program, args: List[Types.Tensor]) -> Result[Started]
-  return error("a split program is run with execute, not execute_start") if !p.splits.empty?
   return error("a program with the flag of an index outside the rows is run with execute") if p.checked
   if Native.closed?(p.program)
     again = try compile(p.text, p.constants, p.outs, p.donated, p.checked, p.devices, p.flags, p.splits)
@@ -677,27 +685,23 @@ def execute_start(p: Program, args: List[Types.Tensor]) -> Result[Started]
     return started
   end
 
-  Native.arena do
-    c = XlaRaw.call(p.program)
-    for t in args + p.constants
-      try XlaRaw.arg(c, try handle_of(t))
-    end
+  parts = 1
+  if !p.splits.empty?
+    parts = p.devices.size
+  end
 
+  Native.arena do
+    c = try call_of(p.program, args + p.constants, !p.splits.empty?, parts)
     buffers = try XlaRaw.execute_start(c)
-    if buffers.size != p.outs.size
+    if buffers.size != parts * p.outs.size
       for b in buffers
         Native.close(b)
       end
 
-      return error("the run gave #{buffers.size} buffers, the program has #{p.outs.size} outputs")
+      return error("the run gave #{buffers.size} buffers, the program has #{p.outs.size} outputs on #{parts} devices")
     end
 
-    ok(
-      Started(
-        outs: (0...buffers.size).map { |i| tensor_of(p.devices[0], p.outs[i].shape, p.outs[i].dtype, buffers[i]) },
-        call: c,
-      ),
-    )
+    ok(Started(outs: outputs_of(p, buffers, p.outs.size, parts), call: c))
   end
 end
 
@@ -708,21 +712,55 @@ def finished(s: Started) -> Result[Void]
   ok()
 end
 
-## Starts the readback of `t` (an unsplit tensor) and answers at once: the copy waits for the tensor to be ready.
+## Starts the readback of `t` and answers at once: the copy waits for the tensor to be ready. A split tensor is read from
+## the devices that hold its parts, one read each (the first device alone when it is whole on each).
 def read_start(t: Types.Tensor) -> Result[Reading]
-  h = try handle_of(t)
-  Native.arena do
-    r = XlaRaw.read_start(h)
-    return error("to_list: #{r.message}") if !r.ok?
-    ok(Reading(read: r.unwrap!))
+  case t.handle
+    Types.Handle.XlaSplit(held) ->
+      reads: List[XlaRaw.Read] = []
+      mine = held.buffers.take(if_axis(held.split.axis, held.buffers.size))
+      # every part is checked before one is started, so that an error leaves no read of an earlier device behind
+      return error("to_list: the XLA tensor is closed") if mine.any? { |h| Native.closed?(h) }
+
+      for h in mine
+        started = Native.arena do XlaRaw.read_start(h) end
+        if !started.ok?
+          for r in reads
+            Native.close(r)
+          end
+
+          return error("to_list: #{started.message}")
+        end
+
+        reads = reads.push(started.unwrap!)
+      end
+
+      ok(Reading(reads: reads, shape: t.shape, axis: held.split.axis))
+    _ ->
+      h = try handle_of(t)
+      Native.arena do
+        r = XlaRaw.read_start(h)
+        return error("to_list: #{r.message}") if !r.ok?
+        ok(Reading(reads: [r.unwrap!], shape: t.shape, axis: none))
+      end
   end
 end
 
 ## Waits for `r` and gives the row-major values of the tensor, as `read` does.
 def read_values(r: Reading) -> Result[List[Float]]
-  v = XlaRaw.read_wait(r.read)
-  return error("to_list: #{v.message}") if !v.ok?
-  ok(v.unwrap!)
+  parts: List[List[Float]] = []
+  failure = ""
+  for h in r.reads
+    v = XlaRaw.read_wait(h)
+    if v.ok?
+      parts = parts.push(v.unwrap!)
+    elsif failure == ""
+      failure = v.message
+    end
+  end
+
+  return error("to_list: #{failure}") if failure != ""
+  joined(r.shape, r.axis, parts)
 end
 
 ## How many programs the process has compiled, the misses of its cache, for a test; 0 without the module.
@@ -969,6 +1007,11 @@ end
 ## A run of `program` over `args`; a `split` one over `parts` devices takes each device's parts in turn, and answers
 ## its outputs the same way.
 def run_call(program: XlaRaw.Program, args: List[Types.Tensor], split: Bool, parts: Int) -> Result[List[XlaRaw.Buffer]]
+  XlaRaw.execute(try call_of(program, args, split, parts))
+end
+
+## The call of `program` over `args`, not run yet: on each device in turn, the parts of a split tensor that lie there.
+def call_of(program: XlaRaw.Program, args: List[Types.Tensor], split: Bool, parts: Int) -> Result[XlaRaw.Call]
   c = XlaRaw.call(program)
   for d in 0...parts
     for i in 0...args.size
@@ -985,7 +1028,7 @@ def run_call(program: XlaRaw.Program, args: List[Types.Tensor], split: Bool, par
     end
   end
 
-  XlaRaw.execute(c)
+  ok(c)
 end
 
 ## The row-major values of `t` as floats, the parts of a split tensor put together.
@@ -1001,32 +1044,38 @@ def read(t: Types.Tensor) -> Result[List[Float]]
         parts = parts.push(r.unwrap!)
       end
 
-      case held.split.axis
-        none -> ok(parts[0])
-        some(a) ->
-          outer = try Types.volume(t.shape.take(a))
-          return ok([]) if outer == 0
-          if parts.any? { |p| p.size != parts[0].size } or parts[0].size % outer != 0
-            return error("to_list: the parts of the split tensor do not have its shape")
-          end
-
-          chunk = parts[0].size / outer
-          out: List[Float] = []
-          for o in 0...outer
-            for part in parts
-              for j in (o * chunk)...((o + 1) * chunk)
-                out = out.push(part[j])
-              end
-            end
-          end
-
-          ok(out)
-      end
+      joined(t.shape, held.split.axis, parts)
 
     _ ->
       r = XlaRaw.readback(try handle_of(t))
       return error("to_list: #{r.message}") if !r.ok?
       ok(r.unwrap!)
+  end
+end
+
+## The row-major values of a tensor of `shape` from its `parts`, in the order of the devices: split along `axis`, or
+## whole on each (the first part).
+def joined(shape: List[Int], axis: Optional[Int], parts: List[List[Float]]) -> Result[List[Float]]
+  case axis
+    none -> ok(parts[0])
+    some(a) ->
+      outer = try Types.volume(shape.take(a))
+      return ok([]) if outer == 0
+      if parts.any? { |p| p.size != parts[0].size } or parts[0].size % outer != 0
+        return error("to_list: the parts of the split tensor do not have its shape")
+      end
+
+      chunk = parts[0].size / outer
+      out: List[Float] = []
+      for o in 0...outer
+        for part in parts
+          for j in (o * chunk)...((o + 1) * chunk)
+            out = out.push(part[j])
+          end
+        end
+      end
+
+      ok(out)
   end
 end
 

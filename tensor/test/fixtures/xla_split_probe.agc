@@ -5,6 +5,7 @@
 
 import Tensor from "../../src/tensor"
 import Trace from "../../src/trace"
+import Types from "../../src/types"
 import Xla from "../../src/xla"
 
 def main() -> Void
@@ -65,6 +66,8 @@ def checks() -> Result[List[String]]
   out = out.push("uneven #{Tensor.split_over(w2, devices, some(1)).message}")
   out = out.push("no axis 2 #{Tensor.split_over(x, devices, some(2)).message}")
 
+  out = out.push("started #{try started_check(whole, cols, x, want)}")
+  out = out.push("closed part #{try closed_part(x, devices)}")
   out = out.push("cache #{try cache_check(devices)}")
   out = out.push("from file #{try file_check(devices)}")
   out = out.push("from bf16 and q8_0 files #{try formats_check(devices)}")
@@ -74,6 +77,59 @@ def checks() -> Result[List[String]]
 
   Trace.close(f)
   ok(out.push("buffers #{Xla.buffers() - before}"))
+end
+
+## Runs started and not waited for over split tensors (`Trace.start`): a product whose output lies split by columns,
+## read back from both devices, and two chained runs of a function whose output is whole on each device, read from the
+## first; each gives the values of the run on one device, and `finish` waits for the events of both devices.
+def started_check(
+  whole: Tensor.Tensor,
+  cols: Tensor.Tensor,
+  x: Tensor.Tensor,
+  want: List[Tensor.Values],
+) -> Result[List[Bool]]
+  f = try Trace.compile([Trace.spec_of(whole), Trace.spec_of(cols)], &product, checked: false)
+  s = try Trace.start(f, [whole, cols])
+  reading = try Xla.read_start(s.outs[0])
+  try Trace.finish(s)
+  product_ok = (try Xla.read_values(reading)).map { |v| Tensor.Values.Float(v) } == want
+  Xla.close(s.outs[0])
+  Trace.close(f)
+
+  g = try Trace.compile([Trace.spec_of(whole)], &doubled, checked: false)
+  first = try Trace.start(g, [whole])
+  second = try Trace.start(g, [first.outs[0]])
+  chained = try Xla.read_start(second.outs[0])
+  try Trace.finish(first)
+  try Trace.finish(second)
+  four = (try Xla.read_values(chained)).map { |v| Tensor.Values.Float(v) } == try once([x], &quadrupled)
+  Xla.close(first.outs[0])
+  Xla.close(second.outs[0])
+  Trace.close(g)
+  ok([product_ok, four])
+end
+
+## A readback of a split tensor with a closed part is refused before any read starts, and leaves the stats of reads as
+## they were (a read that started would count).
+def closed_part(x: Tensor.Tensor, devices: List[Tensor.Device]) -> Result[String]
+  halves = try Tensor.split_over(x, devices, some(1))
+  case halves.handle
+    Types.Handle.XlaSplit(held) -> Native.close(held.buffers[1])
+    _ -> nil
+  end
+
+  before = Xla.stats()
+  got = Xla.read_start(halves)
+  seen = Xla.stats()[1] - before[1]
+  Xla.close(halves)
+  ok("#{got.message} #{seen}")
+end
+
+def doubled(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]] = ok([try Tensor.add(xs[0], xs[0])])
+
+def quadrupled(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
+  twice = try Tensor.add(xs[0], xs[0])
+  ok([try Tensor.add(twice, twice)])
 end
 
 ## A tensor of 2x4x6 at an offset of a file, read split along each of its axes: whether each part holds the values

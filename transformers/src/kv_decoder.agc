@@ -45,6 +45,10 @@ import Placement from "placement"
 import Sample from "sample"
 import Stepping from "stepping"
 
+## The end of the key of the plan of a lane step, after its phase (`lane_tag`): the keys that `Generate.plan_texts`
+## lists end in it, so a tool that sorts plans by phase (`tools/neuron_emit.agc`) reads them with `lane_plan?`.
+LANE_SUFFIX = " lane"
+
 ## The axis of the heads of a cache tensor `[1, heads, rows, width]`: on a group of XLA devices the cache is split
 ## along it, as the model's heads are (ml#250).
 HEADS = 1
@@ -269,6 +273,19 @@ struct Carry
   at: Tensor.Tensor
   ## `[1]` integers, the `delta` of the cache, which the rope adds to `at` (none when it is 0): the same tensor in every carry.
   delta: Optional[Tensor.Tensor] = none
+end
+
+## A lane that a caller drives one id at a time (`lane_open`, `lane_next`, `lane_suspend`, `lane_close`): the decode of
+## a sequence whose prompt ran, which a server keeps between its rounds.
+type Lane = DecodeLane.Lane[Tensor.Tensor, Carry, Xla.Started, Xla.Reading]
+
+type Pulled = DecodeLane.Pulled[Tensor.Tensor, Carry, Xla.Started, Xla.Reading]
+
+## What `lane_suspend` gives back: the cache of the sequence after the steps the lane ran, and the ids of the steps that
+## were not given out (`lane_next`), the last of which is the id to feed next.
+struct Resumed
+  cache: Cache
+  ahead: List[Int]
 end
 
 ## The `Core` of `model`. `usable` is how many ids it may answer (see `Core.usable`); the whole vocabulary when it is 0.
@@ -632,11 +649,116 @@ def lane[M](g: Core[M], first: Cache, r: Stepping.LaneRun) -> Result[DecodeLane.
   )
 end
 
-## Whether the steps of `g` may leave their id on the device (`step_held`): on one XLA device (a group is not
-## tested), for a model without `Stepper.inputs`.
-def holds?[M](g: Core[M]) -> Bool
-  buckets?(g.stepper.backend) and !grouped?(g.stepper.backend) and g.stepper.inputs.none?
+## Whether the decode of `g` may run in a lane (`lane`, `lane_open`): its steps may leave the id on the device
+## (`holds?`) and neither `AGENTICA_ML_READ_BEHIND=0` nor `AGENTICA_ML_LANE=0` is set.
+def lanes?[M](g: Core[M]) -> Bool
+  read_behind = System.env("AGENTICA_ML_READ_BEHIND").unwrap_or("") != "0"
+  holds?(g) and read_behind and System.env("AGENTICA_ML_LANE").unwrap_or("") != "0"
 end
+
+## The part of the key of a lane step's plan that follows `Stepping.plan_key(1, room, room, room, Head.Pick)`.
+def lane_tag(cache: Cache) -> String = " #{phase_of(cache)}#{LANE_SUFFIX}"
+
+## Whether `key` is the key of the plan of a lane step, which is always a decode step (a lane runs over a cache that
+## holds a prompt).
+def lane_plan?(key: String) -> Bool = key.end_with?(LANE_SUFFIX)
+
+## Whether a sequence with `cache` (its prompt and the tokens after it run) can go on in a lane for `remaining` more
+## tokens: its steps may leave the id on the device (`lanes?`), the cache is a plain one on the device, and every plan
+## the lane needs (its steps, one per room the cache grows to, and the growths between them) would run now rather than
+## be refused by sealed plans, so a lane never fails for a plan that serving could not compile.
+def lane_ready?[M](g: Core[M], cache: Cache, remaining: Int) -> Bool
+  s = g.stepper
+  return false if !lanes?(g) or remaining < 1 or cache.length < 1 or cache.delta != 0 or !cache.states.empty?
+  return false if !growable?(cache) or cache.length + remaining > s.limit
+  rows = cache_rows(cache)
+  at = cache.length + 1
+  while at <= cache.length + remaining
+    room = [Padded.capacity(at, s.limit), rows].max.unwrap!
+    return false if room > rows and !Stepping.ready?(g.plans, grow_key(rows, room, 2 * s.layers))
+
+    key = Stepping.plan_key(1, room, room, room, Stepping.Head.Pick) + lane_tag(cache)
+    return false if !Stepping.ready?(g.plans, key)
+    rows = room
+    at = room + 1
+  end
+
+  true
+end
+
+## The key of the plan that grows a cache of `rows` rows of `tensors` tensors to `room` (`grown`).
+def grow_key(rows: Int, room: Int, tensors: Int) -> String = "grow #{rows} #{room} #{tensors}"
+
+## A lane over the `cache` of a sequence whose prompt ran and whose last id, `token`, was given out already and is the
+## one to feed next: `remaining` more ids follow it, with `depth` steps in flight. The cache is consumed, also when this
+## fails; `lane_ready?` says whether it can run. The id of `token` is read and dropped, as the lane gives it first.
+## Greedy only: the steps pick the largest logit and take no draws, which a sampled lane would need indexed by the
+## step of the whole sequence, not by the lane's own (see DESIGN.md).
+def lane_open[M](g: Core[M], cache: Cache, token: Int, remaining: Int, depth: Int) -> Result[Lane]
+  if !holds?(g) or remaining < 1 or cache.length < 1 or cache.delta != 0 or !cache.states.empty?
+    finish(cache)
+    return error(
+      "lane_open: it needs a plain cache of a prompt that ran (no rotary delta, no states), an id and one more",
+    )
+  end
+
+  backend = g.stepper.backend
+  head = Tensor.from_list([Tensor.Values.Float(token.to_f)], [1], Tensor.Dtype.F32, backend)
+  if not head.ok?
+    finish(cache)
+    return error(head.message)
+  end
+
+  at = Tensor.from_list([Tensor.Values.Int(cache.length)], [1], Tensor.Dtype.I32, backend)
+  if not at.ok?
+    Lift.close([head.unwrap!])
+    finish(cache)
+    return error(at.message)
+  end
+
+  no_draw: List[Float] = []
+  opened = DecodeLane.open(
+    lane_device(g, Stepping.Head.Pick, List.repeat(no_draw, remaining + 1)),
+    head.unwrap!,
+    Carry(cache: cache, at: at.unwrap!),
+    depth,
+    remaining,
+    g.usable,
+    [],
+  )
+
+  first = try DecodeLane.next(opened)
+  if first.id != some(token)
+    DecodeLane.close(first.lane)
+    return error("lane_open: step 0 read #{first.id}, not the id #{token} that was fed")
+  end
+
+  ok(first.lane)
+end
+
+## The next id of `lane` and the lane after it (`DecodeLane.next`): none when it ended, an error when a step failed.
+def lane_next(lane: Lane) -> Result[Pulled] = DecodeLane.next(lane)
+
+## Whether `lane_suspend` can still give the sequence back (`DecodeLane.suspendable?`).
+def lane_suspendable?(lane: Lane) -> Bool = DecodeLane.suspendable?(lane)
+
+## Ends `lane` and gives the sequence back as a cache and the ids its steps ran ahead (`Resumed`), so that its next
+## step can be any other one. An error, with everything closed (the sequence is lost), when a step failed or the lane
+## has issued its last one: ask `lane_suspendable?` first.
+def lane_suspend(lane: Lane) -> Result[Resumed]
+  held = try DecodeLane.suspend(lane)
+  Lift.close([held.carry.at])
+  ok(Resumed(cache: held.carry.cache, ahead: held.ahead))
+end
+
+## Ends `lane` without its ids: the steps in flight are waited for and every buffer is closed.
+def lane_close(lane: Lane) -> Void
+  DecodeLane.close(lane)
+end
+
+## Whether the steps of `g` may leave their id on the device (`step_held`): on XLA, one device or a group, for a model
+## without `Stepper.inputs`.
+def holds?[M](g: Core[M]) -> Bool = buckets?(g.stepper.backend) and g.stepper.inputs.none?
 
 ## Why `step_held` refuses its arguments, "" when it takes them: a `Head.Pick` with no draw inputs, or a `Head.Draw(k)`
 ## of at most `Sample.MAX_CANDIDATES` with 3; a prompt from an empty cache, or a token after one with no ids.
@@ -648,7 +770,7 @@ def held_problem[M](
   mode: Stepping.Head,
   draw: List[Float],
 ) -> String
-  return "it needs one XLA device and a model without Stepper.inputs, got #{g.stepper.backend}" if !holds?(g)
+  return "it needs XLA and a model without Stepper.inputs, got #{g.stepper.backend}" if !holds?(g)
   most = [g.usable, Sample.MAX_CANDIDATES].min.unwrap!
   fits = case mode
     Stepping.Head.Pick -> draw.empty?
@@ -1078,11 +1200,7 @@ def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
   end
 
   laned: Optional[Fn[Cache, Stepping.LaneRun, Result[DecodeLane.Ended]]] = none
-  if (
-    holds?(g) and
-    System.env("AGENTICA_ML_READ_BEHIND").unwrap_or("") != "0" and
-    System.env("AGENTICA_ML_LANE").unwrap_or("") != "0"
-  )
+  if lanes?(g)
     laned = some(->(c: Cache, r: Stepping.LaneRun) { lane(g, c, r) })
   end
 
@@ -2051,7 +2169,7 @@ def lane_step[M](
   in_place = Stepping.in_place?(backend, cache.keys, 1, room)
   args = [head, carry.at] + cache.keys + cache.values + cache.states + feed_args(feed)
   keys = Stepping.reaches(1, cache_rows(cache), room, room, mode)
-  tag = feed.tag + " #{phase_of(cache)} lane"
+  tag = feed.tag + lane_tag(cache)
   plan = Stepping.planned(
     g.plans,
     keys.key + tag,

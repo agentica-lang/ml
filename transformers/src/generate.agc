@@ -167,6 +167,28 @@ def step_held(
   KvDecoder.step_held(core(g), cache, ids, token, mode, draw)
 end
 
+## Whether the steps of `g` may run in a lane (`KvDecoder.lanes?`).
+def lanes?(g: Generator) -> Bool = KvDecoder.lanes?(core(g))
+
+## Whether a sequence with `cache` can go on in a lane (`lane_open`) for `remaining` more ids (`KvDecoder.lane_ready?`).
+def lane_ready?(g: Generator, cache: Cache, remaining: Int) -> Bool = KvDecoder.lane_ready?(core(g), cache, remaining)
+
+## The decode of a sequence with `cache`, whose last id `token` was given out, kept in flight by the scheduler of
+## `decode_core.agc` (`KvDecoder.lane_open`): `remaining` more ids, `depth` steps ahead. The cache is consumed.
+def lane_open(g: Generator, cache: Cache, token: Int, remaining: Int, depth: Int) -> Result[KvDecoder.Lane]
+  KvDecoder.lane_open(core(g), cache, token, remaining, depth)
+end
+
+def lane_next(lane: KvDecoder.Lane) -> Result[KvDecoder.Pulled] = KvDecoder.lane_next(lane)
+
+def lane_suspendable?(lane: KvDecoder.Lane) -> Bool = KvDecoder.lane_suspendable?(lane)
+
+def lane_suspend(lane: KvDecoder.Lane) -> Result[KvDecoder.Resumed] = KvDecoder.lane_suspend(lane)
+
+def lane_close(lane: KvDecoder.Lane) -> Void
+  KvDecoder.lane_close(lane)
+end
+
 ## `step` with the id drawn in the graph from the `k` largest logits under the `inputs` of `Sample.draw_inputs`, on
 ## XLA (`KvDecoder.step_draw`, ml#493).
 def step_draw(

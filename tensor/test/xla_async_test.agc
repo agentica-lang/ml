@@ -35,7 +35,7 @@ def test_a_readback_closed_before_its_wait_is_harmless() -> Result[Void]
   before = Xla.buffers()
   for _i in 0...50
     reading = try Xla.read_start(x)
-    Native.close(reading.read)
+    Native.close(reading.reads[0])
   end
 
   try Test.eq(try Xla.read_values(try Xla.read_start(x)), [1.0, 2.0, 3.0])
