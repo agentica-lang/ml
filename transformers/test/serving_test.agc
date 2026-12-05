@@ -343,10 +343,11 @@ def test_slot_lane_crosses_rooms_for_two_clients_on_xla() -> Result[Void]
       prompts = [[1, 5, 2], [4, 4, 9]]
       want: List[List[Int]] = []
       for prompt in prompts
-        want = want.push(try standalone(dir, prompt, 25, some(backend)))
+        want = want.push(try standalone(dir, prompt, 25, some(backend), "half_bf16"))
       end
 
-      m = try Qwen3.open("#{dir}/tiny", backend)
+      try Test.assert(want.all? { |ids| ids.uniq.size > 1 }, "fixture answers only repeats: #{want}")
+      m = try Qwen3.open("#{dir}/half_bf16", backend)
       g = try Generate.open(m)
       before = Xla.buffers()
       server = try Serving.start(g, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 2, slot_room: 8))

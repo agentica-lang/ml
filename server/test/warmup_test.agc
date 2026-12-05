@@ -109,9 +109,12 @@ def test_the_warm_up_compiles_the_slot_lane_of_every_width() -> Result[Void]
     r = running.replicas[0]
     room = Server.warm_rooms(64, r.model.config.max_position_embeddings).last
     keys = (try Generate.plan_texts(r.generator)).keys
-    wanted = Serving.widths(r.generator, limits).map { |w| Generate.slot_lane_key(w, room, 4) }
+    widths = r.warmup.widths
+    expected_widths = Serving.widths(r.generator, limits)
+    wanted = widths.map { |w| Generate.slot_lane_key(w, room, 4) }
     missing = wanted.select { |k| !keys.include?(k) }
     stop = Server.stop(running)
+    try Test.eq(widths, expected_widths)
     try Test.assert(missing.empty?, "no slot lane step for #{missing} in #{keys}")
     stop
   end

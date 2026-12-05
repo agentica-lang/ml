@@ -793,7 +793,11 @@ end
 ## Consumed, even when this fails.
 def slot_laned_decode(g: Generate.Generator, slots: Generate.Slots, width: Int) -> Result[Generate.Slots]
   rows = (0...width).map { |r| Generate.LaneRow(slot: r, id: 0, steps: 4) }
-  return ok(slots) if !Generate.slot_lane_ready?(g, slots, rows)
+  if !Generate.slot_lane_ready?(g, slots, rows)
+    IO.warn("warm-up: slot lane skipped width=#{width} room=#{Generate.slot_room(slots)}")
+    return ok(slots)
+  end
+
   lane = try Generate.slot_lane_open(g, slots, rows, 2)
   for _ in 0...2
     case Generate.slot_lane_next(lane)
