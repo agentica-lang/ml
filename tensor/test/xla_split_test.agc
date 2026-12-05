@@ -39,6 +39,7 @@ def test_functions_over_split_tensors_answer_as_on_one_device() -> Result[Void]
       "uneven split: 3 along axis 1 does not split evenly over 2 devices",
       "no axis 2 split: axis 2 of a tensor of rank 2",
       "started [true, true]",
+      "closed part to_list: the XLA tensor is closed 0",
       "cache some(0) true false",
       "from file [true, true, true] [some(0), some(1), some(2)]",
       "from bf16 and q8_0 files [true, true, true, true]",

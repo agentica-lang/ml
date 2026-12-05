@@ -718,8 +718,11 @@ def read_start(t: Types.Tensor) -> Result[Reading]
   case t.handle
     Types.Handle.XlaSplit(held) ->
       reads: List[XlaRaw.Read] = []
-      for h in held.buffers.take(if_axis(held.split.axis, held.buffers.size))
-        return error("to_list: the XLA tensor is closed") if Native.closed?(h)
+      mine = held.buffers.take(if_axis(held.split.axis, held.buffers.size))
+      # every part is checked before one is started, so that an error leaves no read of an earlier device behind
+      return error("to_list: the XLA tensor is closed") if mine.any? { |h| Native.closed?(h) }
+
+      for h in mine
         started = Native.arena do XlaRaw.read_start(h) end
         if !started.ok?
           for r in reads

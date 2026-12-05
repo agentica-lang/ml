@@ -5,6 +5,7 @@
 
 import Tensor from "../../src/tensor"
 import Trace from "../../src/trace"
+import Types from "../../src/types"
 import Xla from "../../src/xla"
 
 def main() -> Void
@@ -66,6 +67,7 @@ def checks() -> Result[List[String]]
   out = out.push("no axis 2 #{Tensor.split_over(x, devices, some(2)).message}")
 
   out = out.push("started #{try started_check(whole, cols, x, want)}")
+  out = out.push("closed part #{try closed_part(x, devices)}")
   out = out.push("cache #{try cache_check(devices)}")
   out = out.push("from file #{try file_check(devices)}")
   out = out.push("from bf16 and q8_0 files #{try formats_check(devices)}")
@@ -105,6 +107,22 @@ def started_check(
   Xla.close(second.outs[0])
   Trace.close(g)
   ok([product_ok, four])
+end
+
+## A readback of a split tensor with a closed part is refused before any read starts, and leaves the stats of reads as
+## they were (a read that started would count).
+def closed_part(x: Tensor.Tensor, devices: List[Tensor.Device]) -> Result[String]
+  halves = try Tensor.split_over(x, devices, some(1))
+  case halves.handle
+    Types.Handle.XlaSplit(held) -> Native.close(held.buffers[1])
+    _ -> nil
+  end
+
+  before = Xla.stats()
+  got = Xla.read_start(halves)
+  seen = Xla.stats()[1] - before[1]
+  Xla.close(halves)
+  ok("#{got.message} #{seen}")
 end
 
 def doubled(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]] = ok([try Tensor.add(xs[0], xs[0])])
