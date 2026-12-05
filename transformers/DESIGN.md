@@ -869,7 +869,10 @@ on `Trace.start` (a run the plugin has taken, whose outputs a later run may read
 and `Xla.read_start`. A step takes the id as a float on the device (converted to
 `I32` in the graph), builds its one-hot in the graph and answers the next position
 (`at + 1`), so a greedy step uploads nothing and a drawn one its three inputs; the
-cache is donated from step to step. Up to `AGENTICA_ML_LANE_DEPTH` (2) steps are
+cache is donated from step to step. The lane starts from the first cache `generate`
+gives it, so a prompt with images (`Sight`) takes its images in the prompt step, and
+when the images leave a `delta` the carry holds it as a `[1]` tensor that each step
+adds to the position for the rope, as `rotation` does for a step on the host. Up to `AGENTICA_ML_LANE_DEPTH` (2) steps are
 in flight; a stop id is found while the steps after it run, and those are thrown
 away. The decode steps are compiled without the flag of an index outside the rows
 (`Trace.compile(..., checked: false)`), since their ids and positions are checked
