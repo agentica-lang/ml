@@ -41,7 +41,8 @@ def played(fail_step: Int, last: Int, stop: List[Int], sink: Fn[Int, Int, Bool])
   try log.send(Log(made: 2, freed: 0), 1000)
   ended = try DecodeLane.run(device(log, fail_step), 0, 0, 2, last, USABLE, stop, sink)
   final = try log.recv(1000)
-  # every buffer made (the two of step 0 included; a run consumes its carry) is freed once, also when a step did not start
+  # every buffer made (the two of step 0 included; a run consumes its carry) is freed once, also when a step did
+  # not start
   try Test.eq(final.freed, final.made)
   ok(ended.ids + [if_failed(ended.why)])
 end

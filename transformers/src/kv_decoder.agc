@@ -582,22 +582,16 @@ end
 ## The decode of `ids` run by the scheduler of `decode_core.agc` on the device (`Stepping.Decoder.lane`): the prompt
 ## is one step whose id stays on the device, and each step after it takes the head and the carry of the step before on
 ## the device, so that nothing is uploaded for it (`mode` `Draw` uploads its three inputs) and the host reads the id of
-## a step while the next ones run. Steps 0...`last` give their ids to `sink`. For the models that `step_held` takes. The
+## a step while the next ones run. Steps 0...`last` give their ids to the sink of `r`. For the models that `step_held` takes. The
 ## cache is closed when it ends, also on an error.
-def lane[M](
-  g: Core[M],
-  ids: List[Int],
-  mode: Stepping.Head,
-  draws: List[List[Float]],
-  depth: Int,
-  last: Int,
-  stop: List[Int],
-  sink: Fn[Int, Int, Bool],
-) -> Result[DecodeLane.Ended]
-  bad = held_problem(g, start(), ids, none, mode, draws[0])
+def lane[M](g: Core[M], r: Stepping.LaneRun) -> Result[DecodeLane.Ended]
+  bad = held_problem(g, start(), r.ids, none, r.mode, r.draws[0])
   return error("lane: #{bad}") if bad != ""
-  return error("lane needs draw inputs for each of the steps 0...#{last}, got #{draws.size}") if draws.size <= last
-  first = try advance(g, start(), ids, mode, false, draws[0], none, true)
+  if r.draws.size <= r.last
+    return error("lane needs draw inputs for each of the steps 0...#{r.last}, got #{r.draws.size}")
+  end
+
+  first = try advance(g, start(), r.ids, r.mode, false, r.draws[0], none, true)
   at = Tensor.from_list([Tensor.Values.Int(first.cache.length)], [1], Tensor.Dtype.I32, g.stepper.backend)
   if not at.ok?
     Lift.close([first.held.unwrap!])
@@ -606,14 +600,14 @@ def lane[M](
   end
 
   DecodeLane.run(
-    lane_device(g, mode, draws),
+    lane_device(g, r.mode, r.draws),
     first.held.unwrap!,
     Carry(cache: first.cache, at: at.unwrap!),
-    depth,
-    last,
+    r.depth,
+    r.last,
     g.usable,
-    stop,
-    sink,
+    r.stop,
+    r.sink,
   )
 end
 
@@ -1068,7 +1062,7 @@ def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
     System.env("AGENTICA_ML_READ_BEHIND").unwrap_or("") != "0" and
     System.env("AGENTICA_ML_LANE").unwrap_or("") != "0"
   )
-    laned = some(->(r: Stepping.LaneRun) { lane(g, r.ids, r.mode, r.draws, r.depth, r.last, r.stop, r.sink) })
+    laned = some(->(r: Stepping.LaneRun) { lane(g, r) })
   end
 
   Stepping.Decoder(

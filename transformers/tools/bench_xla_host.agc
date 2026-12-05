@@ -8,8 +8,8 @@
 ##   agentica tools/bench_xla_host.agc [MODEL_DIR]
 ##
 ## Without a folder it makes the `roomy` fixture of `test/qwen_peer.py` (one layer, 4096 positions); `FIXTURE=tiny` is
-## two layers and 32 positions (`NEW` at most 20). `MODES` is a comma list of `greedy`, `draw`, `behind`, `generate` and `generate_draw`, all
-## of them when unset; `NEW` is the steps of a timed pass (60), run once before to compile its plans.
+## two layers and 32 positions (`NEW` at most 20). `MODES` is a comma list of `greedy`, `draw`, `behind`, `generate` and
+## `generate_draw`, all of them when unset; `NEW` is the steps of a timed pass (60), run once before to compile its plans.
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
