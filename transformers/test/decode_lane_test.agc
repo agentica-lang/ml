@@ -12,6 +12,12 @@ struct Log
   freed: Int
 end
 
+## The ids a lane gave and the lane after them.
+struct Got
+  ids: List[Int]
+  lane: DecodeLane.Lane[Int, Int, Int, Int]
+end
+
 ## What a played decode ended with, and the buffers the device made and freed.
 struct Played
   ended: DecodeLane.Ended
@@ -124,4 +130,78 @@ def test_a_stop_id_throws_away_the_steps_started_after_it() -> Result[Void]
   try Test.eq(p.ended.why, "stopped")
   # step 0 made 2 buffers and each started step 2 more: steps 1 to 3 are 6, and a step after the stop makes more
   Test.assert(p.made > 2 + 6, "no step was started after the stop: #{p.made} buffers made")
+end
+
+def opened(log: Channel[Log], fail_step: Int, last: Int) -> Result[DecodeLane.Lane[Int, Int, Int, Int]]
+  try log.send(Log(made: 2, freed: 0), 1000)
+  ok(DecodeLane.open(device(log, Faults(start: fail_step)), 0, 0, 2, last, USABLE, []))
+end
+
+## The ids `lane` gives, `count` of them, and the lane after them.
+def pulled(lane: DecodeLane.Lane[Int, Int, Int, Int], count: Int) -> Result[Got]
+  l = lane
+  got: List[Int] = []
+  for _ in 0...count
+    p = try DecodeLane.next(l)
+    got = got.push(p.id.unwrap_or(-1))
+    l = p.lane
+  end
+
+  ok(Got(ids: got, lane: l))
+end
+
+def test_a_lane_gives_its_ids_one_at_a_time_and_ends_with_none() -> Result[Void]
+  log: Channel[Log] = Channel.new(1)
+  lane = try opened(log, -1, 5)
+  got = try pulled(lane, 7)
+  try Test.eq(got.ids, (0...6).map { |n| id_of(n) } + [-1])
+  DecodeLane.close(got.lane)
+  final = try log.recv(1000)
+  Test.eq(final.freed, final.made)
+end
+
+def test_a_lane_closed_midway_frees_every_buffer() -> Result[Void]
+  log: Channel[Log] = Channel.new(1)
+  lane = try opened(log, -1, 9)
+  got = try pulled(lane, 3)
+  try Test.eq(got.ids, [id_of(0), id_of(1), id_of(2)])
+  DecodeLane.close(got.lane)
+  final = try log.recv(1000)
+  Test.eq(final.freed, final.made)
+end
+
+def test_a_suspended_lane_hands_back_the_last_carry_and_the_ids_it_ran_ahead() -> Result[Void]
+  log: Channel[Log] = Channel.new(1)
+  lane = try opened(log, -1, 9)
+  got = try pulled(lane, 3)
+  try Test.assert(DecodeLane.suspendable?(got.lane), "a lane with steps to issue")
+  held = try DecodeLane.suspend(got.lane)
+  try Test.assert(!held.ahead.empty?, "no step ran ahead")
+  # the ids after the three given out, up to the step of the carry, whose head is the last of them
+  try Test.eq(held.ahead, (3...(3 + held.ahead.size)).map { |n| id_of(n) })
+  try Test.eq(held.carry, 3 + held.ahead.size - 1)
+  final = try log.recv(1000)
+  # the carry is the one buffer left to the caller
+  Test.eq(final.made - final.freed, 1)
+end
+
+def test_a_lane_whose_last_step_was_issued_cannot_be_suspended() -> Result[Void]
+  log: Channel[Log] = Channel.new(1)
+  lane = try opened(log, -1, 2)
+  got = try pulled(lane, 1)
+  try Test.assert(!DecodeLane.suspendable?(got.lane), "every step of the lane was issued")
+  try Test.error?(DecodeLane.suspend(got.lane))
+  DecodeLane.close(got.lane)
+  final = try log.recv(1000)
+  Test.eq(final.freed, final.made)
+end
+
+def test_a_lane_whose_step_fails_gives_the_ids_before_it_and_then_the_error() -> Result[Void]
+  log: Channel[Log] = Channel.new(1)
+  lane = try opened(log, 3, 8)
+  got = try pulled(lane, 3)
+  try Test.eq(got.ids, [id_of(0), id_of(1), id_of(2)])
+  try Test.error?(DecodeLane.next(got.lane))
+  final = try log.recv(1000)
+  Test.eq(final.freed, final.made)
 end
