@@ -31,7 +31,7 @@ typedef struct {
 #endif
 
 /* The rows of the resource table: the TYPE of an_resource_new and an_get_resource. */
-enum { XLA_RESOURCE_Buffer = 0, XLA_RESOURCE_Program = 1, XLA_RESOURCE_Call = 2 };
+enum { XLA_RESOURCE_Buffer = 0, XLA_RESOURCE_Program = 1, XLA_RESOURCE_Call = 2, XLA_RESOURCE_Read = 3 };
 
 /* One PJRT buffer on a device of the plugin, destroyed by the free hook.
 
@@ -77,6 +77,21 @@ static inline struct xla_Call_state *xla_Call_new(an_env *env, an_term *out) {
 static inline struct xla_Call_state *xla_Call_get(an_env *env, an_term t) {
   void *state;
   return an_get_resource(env, t, XLA_RESOURCE_Call, &state) ? (struct xla_Call_state *)state : NULL;
+}
+
+/* A readback of `b` that is started and not waited for: the plugin copies it to the host once the buffer is ready.
+
+   Define it, and XLA_Read_FREE (a void (*)(void *state), or NULL), before XLA_NATIVE_MODULE.
+   A parameter of this type is its state. _new makes one, with zeroed state. _get gives the state of a term
+   that is an argument of this call, and NULL for any other, one made by _new in the same call included. The
+   state is valid until the call returns: do not keep the pointer. */
+struct xla_Read_state;
+static inline struct xla_Read_state *xla_Read_new(an_env *env, an_term *out) {
+  return (struct xla_Read_state *)an_resource_new(env, XLA_RESOURCE_Read, out);
+}
+static inline struct xla_Read_state *xla_Read_get(an_env *env, an_term t) {
+  void *state;
+  return an_get_resource(env, t, XLA_RESOURCE_Read, &state) ? (struct xla_Read_state *)state : NULL;
 }
 
 /* The Lists, Maps, Optionals and Results. A List or Map that is read is a cursor: _next gives 1 for an item, 0 at
@@ -134,6 +149,8 @@ an_term xla_list_Float_end(an_env *env, xla_list_Float_builder *b);
 an_term xla_result_list_Float_ok(an_env *env, an_term value);
 
 an_term xla_result_Program_ok(an_env *env, an_term value);
+
+an_term xla_result_Read_ok(an_env *env, an_term value);
 
 an_term xla_result_Int_ok(an_env *env, int64_t value);
 
@@ -211,6 +228,21 @@ an_term xla_arg(an_env *env, struct xla_Call_state *c, struct xla_Buffer_state *
    then those of the next, each that device's shard, and answers its outputs the same way. The call runs once:
    after the run it holds no buffer and no program, whatever the outputs keep it for. */
 an_term xla_execute(an_env *env, struct xla_Call_state *c);
+
+/* Starts the run of `c` and answers its outputs at once, without waiting for the program: they are buffers that
+   become ready, and a run that takes one as an argument is ordered after it by the plugin. The call keeps its
+   arguments and its program until `execute_wait`. A program that donates an input has consumed it from here on.
+   The error of the run is in `execute_wait`, and in what reads an output (a failed run makes them fail). */
+an_term xla_execute_start(an_env *env, struct xla_Call_state *c);
+
+/* Waits for the run `execute_start` began, and lets go of what the call held: an error when the run failed. */
+an_term xla_execute_wait(an_env *env, struct xla_Call_state *c);
+
+/* Starts the readback of `b`, which `read_wait` finishes. */
+an_term xla_read_start(an_env *env, struct xla_Buffer_state *b);
+
+/* Waits for the readback and answers the values (`readback`'s); the `Read` is spent. */
+an_term xla_read_wait(an_env *env, struct xla_Read_state *r);
 
 /* The free bytes of `device`, its memory limit less what is in use, or -1 when the plugin does not tell its limit
    (our CPU plugin, or `UNIMPLEMENTED`) or there is no such device; another failure of the plugin is an error. */
@@ -433,6 +465,10 @@ an_term xla_result_list_Float_ok(an_env *env, an_term value) {
 }
 
 an_term xla_result_Program_ok(an_env *env, an_term value) {
+  return an_ok(env, value);
+}
+
+an_term xla_result_Read_ok(an_env *env, an_term value) {
   return an_ok(env, value);
 }
 
@@ -663,6 +699,34 @@ static an_term xla_native_execute(an_env *env, int argc, const an_term *argv) {
   return xla_execute(env, a0);
 }
 
+static an_term xla_native_execute_start(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  struct xla_Call_state *a0 = xla_Call_get(env, argv[0]);
+  if (!a0) return an_badarg(env, 0);
+  return xla_execute_start(env, a0);
+}
+
+static an_term xla_native_execute_wait(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  struct xla_Call_state *a0 = xla_Call_get(env, argv[0]);
+  if (!a0) return an_badarg(env, 0);
+  return xla_execute_wait(env, a0);
+}
+
+static an_term xla_native_read_start(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  struct xla_Buffer_state *a0 = xla_Buffer_get(env, argv[0]);
+  if (!a0) return an_badarg(env, 0);
+  return xla_read_start(env, a0);
+}
+
+static an_term xla_native_read_wait(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  struct xla_Read_state *a0 = xla_Read_get(env, argv[0]);
+  if (!a0) return an_badarg(env, 0);
+  return xla_read_wait(env, a0);
+}
+
 static an_term xla_native_free_bytes(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   int64_t a0;
@@ -712,6 +776,10 @@ static const an_function xla_native_functions[] = {
   {"call", "(Program) -> Call", xla_native_call, AN_SHORT},
   {"arg", "(Call, Buffer) -> Result[Void]", xla_native_arg, AN_SHORT},
   {"execute", "(Call) -> Result[List[Buffer]]", xla_native_execute, AN_DIRTY},
+  {"execute_start", "(Call) -> Result[List[Buffer]]", xla_native_execute_start, AN_DIRTY},
+  {"execute_wait", "(Call) -> Result[Void]", xla_native_execute_wait, AN_DIRTY},
+  {"read_start", "(Buffer) -> Result[Read]", xla_native_read_start, AN_DIRTY},
+  {"read_wait", "(Read) -> Result[List[Float]]", xla_native_read_wait, AN_DIRTY},
   {"free_bytes", "(Int) -> Result[Int]", xla_native_free_bytes, AN_SHORT},
   {"stats", "() -> List[Int]", xla_native_stats, AN_SHORT},
   {"buffers", "() -> Int", xla_native_buffers, AN_SHORT},
@@ -726,6 +794,7 @@ static const an_function xla_native_functions[] = {
     {"Buffer", sizeof(struct xla_Buffer_state), XLA_Buffer_FREE}, \
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
+    {"Read", sizeof(struct xla_Read_state), XLA_Read_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 22, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 26, NULL, 0, xla_native_resources, 4, LOAD)
 #endif

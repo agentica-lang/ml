@@ -327,7 +327,16 @@ def compile(
         ),
       )
     Types.Backend.Xla(device) ->
-      m = try Stablehlo.emit(inputs, outs, true, checked, some(device), some(Xla.compiler_flags(phase)), splits_of(specs))
+      m = try Stablehlo.emit(
+        inputs,
+        outs,
+        true,
+        checked,
+        some(device),
+        some(Xla.compiler_flags(phase)),
+        splits_of(specs),
+      )
+
       on = m.devices
       if on.empty?
         on = [device]
@@ -428,6 +437,20 @@ def run(
       evaluate(compiled.outs, bind(compiled.inputs, args), compiled.backend)
   end
 end
+
+## `run` on XLA started and not waited for (`Xla.execute_start`): the outputs at once, and a later run that reads them
+## is ordered after this one by the plugin. `finish` waits for the run. The function must have been compiled with
+## `checked: false`; the arguments follow the rules of `run`.
+def start(compiled: Compiled, args: List[Types.Tensor]) -> Result[Xla.Started]
+  try matches(compiled.specs, args)
+  case compiled.xla
+    some(p) -> Xla.execute_start(p, args)
+    none -> error("start: a started run needs a function compiled on XLA")
+  end
+end
+
+## Waits for the run `start` began: an error when it failed.
+def finish(started: Xla.Started) -> Result[Void] = Xla.finished(started)
 
 ## What the program of a function compiled on XLA does with its weights, the constants it read
 ## (`StablehloAudit.audit`, ml#555); a weight passed as an input is not counted as one.
