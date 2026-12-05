@@ -609,7 +609,8 @@ end
 ## its lengths and positions, and gets the tensors back from `slot_lane_suspend`. A sequence stops at its `steps`, or
 ## at the last row of the room, and a stopped one repeats its last id and writes at its last position, so the steps a
 ## caller does not follow with a settle (a sequence that ended on a stop id) cost nothing but the same graph. A refusal
-## before the first step (`slot_lane_ready?`) leaves `slots` with the caller; after it the lane has them.
+## before the first step (`slot_lane_ready?`) leaves `slots` with the caller; after it the lane has them, also when this
+## fails.
 def slot_lane_open(g: Generator, slots: Slots, rows: List[LaneRow], depth: Int) -> Result[SlotLane]
   return error("slot_lane_open: the lane is not ready for these rows") if !slot_lane_ready?(g, slots, rows)
   c = core(g)
@@ -629,12 +630,19 @@ def slot_lane_open(g: Generator, slots: Slots, rows: List[LaneRow], depth: Int) 
     valid = valid.put(r.slot, end_at - slots.positions[r.slot])
   end
 
-  state = try Tensor.from_list(
+  made = Tensor.from_list(
     (last + at + stop).map { |v| Tensor.Values.Float(v) },
     [3, width],
     Tensor.Dtype.F32,
     s.backend,
   )
+
+  if not made.ok?
+    close_slots(slots)
+    return error(made.message)
+  end
+
+  state = made.unwrap!
 
   opened = DecodeLane.open(
     slot_lane_device(g, width, room, capacity),

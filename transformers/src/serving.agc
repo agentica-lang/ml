@@ -543,6 +543,9 @@ struct Args
   ## A sequence that runs alone may keep its steps in flight in a lane (`laned_start`): the backend has lanes and the
   ## run keeps a cache per sequence.
   lanes: Bool = false
+  ## The decode steps of a slotted run (`slotted`) keep their state on the device and their steps in flight in a slot
+  ## lane (`slot_laned`): the backend has lanes.
+  slot_lane: Bool = false
   ## How many steps a lane keeps in flight (`Limits.lane_depth`, else the variable), checked by `start`.
   lane_depth: Int = 2
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
@@ -592,8 +595,11 @@ struct State
   pool: Optional[Generate.Pool] = none
   ended: List[Ended] = []
   broken: Optional[String] = none
-  ## The slot cache of a run that is `slotted?`.
+  ## The slot cache of a run that is `slotted?`. While a slot lane is open its tensors are the lane's: `slots` holds the
+  ## lengths and positions alone (no tensors) until `slot_unlane` gives them back.
   slots: Optional[Generate.Slots] = none
+  ## The lane that runs every live sequence of a slotted run (`slot_laned`), none while a prompt or a plain step runs.
+  slot_lane: Optional[Generate.SlotLane] = none
 end
 
 ## What one batch of a round leaves: the sequences after settling every row, how many of the batch ended, updated
@@ -672,7 +678,11 @@ def serve(a: Args) -> Result[Void]
   end
 
   st = State(active: [], pending: [], stopped: false, stats: Stats(), pool: pool, slots: try opened_slots(a))
-  a = a.with(lanes: Generate.lanes?(a.g) and a.limits.kv_blocks == 0 and !a.slotted)
+  a = a.with(
+    lanes: Generate.lanes?(a.g) and a.limits.kv_blocks == 0 and !a.slotted,
+    slot_lane: Generate.lanes?(a.g) and a.slotted,
+  )
+
   while true
     if not st.pending.empty?
       st = expire(st)
@@ -680,12 +690,14 @@ def serve(a: Args) -> Result[Void]
 
     st = reclaim(a, drain(a, st))
     st = admit(a, st)
+    st = parked(a, st)
     st = sync_counts(st)
     publish_stats(a, st.stats)
     if st.stopped or st.broken.some?
       # No new admission: closing the inbox turns a submit racing the stop into a `closed` error instead of an
       # unanswered `ok`, and the final drain fails what is already buffered (a close keeps buffered values).
       a.inbox.close
+      st = slot_lane_closed(st)
       st = drain(
         a,
         halt(st.active, st.pending, true, st.stats).with(pool: st.pool, slots: st.slots, broken: st.broken),
@@ -1063,6 +1075,7 @@ end
 ## `plain_round` as soon as a second sequence is live (`unlaned`), so batching is as without lanes. A lane whose last
 ## step is issued cannot be handed back (`Generate.lane_suspendable?`): it runs to its end beside the others.
 def round(a: Args, st: State) -> State
+  return slot_round(a, st) if a.slot_lane
   return plain_round(a, st) if !a.lanes
   st = laned_start(a, unlaned(a, st))
   laned = st.active.select { |r| r.lane.some? }
@@ -1186,6 +1199,190 @@ def lane_pass(a: Args, st: State) -> State
   end
 
   st.with(active: active, stats: stats, ended: ended)
+end
+
+## A round of a slotted run with a slot lane (`Args.slot_lane`). While every live sequence has its prompt run and the
+## lane's plan exists, the sequences share one lane (`slot_laned`) and each round takes the next ids of all of them
+## (`slot_lane_pass`): the state of the slots stays on the device and the steps in flight go on while the ids are
+## settled, one round behind. A sequence that arrives, one that has no row left in the room, or a narrower width gives
+## the slots back first (`slot_unlaned`); the prompts and the steps that follow run as without a lane (`plain_round`).
+def slot_round(a: Args, st: State) -> State
+  st = reclaim(a, slot_unlaned(a, st))
+  return st if st.broken.some?
+  st = slot_laned(a, st)
+  return slot_lane_pass(a, st) if st.slot_lane.some?
+  plain_round(a, st)
+end
+
+## `st` with its sequences in a slot lane (`Generate.slot_lane_open`) when there is no lane, every live sequence has its
+## prompt run (so none waits for a prefill) and the plan of the lane step exists (`Generate.slot_lane_ready?`).
+def slot_laned(a: Args, st: State) -> State
+  return st if st.slot_lane.some? or st.slots.none? or st.active.empty?
+  return st if st.active.any? { |r| !r.fed or r.slot < 0 }
+  q = st.slots.unwrap!
+  rows = st.active.map { |r| Generate.LaneRow(slot: r.slot, id: r.last, steps: r.want.max_new - r.ids.size) }
+  return st if !Generate.slot_lane_ready?(a.g, q, rows)
+  kept = st.with(slots: some(q.with(keys: [], values: [])))
+  case Generate.slot_lane_open(a.g, q, rows, a.lane_depth)
+    ok(l) -> kept.with(slot_lane: some(l), stats: st.stats.with(lane_opens: st.stats.lane_opens + 1))
+    error(e) -> lost(a, kept, "serving: the slots are lost: #{e.message}")
+  end
+end
+
+## `st` where the slot lane gave its slots back when it no longer fits its sequences: a sequence has no row in the lane
+## (it arrived, or its steps outran the room), or the live slots need a narrower graph.
+def slot_unlaned(a: Args, st: State) -> State
+  return st if st.slot_lane.none?
+  lane = st.slot_lane.unwrap!
+  fits = !st.active.empty?
+  highest = 0
+  for r in st.active
+    if !r.fed or r.slot < 0 or lane.valid.get(r.slot, 0) <= lane.round
+      fits = false
+    end
+
+    highest = [highest, r.slot].max.unwrap!
+  end
+
+  if ShapeRules.slot_width(highest, lane.capacity) < lane.width
+    fits = false
+  end
+
+  return st if fits
+  slot_unlane(a, st)
+end
+
+## `st` with the slot lane closed when no sequence is live: its slots are given back.
+def parked(a: Args, st: State) -> State
+  return st if st.slot_lane.none? or !st.active.empty?
+  slot_unlane(a, st)
+end
+
+## `st` with the slot lane's slots back (`Generate.slot_lane_suspend`): the ids of the steps that ran ahead go to their
+## sequences as a step's do (`slot_settled`, so a stop id or `max_new` ends the sequence there), and the lengths and
+## positions of the slots are those of the tokens each sequence holds. A lane that cannot give them back lost the
+## slots.
+def slot_unlane(a: Args, st: State) -> State
+  lane = st.slot_lane.unwrap!
+  case Generate.slot_lane_suspend(lane, st.slots.unwrap!)
+    ok(back) ->
+      active = st.active
+      stats = st.stats.with(lane_handovers: st.stats.lane_handovers + 1)
+      ended = st.ended
+      now = Time.monotonic_ms()
+      for ids in back.ahead
+        settled = slot_settled(active, ids, stats, now)
+        active = settled.active
+        stats = settled.stats
+        ended = ended + settled.ended
+      end
+
+      slots = back.slots
+      for r in active
+        held = r.want.prompt.size + r.ids.size - 1
+        slots = slots.with(lengths: slots.lengths.set(r.slot, held), positions: slots.positions.set(r.slot, held))
+      end
+
+      st.with(active: active, stats: stats, ended: ended, slots: some(slots), slot_lane: none)
+    error(e) -> lost(a, st.with(slot_lane: none), "serving: the slots are lost: #{e.message}")
+  end
+end
+
+## `st` without its slot lane, which is closed: every tensor of it is let go, the slots with it.
+def slot_lane_closed(st: State) -> State
+  case st.slot_lane
+    some(l) ->
+      Generate.slot_lane_close(l)
+      st.with(slot_lane: none)
+    none -> st
+  end
+end
+
+## The next ids of the slot lane, one per live sequence: they go to their consumers as a decode step's do
+## (`slot_settled`). A step that failed lost the slots.
+def slot_lane_pass(a: Args, st: State) -> State
+  lane = st.slot_lane.unwrap!
+  before = counted_before(a)
+  t0 = Time.monotonic_ms()
+  case Generate.slot_lane_next(lane)
+    ok(p) ->
+      case p.ids
+        some(ids) ->
+          t1 = Time.monotonic_ms()
+          rows = st.active.select { |r| r.slot >= 0 and r.slot < ids.size and ids[r.slot] >= 0 }
+          stats = st.stats.with(
+            decode_steps: st.stats.decode_steps + 1,
+            total_decode_ms: st.stats.total_decode_ms + [t1 - t0, 0].max.unwrap!,
+          )
+
+          if rows.size >= 2
+            stats = stats.with(pair_runs: stats.pair_runs + 1)
+            if p.lane.width > rows.size
+              stats = stats.with(padded_runs: stats.padded_runs + 1)
+            end
+          end
+
+          moved = Moved(
+            ids: rows.map { |r| ids[r.slot] },
+            caches: rows.map { |_r| Generate.start() },
+            tables: rows.map { |r| r.table },
+            pool: none,
+            slot_of: rows.map { |r| r.slot },
+            width: p.lane.width,
+          )
+
+          number = stats.prefill_requests + stats.decode_steps
+          waited = 0
+          if !rows.empty?
+            waited = t0 - rows[0].last_ms
+          end
+
+          noted(
+            a,
+            t1 - t0,
+            -> { note(a, "decode", rows, moved, waited, t0, t1).with(room: rows.map { |_r| p.lane.room }) },
+            before,
+            number,
+          )
+
+          settled = slot_settled(st.active, ids, stats, t1)
+          st.with(
+            active: settled.active,
+            stats: settled.stats,
+            ended: st.ended + settled.ended,
+            slot_lane: some(p.lane),
+          )
+        none -> lost(a, st.with(slot_lane: none), "serving: the slot lane ended before its sequences did")
+      end
+
+    error(e) -> lost(a, st.with(slot_lane: none), "serving: the slots are lost: #{e.message}")
+  end
+end
+
+## The sequences of `active` that `ids` (one per slot, -1 for none) gives an id: each settles it (`settle_row`), from the
+## last back so that a sequence that ends does not move the ones still to settle.
+def slot_settled(active: List[Live], ids: List[Int], stats: Stats, now: Int) -> Batched
+  at = (0...active.size).select { |i| active[i].slot >= 0 and active[i].slot < ids.size and ids[active[i].slot] >= 0 }
+
+  moved = Moved(
+    ids: at.map { |i| ids[active[i].slot] },
+    caches: at.map { |_i| Generate.start() },
+    tables: at.map { |i| active[i].table },
+    pool: none,
+    slot_of: at.map { |i| active[i].slot },
+  )
+
+  live = active
+  next_stats = stats
+  ended: List[Ended] = []
+  for k in (0...at.size).to_a.reverse
+    settled = settle_row(live[at[k]], moved, k, at[k], live, next_stats, now)
+    live = settled.active
+    next_stats = settled.stats
+    ended = ended + settled.ended
+  end
+
+  Batched(active: live, removed: active.size - live.size, stats: next_stats, ended: ended)
 end
 
 ## Ends the sequence `r`: its cache is finished and its lane, if it has one, is closed.
@@ -1489,6 +1686,7 @@ end
 ## sequence of it. Every active sequence fails with `why`, the pool is closed and a new one takes its place (new empty
 ## slots for the slots); when one cannot be opened the run ends (`State.broken`).
 def lost(a: Args, st: State, why: String) -> State
+  st = slot_lane_closed(st)
   for live in st.active
     _ = live.want.reply.send(Event.Failed(why), 0)
   end
