@@ -692,6 +692,13 @@ def buffers() -> Int
   XlaRaw.buffers()
 end
 
+## What the host asked of the plugin since the process began: the uploads, the readbacks, the runs and the buffers made,
+## then the ns inside the uploads, the readbacks and the runs; zeros without the module. `tools/bench_xla_host.agc` reads it.
+def stats() -> List[Int]
+  return [0, 0, 0, 0, 0, 0, 0] if !loaded?()
+  XlaRaw.stats()
+end
+
 ## The plugin loaded, or an error that says how to install it.
 def usable(op: String) -> Result[Bool] = open_at(try plugin_path(), op)
 

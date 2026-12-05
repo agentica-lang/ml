@@ -137,6 +137,13 @@ an_term xla_result_Program_ok(an_env *env, an_term value);
 
 an_term xla_result_Int_ok(an_env *env, int64_t value);
 
+typedef struct {
+  an_list_builder builder;
+} xla_list_Int_builder;
+void xla_list_Int_begin(an_env *env, xla_list_Int_builder *b, size_t hint);
+void xla_list_Int_push(an_env *env, xla_list_Int_builder *b, int64_t value);
+an_term xla_list_Int_end(an_env *env, xla_list_Int_builder *b);
+
 /* The machine this module was built for: `x86_64`, `aarch64` or `other`. It loads no plugin. */
 an_term xla_arch(an_env *env);
 
@@ -208,6 +215,10 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c);
 /* The free bytes of `device`, its memory limit less what is in use, or -1 when the plugin does not tell its limit
    (our CPU plugin, or `UNIMPLEMENTED`) or there is no such device; another failure of the plugin is an error. */
 an_term xla_free_bytes(an_env *env, int64_t device);
+
+/* What the host asked of the plugin since the process began, for the host-gap benchmark (`tools/bench_xla_host.agc`):
+   the uploads, the readbacks, the runs, the buffers made, then the ns inside the uploads, the readbacks and the runs. */
+an_term xla_stats(an_env *env);
 
 /* How many buffers are alive in the process, for a test. */
 an_term xla_buffers(an_env *env);
@@ -428,6 +439,14 @@ an_term xla_result_Program_ok(an_env *env, an_term value) {
 an_term xla_result_Int_ok(an_env *env, int64_t value) {
   return an_ok(env, an_int(env, value));
 }
+
+void xla_list_Int_begin(an_env *env, xla_list_Int_builder *b, size_t hint) { an_list_begin(env, &b->builder, hint); }
+
+void xla_list_Int_push(an_env *env, xla_list_Int_builder *b, int64_t value) {
+  an_list_push(env, &b->builder, an_int(env, value));
+}
+
+an_term xla_list_Int_end(an_env *env, xla_list_Int_builder *b) { return an_list_end(env, &b->builder); }
 
 static an_term xla_native_arch(an_env *env, int argc, const an_term *argv) {
   (void)argc;
@@ -651,6 +670,12 @@ static an_term xla_native_free_bytes(an_env *env, int argc, const an_term *argv)
   return xla_free_bytes(env, a0);
 }
 
+static an_term xla_native_stats(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  (void)argv;
+  return xla_stats(env);
+}
+
 static an_term xla_native_buffers(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   (void)argv;
@@ -688,6 +713,7 @@ static const an_function xla_native_functions[] = {
   {"arg", "(Call, Buffer) -> Result[Void]", xla_native_arg, AN_SHORT},
   {"execute", "(Call) -> Result[List[Buffer]]", xla_native_execute, AN_DIRTY},
   {"free_bytes", "(Int) -> Result[Int]", xla_native_free_bytes, AN_SHORT},
+  {"stats", "() -> List[Int]", xla_native_stats, AN_SHORT},
   {"buffers", "() -> Int", xla_native_buffers, AN_SHORT},
   {"compiles", "() -> Int", xla_native_compiles, AN_SHORT},
   {"compile_peak", "() -> Int", xla_native_compile_peak, AN_SHORT},
@@ -701,5 +727,5 @@ static const an_function xla_native_functions[] = {
     {"Program", sizeof(struct xla_Program_state), XLA_Program_FREE}, \
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 21, NULL, 0, xla_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 22, NULL, 0, xla_native_resources, 3, LOAD)
 #endif

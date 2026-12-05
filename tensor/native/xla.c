@@ -56,6 +56,20 @@ static int64_t opened_cpu_devices;
 static const PJRT_Api *initialized; /* the plugin whose Plugin_Initialize ran, under `open_lock` */
 static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
 
+/* What the host asked of the plugin since the process began, for the host-gap benchmark (`xla_stats`): the
+   counts and the ns spent inside the plugin's calls. Atomic and relaxed, one clock read at each end of a call. */
+enum { ST_UPLOADS, ST_READBACKS, ST_EXECUTES, ST_BUFFERS, ST_UPLOAD_NS, ST_READBACK_NS, ST_EXECUTE_NS, ST_COUNT };
+static int64_t stats[ST_COUNT];
+
+static void stat_add(int what, int64_t n) { __atomic_add_fetch(&stats[what], n, __ATOMIC_RELAXED); }
+
+static int64_t now_ns(void) {
+  struct timespec t;
+
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
 /* Neuron's plugin (C++, no Python) reads NEURON_CC_FLAGS for `neuronx-cc`, and its compile cache keys a module by a
    hash of the flags; that it reads the variable at each compile, not once, is still to be checked on inf2 (ml#490).
    So a compile whose flags differ from `opened_cc_flags` sets the variable to them and puts the opened value back
@@ -219,6 +233,7 @@ static struct buffer *buffer_new(PJRT_Buffer *pb, int64_t device) {
   b->b = pb;
   b->device = device;
   __atomic_add_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
+  stat_add(ST_BUFFERS, 1);
   return b;
 }
 
@@ -790,8 +805,11 @@ static bool upload_buffer(an_env *env, const void *bytes, int dtype, const int64
       .host_buffer_semantics = PJRT_HostBufferSemantics_kImmutableOnlyDuringCall,
       .device = devices[device],
   };
+  int64_t started = now_ns();
   err = a->PJRT_Client_BufferFromHostBuffer(&args);
   if (err == NULL) err = await_event(args.done_with_host_buffer);
+  stat_add(ST_UPLOADS, 1);
+  stat_add(ST_UPLOAD_NS, now_ns() - started);
   if (err != NULL) {
     if (args.buffer != NULL) {
       buffer_drop(a, args.buffer);
@@ -1125,8 +1143,11 @@ an_term xla_readback(an_env *env, struct xla_Buffer_state *b) {
                                       .src = b->buffer->b,
                                       .dst = bytes,
                                       .dst_size = (size_t)count * SIZES[dtype]};
+  int64_t started = now_ns();
   err = a->PJRT_Buffer_ToHostBuffer(&th);
   if (err == NULL) err = await_event(th.event);
+  stat_add(ST_READBACKS, 1);
+  stat_add(ST_READBACK_NS, now_ns() - started);
   if (err != NULL) {
     free(bytes);
     return pjrt_failed(env, err, "readback");
@@ -1603,6 +1624,7 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
                                            .device_complete_events = done,
                                            .execute_device =
                                                c->program->device == ANY_DEVICE ? devices[c->device] : NULL};
+  int64_t started = now_ns();
   err = a->PJRT_LoadedExecutable_Execute(&ex);
   for (d = 0; d < parts; d++) {
     waited = await_event(done[d]);
@@ -1613,6 +1635,8 @@ an_term xla_execute(an_env *env, struct xla_Call_state *c) {
       message_of(a, waited, ignored, sizeof ignored);
     }
   }
+  stat_add(ST_EXECUTES, 1);
+  stat_add(ST_EXECUTE_NS, now_ns() - started);
   free(args);
   free(kept);
   free(arg_lists);
@@ -1677,6 +1701,15 @@ an_term xla_free_bytes(an_env *env, int64_t device) {
   }
   if (!m.bytes_limit_is_set || m.bytes_limit <= 0) return xla_result_Int_ok(env, -1);
   return xla_result_Int_ok(env, m.bytes_limit > m.bytes_in_use ? m.bytes_limit - m.bytes_in_use : 0);
+}
+
+an_term xla_stats(an_env *env) {
+  xla_list_Int_builder out;
+  int i;
+
+  xla_list_Int_begin(env, &out, ST_COUNT);
+  for (i = 0; i < ST_COUNT; i++) xla_list_Int_push(env, &out, __atomic_load_n(&stats[i], __ATOMIC_RELAXED));
+  return xla_list_Int_end(env, &out);
 }
 
 an_term xla_buffers(an_env *env) { return an_int(env, __atomic_load_n(&live_buffers, __ATOMIC_RELAXED)); }

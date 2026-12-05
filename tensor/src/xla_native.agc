@@ -90,6 +90,9 @@ extern module "xla"
   ## The free bytes of `device`, its memory limit less what is in use, or -1 when the plugin does not tell its limit
   ## (our CPU plugin, or `UNIMPLEMENTED`) or there is no such device; another failure of the plugin is an error.
   def free_bytes(device: Int) -> Result[Int]
+  ## What the host asked of the plugin since the process began, for the host-gap benchmark (`tools/bench_xla_host.agc`):
+  ## the uploads, the readbacks, the runs, the buffers made, then the ns inside the uploads, the readbacks and the runs.
+  def stats() -> List[Int]
   ## How many buffers are alive in the process, for a test.
   def buffers() -> Int
   ## How many programs the process has compiled (the misses of the cache), for a test.
