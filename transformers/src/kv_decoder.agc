@@ -279,7 +279,11 @@ end
 ## a sequence whose prompt ran, which a server keeps between its rounds.
 type Lane = DecodeLane.Lane[Tensor.Tensor, Carry, Xla.Started, Xla.Reading]
 
-type Pulled = DecodeLane.Pulled[Tensor.Tensor, Carry, Xla.Started, Xla.Reading]
+## What `lane_next` gives: the lane after it and the next id, none when the lane ended.
+struct Pulled
+  lane: Lane
+  id: Optional[Int]
+end
 
 ## What `lane_suspend` gives back: the cache of the sequence after the steps the lane ran, and the ids of the steps that
 ## were not given out (`lane_next`), the last of which is the id to feed next.
@@ -737,7 +741,13 @@ def lane_open[M](g: Core[M], cache: Cache, token: Int, remaining: Int, depth: In
 end
 
 ## The next id of `lane` and the lane after it (`DecodeLane.next`): none when it ended, an error when a step failed.
-def lane_next(lane: Lane) -> Result[Pulled] = DecodeLane.next(lane)
+def lane_next(lane: Lane) -> Result[Pulled]
+  p = try DecodeLane.next(lane)
+  case p.ids
+    some(ids) -> ok(Pulled(lane: p.lane, id: some(ids[0])))
+    none -> ok(Pulled(lane: p.lane, id: none))
+  end
+end
 
 ## Whether `lane_suspend` can still give the sequence back (`DecodeLane.suspendable?`).
 def lane_suspendable?(lane: Lane) -> Bool = DecodeLane.suspendable?(lane)
