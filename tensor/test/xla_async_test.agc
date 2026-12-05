@@ -134,6 +134,38 @@ def test_a_started_run_needs_a_function_without_the_flag_of_an_index() -> Result
   ok()
 end
 
+## These need no plugin: a run is started on XLA only, over arguments of the shapes it was compiled for.
+def test_a_run_is_started_only_on_xla_over_the_arguments_it_was_compiled_for() -> Result[Void]
+  x = try Support.floats([1.0, 2.0, 3.0], [3], Support.REF)
+  doubled = try Trace.compile([Trace.spec_of(x)], ->(xs: List[Tensor.Tensor]) { twice(xs) }, checked: false)
+  refused = Trace.start(doubled, [x])
+  try Test.error?(refused)
+  try Test.assert(refused.message.include?("compiled on XLA"), refused.message)
+  other = try Support.floats([1.0, 2.0], [2], Support.REF)
+  try Test.error?(Trace.start(doubled, [other]))
+  try Test.error?(Trace.start(doubled, []))
+  ran = try Trace.run(doubled, [x])
+  try Test.eq(
+    try Tensor.to_list(ran[0]),
+    [Tensor.Values.Float(3.0), Tensor.Values.Float(5.0), Tensor.Values.Float(7.0)],
+  )
+
+  Trace.close(doubled)
+  ok()
+end
+
+## What the host asked of the plugin is seven counts, and only grows.
+def test_the_host_counters_are_seven_values_that_only_grow() -> Result[Void]
+  before = Xla.stats()
+  try Test.eq(before.size, 7)
+  after = Xla.stats()
+  for i in 0...7
+    try Test.assert(after[i] >= before[i] and before[i] >= 0, "counter #{i}: #{before[i]} then #{after[i]}")
+  end
+
+  ok()
+end
+
 ## Closes the tensors of a started run that nobody reads.
 def drop(ts: List[Tensor.Tensor]) -> Void
   for t in ts
