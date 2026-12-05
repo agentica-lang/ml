@@ -89,6 +89,34 @@ def warm_run(dir: String, limits: Serving.Limits, backends: List[Tensor.Backend]
   ok(padded)
 end
 
+## The warm-up compiles the slot lane's step (`Generate.slot_lane_key`) for every width of the run, in the room of the
+## context, so a sealed server never compiles one while it serves.
+def test_the_warm_up_compiles_the_slot_lane_of_every_width() -> Result[Void]
+  return ok() if !try xla_present()
+  with_chat do |dir|
+    limits = Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4)
+    running = try Server.start(
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      limits,
+      Server.Auth(),
+      Server.xla_backends().take(1),
+      warm: 64,
+    )
+
+    r = running.replicas[0]
+    room = Server.warm_rooms(64, r.model.config.max_position_embeddings).last
+    keys = (try Generate.plan_texts(r.generator)).keys
+    wanted = Serving.widths(r.generator, limits).map { |w| Generate.slot_lane_key(w, room, 4) }
+    missing = wanted.select { |k| !keys.include?(k) }
+    stop = Server.stop(running)
+    try Test.assert(missing.empty?, "no slot lane step for #{missing} in #{keys}")
+    stop
+  end
+end
+
 ## True when our XLA plugin loads; with `TENSOR_REQUIRE_XLA` set, a missing one is an error, never a pass.
 def xla_present() -> Result[Bool]
   return ok(true) if Tensor.available(Tensor.Backend.Xla(Tensor.xla_device()))
