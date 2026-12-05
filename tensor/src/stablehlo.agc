@@ -1083,7 +1083,7 @@ end
 
 def ir_type(shape: List[Int], dtype: Types.Dtype) -> Result[IR.TensorType]
   case dtype
-    Types.Dtype.F8E4M3FN -> ok(IR.TensorType(shape: shape, element: IR.Element.F8E4M3FN))
+    Types.Dtype.F8E4M3 -> ok(IR.TensorType(shape: shape, element: IR.Element.F8E4M3))
     Types.Dtype.F16 -> ok(IR.TensorType(shape: shape, element: IR.Element.F16))
     Types.Dtype.BF16 -> ok(IR.TensorType(shape: shape, element: IR.Element.BF16))
     Types.Dtype.F32 -> ok(IR.TensorType(shape: shape, element: IR.Element.F32))
@@ -2103,7 +2103,7 @@ def nan(dtype: Types.Dtype) -> Result[String]
     Types.Dtype.F32 -> ok("0x7FC00000")
     Types.Dtype.F16 -> ok("0x7E00")
     Types.Dtype.BF16 -> ok("0x7FC0")
-    Types.Dtype.F8E4M3FN -> ok("0x7F")
+    Types.Dtype.F8E4M3 -> ok("0x7C")
     Types.Dtype.F64 -> ok("0x7FF8000000000000")
     _ -> error("#{Types.dtype_name(dtype)} has no NaN")
   end
@@ -2114,6 +2114,7 @@ def infinity(dtype: Types.Dtype, negative: Bool) -> Result[String]
     Types.Dtype.F32 -> ok(sign(negative, "0xFF800000", "0x7F800000"))
     Types.Dtype.F16 -> ok(sign(negative, "0xFC00", "0x7C00"))
     Types.Dtype.BF16 -> ok(sign(negative, "0xFF80", "0x7F80"))
+    Types.Dtype.F8E4M3 -> ok(sign(negative, "0xF8", "0x78"))
     Types.Dtype.F64 -> ok(sign(negative, "0xFFF0000000000000", "0x7FF0000000000000"))
     _ -> error("#{Types.dtype_name(dtype)} has no infinity")
   end
@@ -2127,7 +2128,7 @@ end
 # `Bool` is a one-bit unsigned integer to `compare`.
 def compare_type(dtype: Types.Dtype) -> String
   case dtype
-    Types.Dtype.F8E4M3FN -> "FLOAT"
+    Types.Dtype.F8E4M3 -> "FLOAT"
     Types.Dtype.F32 -> "FLOAT"
     Types.Dtype.F16 -> "FLOAT"
     Types.Dtype.BF16 -> "FLOAT"

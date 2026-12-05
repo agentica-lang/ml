@@ -32,15 +32,16 @@
 #include <unistd.h>
 
 /* The dtype codes of `src/xla.agc` (`code_of`), in order. */
-enum { DT_F32, DT_F64, DT_I32, DT_I64, DT_I16, DT_I8, DT_U8, DT_BOOL, DT_F16, DT_BF16, DT_F8E4M3FN, DT_COUNT };
+enum { DT_F32, DT_F64, DT_I32, DT_I64, DT_I16, DT_I8, DT_U8, DT_BOOL, DT_F16, DT_BF16, DT_F8E4M3, DT_COUNT };
 static const PJRT_Buffer_Type TYPES[DT_COUNT] = {
     PJRT_Buffer_Type_F32, PJRT_Buffer_Type_F64, PJRT_Buffer_Type_S32, PJRT_Buffer_Type_S64,
     PJRT_Buffer_Type_S16, PJRT_Buffer_Type_S8,  PJRT_Buffer_Type_U8,  PJRT_Buffer_Type_PRED,
-    PJRT_Buffer_Type_F16, PJRT_Buffer_Type_BF16, PJRT_Buffer_Type_F8E4M3FN,
+    PJRT_Buffer_Type_F16, PJRT_Buffer_Type_BF16, PJRT_Buffer_Type_F8E4M3,
 };
 static const size_t SIZES[DT_COUNT] = {4, 8, 4, 8, 2, 1, 1, 1, 2, 2, 1};
 
 #define MAX_RANK 16
+#define FP8_MAX 240.0f
 
 /* Set once by `xla_open`, under `open_lock`; `api` is published last (release), so a reader that sees it sees the
    client and the devices. */
@@ -707,24 +708,25 @@ static uint16_t bf16_bits(double x) {
   return (uint16_t)(sign | b);
 }
 
-static uint8_t fp8_bits(float x) {
-  uint32_t bits, magnitude, exponent, rounded, shift, significand;
+static uint8_t fp8_bits(double x) {
+  uint64_t bits, magnitude, rounded, significand;
+  unsigned exponent, shift;
   uint8_t sign;
 
   memcpy(&bits, &x, sizeof bits);
-  magnitude = bits & UINT32_C(0x7fffffff);
-  sign = (uint8_t)((bits >> 24) & 0x80);
-  if (magnitude > UINT32_C(0x7f800000)) return sign | 0x7f;
-  if (magnitude >= UINT32_C(0x43e00000)) return sign | 0x7e;
-  exponent = magnitude >> 23;
-  if (exponent >= 121) {
-    rounded = ((magnitude + 0x7ffff + ((magnitude >> 20) & 1)) >> 20) - (120 * 8);
-  } else if (exponent >= 117) {
-    shift = 141 - exponent;
-    significand = (magnitude & 0x7fffff) | 0x800000;
-    rounded = (significand + (UINT32_C(1) << (shift - 1)) - 1 + ((significand >> shift) & 1)) >> shift;
+  magnitude = bits & UINT64_C(0x7fffffffffffffff);
+  sign = (uint8_t)((bits >> 56) & 0x80);
+  if (magnitude > UINT64_C(0x7ff0000000000000)) return sign | 0x7c;
+  if (magnitude == UINT64_C(0x7ff0000000000000)) return sign | 0x78;
+  if (x >= FP8_MAX || x <= -FP8_MAX) return sign | 0x77;
+  exponent = (unsigned)(magnitude >> 52);
+  if (exponent < 1013) return sign;
+  if (exponent >= 1017) {
+    rounded = ((magnitude + 0xffffffffffff + ((magnitude >> 49) & 1)) >> 49) - (1016 * 8);
   } else {
-    rounded = 0;
+    shift = 1066 - exponent;
+    significand = (magnitude & UINT64_C(0xfffffffffffff)) | UINT64_C(0x10000000000000);
+    rounded = (significand + (UINT64_C(1) << (shift - 1)) - 1 + ((significand >> shift) & 1)) >> shift;
   }
   return sign | (uint8_t)rounded;
 }
@@ -735,7 +737,7 @@ static float fp8_value(uint8_t bits) {
   uint8_t mantissa = bits & 7;
 
   if (exponent == 0) return (sign ? -0x1p-9f : 0x1p-9f) * mantissa;
-  if (exponent == 15 && mantissa == 7) return NAN;
+  if (exponent == 15) return ff_half(sign | 0x7c00 | ((uint16_t)mantissa << 7));
   return ff_half(sign | ((uint16_t)(exponent + 8) << 10) | ((uint16_t)mantissa << 7));
 }
 
@@ -750,7 +752,7 @@ static void store(void *bytes, int dtype, int64_t i, double x) {
   case DT_U8: ((uint8_t *)bytes)[i] = (uint8_t)x; break;
   case DT_F16: ((uint16_t *)bytes)[i] = half_bits(x); break;
   case DT_BF16: ((uint16_t *)bytes)[i] = bf16_bits(x); break;
-  case DT_F8E4M3FN: ((uint8_t *)bytes)[i] = fp8_bits((float)x); break;
+  case DT_F8E4M3: ((uint8_t *)bytes)[i] = fp8_bits(x); break;
   default: ((uint8_t *)bytes)[i] = x != 0.0; break;
   }
 }
@@ -766,7 +768,7 @@ static double load(const void *bytes, int dtype, int64_t i) {
   case DT_U8: return (double)((const uint8_t *)bytes)[i];
   case DT_F16: return (double)ff_half(((const uint16_t *)bytes)[i]);
   case DT_BF16: return (double)ff_bfloat(((const uint16_t *)bytes)[i]);
-  case DT_F8E4M3FN: return (double)fp8_value(((const uint8_t *)bytes)[i]);
+  case DT_F8E4M3: return (double)fp8_value(((const uint8_t *)bytes)[i]);
   default: return ((const uint8_t *)bytes)[i] ? 1.0 : 0.0;
   }
 }
@@ -954,7 +956,7 @@ an_term xla_load_fp8(an_env *env, ng_str path, int64_t offset, xla_list_Int shap
   rows = part[0];
   width = dims[1];
   values = calloc((size_t)(rows * width), sizeof *values);
-  packed = host(elements, DT_F8E4M3FN);
+  packed = host(elements, DT_F8E4M3);
   scales = host(rows, DT_F32);
   if (values == NULL || packed == NULL || scales == NULL) {
     failure = failed(env, "out of memory");
@@ -977,14 +979,14 @@ an_term xla_load_fp8(an_env *env, ng_str path, int64_t offset, xla_list_Int shap
       if (x < 0.0f) x = -x;
       if (x > max) max = x;
     }
-    scales[row] = max / 448.0f;
+    scales[row] = max / FP8_MAX;
     if (scales[row] < 0x1p-126f) scales[row] = 0x1p-126f;
     for (col = 0; col < part[1]; col++)
-      packed[col * rows + row] = fp8_bits(source[first[1] + col] / scales[row]);
+      packed[col * rows + row] = fp8_bits((double)source[first[1] + col] / scales[row]);
   }
   dims[0] = part[1];
   dims[1] = rows;
-  if (!upload_buffer(env, packed, DT_F8E4M3FN, dims, 2, device, &weight_buf, &failure)) goto done;
+  if (!upload_buffer(env, packed, DT_F8E4M3, dims, 2, device, &weight_buf, &failure)) goto done;
   if (!upload_buffer(env, scales, DT_F32, &rows, 1, device, &scale_buf, &failure)) {
     buffer_release(weight_buf);
     goto done;

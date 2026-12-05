@@ -1505,7 +1505,7 @@ end
 private
 
 def holds(dtype: Types.Dtype) -> Result[Void]
-  if dtype == Types.Dtype.BF16 or dtype == Types.Dtype.F8E4M3FN
+  if dtype == Types.Dtype.BF16 or dtype == Types.Dtype.F8E4M3
     return error("the reference backend does not hold #{Types.dtype_name(dtype)}")
   end
 

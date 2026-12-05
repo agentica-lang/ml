@@ -218,10 +218,6 @@ def from_list(
       )
     end
 
-    if dtype == Types.Dtype.F8E4M3FN and x.abs > 448.0
-      return error("from_list: the value #{x} at element #{values.size} is outside what F8E4M3FN holds (up to 448)")
-    end
-
     values = values.push(x)
   end
 
@@ -770,7 +766,7 @@ def fp8_part(
   held = try XlaRaw.load_fp8(path, offset, shape, Types.file_code(format), part, start, index)
   ok(
     ScaledWeight(
-      weight: tensor_of(device, part.reverse, Types.Dtype.F8E4M3FN, held[0]),
+      weight: tensor_of(device, part.reverse, Types.Dtype.F8E4M3, held[0]),
       scale: tensor_of(device, [part[0]], Types.Dtype.F32, held[1]),
     ),
   )
@@ -805,7 +801,7 @@ def load_fp8_group(
   weight = try parts(
     devices,
     shape.reverse,
-    Types.Dtype.F8E4M3FN,
+    Types.Dtype.F8E4M3,
     axis.map { |a| 1 - a },
     ->(k: Int) { ok(held[k].weight) },
   )
@@ -1035,7 +1031,7 @@ def code_of(dtype: Types.Dtype, op: String) -> Result[Int]
     Types.Dtype.Bool -> ok(7)
     Types.Dtype.F16 -> ok(8)
     Types.Dtype.BF16 -> ok(9)
-    Types.Dtype.F8E4M3FN -> ok(10)
+    Types.Dtype.F8E4M3 -> ok(10)
     _ -> error("#{op}: the XLA backend holds no #{Types.dtype_name(dtype)} tensor")
   end
 end

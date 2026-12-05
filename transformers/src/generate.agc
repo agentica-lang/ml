@@ -1243,7 +1243,7 @@ def half_weights?(m: Qwen3.Qwen3) -> Bool
     dense = dense + [a.query, a.key, a.value, a.output, b.mlp.up, b.mlp.down]
   end
 
-  dense.any? { |d| [Tensor.Dtype.BF16, Tensor.Dtype.F8E4M3FN].include?(Tensor.dtype(d.w)) }
+  dense.any? { |d| [Tensor.Dtype.BF16, Tensor.Dtype.F8E4M3].include?(Tensor.dtype(d.w)) }
 end
 
 ## The step: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose

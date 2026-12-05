@@ -34,7 +34,7 @@ enum Dtype
   Q8_0
   Q4_K
   Q6_K
-  F8E4M3FN
+  F8E4M3
 end
 
 ## The formats `Tensor.from_file` reads: little-endian IEEE binary32, binary16
@@ -384,7 +384,7 @@ def is_float_dtype(dtype: Dtype) -> Bool
     Dtype.F32 -> true
     Dtype.F16 -> true
     Dtype.BF16 -> true
-    Dtype.F8E4M3FN -> true
+    Dtype.F8E4M3 -> true
     Dtype.F64 -> true
     _ -> false
   end
@@ -408,7 +408,7 @@ def dtype_name(dtype: Dtype) -> String
     Dtype.F32 -> "F32"
     Dtype.F16 -> "F16"
     Dtype.BF16 -> "BF16"
-    Dtype.F8E4M3FN -> "F8E4M3FN"
+    Dtype.F8E4M3 -> "F8E4M3"
     Dtype.Q8_0 -> "Q8_0"
     Dtype.Q4_K -> "Q4_K"
     Dtype.Q6_K -> "Q6_K"
@@ -515,7 +515,7 @@ def float_to_value(x: Float, dtype: Dtype) -> Result[Values]
     Dtype.F32 -> ok(Values.Float(x))
     Dtype.F16 -> ok(Values.Float(x))
     Dtype.BF16 -> ok(Values.Float(x))
-    Dtype.F8E4M3FN -> ok(Values.Float(x))
+    Dtype.F8E4M3 -> ok(Values.Float(x))
     Dtype.Q8_0 -> ok(Values.Float(x))
     Dtype.Q4_K -> ok(Values.Float(x))
     Dtype.Q6_K -> ok(Values.Float(x))

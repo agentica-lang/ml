@@ -1214,7 +1214,7 @@ def weights_from(name: String) -> Result[Tensor.Dtype]
     "f32" -> ok(Tensor.Dtype.F32)
     "bf16" -> ok(Tensor.Dtype.BF16)
     "f16" -> ok(Tensor.Dtype.F16)
-    "fp8" -> ok(Tensor.Dtype.F8E4M3FN)
+    "fp8" -> ok(Tensor.Dtype.F8E4M3)
     _ -> error("expected f32, bf16, f16 or fp8 for --weights, got #{name}")
   end
 end

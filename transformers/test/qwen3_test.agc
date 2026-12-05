@@ -104,9 +104,9 @@ end
 def test_fp8_qwen3_weights_require_xla() -> Result[Void]
   with_peer do |dir|
     for backend in [S.REF, Tensor.Backend.Ggml(Tensor.Device.Cpu), Tensor.Backend.Torch(Tensor.Device.Cpu)]
-      r = Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F8E4M3FN)
+      r = Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F8E4M3)
       try Test.error?(r)
-      try Test.eq(r.message, "weights: F8E4M3FN needs the XLA backend")
+      try Test.eq(r.message, "weights: F8E4M3 needs the XLA backend")
     end
 
     ok()

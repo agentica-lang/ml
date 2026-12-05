@@ -316,7 +316,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.string(defaults, "log-level"), "info")
   try Test.error?(Server.debug_from("loud"))
   try Test.eq(try Server.weights_from(OP.string(defaults, "weights")), Tensor.Dtype.F32)
-  try Test.eq(try Server.weights_from("fp8"), Tensor.Dtype.F8E4M3FN)
+  try Test.eq(try Server.weights_from("fp8"), Tensor.Dtype.F8E4M3)
   try Test.error?(Server.weights_from("f8"))
   try Test.eq(OP.optional_string(defaults, "api-key-env"), none)
   try Test.eq(OP.flag(defaults, "no-auth"), false)

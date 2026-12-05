@@ -63,8 +63,8 @@ end
 
 def fp8_split(dir: String, devices: List[Tensor.Device]) -> Result[String]
   Native.arena do
-    one = try Qwen3.open("#{dir}/tiny", Tensor.Backend.Xla(devices[0]), Tensor.Dtype.F8E4M3FN)
-    split = try Qwen3.open("#{dir}/tiny", Tensor.Backend.Xla(Tensor.Device.Group(devices)), Tensor.Dtype.F8E4M3FN)
+    one = try Qwen3.open("#{dir}/tiny", Tensor.Backend.Xla(devices[0]), Tensor.Dtype.F8E4M3)
+    split = try Qwen3.open("#{dir}/tiny", Tensor.Backend.Xla(Tensor.Device.Group(devices)), Tensor.Dtype.F8E4M3)
     prompt = [1, 5, 2]
     want = try values(try Qwen3.run(one, [prompt]))
     got = try values(try Qwen3.run(split, [prompt]))

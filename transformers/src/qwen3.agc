@@ -277,10 +277,10 @@ def load(
 ) -> Result[Qwen3]
   config = try with_head_dim(config)
   try check_config(config)
-  if weights == Tensor.Dtype.F8E4M3FN
+  if weights == Tensor.Dtype.F8E4M3
     case backend
       Tensor.Backend.Xla(_) -> nil
-      _ -> return error("weights: F8E4M3FN needs the XLA backend")
+      _ -> return error("weights: F8E4M3 needs the XLA backend")
     end
   end
 
@@ -476,7 +476,7 @@ def loaded_weights(
   side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
   table = "#{root}.embed_tokens.weight"
   outer = weights
-  if weights == Tensor.Dtype.F8E4M3FN
+  if weights == Tensor.Dtype.F8E4M3
     outer = Tensor.Dtype.BF16
   end
 

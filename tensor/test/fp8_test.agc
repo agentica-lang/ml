@@ -5,14 +5,14 @@ import Trace from "../src/trace"
 private
 
 def test_reference_and_torch_refuse_fp8_storage() -> Result[Void]
-  dtype = Tensor.Dtype.F8E4M3FN
+  dtype = Tensor.Dtype.F8E4M3
   value = Tensor.Values.Float(1.0)
   reference = Tensor.Backend.Reference
   torch = Tensor.Backend.Torch(Tensor.Device.Cpu)
   for backend in [reference, torch]
-    message = "torch backend holds no F8E4M3FN tensor"
+    message = "torch backend holds no F8E4M3 tensor"
     if backend == reference
-      message = "reference backend does not hold F8E4M3FN"
+      message = "reference backend does not hold F8E4M3"
     end
 
     for r in [
@@ -40,7 +40,7 @@ end
 
 def test_ggml_refuses_fp8_storage_and_traced_casts_to_fp8() -> Result[Void]
   return ok() if (try Files.devices([Tensor.Device.Cpu])).empty?
-  dtype = Tensor.Dtype.F8E4M3FN
+  dtype = Tensor.Dtype.F8E4M3
   backend = Tensor.Backend.Ggml(Tensor.Device.Cpu)
   value = Tensor.Values.Float(1.0)
   for r in [
@@ -49,7 +49,7 @@ def test_ggml_refuses_fp8_storage_and_traced_casts_to_fp8() -> Result[Void]
     Tensor.from_list([value], [1], dtype, backend),
   ]
     try Test.error?(r)
-    try Test.assert(r.message.include?("ggml backend holds no F8E4M3FN tensor"), r.message)
+    try Test.assert(r.message.include?("ggml backend holds no F8E4M3 tensor"), r.message)
   end
 
   t = try Tensor.ones([1], Tensor.Dtype.F32, backend)
@@ -58,6 +58,6 @@ def test_ggml_refuses_fp8_storage_and_traced_casts_to_fp8() -> Result[Void]
   try Test.assert(eager.message.include?("to_dtype does not run eagerly on the ggml backend"), eager.message)
   r = Trace.eval([t], ->(xs: List[Tensor.Tensor]) { Tensor.to_dtype(xs[0], dtype) })
   try Test.error?(r)
-  try Test.assert(r.message.include?("has dtype F8E4M3FN"), r.message)
+  try Test.assert(r.message.include?("has dtype F8E4M3"), r.message)
   Test.eq(try Tensor.to_list(t), [value])
 end

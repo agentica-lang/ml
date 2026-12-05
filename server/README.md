@@ -46,7 +46,8 @@ batched, the reference backend's text).
 
 `--weights` defaults to `f32`. On XLA, `--weights bf16` and `--weights f16` load the big matrices as half weights.
 With BF16, Qwen3-8B fits when split across the two NeuronCores of an inf2. `--weights fp8` quantizes the attention
-and MLP projections on XLA to E4M3FN at load time, with an F32 scale per output channel. The embedding table and
+and MLP projections on XLA to E4M3 at load time, with an F32 scale of `absmax / 240` per output channel and a
+positive scale floor. The embedding table and
 output head use the BF16 weight policy. Compilation depends on the weight type, so use the same `--weights` for
 `--prepare` and `--require-precompiled`.
 

@@ -162,10 +162,10 @@ def dense(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   split: Optional[Int] = none,
 ) -> Result[Nn.Dense]
-  if weights == Tensor.Dtype.F8E4M3FN
+  if weights == Tensor.Dtype.F8E4M3
     case backend
       Tensor.Backend.Xla(device) -> return Native.arena do fp8_dense(c, prefix, device, split) end
-      _ -> return error("weights: F8E4M3FN needs the XLA backend")
+      _ -> return error("weights: F8E4M3 needs the XLA backend")
     end
   end
 

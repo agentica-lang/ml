@@ -738,7 +738,7 @@ def exact(dtype: Types.Dtype) -> Bool
     Types.Dtype.F64 -> false
     Types.Dtype.F16 -> false
     Types.Dtype.BF16 -> false
-    Types.Dtype.F8E4M3FN -> false
+    Types.Dtype.F8E4M3 -> false
     Types.Dtype.I64 -> false
     _ -> !Types.is_quantized_dtype(dtype)
   end

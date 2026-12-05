@@ -21,7 +21,7 @@ def compare() -> Result[Void]
   tok = try Bpe.open("#{dir}/tokenizer.json")
   prompt = try Bpe.encode(tok, "The capital of France is")
   bf16 = try greedy(dir, prompt, Tensor.Dtype.BF16)
-  fp8 = try greedy(dir, prompt, Tensor.Dtype.F8E4M3FN)
+  fp8 = try greedy(dir, prompt, Tensor.Dtype.F8E4M3)
   try Test.eq(bf16.size, 32)
   try Test.eq(fp8.size, 32)
   matches = (0...32).select { |i| bf16[i] == fp8[i] }

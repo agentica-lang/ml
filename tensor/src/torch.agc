@@ -890,7 +890,7 @@ end
 
 ## The one device libtorch's CPU release serves, and the module it needs.
 def ready(device: Types.Device, op: String, dtype: Types.Dtype = Types.Dtype.F32) -> Result[Bool]
-  return error("#{op}: the torch backend holds no #{TorchDtypes.name(dtype)} tensor") if dtype == Types.Dtype.F8E4M3FN
+  return error("#{op}: the torch backend holds no #{TorchDtypes.name(dtype)} tensor") if dtype == Types.Dtype.F8E4M3
 
   case device
     Types.Device.Cpu -> usable(op)
