@@ -594,7 +594,7 @@ def slot_lane_ready?(g: Generator, slots: Slots, rows: List[LaneRow]) -> Bool
   for r in rows
     return false if r.slot < 0 or r.slot >= slots.lengths.size or seen.include?(r.slot) or r.steps < 1
     return false if slots.lengths[r.slot] < 0 or slots.positions[r.slot] != slots.lengths[r.slot]
-    return false if slots.positions[r.slot] >= room or slots.positions[r.slot] >= c.stepper.limit
+    return false if slots.positions[r.slot] >= room - 1 or slots.positions[r.slot] >= c.stepper.limit - 1
     return false if !Stepping.check_ids(c.stepper.limit, c.stepper.vocab, slots.lengths[r.slot], [r.id]).ok?
     seen = seen.push(r.slot)
   end
@@ -602,12 +602,19 @@ def slot_lane_ready?(g: Generator, slots: Slots, rows: List[LaneRow]) -> Bool
   Stepping.ready?(c.plans, slot_lane_key(lane_width(rows, slots.lengths.size), room, slots.lengths.size))
 end
 
+def slot_lane_compiled?(g: Generator, slots: Slots, rows: List[LaneRow]) -> Bool
+  Stepping.compiled?(
+    g.plans,
+    slot_lane_key(lane_width(rows, slots.lengths.size), slot_room(slots), slots.lengths.size),
+  )
+end
+
 ## A decode of `rows` over `slots` that keeps its state on the device and its steps in flight (`depth` of them), as
 ## `KvDecoder.lane_open` does for a sequence: every step takes the ids of the one before on the device and derives the
 ## positions and the places of its writes from them, so a round uploads nothing and reads back one vector of ids. The
 ## first `slot_lane_next` is the step after the rows' `id`s. The tensors of `slots` go to the lane: the caller keeps
 ## its lengths and positions, and gets the tensors back from `slot_lane_suspend`. A sequence stops at its `steps`, or
-## at the last row of the room, and a stopped one repeats its last id and writes at its last position, so the steps a
+## before the last row of the room, and a stopped one repeats its last id and writes at its next feed position, so the steps a
 ## caller does not follow with a settle (a sequence that ended on a stop id) cost nothing but the same graph. A refusal
 ## before the first step (`slot_lane_ready?`) leaves `slots` with the caller; after it the lane has them, also when this
 ## fails.
@@ -623,7 +630,7 @@ def slot_lane_open(g: Generator, slots: Slots, rows: List[LaneRow], depth: Int) 
   stop = List.repeat(0.0, width)
   valid: Map[Int, Int] = {}
   for r in rows
-    end_at = [slots.positions[r.slot] + r.steps, room, s.limit].min.unwrap!
+    end_at = [slots.positions[r.slot] + r.steps, room - 1, s.limit - 1].min.unwrap!
     last = last.set(r.slot, r.id.to_f)
     at = at.set(r.slot, slots.positions[r.slot].to_f)
     stop = stop.set(r.slot, end_at.to_f)
@@ -1518,7 +1525,7 @@ end
 ## writes of the step are made from the state in the graph, the forward of `slot_forward` runs, and a slot whose position
 ## is short of its last one takes its pick and moves one on; a slot that is not keeps its id and its position. The
 ## outputs are the state after the step, then the written keys and values. The state of a stopped slot costs nothing
-## but its place in the graph, and its write lands on its last position.
+## but its place in the graph, and its write lands on its next feed position.
 def slot_lane_batch(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], layers: Int, usable: Int) -> Result[List[Tensor.Tensor]]
   state = xs[0]
   width = Tensor.shape(state)[1]

@@ -916,10 +916,12 @@ other keeps its id and position, so a sequence that ended, or one that the host 
 and nothing else, and a free slot is a row of zeros. The host reads the state back (3 * width floats) and takes the ids of the
 first row, one round behind the steps in flight (`AGENTICA_ML_LANE_DEPTH`, 2). Stop ids, `max_new` and the consumers stay on the
 host, as in `settle_row`, so the ids of a step a sequence did not need are dropped: a sequence's `end` is its last step, or the
-last row of the room, whichever is first, and the lane gives -1 for a slot after it (`SlotLane.valid`).
+last row of the room or model limit, whichever is first. A frozen write uses that next feed position, which the host rewrites,
+and the lane gives -1 for a slot after it (`SlotLane.valid`).
 
 `Serving.slot_round` runs a round: the lane opens when every live sequence has its prompt run and its plan is ready
 (`slot_laned`, an upload of the state and a read of it, to check it), and each round takes the next ids (`slot_lane_pass`).
+With `slot_room` zero, it opens only when the matching lane plan is already compiled, avoiding compiles at each room growth.
 Anything that changes the rows gives the slots back through a drain (`slot_unlane`, `Generate.slot_lane_suspend`: the steps
 in flight are waited for and their ids settled in order, the lengths of the slots are set from the tokens each sequence
 holds): a sequence that arrives (its prompt runs as without a lane, together with others when it can), a sequence that outran

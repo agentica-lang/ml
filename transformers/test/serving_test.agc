@@ -269,7 +269,7 @@ def test_a_slotted_run_fails_cancels_and_stops_cleanly_on_xla() -> Result[Void]
       try Test.eq(try collect(e_ch), want_a)
       try Serving.stop(server)
       Generate.close(g)
-      try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive after the stop, #{before} before")
+      try Test.eq(Xla.buffers(), before)
       Qwen3.close_model(m)
     end
 
@@ -323,15 +323,71 @@ def test_a_slot_lane_answers_each_client_as_it_is_alone_on_xla() -> Result[Void]
         stats = try Serving.stats(server)
         try Serving.stop(server)
         Generate.close(g)
+        try Test.eq(Xla.buffers(), before)
         Qwen3.close_model(m)
         try Test.eq(got, want)
         try Test.assert(stats.lane_opens >= 1, "no lane opened for #{clients} clients")
         if clients == 1
           try Test.assert(uploaded < news[0], "#{uploaded} uploads for #{news[0]} ids")
         end
-
-        try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive after #{clients} clients")
       end
+    end
+
+    ok()
+  end
+end
+
+def test_slot_lane_crosses_rooms_for_two_clients_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      prompts = [[1, 5, 2], [4, 4, 9]]
+      want: List[List[Int]] = []
+      for prompt in prompts
+        want = want.push(try standalone(dir, prompt, 25, some(backend)))
+      end
+
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      server = try Serving.start(g, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 2, slot_room: 8))
+      a: Channel[Serving.Event] = Channel.new(40)
+      b: Channel[Serving.Event] = Channel.new(40)
+      try Serving.submit(server, prompts[0], 25, [], a)
+      try Serving.submit(server, prompts[1], 25, [], b)
+      got = [try collect(a), try collect(b)]
+      stats = try Serving.stats(server)
+      try Serving.stop(server)
+      Generate.close(g)
+      try Test.eq(Xla.buffers(), before)
+      Qwen3.close_model(m)
+      try Test.eq(got, want)
+      try Test.assert(stats.lane_opens >= 1 and stats.lane_handovers >= 1, "lane did not cross a room")
+    end
+
+    ok()
+  end
+end
+
+def test_default_slot_room_does_not_compile_lanes_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      want = try standalone(dir, [1, 5, 2], 25, some(backend))
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      server = try Serving.start(g, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 2))
+      reply: Channel[Serving.Event] = Channel.new(40)
+      try Serving.submit(server, [1, 5, 2], 25, [], reply)
+      got = try collect(reply)
+      stats = try Serving.stats(server)
+      keys = (try Generate.plan_texts(g)).keys
+      try Serving.stop(server)
+      Generate.close(g)
+      try Test.eq(Xla.buffers(), before)
+      Qwen3.close_model(m)
+      try Test.eq(got, want)
+      try Test.eq(stats.lane_opens, 0)
+      try Test.assert(!keys.any? { |k| k.start_with?("slots ") and k.end_with?(" lane") }, "compiled a slot lane")
     end
 
     ok()
@@ -360,6 +416,7 @@ def test_clients_join_leave_and_stop_while_a_slot_lane_runs_on_xla() -> Result[V
       try Serving.submit(server, [1, 5, 2], 25, [], a_ch)
       try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
       got_a = [try expect_token(a_ch), try expect_token(a_ch), try expect_token(a_ch), try expect_token(a_ch)]
+      try await_lane(server)
       # two more arrive while A and B are in the lane
       c_ch: Channel[Serving.Event] = Channel.new(40)
       e_ch: Channel[Serving.Event] = Channel.new(40)
@@ -376,6 +433,7 @@ def test_clients_join_leave_and_stop_while_a_slot_lane_runs_on_xla() -> Result[V
       stats = try Serving.stats(server)
       try Serving.stop(server)
       Generate.close(g)
+      try Test.eq(Xla.buffers(), before)
       Qwen3.close_model(m)
       try Test.eq(got_a, want_a)
       try Test.eq(got_b, want_b)
@@ -386,8 +444,6 @@ def test_clients_join_leave_and_stop_while_a_slot_lane_runs_on_xla() -> Result[V
         stats.lane_opens >= 2 and stats.lane_handovers >= 1,
         "lane #{stats.lane_opens} #{stats.lane_handovers}",
       )
-
-      try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive, #{before} before")
     end
 
     ok()
@@ -415,6 +471,7 @@ def test_cancel_and_stop_with_steps_in_flight_in_a_slot_lane_on_xla() -> Result[
       got_a = [try expect_token(a_ch), try expect_token(a_ch), try expect_token(a_ch)]
       _ = try expect_token(b_ch)
       got_c = [try expect_token(c_ch), try expect_token(c_ch)]
+      try await_lane(server)
       try Serving.cancel(server, b_ch)
       try expect_failed(b_ch, "cancelled")
       d_ch: Channel[Serving.Event] = Channel.new(40)
@@ -425,6 +482,12 @@ def test_cancel_and_stop_with_steps_in_flight_in_a_slot_lane_on_xla() -> Result[
       try Test.eq(got_a, want_a)
       try Test.eq(got_c, want_c)
       try Test.eq(got_d, want_d)
+
+      stats = try Serving.stats(server)
+      try Test.assert(
+        stats.lane_opens >= 1 and stats.lane_handovers >= 1,
+        "lane #{stats.lane_opens} #{stats.lane_handovers}",
+      )
 
       # three long sequences, stopped with their steps in flight
       x_ch: Channel[Serving.Event] = Channel.new(40)
@@ -437,8 +500,8 @@ def test_cancel_and_stop_with_steps_in_flight_in_a_slot_lane_on_xla() -> Result[
       try expect_failed(x_ch, "stopped")
       try expect_failed(y_ch, "stopped")
       Generate.close(g)
+      try Test.eq(Xla.buffers(), before)
       Qwen3.close_model(m)
-      try Test.assert(Xla.buffers() <= before, "#{Xla.buffers()} XLA buffers alive, #{before} before")
     end
 
     ok()

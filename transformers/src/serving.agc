@@ -1223,6 +1223,7 @@ def slot_laned(a: Args, st: State) -> State
   return st if st.active.any? { |r| !r.fed or r.slot < 0 }
   q = st.slots.unwrap!
   rows = st.active.map { |r| Generate.LaneRow(slot: r.slot, id: r.last, steps: r.want.max_new - r.ids.size) }
+  return st if a.limits.slot_room <= 0 and !Generate.slot_lane_compiled?(a.g, q, rows)
   return st if !Generate.slot_lane_ready?(a.g, q, rows)
   kept = st.with(slots: some(q.with(keys: [], values: [])))
   case Generate.slot_lane_open(a.g, q, rows, a.lane_depth)

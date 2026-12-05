@@ -1398,6 +1398,72 @@ def test_an_xla_slot_lane_gives_the_ids_of_each_row_alone_and_gives_the_slots_ba
   end
 end
 
+def test_xla_slot_lane_preserves_room_edge_cache() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      before = Xla.buffers()
+      m = try Qwen3.open("#{dir}/half_bf16", backend)
+      g = try Generate.open(m)
+      slots = try Generate.open_slots(2, 8)
+      baseline = try Generate.open_slots(2, 8)
+      prompts = [[4, 4, 9], [2, 6]]
+      ids: List[Int] = []
+      for i in 0...2
+        a = try Generate.step(g, Generate.start(), prompts[i])
+        b = try Generate.step(g, Generate.start(), prompts[i])
+        slots = try Generate.fill_slot(g, slots, i, a.cache)
+        baseline = try Generate.fill_slot(g, baseline, i, b.cache)
+        ids = ids.push(a.id)
+      end
+
+      rows = (0...2).map { |i| Generate.LaneRow(slot: i, id: ids[i], steps: 20) }
+      lane = try Generate.slot_lane_open(g, slots, rows, 3)
+      lane_id = ids[0]
+      for n in 0...6
+        pulled = try Generate.slot_lane_next(lane)
+        lane = pulled.lane
+        if n < 4
+          lane_id = pulled.ids.unwrap![0]
+        end
+      end
+
+      back = try Generate.slot_lane_suspend(lane, slots)
+      for _ in 0...4
+        b = try Generate.step_slots(g, baseline, [Generate.SlotRow(slot: 0, id: ids[0])])
+        baseline = b.slots
+        ids = ids.set(0, b.ids[0])
+      end
+
+      try Test.eq(lane.valid.get(0, 0), 4)
+      for i in 0...back.slots.keys.size
+        shape = Tensor.shape(back.slots.keys[i])
+        actual_keys = try Tensor.to_list(back.slots.keys[i])
+        expected_keys = try Tensor.to_list(baseline.keys[i])
+        actual_values = try Tensor.to_list(back.slots.values[i])
+        expected_values = try Tensor.to_list(baseline.values[i])
+        for head in 0...shape[1]
+          start = head * shape[2] * shape[3]
+          try Test.eq(actual_keys.drop(start).take(7 * shape[3]), expected_keys.drop(start).take(7 * shape[3]))
+          try Test.eq(actual_values.drop(start).take(7 * shape[3]), expected_values.drop(start).take(7 * shape[3]))
+        end
+      end
+
+      resumed = back.slots.with(lengths: back.slots.lengths.set(0, 7), positions: back.slots.positions.set(0, 7))
+      continued = try Generate.step_slots(g, resumed, [Generate.SlotRow(slot: 0, id: lane_id)])
+      expected = try Generate.step_slots(g, baseline, [Generate.SlotRow(slot: 0, id: ids[0])])
+      try Test.eq(continued.ids, expected.ids)
+      baseline = expected.slots
+      Generate.close_slots(continued.slots)
+      Generate.close_slots(baseline)
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.eq(Xla.buffers(), before)
+    end
+
+    ok()
+  end
+end
+
 ## With `weights: BF16` on XLA, the prompt and decode steps read every half weight as it is stored: both inputs of its
 ## product are bf16, and no weight is widened to `F32` or transposed on a run (ml#555). Only the matrices the loader
 ## keeps `F32` (fewer than `Load.HALF_MIN_ELEMENTS`) are read in `F32`.
