@@ -38,6 +38,7 @@ def test_functions_over_split_tensors_answer_as_on_one_device() -> Result[Void]
       "mixed emit: argument 0 is on one device, the others are split: split it too",
       "uneven split: 3 along axis 1 does not split evenly over 2 devices",
       "no axis 2 split: axis 2 of a tensor of rank 2",
+      "started [true, true]",
       "cache some(0) true false",
       "from file [true, true, true] [some(0), some(1), some(2)]",
       "from bf16 and q8_0 files [true, true, true, true]",
