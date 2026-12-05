@@ -108,6 +108,7 @@ extern module "xla"
   def stats() -> List[Int]
   ## How many buffers are alive in the process, for a test.
   def buffers() -> Int
+  def buffer_bytes() -> List[Int]
   ## How many programs the process has compiled (the misses of the cache), for a test.
   def compiles() -> Int
   ## The most compiles that ran at once since the last call (those that set `NEURON_CC_FLAGS`), for a test.

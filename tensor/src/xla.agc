@@ -805,6 +805,11 @@ def buffers() -> Int
   XlaRaw.buffers()
 end
 
+def buffer_bytes() -> List[Int]
+  return [0, 0, 0] if !loaded?()
+  XlaRaw.buffer_bytes()
+end
+
 ## What the host asked of the plugin since the process began: the uploads, the readbacks, the runs and the buffers made,
 ## then the ns inside the uploads, the readbacks and the runs; zeros without the module. `tools/bench_xla_host.agc` reads it.
 def stats() -> List[Int]

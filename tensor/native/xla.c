@@ -55,6 +55,11 @@ static char *opened_path;
 static int64_t opened_cpu_devices;
 static const PJRT_Api *initialized; /* the plugin whose Plugin_Initialize ran, under `open_lock` */
 static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
+CC_LOCK_LEVEL(5) static pthread_mutex_t bytes_lock = PTHREAD_MUTEX_INITIALIZER;
+static int64_t live_bytes;
+static int64_t peak_bytes;
+static int64_t unknown_bytes;
+static int64_t unknown_seen;
 
 /* What the host asked of the plugin since the process began, for the host-gap benchmark (`xla_stats`): the
    counts and the ns spent inside the plugin's calls. Atomic and relaxed, one clock read at each end of a call. */
@@ -114,6 +119,7 @@ struct buffer {
   int refs; /* atomic */
   PJRT_Buffer *b;
   int64_t device;
+  int64_t bytes;
 };
 
 /* A compiled program. The cache holds one count while it lists it, and each `Program` and `Call` one more. */
@@ -231,6 +237,13 @@ static void buffer_drop(const PJRT_Api *a, PJRT_Buffer *pb) {
 static void buffer_release(struct buffer *b) {
   if (b == NULL || __atomic_sub_fetch(&b->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
   buffer_drop(loaded(), b->b);
+  pthread_mutex_lock(&bytes_lock);
+  if (b->bytes < 0) {
+    unknown_bytes--;
+  } else {
+    live_bytes -= b->bytes;
+  }
+  pthread_mutex_unlock(&bytes_lock);
   free(b);
   __atomic_sub_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
 }
@@ -238,11 +251,35 @@ static void buffer_release(struct buffer *b) {
 /* A new buffer of one count over `pb`, on the device of index `device`, or NULL. */
 static struct buffer *buffer_new(PJRT_Buffer *pb, int64_t device) {
   struct buffer *b = (struct buffer *)malloc(sizeof *b);
+  PJRT_Buffer_OnDeviceSizeInBytes_Args size = {.struct_size = PJRT_Buffer_OnDeviceSizeInBytes_Args_STRUCT_SIZE,
+                                               .buffer = pb};
+  PJRT_Error *err;
 
   if (b == NULL) return NULL;
   b->refs = 1;
   b->b = pb;
   b->device = device;
+  err = NULL;
+  if (loaded()->PJRT_Buffer_OnDeviceSizeInBytes != NULL)
+    err = loaded()->PJRT_Buffer_OnDeviceSizeInBytes(&size);
+  if (loaded()->PJRT_Buffer_OnDeviceSizeInBytes == NULL || err != NULL || size.on_device_size_in_bytes > INT64_MAX) {
+    if (err != NULL) {
+      char ignored[8];
+      message_of(loaded(), err, ignored, sizeof ignored);
+    }
+    b->bytes = -1;
+  } else {
+    b->bytes = (int64_t)size.on_device_size_in_bytes;
+  }
+  pthread_mutex_lock(&bytes_lock);
+  if (b->bytes < 0) {
+    unknown_bytes++;
+    unknown_seen = 1;
+  } else {
+    live_bytes += b->bytes;
+    if (live_bytes > peak_bytes) peak_bytes = live_bytes;
+  }
+  pthread_mutex_unlock(&bytes_lock);
   __atomic_add_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
   stat_add(ST_BUFFERS, 1);
   return b;
@@ -1920,6 +1957,25 @@ an_term xla_stats(an_env *env) {
 }
 
 an_term xla_buffers(an_env *env) { return an_int(env, __atomic_load_n(&live_buffers, __ATOMIC_RELAXED)); }
+
+an_term xla_buffer_bytes(an_env *env) {
+  xla_list_Int_builder out;
+  int64_t live, peak, unknown;
+
+  pthread_mutex_lock(&bytes_lock);
+  live = live_bytes;
+  peak = peak_bytes;
+  unknown = unknown_seen;
+  peak_bytes = live_bytes;
+  unknown_seen = unknown_bytes > 0;
+  pthread_mutex_unlock(&bytes_lock);
+
+  xla_list_Int_begin(env, &out, 3);
+  xla_list_Int_push(env, &out, live);
+  xla_list_Int_push(env, &out, peak);
+  xla_list_Int_push(env, &out, unknown);
+  return xla_list_Int_end(env, &out);
+}
 
 an_term xla_compile_peak(an_env *env) {
   size_t peak;

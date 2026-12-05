@@ -255,6 +255,8 @@ an_term xla_stats(an_env *env);
 /* How many buffers are alive in the process, for a test. */
 an_term xla_buffers(an_env *env);
 
+an_term xla_buffer_bytes(an_env *env);
+
 /* How many programs the process has compiled (the misses of the cache), for a test. */
 an_term xla_compiles(an_env *env);
 
@@ -746,6 +748,12 @@ static an_term xla_native_buffers(an_env *env, int argc, const an_term *argv) {
   return xla_buffers(env);
 }
 
+static an_term xla_native_buffer_bytes(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  (void)argv;
+  return xla_buffer_bytes(env);
+}
+
 static an_term xla_native_compiles(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   (void)argv;
@@ -783,6 +791,7 @@ static const an_function xla_native_functions[] = {
   {"free_bytes", "(Int) -> Result[Int]", xla_native_free_bytes, AN_SHORT},
   {"stats", "() -> List[Int]", xla_native_stats, AN_SHORT},
   {"buffers", "() -> Int", xla_native_buffers, AN_SHORT},
+  {"buffer_bytes", "() -> List[Int]", xla_native_buffer_bytes, AN_SHORT},
   {"compiles", "() -> Int", xla_native_compiles, AN_SHORT},
   {"compile_peak", "() -> Int", xla_native_compile_peak, AN_SHORT},
 };
@@ -796,5 +805,5 @@ static const an_function xla_native_functions[] = {
     {"Call", sizeof(struct xla_Call_state), XLA_Call_FREE}, \
     {"Read", sizeof(struct xla_Read_state), XLA_Read_FREE}, \
   }; \
-  AN_MODULE_TABLES("xla", xla_native_functions, 26, NULL, 0, xla_native_resources, 4, LOAD)
+  AN_MODULE_TABLES("xla", xla_native_functions, 27, NULL, 0, xla_native_resources, 4, LOAD)
 #endif
