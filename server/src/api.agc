@@ -39,6 +39,7 @@
 ##   chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`, with no wait for an event that never comes.
 
 import Completion from "completion"
+import CompletionStream from "completion_stream"
 import Bond from "pkg/bond/bond"
 import Serving from "pkg/transformers/serving"
 import Stepping from "pkg/transformers/stepping"
@@ -150,32 +151,19 @@ def app(api: Api) -> Bond.App
 end
 
 ## The text the decoded `generated` adds after `sent`: `final` flushes everything, otherwise the trailing run of
-## replacement characters (the bytes of a character the next tokens may still complete) is held back. An error means
-## the decoded text no longer extends what was sent, which is a bug in the relay, never bad input: the caller ends
-## the stream loudly.
+## replacement characters (the bytes of a character the next tokens may still complete) is held back. A thin
+## compatibility delegate over the shared `CompletionStream` core, which owns the invariant; the relay itself calls
+## that core directly. An error means the decoded text no longer extends what was sent, which is a bug in the relay,
+## never bad input: the caller ends the stream loudly.
 def emit_text(tok: Bpe.ByteLevelBpe, sent: String, generated: List[Int], final: Bool) -> Result[Owed]
-  full = try Bpe.decode(tok, generated)
-  # `sent` is the decoded prefix the stream already owes, minus a held-back tail at most: the bytes before the
-  # trailing partial character scrub the same however the character completes, so the new text always extends it.
-  # Anything else is a bug in the relay, never bad input: the caller ends the stream loudly.
-  return error("the decoded answer no longer extends the sent text") if not full.start_with?(sent)
-
-  rest = full.slice(sent.length, full.length - sent.length)
-  # A character that is still arriving leaves one or more replacement characters at the end of the decoded text (one
-  # per byte that `Bpe.decode` could not read as a character yet, and one or more already broken ones before them):
-  # emitting part of that run would break the prefix when the character completes.
-  keep = rest.length
-  if not final
-    keep = rest.length - held_tail(rest)
+  case CompletionStream.emit_with(decode_with(tok), REPLACEMENT, sent, generated, final)
+    ok(owed) -> ok(Owed(emit: owed.emit, sent: owed.sent, count: owed.count))
+    error(e) -> error(e.message)
   end
-
-  if keep < rest.length
-    held = rest.slice(0, keep)
-    return ok(Owed(emit: held, sent: sent + held, count: generated.size))
-  end
-
-  ok(Owed(emit: rest, sent: full, count: generated.size))
 end
+
+## The narrow decode boundary the shared stream core decodes through: the tokenizer's decode as a function.
+def decode_with(tok: Bpe.ByteLevelBpe) -> Fn[List[Int], Result[String]] = ->(ids: List[Int]) { Bpe.decode(tok, ids) }
 
 private
 
@@ -282,17 +270,9 @@ struct Pump
 end
 
 # How many of `text`'s trailing characters are replacement characters: what the bytes of a character whose remaining
-# bytes have not arrived leave at the end of the decoded text. The run may still turn into a character, so none of it
-# can go out yet.
-def held_tail(text: String) -> Int
-  n = 0
-  for i in 0...text.length
-    break if text.slice(text.length - 1 - i, 1) != REPLACEMENT
-    n = n + 1
-  end
-
-  n
-end
+# bytes have not arrived leave at the end of the decoded text. A thin delegate over the shared stream core, which
+# owns the holdback (`CompletionStream.held_tail` takes the replacement explicitly).
+def held_tail(text: String) -> Int = CompletionStream.held_tail(text, REPLACEMENT)
 
 # The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case); otherwise a 401 that asks
 # for a bearer token.
@@ -678,10 +658,13 @@ def stream_answer(
 end
 
 # The first event belongs to the pump, not to the route: it is already consumed, so it goes in before the task. A
-# first `Done` (the first pick was a stop id, so the sequence ends without a token) settles the stream at once.
+# first `Done` (the first pick was a stop id, so the sequence ends without a token) settles the stream at once. The
+# first token is pushed through the shared stream core once, so it is neither duplicated nor dropped.
 def pump_after(pump: Pump, first: Serving.Event) -> Pump
   case first
-    Serving.Event.Token(id) -> pump.with(generated: [id])
+    Serving.Event.Token(id) ->
+      stream = CompletionStream.push(CompletionStream.seed(pump.generated, pump.sent, pump.max_tokens), id)
+      pump.with(generated: stream.generated)
     Serving.Event.Done -> pump.with(settled: true)
     # A first `Failed` is the route's own answer (a 503 or a 500), never a pump's: the enum asks for the arm.
     Serving.Event.Failed(_) -> pump
@@ -703,12 +686,15 @@ def pump_events(pump: Pump) -> Void
 end
 
 def relay(pump: Pump) -> Void
-  sent = pump.sent
-  generated = pump.generated
-  if not generated.empty?
-    case emit_text(pump.tok, sent, generated, false)
+  # The accumulation lives in the shared stream core: the route seeded it with the consumed first event, each token
+  # is pushed once, and the sent text advances only through what the core owes. The pump still owns only its two
+  # channels (the reply and the events), never scheduler handles.
+  stream = CompletionStream.seed(pump.generated, pump.sent, pump.max_tokens)
+  decode = decode_with(pump.tok)
+  if not stream.generated.empty?
+    case CompletionStream.emit_with(decode, REPLACEMENT, stream.sent, stream.generated, false)
       ok(owed) ->
-        sent = owed.sent
+        stream = CompletionStream.advanced(stream, owed)
         return if not owed.emit.empty? and not send_text(pump, owed.emit)
 
       error(e) ->
@@ -720,7 +706,7 @@ def relay(pump: Pump) -> Void
   # The route consumed a first `Done`, so this sequence ends before its first token: settle it here instead of
   # waiting for an event the scheduler will never send.
   if pump.settled
-    settle(pump, sent, generated)
+    settle(pump, stream)
     return
   end
 
@@ -729,10 +715,10 @@ def relay(pump: Pump) -> Void
       ok(event) ->
         case event
           Serving.Event.Token(id) ->
-            generated = generated.push(id)
-            case emit_text(pump.tok, sent, generated, false)
+            stream = CompletionStream.push(stream, id)
+            case CompletionStream.emit_with(decode, REPLACEMENT, stream.sent, stream.generated, false)
               ok(owed) ->
-                sent = owed.sent
+                stream = CompletionStream.advanced(stream, owed)
                 return if not owed.emit.empty? and not send_text(pump, owed.emit)
 
               error(e) ->
@@ -741,7 +727,7 @@ def relay(pump: Pump) -> Void
             end
 
           Serving.Event.Done ->
-            settle(pump, sent, generated)
+            settle(pump, stream)
             return
 
           Serving.Event.Failed(message) ->
@@ -760,22 +746,22 @@ end
 
 # The end of the answer: the last text flushed whole, the finish reason, the usage when asked, and `[DONE]`. A send
 # that fails means the client left: the stream stops there, as it does for any other piece.
-def settle(pump: Pump, sent: String, generated: List[Int]) -> Void
-  case emit_text(pump.tok, sent, generated, true)
+def settle(pump: Pump, stream: CompletionStream.Stream) -> Void
+  case CompletionStream.emit_with(decode_with(pump.tok), REPLACEMENT, stream.sent, stream.generated, true)
     ok(owed) ->
       return if not owed.emit.empty? and not send_text(pump, owed.emit)
 
-      finish(pump, generated, owed.sent, reason(pump, owed.count))
+      done = CompletionStream.advanced(stream, owed)
+      finish(pump, done.generated, done.sent, reason(pump, owed.count))
     error(e) -> send_error(pump, e.message)
   end
 end
 
 # Why the answer ended: the stop id cut it, or the budget ran out (`Done` carries no reason, but a stop id
-# never becomes a token, so an answer shorter than the budget stopped).
+# never becomes a token, so an answer shorter than the budget stopped). A thin delegate over the shared stream core,
+# which owns the typed stop and the exact budget boundary.
 def reason(pump: Pump, completion_tokens: Int) -> String
-  return "length" if completion_tokens >= pump.max_tokens
-
-  "stop"
+  CompletionStream.finish_text(CompletionStream.reason(pump.max_tokens, completion_tokens))
 end
 
 def finish(pump: Pump, generated: List[Int], text: String, reason: String) -> Void
