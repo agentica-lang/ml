@@ -47,9 +47,10 @@ batched, the reference backend's text).
 `--weights` defaults to `f32`. On XLA, `--weights bf16` and `--weights f16` load the big matrices as half weights.
 With BF16, Qwen3-8B fits when split across the two NeuronCores of an inf2. `--weights fp8` quantizes the attention
 and MLP projections on XLA to E4M3 at load time, with an F32 scale of `absmax / 240` per output channel and a
-positive scale floor. The embedding table and
-output head use the BF16 weight policy. Compilation depends on the weight type, so use the same `--weights` for
-`--prepare` and `--require-precompiled`.
+positive scale floor. Those projections use BF16 compute by default. Add `--compute fp8` with `--weights fp8`
+to trade accuracy for speed on hardware with fast FP8 matmuls. This mode quantizes activations per token and uses
+FP8 for both matmul operands. It is experimental: it compiles for Neuron but is not measured there yet. The embedding table and output head use the BF16 weight policy. Use the same
+`--weights` and `--compute` options for `--prepare` and `--require-precompiled`.
 
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 

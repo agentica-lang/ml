@@ -22,19 +22,30 @@ def compare() -> Result[Void]
   prompt = try Bpe.encode(tok, "The capital of France is")
   bf16 = try greedy(dir, prompt, Tensor.Dtype.BF16)
   fp8 = try greedy(dir, prompt, Tensor.Dtype.F8E4M3)
-  try Test.eq(bf16.size, 32)
-  try Test.eq(fp8.size, 32)
-  matches = (0...32).select { |i| bf16[i] == fp8[i] }
-  puts("Qwen3-0.6B greedy FP8 vs BF16: #{matches.size}/32 positional matches")
-  puts("Divergent positions (zero-based): #{(0...32).select { |i| bf16[i] != fp8[i] }}")
-  ok()
+  turbo = try greedy(dir, prompt, Tensor.Dtype.F8E4M3, compute: Tensor.Dtype.F8E4M3)
+  try report(bf16, fp8, "FP8 weights")
+  report(bf16, turbo, "FP8 weights and compute")
 end
 
 private
 
-def greedy(dir: String, prompt: List[Int], dtype: Tensor.Dtype) -> Result[List[Int]]
+def report(bf16: List[Int], ids: List[Int], mode: String) -> Result[Void]
+  try Test.eq(bf16.size, 32)
+  try Test.eq(ids.size, 32)
+  differences = (0...32).select { |i| bf16[i] != ids[i] }
+  puts("Qwen3-0.6B greedy #{mode} vs BF16: #{32 - differences.size}/32 positional matches")
+  puts("Divergent positions (zero-based): #{differences}")
+  ok()
+end
+
+def greedy(
+  dir: String,
+  prompt: List[Int],
+  dtype: Tensor.Dtype,
+  compute: Tensor.Dtype = Tensor.Dtype.BF16,
+) -> Result[List[Int]]
   Native.arena do
-    model = try Qwen3.open(dir, S.xla(), dtype)
+    model = try Qwen3.open(dir, S.xla(), dtype, compute: compute)
     g = try Generate.open(model)
     ids = Generate.generate(g, prompt, 32)
     Generate.close(g)
