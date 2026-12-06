@@ -16,10 +16,9 @@ import Stepping from "pkg/transformers/stepping"
 ## that was left behind.
 FAKE_MS = 10_000
 
-## What a scripted scheduler answers one request with: a `Failed` before any token, or tokens and then the end (a
-## `Failed` with a message after them ends the answer loudly instead).
+## What a scripted scheduler answers one request with: tokens and then the end, or a `Failed` with a message after
+## them, which ends the answer loudly instead of falling over to another replica.
 enum Script
-  Refuse(String)
   Tokens(List[Int], Optional[String])
 end
 
@@ -123,6 +122,44 @@ def test_events_translate_one_for_one() -> Result[Void]
   end
 end
 
+## A `Failed` after a take never retries another replica: the first replica answers one token and then fails, the
+## second would answer two tokens and the end, and the reply carries exactly the token and the failure. Two requests
+## go in so one of them lands on the failing replica whatever the placement counter names first; the other lands on
+## the working one and ends cleanly.
+def test_a_failure_after_a_take_never_retries() -> Result[Void]
+  with_chat do |dir|
+    tok = try Bpe.open("#{dir}/chat/tokenizer.json")
+    failing = script_server(Script.Tokens([104], some("qwen3: the step failed")))
+    working = script_server(Script.Tokens([104, 105], none))
+    inference = Qwen3Inference.from_servers([failing, working], tok, "chat-test", "qwen3", 64, 128, 512)
+
+    failed = 0
+    for _ in 0...2
+      reply = Inference.open_reply(2)
+      try inference.submit.call([104], 2, reply)
+      first = try Inference.recv(reply, FAKE_MS)
+      second = try Inference.recv(reply, FAKE_MS)
+      try Test.eq(first, Inference.Event.Token(104))
+      case second
+        Inference.Event.Failed(message) ->
+          try Test.eq(message, "qwen3: the step failed")
+          failed += 1
+        Inference.Event.Token(id) ->
+          try Test.eq(id, 105)
+          try Test.eq(try Inference.recv(reply, FAKE_MS), Inference.Event.Done)
+        Inference.Event.Done -> return error("the working replica answered no second token")
+      end
+
+      Inference.close(reply)
+    end
+
+    try Test.eq(failed, 1)
+    try close_script(failing)
+    try close_script(working)
+    ok()
+  end
+end
+
 ## The snapshots come back in replica order, one per replica: the metrics sum the routes compute keeps its shape.
 def test_snapshots_come_back_in_replica_order() -> Result[Void]
   with_chat do |dir|
@@ -208,7 +245,6 @@ end
 
 def answer(reply: Address[Serving.Event], script: Script) -> Void
   case script
-    Script.Refuse(message) -> _ = reply.send(Serving.Event.Failed(message), FAKE_MS)
     Script.Tokens(ids, failure) ->
       for id in ids
         _ = reply.send(Serving.Event.Token(id), FAKE_MS)
