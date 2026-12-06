@@ -38,6 +38,7 @@
 ##   sends `Done` alone (`Serving` never turns a stop id into a token); the relay settles the stream there: the role
 ##   chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`, with no wait for an event that never comes.
 
+import Completion from "completion"
 import Bond from "pkg/bond/bond"
 import Serving from "pkg/transformers/serving"
 import Stepping from "pkg/transformers/stepping"
@@ -384,25 +385,20 @@ def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   ok(Bond.json(conn, 200, JSON.object(out.put("replicas", JSON.array(each)))))
 end
 
-## True when a prompt of `prompt` tokens and `max_tokens` new ones goes past the tokens the replicas warmed, whose
-## plans are sealed: it is refused before it reaches a scheduler (`not_warmed`).
-def past_warmed?(api: Api, prompt: Int, max_tokens: Int) -> Bool
-  api.warmed_tokens > 0 and prompt + max_tokens > api.warmed_tokens
+## The shared budget and admission bounds of `api`, as the transport-neutral `Completion.Policy`.
+def policy_of(api: Api) -> Completion.Policy
+  Completion.Policy(
+    default_max_tokens: api.default_max_tokens,
+    max_max_tokens: api.max_max_tokens,
+    max_positions: api.max_positions,
+    warmed_tokens: api.warmed_tokens,
+  )
 end
 
-## The default budget of a request that names none, cut to the tokens warmed after a prompt of `prompt` tokens, so a
-## client that does not set it is not refused for the default alone.
-def warmed_default(api: Api, prompt: Int, budget: Int) -> Int
-  return budget if api.warmed_tokens == 0 or prompt >= api.warmed_tokens
-  [budget, api.warmed_tokens - prompt].min.unwrap!
-end
-
-## The 503 of a request past the warmed tokens, counted as `not_warmed_requests`.
+## The 503 of a request past the warmed tokens, counted once as `not_warmed_requests`.
 def not_warmed(api: Api, prompt: Int, max_tokens: Int) -> String
   _ = api.counters.add("not_warmed", 1)
-  (
-    "#{Stepping.NOT_WARMED}: the prompt of #{prompt} tokens and #{max_tokens} new ones go past the #{api.warmed_tokens} tokens warmed (--warm-context)"
-  )
+  Completion.warmed_message(Stepping.NOT_WARMED, prompt, max_tokens, api.warmed_tokens)
 end
 
 def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
@@ -421,11 +417,10 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 
   return Bond.bad_request("stop is not supported: the stops are fixed") if body.stop.some?
 
-  max_tokens = body.max_tokens.unwrap_or(api.default_max_tokens)
-  return Bond.bad_request("max_tokens is #{max_tokens}, needs at least 1") if max_tokens < 1
-
-  if max_tokens > api.max_max_tokens
-    return Bond.bad_request("max_tokens is #{max_tokens}, at most #{api.max_max_tokens}")
+  max_tokens = api.default_max_tokens
+  case Completion.budget("max_tokens", body.max_tokens, policy_of(api))
+    ok(n) -> max_tokens = n
+    error(e) -> return Bond.bad_request(e.message)
   end
 
   chars = 0
@@ -444,18 +439,12 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   prompt = try bad_request("the prompt is not encodable", Bpe.encode(api.tok, text))
   return Bond.bad_request("the prompt encodes to no token") if prompt.empty?
 
-  if body.max_tokens.none?
-    max_tokens = warmed_default(api, prompt.size, max_tokens)
-  end
-
-  if prompt.size + max_tokens > api.max_positions
-    return Bond.bad_request(
-      "the prompt of #{prompt.size} tokens and #{max_tokens} new ones do not fit #{api.max_positions} positions",
-    )
-  end
-
-  if past_warmed?(api, prompt.size, max_tokens)
-    return ok(Bond.halt(conn, 503, not_warmed(api, prompt.size, max_tokens)))
+  case Completion.admit(policy_of(api), body.max_tokens, prompt.size, max_tokens)
+    Completion.Admission.Fit(n) -> max_tokens = n
+    Completion.Admission.PastContext(prompt_tokens, budget) ->
+      return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.max_positions))
+    Completion.Admission.PastWarmed(prompt_tokens, budget) ->
+      return ok(Bond.halt(conn, 503, not_warmed(api, prompt_tokens, budget)))
   end
 
   reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
@@ -484,11 +473,10 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 
   return Bond.bad_request("stream must be true: this server only streams") if body.stream != some(true)
 
-  max_tokens = body.max_output_tokens.unwrap_or(api.default_max_tokens)
-  return Bond.bad_request("max_output_tokens is #{max_tokens}, needs at least 1") if max_tokens < 1
-
-  if max_tokens > api.max_max_tokens
-    return Bond.bad_request("max_output_tokens is #{max_tokens}, at most #{api.max_max_tokens}")
+  max_tokens = api.default_max_tokens
+  case Completion.budget("max_output_tokens", body.max_output_tokens, policy_of(api))
+    ok(n) -> max_tokens = n
+    error(e) -> return Bond.bad_request(e.message)
   end
 
   turns = try input_turns(parsed)
@@ -525,18 +513,12 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 
   text = try bad_request("the input does not fit the chat template", Chat.apply(api.model_type, turns))
   prompt = history + try bad_request("the prompt is not encodable", Bpe.encode(api.tok, closing + text))
-  if body.max_output_tokens.none?
-    max_tokens = warmed_default(api, prompt.size, max_tokens)
-  end
-
-  if prompt.size + max_tokens > api.max_positions
-    return Bond.bad_request(
-      "the prompt of #{prompt.size} tokens and #{max_tokens} new ones do not fit #{api.max_positions} positions",
-    )
-  end
-
-  if past_warmed?(api, prompt.size, max_tokens)
-    return ok(Bond.halt(conn, 503, not_warmed(api, prompt.size, max_tokens)))
+  case Completion.admit(policy_of(api), body.max_output_tokens, prompt.size, max_tokens)
+    Completion.Admission.Fit(n) -> max_tokens = n
+    Completion.Admission.PastContext(prompt_tokens, budget) ->
+      return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.max_positions))
+    Completion.Admission.PastWarmed(prompt_tokens, budget) ->
+      return ok(Bond.halt(conn, 503, not_warmed(api, prompt_tokens, budget)))
   end
 
   reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
