@@ -23,6 +23,11 @@ def test_budget_resolves_the_default_and_checks_the_range_as_named() -> Result[V
     error(e) -> try Test.eq(e.message, "max_tokens is 0, needs at least 1")
   end
 
+  case Completion.budget("max_tokens", some(-5), policy())
+    ok(_) -> return error("a negative budget was admitted")
+    error(e) -> try Test.eq(e.message, "max_tokens is -5, needs at least 1")
+  end
+
   case Completion.budget("max_output_tokens", some(100_000), policy())
     ok(_) -> return error("a budget past the maximum was admitted")
     error(e) -> try Test.eq(e.message, "max_output_tokens is 100000, at most 512")
@@ -43,13 +48,13 @@ end
 
 ## Exactly the positions still stream; one token more stays out with the context refusal.
 def test_context_boundary_fits_exactly() -> Result[Void]
-  roomy = Completion.Policy(default_max_tokens: 128, max_max_tokens: 512, max_positions: 64, warmed_tokens: 64)
-  case Completion.admit(roomy, some(4), 60, 4)
+  wide = Completion.Policy(default_max_tokens: 128, max_max_tokens: 512, max_positions: 64, warmed_tokens: 100)
+  case Completion.admit(wide, some(4), 60, 4)
     Completion.Admission.Fit(budget) -> try Test.eq(budget, 4)
     _ -> return error("a prompt of 60 tokens and 4 new ones past 64 positions was not admitted")
   end
 
-  case Completion.admit(roomy, some(5), 60, 5)
+  case Completion.admit(wide, some(5), 60, 5)
     Completion.Admission.PastContext(prompt, budget) ->
       try Test.eq(prompt, 60)
       try Test.eq(budget, 5)

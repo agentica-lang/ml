@@ -417,8 +417,9 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 
   return Bond.bad_request("stop is not supported: the stops are fixed") if body.stop.some?
 
+  policy = policy_of(api)
   max_tokens = api.default_max_tokens
-  case Completion.budget("max_tokens", body.max_tokens, policy_of(api))
+  case Completion.budget("max_tokens", body.max_tokens, policy)
     ok(n) -> max_tokens = n
     error(e) -> return Bond.bad_request(e.message)
   end
@@ -439,7 +440,7 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   prompt = try bad_request("the prompt is not encodable", Bpe.encode(api.tok, text))
   return Bond.bad_request("the prompt encodes to no token") if prompt.empty?
 
-  case Completion.admit(policy_of(api), body.max_tokens, prompt.size, max_tokens)
+  case Completion.admit(policy, body.max_tokens, prompt.size, max_tokens)
     Completion.Admission.Fit(n) -> max_tokens = n
     Completion.Admission.PastContext(prompt_tokens, budget) ->
       return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.max_positions))
@@ -473,8 +474,9 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 
   return Bond.bad_request("stream must be true: this server only streams") if body.stream != some(true)
 
+  policy = policy_of(api)
   max_tokens = api.default_max_tokens
-  case Completion.budget("max_output_tokens", body.max_output_tokens, policy_of(api))
+  case Completion.budget("max_output_tokens", body.max_output_tokens, policy)
     ok(n) -> max_tokens = n
     error(e) -> return Bond.bad_request(e.message)
   end
@@ -513,7 +515,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 
   text = try bad_request("the input does not fit the chat template", Chat.apply(api.model_type, turns))
   prompt = history + try bad_request("the prompt is not encodable", Bpe.encode(api.tok, closing + text))
-  case Completion.admit(policy_of(api), body.max_output_tokens, prompt.size, max_tokens)
+  case Completion.admit(policy, body.max_output_tokens, prompt.size, max_tokens)
     Completion.Admission.Fit(n) -> max_tokens = n
     Completion.Admission.PastContext(prompt_tokens, budget) ->
       return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.max_positions))
