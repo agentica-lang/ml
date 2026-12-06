@@ -10,6 +10,12 @@ continued response reuse the KV of the turns before it.
 - `src/server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
   order, then lends each generator to its scheduler, whose task warms it up first (all replicas at once), then starts
   the HTTP server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
+  The grouped warm-up coordination (`warm_grouped`), the replica meetings, the compile-cache fetch/put timing and the
+  sealed plans stay here; the per-shape warm-up execution lives in `src/warmup_steps.agc` (1476 lines before the
+  extraction, 1161 after), re-exported as `Server.*` so existing callers keep working.
+- `src/warmup_steps.agc` — the warm-up execution: the `WarmJob` plans (`Warmup` widths and compile counts), `run_job`
+  with the slot fill/decode/lane, non-slot decode/lane and paged-width steps, and the cache cleanup. A structural
+  move from `src/server.agc` with no behavior change.
 - `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
 - `src/inference.agc` — the narrow outbound inference boundary the routes run through (turns, events, the reply
