@@ -1,8 +1,8 @@
 ## The warm-up execution of the `server` package (Phase 4a): the per-shape warm jobs (`WarmJob`, `run_job`) and
 ## the adjacent execution helpers they run through (`warmup`, the slot fill/decode/lane steps, the non-slot
-## decode/lane steps, the paged widths and the cache cleanup). `server` keeps the policy, the startup/lifecycle, the
-## grouped warm-up coordination (`warm_grouped`), the replica meetings and the command line, and re-exports this
-## module's public names, so `Server.*` callers keep working.
+## decode/lane steps, the paged widths and the cache cleanup). `server` keeps the policy, the startup/lifecycle and
+## the command line; the startup warm-up coordination (`warm_grouped`, the replica meetings) lives in `warmup_coord`,
+## and both modules' public names are re-exported, so `Server.*` callers keep working.
 
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"

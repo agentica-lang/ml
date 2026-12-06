@@ -9,10 +9,14 @@ continued response reuse the KV of the turns before it.
 
 - `src/server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
   order, then lends each generator to its scheduler, whose task warms it up first (all replicas at once), then starts
-  the HTTP server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
-  The grouped warm-up coordination (`warm_grouped`), the replica meetings, the compile-cache fetch/put timing and the
-  sealed plans stay here; the per-shape warm-up execution lives in `src/warmup_steps.agc` (1476 lines before the
-  extraction, 1161 after), re-exported as `Server.*` so existing callers keep working.
+  the HTTP server; `stop` ends the server, then each scheduler, then its generator and model. Also the compile-cache
+  fetch/put timing, the sealed plans and the command line (768 lines, down from 1161 at the base of the warm-up
+  coordination extraction).
+- `src/warmup_coord.agc` — the startup warm-up coordination: the per-replica entry (`warmed_into`), the grouped
+  `--warm-context` plans (`warm_grouped`, `warm_jobs`, `precompiled`), the ordering and planning helpers (the KV
+  rooms, the `--warm-jobs` sizing and the slot-capacity checks) and the replica meeting and readiness helpers
+  (`Meeting`, `meeting_of`, `meet`, `watch_ready`, `abandon`). Re-exported as `Server.*` so existing callers keep
+  working; a structural move from `src/server.agc` with no behavior change.
 - `src/warmup_steps.agc` — the warm-up execution: the `WarmJob` plans (`Warmup` widths and compile counts), `run_job`
   with the slot fill/decode/lane, non-slot decode/lane and paged-width steps, and the cache cleanup. A structural
   move from `src/server.agc` with no behavior change.
