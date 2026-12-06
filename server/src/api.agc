@@ -162,9 +162,6 @@ def emit_text(tok: Bpe.ByteLevelBpe, sent: String, generated: List[Int], final: 
   end
 end
 
-## The narrow decode boundary the shared stream core decodes through: the tokenizer's decode as a function.
-def decode_with(tok: Bpe.ByteLevelBpe) -> Fn[List[Int], Result[String]] = ->(ids: List[Int]) { Bpe.decode(tok, ids) }
-
 private
 
 struct StreamOptions
@@ -273,6 +270,10 @@ end
 # bytes have not arrived leave at the end of the decoded text. A thin delegate over the shared stream core, which
 # owns the holdback (`CompletionStream.held_tail` takes the replacement explicitly).
 def held_tail(text: String) -> Int = CompletionStream.held_tail(text, REPLACEMENT)
+
+# The narrow decode boundary the shared stream core decodes through: the tokenizer's decode as a function. Private:
+# only the relay and the compat delegate above use it.
+def decode_with(tok: Bpe.ByteLevelBpe) -> Fn[List[Int], Result[String]] = ->(ids: List[Int]) { Bpe.decode(tok, ids) }
 
 # The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case); otherwise a 401 that asks
 # for a bearer token.
@@ -706,7 +707,7 @@ def relay(pump: Pump) -> Void
   # The route consumed a first `Done`, so this sequence ends before its first token: settle it here instead of
   # waiting for an event the scheduler will never send.
   if pump.settled
-    settle(pump, stream)
+    settle(pump, stream, decode)
     return
   end
 
@@ -727,7 +728,7 @@ def relay(pump: Pump) -> Void
             end
 
           Serving.Event.Done ->
-            settle(pump, stream)
+            settle(pump, stream, decode)
             return
 
           Serving.Event.Failed(message) ->
@@ -746,8 +747,8 @@ end
 
 # The end of the answer: the last text flushed whole, the finish reason, the usage when asked, and `[DONE]`. A send
 # that fails means the client left: the stream stops there, as it does for any other piece.
-def settle(pump: Pump, stream: CompletionStream.Stream) -> Void
-  case CompletionStream.emit_with(decode_with(pump.tok), REPLACEMENT, stream.sent, stream.generated, true)
+def settle(pump: Pump, stream: CompletionStream.Stream, decode: Fn[List[Int], Result[String]]) -> Void
+  case CompletionStream.emit_with(decode, REPLACEMENT, stream.sent, stream.generated, true)
     ok(owed) ->
       return if not owed.emit.empty? and not send_text(pump, owed.emit)
 
