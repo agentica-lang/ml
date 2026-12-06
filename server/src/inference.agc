@@ -1,0 +1,82 @@
+## The narrow outbound inference boundary of the `server` package: the vocabulary the HTTP adapter (`api`)
+## uses to talk to the model side without naming it. `api` never imports the scheduler, the chat template or the
+## tokenizer; the Qwen3 adapter (`qwen3_inference`) builds an `Inference` from them, and `server` wires it in.
+##
+## The shape of the boundary keeps the contract:
+##
+## - Strategy only for the useful seams. `Inference` is a struct of functions for what differs per model side: the
+##   template (`apply`), the tokenizer (`encode`, `decode`, `special_text`), the replica submission with its
+##   round-robin fallback (`submit`), and the per-replica status snapshots (`snapshots`). Everything else (validation
+##   order and messages, the SSE shapes, the relay, the metrics sum) stays direct in `api`, so the boundary adds no
+##   task, queue, retry, scheduler API or runtime of its own.
+## - The reply handle is an explicit owned value. `Reply` wraps one request's scheduler-event channel and nothing
+##   else: no scheduler handles, no tokenizer, no counters. The route creates it with room for the whole answer
+##   (`open_reply` holds `max_tokens + 1` events, as the relay did), lends it to `submit`, then moves it into the
+##   pump, which owns it beside the SSE channel and closes both however the stream ends. A record holding scheduler
+##   handles never crosses into the pump task: only the pump moves the per-request reply and SSE handles.
+## - Events translate inline. `recv` reads one scheduler event off the reply channel and returns the matching `Event`
+##   at once; the relay matches only `Event`, never the scheduler's own. A `Failed` after the head went out stays a
+##   post-200 error event, never a status; the first one stays the route's status, decided by the route.
+## - Plain data travels, handles stay. `Turn` is the role and content the template reads; the store, the counters and
+##   the warmed bound stay with the route.
+
+import Serving from "pkg/transformers/serving"
+
+## One turn of the conversation, as the client sends it: the role and the content the template reads.
+struct Turn
+  role: String
+  content: String
+end
+
+## What one request hears: every new id in turn, then the end, or the reason it ended. A stop id ends the sequence
+## and is never a token. Mirrors the scheduler's event one for one; `recv` translates inline.
+enum Event
+  Token(Int)
+  Done
+  Failed(String)
+end
+
+## The per-request reply handle: the channel of one request's scheduler events, owned by its pump task. A small
+## concrete carrier on purpose: it names the scheduler's channel type so no forwarding task stands between the
+## scheduler and the relay, and it holds nothing else, so the pump owns no scheduler handle through it.
+struct Reply
+  chan: Channel[Serving.Event]
+end
+
+## The model side as the routes use it: plain bounds and names, and one function per seam. `submit` takes the request
+## on the first replica that has room (in turn from the next one) and answers its `ok` on `reply`; an error means no
+## replica took it, with the last refusal as its reason. `snapshots` is each replica's status as JSON, in order.
+struct Inference
+  model_name: String
+  model_type: String
+  max_positions: Int
+  default_max_tokens: Int
+  max_max_tokens: Int
+  ## The sealed-plan code a request past the warmed tokens names (`Stepping.NOT_WARMED` for the scheduler).
+  not_warmed: String
+  apply: Fn[List[Turn], Result[String]]
+  encode: Fn[String, Result[List[Int]]]
+  decode: Fn[List[Int], Result[String]]
+  special_text: Fn[List[Turn], String]
+  submit: Fn[List[Int], Int, Reply, Result[Void]]
+  snapshots: Fn[Result[List[JSON.Value]]]
+end
+
+## The reply handle of a request for `max_tokens` new ids: room for the whole answer, since the scheduler never waits
+## on it.
+def open_reply(max_tokens: Int) -> Reply = Reply(chan: Channel.new(max_tokens + 1))
+
+## One event off `reply`, translated at once; an error means the scheduler stalled within `timeout_ms`.
+def recv(reply: Reply, timeout_ms: Int) -> Result[Event]
+  case reply.chan.recv(timeout_ms)
+    ok(Serving.Event.Token(id)) -> ok(Event.Token(id))
+    ok(Serving.Event.Done) -> ok(Event.Done)
+    ok(Serving.Event.Failed(message)) -> ok(Event.Failed(message))
+    error(e) -> error(e.message)
+  end
+end
+
+## Closes the reply channel: the scheduler's next send to it fails and drops the sequence, freeing its slot.
+def close(reply: Reply) -> Void
+  reply.chan.close
+end

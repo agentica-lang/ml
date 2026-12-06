@@ -11,6 +11,7 @@ import HTTP from "std/http"
 import OP from "std/option_parser"
 import {Opt, Kind} from "std/option_parser"
 import Api from "api"
+import Qwen3Inference from "qwen3_inference"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
 import CompileCache from "compile_cache"
@@ -298,15 +299,18 @@ def start(
 
   model = replicas[0].model
   answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
+  inference = Qwen3Inference.from_servers(
+    replicas.map { |r| r.serving },
+    tok,
+    model_name,
+    model.config.model_type,
+    model.config.max_position_embeddings,
+    Api.DEFAULT_MAX_TOKENS,
+    Api.MAX_MAX_TOKENS,
+  )
+
   api = Api.Api(
-    tok: tok,
-    serving: replicas.map { |r| r.serving },
-    model_name: model_name,
-    model_type: model.config.model_type,
-    max_positions: model.config.max_position_embeddings,
-    stop: Api.stop_ids(tok),
-    default_max_tokens: Api.DEFAULT_MAX_TOKENS,
-    max_max_tokens: Api.MAX_MAX_TOKENS,
+    inference: inference,
     counters: ATS.new(),
     answer_timeout_ms: answer_timeout_ms,
     responses: some(Cache.memory(Api.RESPONSES_BYTES)),

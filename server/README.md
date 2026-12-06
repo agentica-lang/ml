@@ -12,6 +12,9 @@ continued response reuse the KV of the turns before it.
   the HTTP server; `stop` ends the server, then each scheduler, then its generator and model. Also the command line.
 - `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events.
+- `src/inference.agc` — the narrow outbound inference boundary the routes run through (turns, events, the reply
+  handle and the strategy), and `src/qwen3_inference.agc` — that boundary over the Qwen3 template, the byte-level
+  BPE tokenizer and the transformers scheduler replicas.
 - `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc`, `test/replicas_test.agc` and
   `test/warm_parallel_test.agc` — the tests,
   against the fixture `test/chat_peer.py` writes.
