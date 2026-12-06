@@ -5,7 +5,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ## Unreleased
 
 - On XLA, `Qwen3.open(..., weights: Tensor.Dtype.F8E4M3)` and the server's `--weights fp8` keep attention and MLP projection weights in FP8 E4M3 with one F32 scale per output channel.
-- Add opt-in FP8 projection matmuls on XLA with `compute: Tensor.Dtype.F8E4M3` in `Qwen3.open` or `--compute fp8` on the server. Both require FP8 weights. Per-token activation quantization trades accuracy for speed on hardware with fast FP8 matmuls.
+- Add opt-in FP8 projection matmuls on XLA with `compute: Tensor.Dtype.F8E4M3` in `Qwen3.open` or `--compute fp8` on the server. Both require FP8 weights. Per-token activation quantization trades accuracy for speed on hardware with fast FP8 matmuls. Experimental: not measured on Neuron yet.
 
 ## [0.9.0] - 2026-12-04
 
