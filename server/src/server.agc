@@ -203,8 +203,6 @@ def start(
   end
 end
 
-## Undoes the schedulers `started` of `opened` after a failed start: each one whose warm-up went well is stopped (after
-## it ended), the others ended already; then each generator and model is closed.
 ## The port the server listens on (for port 0, the one the system picked).
 def local_port(running: Running) -> Int = Bond.local_port(running.server)
 

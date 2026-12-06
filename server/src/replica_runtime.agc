@@ -9,7 +9,6 @@
 
 import CompileCache from "compile_cache"
 import {Warmup} from "warmup_steps"
-import WarmupCoord from "warmup_coord"
 import {
   Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, warm_rooms,
   log_audits, neuron?,
@@ -18,8 +17,6 @@ import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
-
-export WarmupCoord.Opened
 
 ## One copy of the model on one backend, its generator and its scheduler, and what its warm-up ran.
 struct Replica
@@ -55,13 +52,14 @@ struct Booted
   warmed_tokens: Int = 0
 end
 
-## Opens, warms and seals one replica per backend of `cfg`: the compile-cache fetch, then per backend the model and
+## Opens, warms and seals one replica per backend of `cfg` (at least one): the compile-cache fetch, then per backend the model and
 ## the generator in that order (undoing what it opened when the next step fails), then each scheduler whose task warms
 ## its replica up (all at once), then the readiness check, `require_precompiled`, the compile-cache put, the audits
 ## and the seal, in that order. A store that cannot take the new programs is a warning, unless `put_all` (`prepare`),
 ## which fails the boot; a failed warm-up ends its scheduler, stops the others, closes every generator and model, and
 ## names the device in its error. `limits` holds for each replica.
 def boot(cfg: Startup) -> Result[Booted]
+  return error("backends: at least one backend") if cfg.backends.empty?
   root = cfg.cache_root
   if root == "" and (!CompileCache.local?(cfg.compile_cache) or cfg.require_precompiled)
     root = try CompileCache.local_root()
