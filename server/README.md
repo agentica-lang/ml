@@ -7,11 +7,14 @@ reference CPU backend or on XLA with a replica per device (`--backend xla`). Lat
 sampling) are not here; `--kv-blocks` keeps every sequence in one paged KV pool, and `--reuse-prefixes` lets a
 continued response reuse the KV of the turns before it.
 
-- `src/server.agc` — the owner chain: `start` opens the tokenizer, then per replica the model and the generator in that
-  order, then lends each generator to its scheduler, whose task warms it up first (all replicas at once), then starts
-  the HTTP server; `stop` ends the server, then each scheduler, then its generator and model. Also the compile-cache
-  fetch/put timing, the sealed plans and the command line (768 lines, down from 1161 at the base of the warm-up
-  coordination extraction).
+- `src/server.agc` — the composition root: `start` validates, opens the tokenizer, boots the replicas, then wires the
+  inference adapter and starts the HTTP server; `stop` ends the server, then each scheduler, then its generator and
+  model. Also the command line (579 lines, down from 768 at the base of the replica lifecycle extraction).
+- `src/replica_runtime.agc` — the replica lifecycle: `boot` opens per replica the model and the generator in that
+  order, lends each generator to its scheduler, whose task warms it up first (all replicas at once), then the
+  readiness check, the compile-cache fetch/put timing and the sealed plans; `close_replicas`, `open_replica` and the
+  rollback helpers. Re-exported as `Server.*` so existing callers keep working; a structural move from
+  `src/server.agc` with no behavior change.
 - `src/warmup_coord.agc` — the startup warm-up coordination: the per-replica entry (`warmed_into`), the grouped
   `--warm-context` plans (`warm_grouped`, `warm_jobs`, `precompiled`), the ordering and planning helpers (the KV
   rooms, the `--warm-jobs` sizing and the slot-capacity checks) and the replica meeting and readiness helpers

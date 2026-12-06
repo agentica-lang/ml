@@ -1,12 +1,13 @@
 ## The loopback chat server of the `server` package (ml#90): one loaded Qwen3 generator per backend (a replica per
 ## device, ml#477), each behind its own `Serving` scheduler, served by the `Api` routes on Bond. Greedy only, streaming only; loopback by default, an API key optional (ml#457).
 ##
-## The owner chain, which the shape of the code keeps: `start` opens the tokenizer, then per replica the model and the
-## generator (in that order, undoing what it opened when the next step fails) and lends the generator to its
-## scheduler, then serves the app; `stop` ends the HTTP server, then each scheduler (ownership of the generator returns
-## to the caller), then its generator and model. A model lives as long as any relay can name its scheduler.
-## The startup warm-up coordination (`warmed_into`, `warm_grouped`, the replica meetings and the planning helpers)
-## lives in `warmup_coord`, re-exported as `Server.*` with the per-shape execution of `warmup_steps`.
+## The owner chain, which the shape of the code keeps: `start` opens the tokenizer, then `replica_runtime` opens per
+## replica the model and the generator (in that order, undoing what it opened when the next step fails) and lends
+## the generator to its scheduler, then `start` serves the app; `stop` ends the HTTP server, then each scheduler
+## (ownership of the generator returns to the caller), then its generator and model. A model lives as long as any
+## relay can name its scheduler. The replica lifecycle (`boot`, `close_replicas`) lives in `replica_runtime`, the
+## startup warm-up coordination (`warmed_into`, `warm_grouped`, the replica meetings and the planning helpers) in
+## `warmup_coord`, both re-exported as `Server.*` with the per-shape execution of `warmup_steps`.
 
 import Bond from "pkg/bond/bond"
 import HTTP from "std/http"
@@ -17,6 +18,7 @@ import Qwen3Inference from "qwen3_inference"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
 import CompileCache from "compile_cache"
+import ReplicaRuntime from "replica_runtime"
 import WarmupSteps from "warmup_steps"
 import {Warmup, WarmJob, warmup, run_job, label, warmed_by, prefill_jobs} from "warmup_steps"
 import WarmupCoord from "warmup_coord"
@@ -26,7 +28,6 @@ import {
   parts_of, free_of, slot_fit, slot_caches, warm_rooms, neuron?,
 } from "warmup_coord"
 import Generate from "pkg/transformers/generate"
-import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 
@@ -47,6 +48,16 @@ export WarmupCoord.MAX_WARM_JOBS
 export WarmupCoord.Meeting
 export WarmupCoord.Opened
 export WarmupCoord.SlotNeed
+export ReplicaRuntime.Replica
+export ReplicaRuntime.Startup
+export ReplicaRuntime.Booted
+export ReplicaRuntime.boot
+export ReplicaRuntime.open_replica
+export ReplicaRuntime.undo_started
+export ReplicaRuntime.close_opened
+export ReplicaRuntime.close_replicas
+export ReplicaRuntime.undone
+export ReplicaRuntime.xla_backends
 export WarmupCoord.warmed_into
 export WarmupCoord.neuron?
 export WarmupCoord.warm_grouped
@@ -79,18 +90,10 @@ struct Auth
   no_auth: Bool = false
 end
 
-## One copy of the model on one backend, its generator and its scheduler, and what its warm-up ran.
-struct Replica
-  serving: Serving.Server
-  generator: Generate.Generator
-  model: Qwen3.Qwen3
-  warmup: Warmup
-end
-
 ## What the server borrows while it runs: everything `stop` undoes, in reverse.
 struct Running
   server: HTTP.Server
-  replicas: List[Replica]
+  replicas: List[ReplicaRuntime.Replica]
   ## The programs this start put into its compile-cache store.
   stored: List[String] = []
 end
@@ -149,149 +152,28 @@ def start(
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
   try jobs_for(warm_jobs, [], -> { 1 })
   tok = try Bpe.open("#{dir}/tokenizer.json")
-  root = cache_root
-  if root == "" and (!CompileCache.local?(compile_cache) or require_precompiled)
-    root = try CompileCache.local_root()
-  end
 
-  fetched = try CompileCache.fetch(compile_cache, root)
-  if !CompileCache.local?(compile_cache)
-    puts("compile cache: #{fetched.size} programs fetched into #{root}")
-    IO.flush()
-  end
+  # the replicas, from the compile-cache fetch to the seal, with the scheduler warm-up in between
+  booted = try ReplicaRuntime.boot(
+    ReplicaRuntime.Startup(
+      dir: dir,
+      backends: on,
+      limits: limits,
+      warm: warm,
+      warm_jobs: warm_jobs,
+      weights: weights,
+      compute: compute,
+      compile_on_demand: compile_on_demand,
+      compile_cache: compile_cache,
+      cache_root: cache_root,
+      require_precompiled: require_precompiled,
+      put_all: put_all,
+    ),
+  )
 
-  cached = try CompileCache.entries(root)
-  opened: List[Opened] = []
-  for backend in on
-    case open_replica(dir, backend, weights, compute)
-      ok(o) -> opened = opened.push(o)
-      error(e) ->
-        close_opened(opened)
-        return error(e.message)
-    end
-  end
-
-  # the free memory is read once the models hold theirs
-  at_once = jobs_for(warm_jobs, on, -> { machine_jobs() }).unwrap!
-
-  # Each warm-up runs in the task of its replica's scheduler, which keeps the plans it compiles; all run at once.
-  started: List[Serving.Server] = []
-  outs: List[Channel[Warmup]] = []
-  # with `--warm-context` the warm-ups meet after each group of plans of one flags (ml#521)
-  meeting: Optional[Meeting] = none
-  if warm > 0 and Generate.buckets?(opened[0].generator)
-    meeting = some(meeting_of(opened.size))
-  end
-
-  # over a slot cache the slots hold the room of the `warm` tokens from the start, so that they never grow (ml#557)
-  run_limits = limits
-  if meeting.some?
-    run_limits = limits.with(slot_room: warm_rooms(warm, opened[0].model.config.max_position_embeddings).last)
-  end
-
-  # the warm-up's tasks each hold slots of their own: no more of them at once than the device holds (ml#558)
-  slot_at_once = at_once
-  for o in opened
-    case kv_fits(o, run_limits, at_once)
-      ok(n) -> slot_at_once = [slot_at_once, n].min.unwrap!
-      error(e) ->
-        close_opened(opened)
-        return error(e.message)
-    end
-  end
-
-  for i in 0...opened.size
-    o = opened[i]
-    out: Channel[Warmup] = Channel.new(1)
-    prepare = ->(g: Generate.Generator) {
-      warmed_into(o.with(generator: g), run_limits, warm, i, meeting, out, at_once, slot_at_once)
-    }
-
-    case Serving.start(o.generator, run_limits, prepare: some(prepare))
-      ok(serving) ->
-        started = started.push(serving)
-        outs = outs.push(out)
-      error(e) ->
-        abandon_any(meeting)
-        _ = undo_started(opened, started)
-        close_opened(opened.drop(i))
-        return error(e.message)
-    end
-  end
-
-  watch_ready(started, meeting)
-  failure = ""
-  for i in 0...started.size
-    r = Serving.ready(started[i])
-    if not r.ok? and failure == ""
-      failure = "#{opened[i].backend}: #{r.message}"
-    end
-  end
-
-  if failure != ""
-    _ = undo_started(opened, started)
-    return error(failure)
-  end
-
-  if require_precompiled
-    checked = CompileCache.none_added(root, cached)
-    if not checked.ok?
-      _ = undo_started(opened, started)
-      return error("--require-precompiled: #{checked.message}")
-    end
-  end
-
-  before: List[String] = cached
-  if put_all
-    before = []
-  end
-
-  # a store that cannot take the new programs costs the next start their compiles, not this one its serving
-  put = CompileCache.put(compile_cache, root, before)
-  if not put.ok? and put_all
-    _ = undo_started(opened, started)
-    return error("compile cache: the programs were not stored: #{put.message}")
-  end
-
-  stored: List[String] = []
-  if not put.ok?
-    IO.warn("compile cache: the new programs were not stored: #{put.message}")
-  elsif !CompileCache.local?(compile_cache)
-    stored = put.unwrap!
-    puts("compile cache: #{stored.size} programs stored")
-    IO.flush()
-  end
-
-  replicas: List[Replica] = []
-  for i in 0...opened.size
-    o = opened[i]
-    w = outs[i].recv(0)
-    replicas = replicas.push(Replica(serving: started[i], generator: o.generator, model: o.model, warmup: w.unwrap!))
-  end
-
-  if limits.debug
-    for o in opened
-      log_audits(o)
-    end
-  end
-
-  sealed = not compile_on_demand.unwrap_or(not (warm > 0 and on.any? { |b| neuron?(b) }))
-  warmed_tokens = 0
-  if sealed
-    for o in opened
-      case Generate.seal(o.generator)
-        ok(_) -> nil
-        error(e) ->
-          _ = undo_started(opened, started)
-          return error("#{o.backend}: #{e.message}")
-      end
-    end
-
-    if warm > 0 and Generate.buckets?(opened[0].generator)
-      warmed_tokens = warm_rooms(warm, opened[0].model.config.max_position_embeddings).last
-    end
-  end
-
+  replicas = booted.replicas
+  stored = booted.stored
+  warmed_tokens = booted.warmed_tokens
   model = replicas[0].model
   answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
   inference = Qwen3Inference.from_servers(
@@ -316,74 +198,13 @@ def start(
   case Bond.start(Api.app(api), host, port)
     ok(server) -> ok(Running(server: server, replicas: replicas, stored: stored))
     error(e) ->
-      _ = close_replicas(replicas)
+      _ = ReplicaRuntime.close_replicas(replicas)
       error(e.message)
   end
 end
 
-def open_replica(
-  dir: String,
-  backend: Tensor.Backend,
-  weights: Tensor.Dtype = Tensor.Dtype.F32,
-  compute: Tensor.Dtype = Tensor.Dtype.BF16,
-) -> Result[Opened]
-  model = try Qwen3.open(dir, backend, weights, compute: compute)
-  generator = try undone(model, Generate.open(model))
-  ok(Opened(model: model, generator: generator, backend: backend))
-end
-
 ## Undoes the schedulers `started` of `opened` after a failed start: each one whose warm-up went well is stopped (after
 ## it ended), the others ended already; then each generator and model is closed.
-def undo_started(opened: List[Opened], started: List[Serving.Server]) -> Result[Void]
-  failed: Result[Void] = ok()
-  for i in 0...started.size
-    if Serving.ready(started[i]).ok?
-      stopped = Serving.stop(started[i])
-      if not stopped.ok?
-        failed = stopped
-        next
-      end
-    end
-
-    Generate.close(opened[i].generator)
-    Qwen3.close_model(opened[i].model)
-  end
-
-  failed
-end
-
-def close_opened(opened: List[Opened]) -> Void
-  for o in opened
-    Generate.close(o.generator)
-    Qwen3.close_model(o.model)
-  end
-end
-
-## `Backend.Xla` on every device the XLA plugin serves: each NeuronCore that `NEURON_RT_VISIBLE_CORES` shows, or the
-## CPU; none when the plugin does not load.
-def xla_backends() -> List[Tensor.Backend] = Tensor.xla_devices().map { |d| Tensor.Backend.Xla(d) }
-
-## Stops each scheduler, then closes its generator and model; a replica whose scheduler does not stop keeps them, and
-## the first such error is the answer. A replica stopped already (its inbox closed, by an earlier call) is skipped, so
-## a `stop` that a busy scheduler refused may be called again for the rest.
-def close_replicas(replicas: List[Replica]) -> Result[Void]
-  failed: Result[Void] = ok()
-  for r in replicas
-    next if r.serving.inbox.closed?
-    case Serving.stop(r.serving)
-      ok(_) ->
-        Generate.close(r.generator)
-        Qwen3.close_model(r.model)
-      error(e) ->
-        if failed.ok?
-          failed = error(e.message)
-        end
-    end
-  end
-
-  failed
-end
-
 ## The port the server listens on (for port 0, the one the system picked).
 def local_port(running: Running) -> Int = Bond.local_port(running.server)
 
@@ -393,7 +214,7 @@ def local_port(running: Running) -> Int = Bond.local_port(running.server)
 def stop(running: Running) -> Result[Void]
   Bond.stop(running.server)
   _ = Bond.wait(running.server)
-  close_replicas(running.replicas)
+  ReplicaRuntime.close_replicas(running.replicas)
 end
 
 ## `--prepare`: the start of a server of this configuration on a free loopback port, which fetches, warms up and puts
@@ -597,16 +418,6 @@ def check_auth(host: String, auth: Auth) -> Result[Void]
   end
 
   ok()
-end
-
-# `Generate.open` failed after the model was opened: closes the model and reports the reason.
-def undone[T](model: Qwen3.Qwen3, result: Result[T]) -> Result[T]
-  case result
-    ok(v) -> ok(v)
-    error(e) ->
-      Qwen3.close_model(model)
-      error(e.message)
-  end
 end
 
 ## The type of `--weights`.
