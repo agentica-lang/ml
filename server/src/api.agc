@@ -1,17 +1,19 @@
 ## The OpenAI-shaped chat API of the `server` package (ml#90): `GET /health` and
-## streaming-only `POST /v1/chat/completions` over the transformers scheduler (`Serving`), with the Qwen3 chat
-## template (`Chat`) and the byte-level BPE tokenizer (`Bpe`). Streaming-only `POST /v1/responses` (ml#422) answers
-## the same way and keeps each response's tokens, so a request that names `previous_response_id` continues them. No sampling, no non-streaming answer: anything but
-## greedy streaming is a bounded 400, and a queue with no room is a 503, never a wait.
+## streaming-only `POST /v1/chat/completions` over the inference boundary (`Inference`, built by the Qwen3 adapter
+## over the transformers scheduler, the Qwen3 chat template and the byte-level BPE tokenizer), with the same shape as
+## before: greedy, streaming-only `POST /v1/responses` (ml#422) that keeps each response's tokens. No sampling,
+## no non-streaming answer: anything but greedy streaming is a bounded 400, and a queue with no room is a 503,
+## never a wait.
 ##
 ## The shape of the code keeps the contract:
 ##
 ## - One loaded generator per replica (one per device, ml#477), each behind its own scheduler, and the requests go
-##   round the replicas in turn. The scheduler task owns its generator (`Serving.start` lends it until a `stop` that
-##   returns `ok()`);
-##   the model owner outlives every relay: routes and pumps only borrow the scheduler and the tokenizer. A pump
-##   task owns only its two channels (the reply and the events): it never owns scheduler handles, so its end cannot
-##   close the scheduler's inbox.
+##   round the replicas in turn. The scheduler task owns its generator (the adapter's `submit` lends it until a stop
+##   that returns `ok()`);
+##   the model owner outlives every relay: routes and pumps only borrow the inference boundary, never a scheduler or
+##   a tokenizer. A pump
+##   task owns only its two handles (the per-request reply and the events): it never owns scheduler handles, so its
+##   end cannot close the scheduler's inbox.
 ## - Bounded everything. The server hands one `Serving.Limits` (its `--max-active`, `--max-batch`, `--max-pending` and
 ##   `--max-queue-wait-ms`) to the scheduler; every channel send and receive in the relay carries a timeout, so a slow or
 ##   gone consumer ends its own sequence without stalling the others, and a stalled engine ends the stream with an error
@@ -40,10 +42,11 @@
 
 import Completion from "completion"
 import CompletionStream from "completion_stream"
+import Inference from "inference"
+import Qwen3Inference from "qwen3_inference"
 import Bond from "pkg/bond/bond"
-import Serving from "pkg/transformers/serving"
-import Stepping from "pkg/transformers/stepping"
-import Chat from "pkg/transformers/chat"
+# `Bpe` names the tokenizer only in the compatibility delegates below, which serve callers that already hold it;
+# the execution path (routes, relay, pump) runs through the inference boundary and never names it.
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
 
@@ -91,27 +94,19 @@ UNSUPPORTED = [
 ROLES = ["system", "user", "assistant"]
 TEXT_PARTS = ["input_text", "output_text"]
 
-## The stop words of a chat answer, as added tokens of the tokenizer: the end of the assistant's turn, and the end
-## of the text. Absent tokens are absent stops.
-STOP_WORDS = ["<|im_end|>", "<|endoftext|>"]
+# The stop words of a chat answer live with the adapter (`Qwen3Inference.STOP_WORDS`); the routes read the stop ids
+# off the inference boundary, never off the tokenizer.
 
-## What the routes share: the tokenizer (to encode the prompt and decode the tokens), the schedulers of the replicas
-## (through their handles, one at least), the stop ids, and the bounds. The counters name the streamed answers and
-## pick the replica of the next request.
+## What the routes share: the inference boundary (template, tokenizer, replica submission and status in one
+## strategy), and the bounds. The counters name the streamed answers and the warmed refusals; placement of the next
+## request is the adapter's own.
 struct Api
-  tok: Bpe.ByteLevelBpe
-  serving: List[Serving.Server]
-  model_name: String
-  model_type: String
-  max_positions: Int
-  stop: List[Int]
-  default_max_tokens: Int
-  max_max_tokens: Int
+  inference: Inference.Inference
   counters: ATS[String, Int]
   answer_timeout_ms: Int = ANSWER_TIMEOUT_MS
   responses: Optional[Cache.Store] = none
   api_key: Optional[String] = none
-  ## The tokens of prompt and answer whose plans the replicas warmed and sealed (`Server.start`); 0 for no bound.
+  ## The tokens of prompt and answer whose plans the replicas warmed and sealed; 0 for no bound.
   warmed_tokens: Int = 0
 end
 
@@ -123,17 +118,9 @@ struct Owed
   count: Int
 end
 
-## The stop ids of `tok`: the added tokens whose content ends an answer.
-def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int]
-  ids: List[Int] = []
-  for a in tok.added
-    if STOP_WORDS.include?(a.content)
-      ids = ids.push(a.id)
-    end
-  end
-
-  ids
-end
+## The stop ids of `tok`: a narrow compatibility delegate for callers that already hold the tokenizer (the
+## execution path reads them off the inference boundary). The adapter owns the invariant.
+def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int] = Qwen3Inference.stop_ids(tok)
 
 ## The routes: `GET /health`, `GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`;
 ## with `api_key`, each behind the check of `authorized`.
@@ -150,13 +137,11 @@ def app(api: Api) -> Bond.App
     |> Bond.post("/v1/responses", ->(conn) { responses(api, conn) })
 end
 
-## The text the decoded `generated` adds after `sent`: `final` flushes everything, otherwise the trailing run of
-## replacement characters (the bytes of a character the next tokens may still complete) is held back. A thin
-## compatibility delegate over the shared `CompletionStream` core, which owns the invariant; the relay itself calls
-## that core directly. An error means the decoded text no longer extends what was sent, which is a bug in the relay,
-## never bad input: the caller ends the stream loudly.
+## The text the decoded `generated` adds after `sent`: a narrow compatibility delegate for callers that already
+## hold the tokenizer, over the shared `CompletionStream` core. The relay itself decodes through the inference
+## boundary's `decode`, never through this.
 def emit_text(tok: Bpe.ByteLevelBpe, sent: String, generated: List[Int], final: Bool) -> Result[Owed]
-  case CompletionStream.emit_with(decode_with(tok), REPLACEMENT, sent, generated, final)
+  case CompletionStream.emit_with(->(ids: List[Int]) { Bpe.decode(tok, ids) }, REPLACEMENT, sent, generated, final)
     ok(owed) -> ok(Owed(emit: owed.emit, sent: owed.sent, count: owed.count))
     error(e) -> error(e.message)
   end
@@ -168,18 +153,14 @@ struct StreamOptions
   include_usage: Optional[Bool] = none
 end
 
-# One turn of the conversation, as the client sends it: `Chat.Message` carries the same two fields the template
-# reads (plus the LFM3-only ones, which stay empty here).
-struct InMessage
-  role: String
-  content: String
-end
+# One turn of the conversation, as the client sends it: the inference boundary's `Turn` carries the two fields
+# the template reads, so the route decodes straight into it.
 
 # What the route reads: the messages, the budget, and the streaming switch. The sampling knobs (`temperature`,
 # `top_p`, `seed`, `n`) and `stop` are read only to be refused: this server is greedy with fixed stops. Every other
 # JSON field is ignored, `model` included (the server has one model), so a stock OpenAI client's body decodes.
 struct ChatRequest
-  messages: List[InMessage]
+  messages: List[Inference.Turn]
   max_tokens: Optional[Int] = none
   stream: Optional[Bool] = none
   stream_options: Optional[StreamOptions] = none
@@ -245,13 +226,14 @@ struct Chunk
   usage: JSON.Field[Usage] = JSON.Field.Absent
 end
 
-# What the task that turns scheduler events into SSE needs; it cannot take the `Conn`. It holds no scheduler
-# handle (`Serving.Server` stays with the route): the task owns the two channels, and closing the reply is what
-# drops the sequence. `settled` says the route already consumed the answer's only event (`Done`), which a sequence
-# whose first pick is a stop id sends before any token.
+# What the task that turns inference events into SSE needs; it cannot take the `Conn`. It holds no scheduler
+# handle (the replicas stay with the route and the adapter): the task owns the two handles, the per-request reply
+# and the events, and closing the reply is what drops the sequence. `decode` is the boundary's tokenizer decode;
+# the pump never names the tokenizer itself. `settled` says the route already consumed the answer's only event
+# (`Done`), which a sequence whose first pick is a stop id sends before any token.
 struct Pump
-  tok: Bpe.ByteLevelBpe
-  reply: Channel[Serving.Event]
+  reply: Inference.Reply
+  decode: Fn[List[Int], Result[String]]
   events: Channel[Bytes]
   generated: List[Int]
   sent: String
@@ -265,15 +247,6 @@ struct Pump
   turn: Optional[Turn] = none
   responses: Optional[Cache.Store] = none
 end
-
-# How many of `text`'s trailing characters are replacement characters: what the bytes of a character whose remaining
-# bytes have not arrived leave at the end of the decoded text. A thin delegate over the shared stream core, which
-# owns the holdback (`CompletionStream.held_tail` takes the replacement explicitly).
-def held_tail(text: String) -> Int = CompletionStream.held_tail(text, REPLACEMENT)
-
-# The narrow decode boundary the shared stream core decodes through: the tokenizer's decode as a function. Private:
-# only the relay and the compat delegate above use it.
-def decode_with(tok: Bpe.ByteLevelBpe) -> Fn[List[Int], Result[String]] = ->(ids: List[Int]) { Bpe.decode(tok, ids) }
 
 # The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case); otherwise a 401 that asks
 # for a bearer token.
@@ -297,20 +270,6 @@ def authorized(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   })
 
   ok(Bond.halt_json(Bond.header(conn, "WWW-Authenticate", "Bearer"), 401, failure))
-end
-
-## Submits to the replicas in turn, from the next one: the first that takes the request answers on `reply`, and the
-## error of the last one when none takes it (every queue full, or every scheduler stopped).
-def submit(api: Api, prompt: List[Int], max_tokens: Int, reply: Channel[Serving.Event]) -> Result[Void]
-  n = api.serving.size
-  first = api.counters.add("placed", 1)
-  last: Result[Void] = error("serving: no replica")
-  for k in 0...n
-    last = Serving.submit(api.serving[(first + k) % n], prompt, max_tokens, api.stop, reply)
-    return last if last.ok?
-  end
-
-  last
 end
 
 ## The members of the objects `each` added up, key by key: an `Int` and a `Float` sum, anything else keeps the first.
@@ -352,14 +311,13 @@ end
 
 def health(conn: Bond.Conn) -> Result[Bond.Conn] = ok(Bond.json(conn, 200, JSON.from({"status": "ok"})))
 
-## The counts of every replica summed, as one scheduler's `Serving.Stats`, with each replica's own under `replicas`.
+## The counts of every replica summed, as one scheduler's stats, with each replica's own under `replicas`. A
+## replica that will not answer its status fails the whole scrape with its reason, as one scheduler's would.
 def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   each: List[JSON.Value] = []
-  for s in api.serving
-    case Serving.stats(s)
-      ok(stats) -> each = each.push(JSON.from(stats))
-      error(e) -> return ok(Bond.halt(conn, 503, e.message))
-    end
+  case api.inference.snapshots.call()
+    ok(found) -> each = found
+    error(e) -> return ok(Bond.halt(conn, 503, e.message))
   end
 
   out = summed(each).put("not_warmed_requests", JSON.from(api.counters.get("not_warmed").unwrap_or(0)))
@@ -369,9 +327,9 @@ end
 ## The shared budget and admission bounds of `api`, as the transport-neutral `Completion.Policy`.
 def policy_of(api: Api) -> Completion.Policy
   Completion.Policy(
-    default_max_tokens: api.default_max_tokens,
-    max_max_tokens: api.max_max_tokens,
-    max_positions: api.max_positions,
+    default_max_tokens: api.inference.default_max_tokens,
+    max_max_tokens: api.inference.max_max_tokens,
+    max_positions: api.inference.max_positions,
     warmed_tokens: api.warmed_tokens,
   )
 end
@@ -379,7 +337,7 @@ end
 ## The 503 of a request past the warmed tokens, counted once as `not_warmed_requests`.
 def not_warmed(api: Api, prompt: Int, max_tokens: Int) -> String
   _ = api.counters.add("not_warmed", 1)
-  Completion.warmed_message(Stepping.NOT_WARMED, prompt, max_tokens, api.warmed_tokens)
+  Completion.warmed_message(api.inference.not_warmed, prompt, max_tokens, api.warmed_tokens)
 end
 
 def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
@@ -399,7 +357,7 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   return Bond.bad_request("stop is not supported: the stops are fixed") if body.stop.some?
 
   policy = policy_of(api)
-  max_tokens = api.default_max_tokens
+  max_tokens = api.inference.default_max_tokens
   case Completion.budget("max_tokens", body.max_tokens, policy)
     ok(n) -> max_tokens = n
     error(e) -> return Bond.bad_request(e.message)
@@ -414,23 +372,24 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     return Bond.bad_request("the messages hold #{chars} characters, at most #{MAX_PROMPT_CHARS}")
   end
 
-  turns = body.messages.map do |m| Chat.Message(role: m.role, content: m.content) end
-  return Bond.bad_request(special_text(api, turns)) if special_text(api, turns) != ""
+  turns = body.messages
+  special = api.inference.special_text.call(turns)
+  return Bond.bad_request(special) if special != ""
 
-  text = try bad_request("the messages do not fit the chat template", Chat.apply(api.model_type, turns))
-  prompt = try bad_request("the prompt is not encodable", Bpe.encode(api.tok, text))
+  text = try bad_request("the messages do not fit the chat template", api.inference.apply.call(turns))
+  prompt = try bad_request("the prompt is not encodable", api.inference.encode.call(text))
   return Bond.bad_request("the prompt encodes to no token") if prompt.empty?
 
   case Completion.admit(policy, body.max_tokens, prompt.size, max_tokens)
     Completion.Admission.Fit(n) -> max_tokens = n
     Completion.Admission.PastContext(prompt_tokens, budget) ->
-      return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.max_positions))
+      return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.inference.max_positions))
     Completion.Admission.PastWarmed(prompt_tokens, budget) ->
       return ok(Bond.halt(conn, 503, not_warmed(api, prompt_tokens, budget)))
   end
 
-  reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
-  case submit(api, prompt, max_tokens, reply)
+  reply = Inference.open_reply(max_tokens)
+  case api.inference.submit.call(prompt, max_tokens, reply)
     ok(_) -> nil
     error(e) -> return ok(Bond.halt(conn, 503, e.message))
   end
@@ -449,14 +408,17 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 
   case body.model
     some(name) ->
-      return Bond.bad_request("model is #{name}, this server serves #{api.model_name}") if name != api.model_name
+      if name != api.inference.model_name
+        return Bond.bad_request("model is #{name}, this server serves #{api.inference.model_name}")
+      end
+
     none -> nil
   end
 
   return Bond.bad_request("stream must be true: this server only streams") if body.stream != some(true)
 
   policy = policy_of(api)
-  max_tokens = api.default_max_tokens
+  max_tokens = api.inference.default_max_tokens
   case Completion.budget("max_output_tokens", body.max_output_tokens, policy)
     ok(n) -> max_tokens = n
     error(e) -> return Bond.bad_request(e.message)
@@ -479,8 +441,10 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   closing = ""
   case body.previous_response_id
     some(id) ->
-      if api.model_type != "qwen3"
-        return Bond.bad_request("previous_response_id needs the qwen3 template, the model is #{api.model_type}")
+      if api.inference.model_type != "qwen3"
+        return Bond.bad_request(
+          "previous_response_id needs the qwen3 template, the model is #{api.inference.model_type}",
+        )
       end
 
       case stored(api, id, scope)
@@ -492,20 +456,21 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     none -> nil
   end
 
-  return Bond.bad_request(special_text(api, turns)) if special_text(api, turns) != ""
+  special = api.inference.special_text.call(turns)
+  return Bond.bad_request(special) if special != ""
 
-  text = try bad_request("the input does not fit the chat template", Chat.apply(api.model_type, turns))
-  prompt = history + try bad_request("the prompt is not encodable", Bpe.encode(api.tok, closing + text))
+  text = try bad_request("the input does not fit the chat template", api.inference.apply.call(turns))
+  prompt = history + try bad_request("the prompt is not encodable", api.inference.encode.call(closing + text))
   case Completion.admit(policy, body.max_output_tokens, prompt.size, max_tokens)
     Completion.Admission.Fit(n) -> max_tokens = n
     Completion.Admission.PastContext(prompt_tokens, budget) ->
-      return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.max_positions))
+      return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.inference.max_positions))
     Completion.Admission.PastWarmed(prompt_tokens, budget) ->
       return ok(Bond.halt(conn, 503, not_warmed(api, prompt_tokens, budget)))
   end
 
-  reply: Channel[Serving.Event] = Channel.new(max_tokens + 1)
-  case submit(api, prompt, max_tokens, reply)
+  reply = Inference.open_reply(max_tokens)
+  case api.inference.submit.call(prompt, max_tokens, reply)
     ok(_) -> nil
     error(e) -> return ok(Bond.halt(conn, 503, e.message))
   end
@@ -515,13 +480,13 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 # The turns of the `input` of `body`: a text is one user turn; a list holds turns with a role and a text content.
-def input_turns(body: JSON.Value) -> Result[List[Chat.Message]]
+def input_turns(body: JSON.Value) -> Result[List[Inference.Turn]]
   input = try bad_request("input is missing", body.get("input"))
-  return ok([Chat.Message(role: "user", content: try input.string)]) if input.kind == "string"
+  return ok([Inference.Turn(role: "user", content: try input.string)]) if input.kind == "string"
 
   return Bond.bad_request("input is a text or a list of turns") if input.kind != "array"
 
-  turns: List[Chat.Message] = []
+  turns: List[Inference.Turn] = []
   for item in try input.list
     turns = turns.push(try bad_request("a turn of input", item_turn(item)))
   end
@@ -532,12 +497,12 @@ end
 
 # A turn of `input`: a role of the template, and a text content or a list of `input_text` or `output_text` parts,
 # joined.
-def item_turn(item: JSON.Value) -> Result[Chat.Message]
+def item_turn(item: JSON.Value) -> Result[Inference.Turn]
   role = try (try item.get("role")).string
   return error("a turn's role is system, user or assistant, got #{role}") if not ROLES.include?(role)
 
   content = try item.get("content")
-  return ok(Chat.Message(role: role, content: try content.string)) if content.kind == "string"
+  return ok(Inference.Turn(role: role, content: try content.string)) if content.kind == "string"
 
   text = ""
   for part in try content.list
@@ -546,19 +511,7 @@ def item_turn(item: JSON.Value) -> Result[Chat.Message]
     text = text + try (try part.get("text")).string
   end
 
-  ok(Chat.Message(role: role, content: text))
-end
-
-# Why `turns` cannot be encoded as they are: a content that holds the text of an added token of the tokenizer
-# (`<|im_start|>`) would become its id, so a client could write the template's markers. Empty when none does.
-def special_text(api: Api, turns: List[Chat.Message]) -> String
-  for m in turns
-    for a in api.tok.added
-      return "a message holds #{a.content}, the text of a special token" if m.content.include?(a.content)
-    end
-  end
-
-  ""
+  ok(Inference.Turn(role: role, content: text))
 end
 
 # The client scope of a request: a hash of its `Authorization` header, empty without one.
@@ -589,7 +542,7 @@ def stored(api: Api, id: String, scope: String) -> Optional[Stored]
   none
 end
 
-# `Chat.apply` and `Bpe.encode` fail with their own reasons; the route reports them as the bad input they are.
+# The boundary's template and encode fail with their own reasons; the route reports them as the bad input they are.
 def bad_request[T](message: String, result: Result[T]) -> Result[T]
   case result
     ok(v) -> ok(v)
@@ -604,23 +557,24 @@ def wants_usage(body: ChatRequest) -> Bool
   end
 end
 
-# Waits for the first event, so a request the scheduler refuses is still its status (the head of a stream cannot be
+# Waits for the first event, so a request the inference side refuses is still its status (the head of a stream
+# cannot be
 # taken back), then hands the rest to a task: the route returns and Bond sends each event as it is made.
 def stream_answer(
   api: Api,
   conn: Bond.Conn,
-  reply: Channel[Serving.Event],
+  reply: Inference.Reply,
   prompt_tokens: Int,
   max_tokens: Int,
   include_usage: Bool,
   turn: Optional[Turn] = none,
 ) -> Result[Bond.Conn]
-  case reply.recv(api.answer_timeout_ms)
+  case Inference.recv(reply, api.answer_timeout_ms)
     ok(first) ->
       case first
-        Serving.Event.Failed(message) ->
-          reply.close
-          capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has", Stepping.NOT_WARMED]
+        Inference.Event.Failed(message) ->
+          Inference.close(reply)
+          capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has", api.inference.not_warmed]
           return ok(Bond.halt(conn, 503, message)) if capacity.any? { |c| message.include?(c) }
 
           return ok(Bond.halt(conn, 500, message))
@@ -634,14 +588,14 @@ def stream_answer(
       end
 
       pump = Pump(
-        tok: api.tok,
         reply: reply,
+        decode: api.inference.decode,
         events: events,
         generated: [],
         sent: "",
         id: id,
         created: Time.now_ms() / 1000,
-        model: api.model_name,
+        model: api.inference.model_name,
         include_usage: include_usage,
         prompt_tokens: prompt_tokens,
         max_tokens: max_tokens,
@@ -653,7 +607,7 @@ def stream_answer(
       Task.spawn_owning(&pump_events, pump_after(pump, first))
       ok(Bond.sse(conn, events))
     error(_) ->
-      reply.close
+      Inference.close(reply)
       ok(Bond.halt(conn, 504, "the scheduler did not answer"))
   end
 end
@@ -661,20 +615,20 @@ end
 # The first event belongs to the pump, not to the route: it is already consumed, so it goes in before the task. A
 # first `Done` (the first pick was a stop id, so the sequence ends without a token) settles the stream at once. The
 # first token is pushed through the shared stream core once, so it is neither duplicated nor dropped.
-def pump_after(pump: Pump, first: Serving.Event) -> Pump
+def pump_after(pump: Pump, first: Inference.Event) -> Pump
   case first
-    Serving.Event.Token(id) ->
+    Inference.Event.Token(id) ->
       stream = CompletionStream.push(CompletionStream.seed(pump.generated, pump.sent, pump.max_tokens), id)
       pump.with(generated: stream.generated)
-    Serving.Event.Done -> pump.with(settled: true)
+    Inference.Event.Done -> pump.with(settled: true)
     # A first `Failed` is the route's own answer (a 503 or a 500), never a pump's: the enum asks for the arm.
-    Serving.Event.Failed(_) -> pump
+    Inference.Event.Failed(_) -> pump
   end
 end
 
-# Turns the scheduler's events into `chat.completion.chunk` events: the role first, a content chunk per piece, then
+# Turns the inference events into `chat.completion.chunk` events: the role first, a content chunk per piece, then
 # the finish reason (and the usage when asked) and `[DONE]`. When an event cannot be sent (the client left, or
-# stopped reading) it closes the reply channel — the scheduler's next send to it fails and drops the sequence,
+# stopped reading) it closes the reply handle — the scheduler's next send to it fails and drops the sequence,
 # freeing the slot — and closes the stream: the next write would fail the same way, so this is where a disconnect
 # is observed.
 def pump_events(pump: Pump) -> Void
@@ -682,16 +636,16 @@ def pump_events(pump: Pump) -> Void
     relay(pump)
   end
 
-  pump.reply.close
+  Inference.close(pump.reply)
   pump.events.close
 end
 
 def relay(pump: Pump) -> Void
   # The accumulation lives in the shared stream core: the route seeded it with the consumed first event, each token
   # is pushed once, and the sent text advances only through what the core owes. The pump still owns only its two
-  # channels (the reply and the events), never scheduler handles.
+  # handles (the per-request reply and the events), never scheduler handles.
   stream = CompletionStream.seed(pump.generated, pump.sent, pump.max_tokens)
-  decode = decode_with(pump.tok)
+  decode = pump.decode
   if not stream.generated.empty?
     case CompletionStream.emit_with(decode, REPLACEMENT, stream.sent, stream.generated, false)
       ok(owed) ->
@@ -712,10 +666,10 @@ def relay(pump: Pump) -> Void
   end
 
   while true
-    case pump.reply.recv(PIECE_WAIT_MS)
+    case Inference.recv(pump.reply, PIECE_WAIT_MS)
       ok(event) ->
         case event
-          Serving.Event.Token(id) ->
+          Inference.Event.Token(id) ->
             stream = CompletionStream.push(stream, id)
             case CompletionStream.emit_with(decode, REPLACEMENT, stream.sent, stream.generated, false)
               ok(owed) ->
@@ -727,11 +681,11 @@ def relay(pump: Pump) -> Void
                 return
             end
 
-          Serving.Event.Done ->
+          Inference.Event.Done ->
             settle(pump, stream, decode)
             return
 
-          Serving.Event.Failed(message) ->
+          Inference.Event.Failed(message) ->
             # The head went out as a 200: all that is left is an error event, and no `[DONE]`.
             send_error(pump, message)
             return

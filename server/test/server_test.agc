@@ -9,6 +9,7 @@
 ## gone scheduler leaves a client is still real Bond and real HTTP.
 
 import Api from "../src/api"
+import Qwen3Inference from "../src/qwen3_inference"
 import CompileCache from "../src/compile_cache"
 import Server from "../src/server"
 import Bond from "pkg/bond/bond"
@@ -975,17 +976,17 @@ end
 
 def with_scripted(dir: String, serving: Serving.Server, body: Fn[Live, Result[Void]]) -> Result[Void]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  api = Api.Api(
-    tok: tok,
-    serving: [serving],
-    model_name: "chat-test",
-    model_type: "qwen3",
-    max_positions: 64,
-    stop: Api.stop_ids(tok),
-    default_max_tokens: Api.DEFAULT_MAX_TOKENS,
-    max_max_tokens: Api.MAX_MAX_TOKENS,
-    counters: ATS.new(),
+  inference = Qwen3Inference.from_servers(
+    [serving],
+    tok,
+    "chat-test",
+    "qwen3",
+    64,
+    Api.DEFAULT_MAX_TOKENS,
+    Api.MAX_MAX_TOKENS,
   )
+
+  api = Api.Api(inference: inference, counters: ATS.new())
 
   server = try Bond.start(Api.app(api), "127.0.0.1", 0)
   result = body.call(Live(dir: dir, port: Bond.local_port(server)))
@@ -1103,17 +1104,18 @@ def with_stop_server(dir: String, stop: List[Int], body: Fn[Live, Result[Void]])
   generator = try Generate.open(model)
   limits = Serving.Limits()
   serving = try Serving.start(generator, limits)
-  api = Api.Api(
-    tok: tok,
-    serving: [serving],
-    model_name: "chat-test",
-    model_type: model.config.model_type,
-    max_positions: model.config.max_position_embeddings,
-    stop: stop,
-    default_max_tokens: Api.DEFAULT_MAX_TOKENS,
-    max_max_tokens: Api.MAX_MAX_TOKENS,
-    counters: ATS.new(),
+  inference = Qwen3Inference.from_servers(
+    [serving],
+    tok,
+    "chat-test",
+    model.config.model_type,
+    model.config.max_position_embeddings,
+    Api.DEFAULT_MAX_TOKENS,
+    Api.MAX_MAX_TOKENS,
+    stop: some(stop),
   )
+
+  api = Api.Api(inference: inference, counters: ATS.new())
 
   server = try Bond.start(Api.app(api), "127.0.0.1", 0)
   result = body.call(Live(dir: dir, port: Bond.local_port(server)))
