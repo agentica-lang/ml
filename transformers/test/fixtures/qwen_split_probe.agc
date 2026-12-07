@@ -245,7 +245,7 @@ def rolled(g: Generate.Generator, prompt: List[Int]) -> Result[List[Int]]
     cache = stepped.cache
   end
 
-  cache = try Generate.rollback(cache, prompt.size + 1)
+  cache = try Generate.rollback(g, cache, prompt.size + 1)
   ids = ids.take(2)
   for _ in 0...2
     stepped = try Generate.step(g, cache, [ids.last])

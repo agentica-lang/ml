@@ -11,7 +11,7 @@ import CompileCache from "compile_cache"
 import {Warmup} from "warmup_steps"
 import {
   Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, warm_rooms,
-  log_audits, neuron?,
+  log_audits, neuron?, WarmDraft,
 } from "warmup_coord"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
@@ -147,8 +147,9 @@ def boot(cfg: Startup) -> Result[Booted]
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
+    warm_draft = warm_draft_of(cfg.draft, drafts, i, o.backend)
     prepare = ->(g: Generate.Generator) {
-      warmed_into(o.with(generator: g), run_limits, cfg.warm, i, meeting, out, at_once)
+      warmed_into(o.with(generator: g), run_limits, cfg.warm, i, meeting, out, at_once, warm_draft)
     }
 
     case Serving.start(o.generator, run_limits, prepare: some(prepare), draft: serving_draft(cfg.draft, drafts, i))
@@ -308,9 +309,21 @@ def serving_draft(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Op
   some(Serving.Draft(generator: drafts[i].generator, policy: dm.unwrap!.policy))
 end
 
+## The draft model of replica `i` on `backend` to warm with its target, none without one.
+def warm_draft_of(
+  dm: Optional[DraftModel],
+  drafts: List[Drafted],
+  i: Int,
+  backend: Tensor.Backend,
+) -> Optional[WarmDraft]
+  return none if dm.none? or i >= drafts.size
+  opened = Opened(model: drafts[i].model, generator: drafts[i].generator, backend: backend)
+  some(WarmDraft(opened: opened, lengths: dm.unwrap!.policy.widths))
+end
+
 ## An error unless the replicas of `cfg` can take its draft model: one device each (not `--split`), no `--kv-blocks`,
-## weights the backend holds, and plans compiled on demand, since the warm-up does not compile the draft's plans and the target's verify
-## plans yet (ml#603).
+## weights the backend holds, and plans compiled on demand: the warm-up compiles the plans of a draft round
+## (`warm_draft`), not those of the moves between the slots and a cache of its own (ml#603).
 def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
   return ok() if cfg.draft.none?
   dm = cfg.draft.unwrap!
@@ -326,7 +339,7 @@ def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
 
   if sealed
     return error(
-      "--draft-model needs --compile-on-demand: the warm-up does not compile the plans of the draft model yet (ml#603)",
+      "--draft-model needs --compile-on-demand: the warm-up does not compile the moves between the slots and a draft cache yet (ml#603)",
     )
   end
 

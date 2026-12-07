@@ -80,6 +80,7 @@ export KvCache.finish
 export KvCache.rollback
 export KvCache.grow_plan
 export KvCache.grown
+export KvCache.rollback_plan
 export KvCache.padded_all
 
 ## One step to run: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose prediction is
@@ -987,6 +988,7 @@ def shaped_step[M](
   room: Int,
   in_place: Bool,
   phase: Trace.Phase,
+  mode: Stepping.Head = Stepping.Head.Pick,
 ) -> Result[Trace.Compiled]
   step_plan(
     g,
@@ -997,7 +999,7 @@ def shaped_step[M](
     width,
     room,
     room,
-    Stepping.Head.Pick,
+    mode,
     in_place,
     phase,
   )

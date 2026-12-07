@@ -83,7 +83,7 @@ def check_step_picks_and_rollback(dir: String, backend: Tensor.Backend) -> Resul
   try Test.eq(multi.cache.length, prompt.size + 3)
 
   # Roll back to `prompt.size + 1` (keeping `t0`, discarding `t1` and `t2`) and continue stepping.
-  rolled = try Generate.rollback(multi.cache, prompt.size + 1)
+  rolled = try Generate.rollback(g, multi.cache, prompt.size + 1)
   try Test.eq(rolled.length, prompt.size + 1)
   after1 = try once(g, rolled, t1)
   try Test.eq(after1.id, t2)
@@ -93,9 +93,9 @@ def check_step_picks_and_rollback(dir: String, backend: Tensor.Backend) -> Resul
 
   # Rollback bounds checks.
   b0 = try Generate.step(g, Generate.start(), prompt)
-  try Test.error?(Generate.rollback(b0.cache, -1))
+  try Test.error?(Generate.rollback(g, b0.cache, -1))
   b1 = try Generate.step(g, Generate.start(), prompt)
-  try Test.error?(Generate.rollback(b1.cache, prompt.size + 1))
+  try Test.error?(Generate.rollback(g, b1.cache, prompt.size + 1))
 
   Generate.close(g)
   Qwen3.close_model(m)
@@ -120,9 +120,9 @@ def test_rollback_bounds() -> Result[Void]
     g = try Generate.open(m)
     prompt = [1, 2, 3, 4, 5]
     b0 = try Generate.step(g, Generate.start(), prompt)
-    try Test.error?(Generate.rollback(b0.cache, -1))
+    try Test.error?(Generate.rollback(g, b0.cache, -1))
     b1 = try Generate.step(g, Generate.start(), prompt)
-    try Test.error?(Generate.rollback(b1.cache, prompt.size + 1))
+    try Test.error?(Generate.rollback(g, b1.cache, prompt.size + 1))
     Generate.close(g)
     Qwen3.close_model(m)
     ok()
@@ -724,6 +724,42 @@ def test_a_draft_model_gives_the_targets_greedy_ids_on_ggml_and_xla() -> Result[
       before = Xla.buffers()
       try check_drafted_parity(dir, backend, every_prompt, every_set, 14)
       try Test.eq(Xla.buffers(), before)
+    end
+
+    ok()
+  end
+end
+
+## A rollback runs the plan of its room, whatever length it keeps (ml#603): rollbacks of one room to other lengths
+## compile nothing after the first, and the steps after them give the ids of the steps without a rollback.
+def test_rollback_to_any_length_compiles_one_plan_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F32)
+      g = try Generate.open(m)
+      prompt = [1, 2, 3, 4, 5, 6]
+      plain = try Generate.step(g, Generate.start(), prompt)
+      want = try Generate.step(g, plain.cache, [plain.id])
+      Generate.finish(want.cache)
+      compiled: List[Int] = []
+      for keep in [6, 8, 9]
+        first = try Generate.step(g, Generate.start(), prompt)
+        picked = try Generate.step_picks(g, first.cache, [first.id, 3, 4, 5])
+        before = Xla.compiles()
+        rolled = try Generate.rollback(g, picked.cache, keep)
+        compiled = compiled.push(Xla.compiles() - before)
+        if keep == prompt.size
+          again = try Generate.step(g, rolled, [first.id])
+          try Test.eq(again.id, want.id)
+          Generate.finish(again.cache)
+        else
+          Generate.finish(rolled)
+        end
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.eq(compiled.drop(1), [0, 0])
     end
 
     ok()

@@ -5,7 +5,18 @@
 ## execution stays in `warmup_steps`; the owner chain, the scheduler lifecycle, the HTTP serving and the command line
 ## stay in `server`, which re-exports this module's public names as `Server.*`.
 
-import {Warmup, WarmJob, warmup, run_job, label, warmed_by, prefill_jobs} from "warmup_steps"
+import {
+  Warmup,
+  WarmJob,
+  warmup,
+  run_job,
+  label,
+  warmed_by,
+  prefill_jobs,
+  drafted_jobs,
+  verify_widths,
+  draft_widths,
+} from "warmup_steps"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
@@ -37,6 +48,13 @@ struct Opened
   backend: Tensor.Backend
 end
 
+## A draft model to warm beside its target (ml#603): its model and generator, and the draft lengths of its policy
+## (`SpecPolicy.Config.widths`).
+struct WarmDraft
+  opened: Opened
+  lengths: List[Int]
+end
+
 ## The slot cache of a run, for `slot_fit`: `slots` of `room` rows (0: they grow), `bytes` in all over `parts` devices.
 struct SlotNeed
   slots: Int
@@ -46,7 +64,7 @@ struct SlotNeed
 end
 
 ## The warm-up of replica `i` (`warmup`, or `warm_grouped` with `warm` when the replicas meet, in the reverse order
-## for the odd ones), sent to `out`, and one summary line: the plans it compiled, their ms and the time it took.
+## for the odd ones, with the plans of `draft`), sent to `out`, and one summary line: the plans it compiled, their ms and the time it took.
 def warmed_into(
   o: Opened,
   limits: Serving.Limits,
@@ -55,11 +73,12 @@ def warmed_into(
   meeting: Optional[Meeting],
   out: Channel[Warmup],
   at_once: Int = 1,
+  draft: Optional[WarmDraft] = none,
 ) -> Result[Void]
   began = Time.monotonic_ms
   before = Generate.counters(o.generator)
   w = case meeting
-    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once)
+    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once, draft)
     none ->
       # the paged steps of `--kv-blocks` are other plans than these
       if limits.kv_blocks == 0 and at_once > 1 and Generate.buckets?(o.generator)
@@ -110,7 +129,8 @@ end
 ## (`prefill_jobs`) are a group after them. The replicas meet after the prompts, the growths and the prompts prefilled
 ## together (`meet`), so the compiles of a group
 ## run at once. With `at_once` above 1 each group first compiles in up to `at_once` tasks (`precompiled`, ml#547). A
-## plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished.
+## plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished. With `draft` the plans
+## of the draft rounds come last (`warm_draft`).
 def warm_grouped(
   o: Opened,
   limits: Serving.Limits,
@@ -118,6 +138,7 @@ def warm_grouped(
   i: Int,
   meeting: Meeting,
   at_once: Int = 1,
+  draft: Optional[WarmDraft] = none,
 ) -> Result[Warmup]
   g = o.generator
   device = "#{o.backend}"
@@ -170,8 +191,23 @@ def warm_grouped(
   precompiled(o, device, decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
   try warm_jobs(o, device, decodes, 1)
+  case draft
+    some(d) -> try warm_draft(o, d, warm, at_once)
+    none -> nil
+  end
 
   ok(w.with(context_compiles: Generate.compiles(g) - start - w.compiles))
+end
+
+## The plans of the draft rounds of a run up to `warm` tokens (ml#603), so that a draft round compiles nothing: over
+## caches of their own (`drafted_jobs`), on the target the verify steps of each draft length of `d`, and on the draft
+## model its prompts and the steps of its widths (`draft_widths`), each room with its growth and its rollback.
+def warm_draft(o: Opened, d: WarmDraft, warm: Int, at_once: Int) -> Result[Void]
+  rooms = warm_rooms(warm, o.model.config.max_position_embeddings)
+  try warm_jobs(o, "#{o.backend}", drafted_jobs(rooms, verify_widths(d.lengths)), at_once)
+  drafts = warm_rooms(warm, d.opened.model.config.max_position_embeddings)
+  prompts = ([1] + drafts).map { |n| WarmJob.Prefill(n) }
+  warm_jobs(d.opened, "#{d.opened.backend} draft", prompts + drafted_jobs(drafts, draft_widths()), at_once)
 end
 
 ## `jobs` on the generator of `o`, in order, each logged when it compiled; first compiled in up to `at_once` tasks. A
@@ -228,6 +264,11 @@ def precompile_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       # the 1-token prompts of the slots have the cache of the smallest room (`slot_decoded`)
       smallest = [8, g.model.config.max_position_embeddings].min.unwrap!
       Generate.precompile_slot_decode(g, width, slots, [room, smallest].max.unwrap!)
+    WarmJob.Verify(width, room) ->
+      try Generate.precompile_prompt(g, room - width)
+      try Generate.precompile_verify(g, width, room)
+      return ok() if width == 1
+      Generate.precompile_rollback(g, room)
   end
 end
 

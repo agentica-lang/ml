@@ -100,6 +100,9 @@ end
 ## The key of the plan that grows a cache of `rows` rows of `tensors` tensors to `room` (`grown`).
 def grow_key(rows: Int, room: Int, tensors: Int) -> String = "grow #{rows} #{room} #{tensors}"
 
+## The key of the plan that rolls a cache of `rows` rows of `tensors` tensors back (`rollback_plan`).
+def rollback_key(rows: Int, tensors: Int) -> String = "rollback #{rows} #{tensors}"
+
 # What follows runs on the device of the cache.
 
 ## Ends a sequence: closes the tensors of `cache`.
@@ -153,8 +156,10 @@ def grown(plans: Channel[Stepping.Plans], cache: Cache, room: Int) -> Result[Cac
 end
 
 ## Rolls `cache` back to `length` valid tokens by zeroing rows from `length` onward while keeping the same capacity.
-## The `cache` passed in is consumed when `length < cache.length`.
-def rollback(cache: Cache, length: Int) -> Result[Cache]
+## Where a step compiles (`Ggml`, `Xla`) it runs the plan of `plans` for the rows of the cache (`rollback_plan`), which
+## takes the length as an input: a rollback to any length compiles nothing more (ml#603). The `cache` passed in is
+## consumed when `length < cache.length`.
+def rollback(plans: Channel[Stepping.Plans], cache: Cache, length: Int) -> Result[Cache]
   checked = rollable(cache, length)
   if not checked.ok?
     finish(cache)
@@ -168,22 +173,52 @@ def rollback(cache: Cache, length: Int) -> Result[Cache]
   fed = cache.fed.take(length)
   return ok(cache.with(length: length, fed: fed)) if tensors.empty?
 
-  rolled = case Tensor.backend(tensors[0])
-    Tensor.Backend.Ggml(_) ->
-      Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length, false) })
-    Tensor.Backend.Xla(device) ->
-      split = grouped?(Tensor.Backend.Xla(device))
-      Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length, split) })
+  backend = Tensor.backend(tensors[0])
+  made = Tensor.from_list([Tensor.Values.Int(length)], [1], Tensor.Dtype.I32, backend)
+  if not made.ok?
+    finish(cache)
+    return error(made.message)
+  end
+
+  args = tensors + [made.unwrap!]
+  rolled = case backend
+    Tensor.Backend.Ggml(_) -> rolled_back(plans, args, false)
+    Tensor.Backend.Xla(_) -> rolled_back(plans, args, grouped?(backend))
     _ ->
-      ran: Result[List[Tensor.Tensor]] = Native.arena do truncated_all(tensors, length, false) end
+      ran: Result[List[Tensor.Tensor]] = Native.arena do zeroed_from(args, false) end
 
       ran
   end
 
-  Lift.close(tensors)
+  Lift.close(args)
   kept = try rolled
   layers = cache.keys.size
   ok(cache.with(keys: kept.take(layers), values: kept.drop(layers), length: length, fed: fed))
+end
+
+## The plan that zeroes the rows of a cache of `rows` rows from a length on (`zeroed_from`), for inputs of `specs`: the
+## cache tensors, then the length (`[1]` I32). Compiled, or found in `plans`: one per number of rows, whatever the
+## length. `rollback` asks it of the tensors it holds and a warm-up from shapes of the specs it would have.
+def rollback_plan(
+  plans: Channel[Stepping.Plans],
+  rows: Int,
+  specs: List[Trace.Spec],
+  split: Bool,
+) -> Result[Trace.Compiled]
+  Stepping.planned(
+    plans,
+    rollback_key(rows, specs.size - 1),
+    [],
+    [],
+    specs,
+    ->(xs: List[Tensor.Tensor]) { zeroed_from(xs, split) },
+  )
+end
+
+## `args` (the cache tensors, then the length) through the plan of `plans` that zeroes their rows from the length on.
+def rolled_back(plans: Channel[Stepping.Plans], args: List[Tensor.Tensor], split: Bool) -> Result[List[Tensor.Tensor]]
+  plan = try rollback_plan(plans, Tensor.shape(args[0])[2], args.map { |t| Trace.spec_of(t) }, split)
+  Stepping.run_plan(plans, plan, args)
 end
 
 ## Each cache tensor of `xs` (`[1, heads, rows, width]`) with zero rows after its own up to `room`.
@@ -198,11 +233,33 @@ def padded_all(xs: List[Tensor.Tensor], room: Int, split: Bool) -> Result[List[T
   ok(out)
 end
 
-## Each cache tensor of `xs` with zero rows from `length` on (`Padded.truncated`).
-def truncated_all(xs: List[Tensor.Tensor], length: Int, split: Bool) -> Result[List[Tensor.Tensor]]
+## The cache tensors of `xs` (`[1, heads, rows, width]`, all but the last) with zero rows from the length on, which the
+## last of `xs` holds (`[1]` I32). Exact: a product by a 0/1 mask, in F32 for a cache of another dtype (as ggml's).
+def zeroed_from(xs: List[Tensor.Tensor], split: Bool) -> Result[List[Tensor.Tensor]]
+  length = xs[xs.size - 1]
   out: List[Tensor.Tensor] = []
-  for x in xs
-    out = out.push(try kept(try Padded.truncated(x, length), split))
+  for t in xs.take(xs.size - 1)
+    shape = Tensor.shape(t)
+    rows = shape[2]
+    backend = Tensor.backend(t)
+    below = try Tensor.lt(
+      try Tensor.arange(0, rows, 1, Tensor.Dtype.I32, backend),
+      try Tensor.broadcast_to(length, [rows]),
+    )
+
+    mask = try Tensor.broadcast_to(
+      try Tensor.reshape(try Tensor.to_dtype(below, Tensor.Dtype.F32), [1, 1, rows, 1]),
+      shape,
+    )
+
+    dtype = Tensor.dtype(t)
+    if dtype == Tensor.Dtype.F32
+      out = out.push(try kept(try Tensor.mul(t, mask), split))
+      next
+    end
+
+    zeroed = try Tensor.mul(try Tensor.to_dtype(t, Tensor.Dtype.F32), mask)
+    out = out.push(try kept(try Tensor.to_dtype(zeroed, dtype), split))
   end
 
   ok(out)

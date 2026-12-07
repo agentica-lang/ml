@@ -43,6 +43,8 @@ export WarmupSteps.run_job
 export WarmupSteps.label
 export WarmupSteps.warmed_by
 export WarmupSteps.prefill_jobs
+export WarmupSteps.drafted_jobs
+export WarmupSteps.verified
 export WarmupSteps.decoded
 export WarmupSteps.laned_decode
 export WarmupSteps.filled_slot
@@ -52,6 +54,8 @@ export WarmupCoord.MEET_MS
 export WarmupCoord.MAX_WARM_JOBS
 export WarmupCoord.Meeting
 export WarmupCoord.Opened
+export WarmupCoord.WarmDraft
+export WarmupCoord.warm_draft
 export WarmupCoord.SlotNeed
 export ReplicaRuntime.Replica
 export ReplicaRuntime.Startup
