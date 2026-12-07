@@ -41,6 +41,8 @@ import Generate from "generate"
 import KvDecoder from "kv_decoder"
 import Paged from "pkg/nn/paged"
 import ShapeRules from "pkg/tensor/shape_rules"
+import SpecPolicy from "spec_policy"
+import Speculative from "speculative"
 import Stepping from "stepping"
 
 ## How long the idle scheduler waits for a command before looking again. A command wakes the wait at once.
@@ -98,6 +100,13 @@ struct Limits
   lane_depth: Int = 0
   ## One line per step on standard output (`step_line`): what ran, on which device, and where its time went.
   debug: Bool = false
+end
+
+## A draft model of the run (ml#603): a second generator of the same token ids, with a cache of its own per sequence,
+## and the policy that picks its draft length (`SpecPolicy`). `start` lends it to the scheduler task with the target's.
+struct Draft
+  generator: Generate.Generator
+  policy: SpecPolicy.Config
 end
 
 ## What a request hears: every new id in turn, then the end, or the reason it ended. `Done` carries no ids: the tokens
@@ -176,6 +185,12 @@ end
 ##   steps refused because their plan was missing from sealed plans (`Generate.seal`).
 ## - `step_ms_p50`, `step_ms_p95`: the median and the 95th percentile of the last `STEP_WINDOW` prefill and decode
 ##   steps, in ms.
+## - With a draft model (`Draft`, ml#603): `spec_pauses` and `spec_resumes`, the times the live count stopped the
+##   drafting and let it go on; over the rounds that drafted or might have: `spec_target_steps` (each one target
+##   step, also counted in `decode_steps`), `spec_tokens` (the ids they gave), `spec_drafted` and `spec_accepted` (the
+##   draft ids proposed and taken), `spec_draft_steps` (the steps of the draft model), `spec_accept_rate`
+##   (`spec_accepted / spec_drafted`) and `spec_steps_per_token` (`spec_target_steps / spec_tokens`; 1.0 is plain
+##   decoding), 0 when there is nothing to divide.
 struct Stats
   lane_opens: Int = 0
   lane_handovers: Int = 0
@@ -212,6 +227,15 @@ struct Stats
   pick_ms: Int = 0
   step_ms_p50: Int = 0
   step_ms_p95: Int = 0
+  spec_pauses: Int = 0
+  spec_resumes: Int = 0
+  spec_target_steps: Int = 0
+  spec_tokens: Int = 0
+  spec_drafted: Int = 0
+  spec_accepted: Int = 0
+  spec_draft_steps: Int = 0
+  spec_accept_rate: Float = 0.0
+  spec_steps_per_token: Float = 0.0
 end
 
 ## One step of the scheduler, for its debug line: a `prefill` or a `decode`, the rows it ran (`rows` of a graph of
@@ -252,6 +276,12 @@ def step_line(number: Int, device: String, n: StepNote, before: Stepping.Counter
   "#{head} #{plans} #{times} tokens=#{n.tokens}"
 end
 
+## `part / whole`, 0 when `whole` is not positive.
+def ratio(part: Int, whole: Int) -> Float
+  return 0.0 if whole <= 0
+  part.to_f / whole.to_f
+end
+
 ## The `p`th percentile (nearest rank) of `sorted`, in ascending order, 0 for none.
 def percentile(sorted: List[Int], p: Int) -> Int
   return 0 if sorted.empty?
@@ -270,9 +300,11 @@ def start(
   g: Generate.Generator,
   limits: Limits,
   prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none,
+  draft: Optional[Draft] = none,
 ) -> Result[Server]
   try check_limits(limits)
   try check_width(g, limits)
+  try check_draft(g, limits, draft)
 
   pool: Optional[Generate.Pool] = none
   if limits.kv_blocks > 0
@@ -322,6 +354,7 @@ def start(
           lane_depth: depth,
           prepare: prepare,
           prepared: prepared,
+          draft: draft,
         ),
       ),
       limits: limits,
@@ -494,6 +527,27 @@ def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
   ok()
 end
 
+## An error unless the run of `g` under `limits` can take `draft`: a usable policy (`SpecPolicy.check`), no pool, one
+## device for each model (not a group, `--split`), no recurrent states, and no more token ids in the draft than in `g`.
+def check_draft(g: Generate.Generator, limits: Limits, draft: Optional[Draft]) -> Result[Void]
+  return ok() if draft.none?
+  d = draft.unwrap!
+  try SpecPolicy.check(d.policy)
+  return error("serving: a draft model keeps a cache per sequence, not kv_blocks") if limits.kv_blocks > 0
+  target = Generate.core(g).stepper
+  drafter = Generate.core(d.generator).stepper
+  if KvDecoder.grouped?(target.backend) or KvDecoder.grouped?(drafter.backend)
+    return error("serving: a draft model runs over one device, not a group of them (--split)")
+  end
+
+  return error("serving: a draft model needs models without recurrent states") if target.states + drafter.states > 0
+  if drafter.vocab > target.vocab
+    return error("serving: the draft model has #{drafter.vocab} ids, more than the target's #{target.vocab}")
+  end
+
+  ok()
+end
+
 ## The widest batch of a run of `g` under `limits`: no wider than the rows that can be active.
 def batch_width(g: Generate.Generator, limits: Limits) -> Int
   [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
@@ -553,6 +607,8 @@ struct Args
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
   prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none
   prepared: Channel[String]
+  ## The draft model of the run (`start`), none without one.
+  draft: Optional[Draft] = none
 end
 
 ## A live sequence: what it asked, the cache after its last step (empty over a pool), its table of the pool (empty
@@ -575,6 +631,15 @@ struct Live
   lane: Optional[KvDecoder.Lane] = none
   ## The plans of a lane were not all there when it was asked (`Generate.lane_ready?`): it is not asked again.
   lane_refused: Bool = false
+  ## With a draft model: the draft's cache and the policy's state (`Spec`).
+  spec: Optional[Spec] = none
+end
+
+## A sequence of a run with a draft model: the draft's cache (a prefix of its tokens, empty while it does not draft) and
+## the state of its policy, which it keeps while the drafting pauses.
+struct Spec
+  draft: Generate.Cache
+  policy: SpecPolicy.State
 end
 
 ## A waiting request, its submission timestamp, and the monotonic millisecond deadline after which it expires.
@@ -602,6 +667,8 @@ struct State
   slots: Optional[Generate.Slots] = none
   ## The lane that runs every live sequence of a slotted run (`slot_laned`), none while a prompt or a plain step runs.
   slot_lane: Optional[Generate.SlotLane] = none
+  ## With a draft model: the live count stopped the drafting (`spec_mode`).
+  spec_paused: Bool = false
 end
 
 ## What one batch of a round leaves: the sequences after settling every row, how many of the batch ended, updated
@@ -888,7 +955,8 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
       total_queue_wait_ms: stats.total_queue_wait_ms + wait_ms,
     )
 
-    return State(active: active.push(fresh(s, started, need)), pending: pending, stopped: stopped, stats: next_stats)
+    live = fresh(a, s, started, need)
+    return State(active: active.push(live), pending: pending, stopped: stopped, stats: next_stats)
   end
 
   if pending.size < a.limits.max_pending
@@ -933,8 +1001,15 @@ def given_back(a: Args, pool: Generate.Pool, e: Ended) -> Result[Generate.Pool]
   KvDecoder.release_paged(pool, e.table)
 end
 
-## The live sequence of a request: an empty cache and table, nothing fed yet, and the blocks it may hold.
-def fresh(s: Submit, started_ms: Int, need: Int) -> Live
+## The live sequence of a request: an empty cache and table, nothing fed yet, the blocks it may hold, and with a draft
+## model an empty draft cache and a new policy state.
+def fresh(a: Args, s: Submit, started_ms: Int, need: Int) -> Live
+  spec: Optional[Spec] = none
+  case a.draft
+    some(d) -> spec = some(Spec(draft: Generate.start(), policy: SpecPolicy.open(d.policy)))
+    none -> nil
+  end
+
   Live(
     want: s,
     cache: Generate.start(),
@@ -944,6 +1019,7 @@ def fresh(s: Submit, started_ms: Int, need: Int) -> Live
     last: 0,
     fed: false,
     started_ms: started_ms,
+    spec: spec,
   )
 end
 
@@ -1065,7 +1141,7 @@ def admit(a: Args, st: State) -> State
         total_queue_wait_ms: stats.total_queue_wait_ms + wait_ms,
       )
 
-      active = active.push(fresh(q.want, q.started_ms, need))
+      active = active.push(fresh(a, q.want, q.started_ms, need))
     end
   end
 
@@ -1077,6 +1153,14 @@ end
 ## `plain_round` as soon as a second sequence is live (`unlaned`), so batching is as without lanes. A lane whose last
 ## step is issued cannot be handed back (`Generate.lane_suspendable?`): it runs to its end beside the others.
 def round(a: Args, st: State) -> State
+  case a.draft
+    some(d) ->
+      st = spec_mode(a, d, st)
+      return st if st.broken.some?
+      return drafted_round(a, d, st) if !st.spec_paused
+    none -> nil
+  end
+
   return slot_round(a, st) if a.slot_lane
   return plain_round(a, st) if !a.lanes
   st = laned_start(a, unlaned(a, st))
@@ -1087,6 +1171,204 @@ def round(a: Args, st: State) -> State
   return stepped if plain.empty?
   after = plain_round(a, stepped.with(active: plain))
   after.with(active: after.active + stepped.active)
+end
+
+## `st` in the mode its live count asks of a run with the draft model `d` (`SpecPolicy.paused?`, with its hysteresis):
+## above `max_streams` the drafting pauses and the sequences go on as in a run without one (`spec_stopped`); at
+## `resume_streams` or fewer it goes on (`spec_started`). Counted in `Stats.spec_pauses` and `spec_resumes`.
+def spec_mode(a: Args, d: Draft, st: State) -> State
+  paused = SpecPolicy.paused?(d.policy, st.spec_paused, st.active.size)
+  return st if paused == st.spec_paused
+  if paused
+    after = spec_stopped(a, st)
+    return after.with(spec_paused: true, stats: after.stats.with(spec_pauses: after.stats.spec_pauses + 1))
+  end
+
+  after = spec_started(a, st)
+  after.with(spec_paused: false, stats: after.stats.with(spec_resumes: after.stats.spec_resumes + 1))
+end
+
+## `st` where every sequence stopped drafting: its draft cache is finished (the next draft catches up in one step), its
+## policy's state is kept, and in a slotted run its cache goes into a free slot (`Generate.fill_slot`), as a prompt's
+## does, so the steps after are those of the slots. A write that fails lost the slots.
+def spec_stopped(a: Args, st: State) -> State
+  active = st.active.map do |r|
+    draft_ended(r)
+    case r.spec
+      some(sp) -> r.with(spec: some(sp.with(draft: Generate.start())))
+      none -> r
+    end
+  end
+
+  return st.with(active: active) if st.slots.none?
+  q = st.slots.unwrap!
+  for i in 0...active.size
+    r = active[i]
+    next if !r.fed or r.slot >= 0 or r.lane.some?
+    slot = Generate.free_slot(q)
+    if slot < 0
+      why = "serving: no free slot for a sequence that stops drafting (a bug of the bookkeeping)"
+      return lost(a, st.with(active: active, slots: some(q)), why)
+    end
+
+    case Generate.fill_slot(a.g, q, slot, r.cache)
+      ok(filled) ->
+        q = filled
+        active = active.set(i, r.with(cache: Generate.start(), slot: slot))
+      error(e) ->
+        Generate.finish(r.cache)
+        Generate.close_slots(q)
+        kept = st.with(active: active.set(i, r.with(cache: Generate.start())), slots: none)
+        return lost(a, kept, "serving: the slots are lost: #{e.message}")
+    end
+  end
+
+  st.with(active: active, slots: some(q))
+end
+
+## `st` where every sequence may draft again: a lane gives its sequence back where it can (`lanes_suspended`), the slot
+## lane gives the slots back (`slot_unlane`), and each sequence in a slot is read back into a cache of its own
+## (`Generate.slot_cache`) and frees the slot. A read that fails lost the slots.
+def spec_started(a: Args, st: State) -> State
+  st = lanes_suspended(a, st)
+  if st.slot_lane.some?
+    st = reclaim(a, slot_unlane(a, st))
+    return st if st.broken.some?
+  end
+
+  return st if st.slots.none?
+  q = st.slots.unwrap!
+  active = st.active
+  for i in 0...active.size
+    r = active[i]
+    next if r.slot < 0
+    case Generate.slot_cache(a.g, q, r.slot)
+      ok(c) ->
+        q = Generate.release_slot(q, r.slot)
+        active = active.set(i, r.with(cache: c, slot: -1))
+      error(e) -> return lost(a, st.with(active: active, slots: some(q)), "serving: the slots are lost: #{e.message}")
+    end
+  end
+
+  st.with(active: active, slots: some(q))
+end
+
+## A round of a run that drafts (the draft model `d`, not paused): the prompts each on a cache of its own
+## (`prompts_run`), then a round of draft-model speculation for every sequence (`drafted_row`); a lane that could not
+## give its sequence back takes its next id (`lane_pass`).
+def drafted_round(a: Args, d: Draft, st: State) -> State
+  st = prompts_run(a, st, true)
+  streams = st.active.size
+  laned = st.active.select { |r| r.lane.some? }
+  plain = st.active.select { |r| r.lane.none? }
+  stepped = st
+  if !laned.empty?
+    stepped = lane_pass(a, st.with(active: laned))
+  end
+
+  active = plain
+  stats = stepped.stats
+  ended = stepped.ended
+  i = 0
+  while i < active.size
+    if !active[i].fed
+      i += 1
+      next
+    end
+
+    settled = drafted_row(a, d, i, active, stats, streams)
+    active = settled.active
+    i = settled.next
+    stats = settled.stats
+    ended = ended + settled.ended
+  end
+
+  kept = active
+  if !laned.empty?
+    kept = active + stepped.active
+  end
+
+  stepped.with(active: kept, stats: stats, ended: ended)
+end
+
+## One round of draft-model speculation (`Speculative.drafting_step`) of the sequence at `i`, with `streams` live: the
+## policy picks the draft length (0 when the draft model cannot hold the sequence, `Args.draft_limit`), and each id the
+## round gives goes to the consumer in turn (`settle_row`), then the end when a stop id ended it. The room of the pick
+## (the ids left, less one) keeps every id within `max_new`. A step that fails consumed both caches: the sequence fails.
+def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: Stats, streams: Int) -> Settled
+  r = active[i]
+  sp = r.spec.unwrap!
+  room = 0
+  if r.want.prompt.size + r.want.max_new - 1 <= Generate.core(d.generator).stepper.limit
+    room = r.want.max_new - r.ids.size - 1
+  end
+
+  chosen = SpecPolicy.choose(d.policy, sp.policy.with(paused: false), streams, room)
+  run = Speculative.Drafting(
+    target: r.cache,
+    draft: sp.draft,
+    out: r.ids,
+    history: r.want.prompt + r.ids,
+    policy: chosen,
+    steps: 0,
+    draft_steps: 0,
+    drafted: 0,
+    accepted: 0,
+    stopped: false,
+  )
+
+  before = counted_before(a)
+  t0 = Time.monotonic_ms()
+  stepped = Speculative.drafting_step(
+    Generate.core(a.g),
+    Generate.core(d.generator),
+    run,
+    r.want.stop,
+    d.policy,
+    r.want.max_new,
+  )
+
+  if not stepped.ok?
+    return Settled(
+      active: fail_row(r, stepped.message, i, active),
+      next: i,
+      removed: true,
+      stats: stats.with(failed_requests: stats.failed_requests + 1),
+    )
+  end
+
+  after = stepped.unwrap!
+  t1 = Time.monotonic_ms()
+  given = after.out.drop(r.ids.size)
+  next_stats = stats.with(
+    decode_steps: stats.decode_steps + after.steps,
+    total_decode_ms: stats.total_decode_ms + [t1 - t0, 0].max.unwrap!,
+    spec_target_steps: stats.spec_target_steps + after.steps,
+    spec_tokens: stats.spec_tokens + given.size,
+    spec_drafted: stats.spec_drafted + after.drafted,
+    spec_accepted: stats.spec_accepted + after.accepted,
+    spec_draft_steps: stats.spec_draft_steps + after.draft_steps,
+  )
+
+  moved = Moved(ids: given, caches: [after.target], tables: [r.table], pool: none)
+  number = next_stats.prefill_requests + next_stats.decode_steps
+  noted(a, t1 - t0, -> { note(a, "draft k=#{chosen.k}", [r], moved, t0 - r.last_ms, t0, t1) }, before, number)
+  ids = given
+  if after.stopped
+    ids = ids.push(r.want.stop[0])
+  end
+
+  live = active.set(i, r.with(spec: some(Spec(draft: after.draft, policy: after.policy))))
+  settled = Settled(active: live, next: i + 1, removed: false, stats: next_stats)
+  ended: List[Ended] = []
+  for id in ids
+    one = Moved(ids: [id], caches: [after.target], tables: [r.table], pool: none)
+    settled = settle_row(settled.active[i], one, 0, i, settled.active, settled.stats, t1)
+    ended = ended + settled.ended
+    break if settled.removed
+  end
+
+  settled.with(ended: ended)
 end
 
 ## `st` with its only live sequence in a lane (`Generate.lane_open`) when its prompt ran, it is the only one and the
@@ -1110,11 +1392,15 @@ def laned_start(a: Args, st: State) -> State
   end
 end
 
-## `st` where the lanes of the sequences that are no longer alone gave their sequences back: the ids their steps ran
-## ahead go to their consumers (`settle_row`, so a stop id or `max_new` ends the sequence there), and the sequence goes
-## on as one with a cache.
+## `st` where the lanes of the sequences that are no longer alone gave their sequences back (`lanes_suspended`).
 def unlaned(a: Args, st: State) -> State
   return st if st.active.size <= 1
+  lanes_suspended(a, st)
+end
+
+## `st` where every lane that can gave its sequence back: the ids its steps ran ahead go to the consumer (`settle_row`,
+## so a stop id or `max_new` ends the sequence there), and the sequence goes on as one with a cache.
+def lanes_suspended(a: Args, st: State) -> State
   active = st.active
   stats = st.stats
   ended = st.ended
@@ -1389,35 +1675,42 @@ def slot_settled(active: List[Live], ids: List[Int], stats: Stats, now: Int) -> 
   Batched(active: live, removed: active.size - live.size, stats: next_stats, ended: ended)
 end
 
-## Ends the sequence `r`: its cache is finished and its lane, if it has one, is closed.
+## Ends the sequence `r`: its cache and its draft cache are finished and its lane, if it has one, is closed.
 def release(r: Live) -> Void
   Generate.finish(r.cache)
+  draft_ended(r)
   case r.lane
     some(l) -> Generate.lane_close(l)
     none -> nil
   end
 end
 
-## One step of every active sequence, in order: each prompt first (together over slots, `prefilled_together`, else
-## alone through `Generate.step`), then one decode step
-## per batch: where the backend batches (`Generate.pairs`), every decode-ready row shares a graph through
-## `Generate.step_batch`, up to `Args.batch_width` rows in each batch (the one step of a batch of two or more is counted
-## in `Stats.pair_runs`; a lone row and an inevitable remainder of one take `Generate.step`, as before). The batches start at
-## `State.cursor` and wrap, so a run whose active rows are wider than the width moves every row through every position
-## and no row is skipped. Every real execution backend batches: the reference backend and libtorch eagerly, ggml and XLA
-## through their compiled step. A ggml device batches whether it is the CPU engine, a card or the software Vulkan
-## device: that is a property of the device the model was opened on, not a mode of the scheduler. A finished sequence
-## hears its last token and `Done` (a stop id is never a token); a slow or gone consumer, and a failing step, end the
-## sequence without stalling the rest.
-## A failing step already consumed its cache, so there is nothing to finish; a failing batch step consumed every cache
-## of the batch, so every sequence of it ends.
-def plain_round(a: Args, st: State) -> State
-  st = prefilled_together(a, st)
-  return st if st.broken.some?
+## Finishes the draft cache of `r`, if it has one.
+def draft_ended(r: Live) -> Void
+  case r.spec
+    some(sp) -> Generate.finish(sp.draft)
+    none -> nil
+  end
+end
+
+## The prompts of the sequences that have not run one: together over slots where they can (`prefilled_together`),
+## the others alone (`prefill`); with `own`, each alone on a cache of its own, outside the slots and the pool (a run that
+## drafts, `drafted_round`). A step that lost the pool or the slots ends the round (`lost`).
+def prompts_run(a: Args, st: State, own: Bool) -> State
+  if !own
+    st = prefilled_together(a, st)
+    return st if st.broken.some?
+  end
+
   active = st.active
   stats = st.stats
   pool = st.pool
   slots = st.slots
+  if own
+    pool = none
+    slots = none
+  end
+
   ended = st.ended
   i = 0
   while i < active.size
@@ -1470,6 +1763,31 @@ def plain_round(a: Args, st: State) -> State
     end
   end
 
+  return st.with(active: active, stats: stats, ended: ended) if own
+  st.with(active: active, stats: stats, pool: pool, ended: ended, slots: slots)
+end
+
+## One step of every active sequence, in order: each prompt first (together over slots, `prefilled_together`, else
+## alone through `Generate.step`), then one decode step
+## per batch: where the backend batches (`Generate.pairs`), every decode-ready row shares a graph through
+## `Generate.step_batch`, up to `Args.batch_width` rows in each batch (the one step of a batch of two or more is counted
+## in `Stats.pair_runs`; a lone row and an inevitable remainder of one take `Generate.step`, as before). The batches start at
+## `State.cursor` and wrap, so a run whose active rows are wider than the width moves every row through every position
+## and no row is skipped. Every real execution backend batches: the reference backend and libtorch eagerly, ggml and XLA
+## through their compiled step. A ggml device batches whether it is the CPU engine, a card or the software Vulkan
+## device: that is a property of the device the model was opened on, not a mode of the scheduler. A finished sequence
+## hears its last token and `Done` (a stop id is never a token); a slow or gone consumer, and a failing step, end the
+## sequence without stalling the rest.
+## A failing step already consumed its cache, so there is nothing to finish; a failing batch step consumed every cache
+## of the batch, so every sequence of it ends.
+def plain_round(a: Args, st: State) -> State
+  st = prompts_run(a, st, false)
+  return st if st.broken.some?
+  active = st.active
+  stats = st.stats
+  pool = st.pool
+  slots = st.slots
+  ended = st.ended
   ready: List[Int] = []
   for k in 0...active.size
     if active[k].fed
@@ -1692,6 +2010,7 @@ end
 def lost(a: Args, st: State, why: String) -> State
   st = slot_lane_closed(st)
   for live in st.active
+    release(live)
     _ = live.want.reply.send(Event.Failed(why), 0)
   end
 
@@ -1741,6 +2060,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
 
   if r.want.stop.include?(id)
     Generate.finish(cache)
+    draft_ended(r)
     sent = r.want.reply.send(Event.Done, 0)
     next_stats = stats
     if sent.ok?
@@ -1760,6 +2080,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
 
   if ids.size >= r.want.max_new
     Generate.finish(cache)
+    draft_ended(r)
     kept = r.want.reply.send(Event.Token(id), 0)
     next_stats = stats
     if kept.ok?
@@ -1798,6 +2119,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
   end
 
   Generate.finish(cache)
+  draft_ended(r)
   Settled(
     active: active.take(i) + active.drop(i + 1),
     next: i,
@@ -2040,6 +2362,8 @@ def publish_stats(a: Args, stats: Stats) -> Void
     pick_ms: c.pick_ms,
     step_ms_p50: percentile(sorted, 50),
     step_ms_p95: percentile(sorted, 95),
+    spec_accept_rate: ratio(stats.spec_accepted, stats.spec_drafted),
+    spec_steps_per_token: ratio(stats.spec_target_steps, stats.spec_tokens),
   )
 
   case a.metrics.recv(COMMAND_WAIT_MS)
