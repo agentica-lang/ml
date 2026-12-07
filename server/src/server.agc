@@ -29,6 +29,7 @@ import {
 } from "warmup_coord"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
+import SpecPolicy from "pkg/transformers/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 
 export WarmupSteps.Warmup
@@ -51,6 +52,8 @@ export WarmupCoord.SlotNeed
 export ReplicaRuntime.Replica
 export ReplicaRuntime.Startup
 export ReplicaRuntime.Booted
+export ReplicaRuntime.DraftModel
+export ReplicaRuntime.Drafted
 export ReplicaRuntime.boot
 export ReplicaRuntime.open_replica
 export ReplicaRuntime.undo_started
@@ -119,6 +122,9 @@ end
 ## that cannot take them is a warning. With `require_precompiled` a warm-up that added a program to the local cache
 ## (it compiled one that neither cache had) fails the start, naming those programs. With `put_all` (`prepare`) every
 ## program of the local cache that the store lacks is put, and a store that cannot take them fails the start.
+## With `draft` (`--draft-model`, ml#603) each replica opens a draft model on its device too, and its scheduler drafts
+## while few streams decode (`Serving.Draft`); one device per replica, with plans compiled on demand
+## (`ReplicaRuntime.check_draft`).
 def start(
   dir: String,
   model_name: String,
@@ -136,6 +142,7 @@ def start(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   warm_jobs: Int = 0,
   compute: Tensor.Dtype = Tensor.Dtype.BF16,
+  draft: Optional[ReplicaRuntime.DraftModel] = none,
 ) -> Result[Running]
   try check_auth(host, auth)
 
@@ -168,6 +175,7 @@ def start(
       cache_root: cache_root,
       require_precompiled: require_precompiled,
       put_all: put_all,
+      draft: draft,
     ),
   )
 
@@ -296,6 +304,21 @@ def parser() -> OP.Parser
       ),
       Opt(name: "compute", help: "fp8 enables FP8 projection matmuls on XLA with --weights fp8"),
       Opt(
+        name: "draft-model",
+        metavar: "DIR",
+        help: (
+          "a small model of the same token ids that drafts for the model while few streams decode (one device per replica, with --compile-on-demand where plans are sealed)"
+        ),
+      ),
+      Opt(name: "draft-weights", help: "the weights of --draft-model, as --weights (by default those of --weights)"),
+      Opt(name: "draft-compute", help: "fp8 enables FP8 projection matmuls of --draft-model with --draft-weights fp8"),
+      Opt(
+        name: "draft-max-streams",
+        kind: Kind.Int,
+        default: "#{SpecPolicy.config().max_streams}",
+        help: "the streams above which drafting pauses (it goes on at one), 0 or more",
+      ),
+      Opt(
         name: "warm-context",
         kind: Kind.Int,
         default: "0",
@@ -418,25 +441,57 @@ def check_auth(host: String, auth: Auth) -> Result[Void]
   ok()
 end
 
-## The type of `--weights`.
-def weights_from(name: String) -> Result[Tensor.Dtype]
+## The type of `--weights` (or of the option `flag`).
+def weights_from(name: String, flag: String = "--weights") -> Result[Tensor.Dtype]
   case name
     "f32" -> ok(Tensor.Dtype.F32)
     "bf16" -> ok(Tensor.Dtype.BF16)
     "f16" -> ok(Tensor.Dtype.F16)
     "fp8" -> ok(Tensor.Dtype.F8E4M3)
-    _ -> error("expected f32, bf16, f16 or fp8 for --weights, got #{name}")
+    _ -> error("expected f32, bf16, f16 or fp8 for #{flag}, got #{name}")
   end
 end
 
-def compute_from(name: Optional[String], weights: Tensor.Dtype) -> Result[Tensor.Dtype]
+## The type of `--compute` (or of the option `flag`, whose weights are `weights_flag`).
+def compute_from(
+  name: Optional[String],
+  weights: Tensor.Dtype,
+  flag: String = "--compute",
+  weights_flag: String = "--weights",
+) -> Result[Tensor.Dtype]
   case name
     none -> ok(Tensor.Dtype.BF16)
     some(value) ->
-      return error("expected fp8 for --compute, got #{value}") if value != "fp8"
-      return error("--compute fp8 requires --weights fp8") if weights != Tensor.Dtype.F8E4M3
+      return error("expected fp8 for #{flag}, got #{value}") if value != "fp8"
+      return error("#{flag} fp8 requires #{weights_flag} fp8") if weights != Tensor.Dtype.F8E4M3
       ok(Tensor.Dtype.F8E4M3)
   end
+end
+
+## The draft model of `--draft-model` `dir` (none without it): its weights (`--draft-weights`, else `target`, those of
+## `--weights`), its compute (`--draft-compute`) and the streams above which it pauses (`--draft-max-streams`; it goes
+## on at one or fewer).
+def draft_from(
+  dir: Optional[String],
+  weights: Optional[String],
+  compute: Optional[String],
+  max_streams: Int,
+  target: Tensor.Dtype,
+) -> Result[Optional[ReplicaRuntime.DraftModel]]
+  if dir.none?
+    return error("--draft-weights and --draft-compute need --draft-model") if weights.some? or compute.some?
+    return ok(none)
+  end
+
+  return error("--draft-max-streams is #{max_streams}: 0 or more") if max_streams < 0
+  w = target
+  if weights.some?
+    w = try weights_from(weights.unwrap!, "--draft-weights")
+  end
+
+  c = try compute_from(compute, w, "--draft-compute", "--draft-weights")
+  policy = SpecPolicy.config().with(max_streams: max_streams, resume_streams: [max_streams, 1].min.unwrap!)
+  ok(some(ReplicaRuntime.DraftModel(dir: dir.unwrap!, weights: w, compute: c, policy: policy)))
 end
 
 ## The tokens `--warm-context` warms: 0 or more.
@@ -506,12 +561,21 @@ end
 ## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--split N] [--weights f32|bf16|f16|fp8] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--warm-jobs N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
-## [--log-level info|debug] [--api-key-env NAME] [--no-auth]`.
+## [--log-level info|debug] [--api-key-env NAME] [--no-auth] [--draft-model DIR] [--draft-weights f32|bf16|f16|fp8]
+## [--draft-compute fp8] [--draft-max-streams N]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
   options = OP.run!(parsed)
   weights = weights_from(OP.string(options, "weights")).unwrap!
   compute = compute_from(OP.optional_string(options, "compute"), weights).unwrap!
+  draft = draft_from(
+    OP.optional_string(options, "draft-model"),
+    OP.optional_string(options, "draft-weights"),
+    OP.optional_string(options, "draft-compute"),
+    OP.int(options, "draft-max-streams"),
+    weights,
+  ).unwrap!
+
   limits = Serving.Limits(
     max_active: OP.int(options, "max-active"),
     max_batch: OP.int(options, "max-batch"),
@@ -560,6 +624,7 @@ def main() -> Void
     weights: weights,
     warm_jobs: OP.int(options, "warm-jobs"),
     compute: compute,
+    draft: draft,
   ).unwrap!
 
   model_dir = OP.string(options, "model")
