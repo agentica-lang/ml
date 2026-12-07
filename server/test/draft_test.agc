@@ -62,8 +62,7 @@ def test_start_refuses_a_draft_it_cannot_serve() -> Result[Void]
 end
 
 ## A replica with a draft of its own model answers as the one without, and `/metrics` counts the rounds, the drafts (all
-## taken) and their rates: of 6 ids, the first round gives 2 (the prompt, then a plain step: no sequence has a pick
-## yet), the second drafts 2 and gives 3, and the last has no room to draft.
+## taken) and their rates: of 6 ids, the first round runs the prompt alone (1 id) and the second drafts 4 and gives 5.
 def test_a_replica_drafts_for_its_model() -> Result[Void]
   Replicas.with_chat do |dir|
     chat = "#{dir}/chat"
@@ -77,11 +76,11 @@ def test_a_replica_drafts_for_its_model() -> Result[Void]
     try Server.stop(running)
     try Test.eq(try got, want)
     m = try seen
-    try Test.eq(m.spec_tokens, 3)
-    try Test.eq(m.spec_drafted, 2)
-    try Test.eq(m.spec_accepted, 2)
+    try Test.eq(m.spec_tokens, 5)
+    try Test.eq(m.spec_drafted, 4)
+    try Test.eq(m.spec_accepted, 4)
     try Test.eq(m.spec_accept_rate, 1.0)
-    try Test.eq(m.spec_steps_per_token, 1.0 / 3.0)
+    try Test.eq(m.spec_steps_per_token, 1.0 / 5.0)
     Test.eq(m.spec_pauses, 0)
   end
 end
