@@ -68,6 +68,19 @@ to trade accuracy for speed on hardware with fast FP8 matmuls. This mode quantiz
 FP8 for both matmul operands. It is experimental: it compiles for Neuron but is not measured there yet. The embedding table and output head use the BF16 weight policy. Use the same
 `--weights` and `--compute` options for `--prepare` and `--require-precompiled`.
 
+`--draft-model DIR` (off by default, ml#603) opens a small model of the same token ids (Qwen3-0.6B for Qwen3-8B)
+beside each replica, on its device, with a KV cache of its own per sequence. While at most `--draft-max-streams` (2)
+sequences decode, each one drafts: the small model proposes 0, 2 or 4 ids (`SpecPolicy` picks from how many were
+accepted) and the model checks them in one step, so the answer stays the model's greedy ids and a bad draft costs only
+time. Above that count the drafting pauses and the sequences step as without a draft (on XLA in the slot cache and its
+lane); it goes on once one sequence is left. `--draft-weights` (by default those of `--weights`) and `--draft-compute`
+are the draft's `--weights` and `--compute`. Each replica must be one device: `--split` is refused. The warm-up does not
+compile the draft's plans or the verify steps yet, so where the plans are sealed (a NeuronCore with `--warm-context`)
+it needs `--compile-on-demand`; `--prepare` leaves the draft out. `/metrics` counts `spec_pauses`, `spec_resumes`,
+`spec_target_steps`, `spec_tokens`, `spec_drafted`, `spec_accepted` and `spec_draft_steps`, with `spec_accept_rate`
+and `spec_steps_per_token` made from the summed counts. Only tiny models on the reference backend and the XLA CPU
+plugin have run it so far.
+
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 
 - Reached directly, with a key: `ML_API_KEY=... agentica src/server.agc --model DIR --host 0.0.0.0 --api-key-env

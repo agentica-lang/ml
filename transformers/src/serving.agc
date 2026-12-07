@@ -10,7 +10,9 @@
 ## boundaries and each sequence hears its tokens on its own reply channel. With `Limits.kv_blocks` the sequences live in
 ## one paged pool instead (ml#92): a prompt runs through `Generate.step_paged`, a batch through
 ## `Generate.step_batch_paged`, which give the ids of `step` and `step_batch`, and a request is admitted when its blocks
-## are free. No HTTP, no sampling: a prompt runs as one step; there is no chunked prefill and no token budget.
+## are free. No HTTP, no sampling: a prompt runs as one step; there is no chunked prefill and no token budget. With a
+## `Draft` (ml#603) each sequence drafts with a second model while few are live, and steps as without one above that
+## (`round`; `transformers/DESIGN.md`, "Draft-model speculation").
 ##
 ## The contract, which the shape of the code keeps:
 ##
