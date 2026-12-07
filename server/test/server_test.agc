@@ -1456,26 +1456,19 @@ def standalone(dir: String, content: String, max_new: Int) -> Result[String]
   ok(text)
 end
 
-## The slot caches a warm-up holds at once (ml#558): all `at_once` when the free memory is not known, as many as fit
-## when it is, a cache split over a group counted per device, and an error when not one fits.
-def test_slot_caches_fit_the_free_memory() -> Result[Void]
-  try Test.eq(try Server.slot_caches(100, 1, none, 8), 8)
-  try Test.eq(try Server.slot_caches(100, 1, some(350), 8), 3)
-  try Test.eq(try Server.slot_caches(100, 1, some(350), 2), 2)
-  try Test.eq(try Server.slot_caches(300, 2, some(150), 8), 1)
-  try Test.error?(Server.slot_caches(300, 1, some(150), 8))
-  Test.error?(Server.slot_caches(301, 2, some(150), 8))
-end
-
-## `slot_fit` (ml#558): slots that grow are not checked, a known free memory bounds the warm-up's slot caches, and a
-## cache that does not fit is refused with the device in the error.
+## `slot_fit` (ml#558): slots that grow are not checked, a cache split over a group counts per device, and one that
+## does not fit the free memory is refused with the device in the error.
 def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
-  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 0, bytes: 0, parts: 1), some(1), 3), 3)
-  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2), none, 3), 3)
-  try Test.eq(try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2), some(100), 3), 2)
-  refused = Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 1), some(99), 3)
+  need = Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2)
+  try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 0, bytes: 0, parts: 1), some(1))
+  try Server.slot_fit("dev", need, none)
+  try Server.slot_fit("dev", need, some(50))
+  try Test.error?(Server.slot_fit("dev", need, some(49)))
+  refused = Server.slot_fit("dev", need.with(parts: 1), some(99))
   try Test.error?(refused)
   try Test.assert(refused.message.start_with?("dev: "), refused.message)
+  try Test.assert(refused.message.include?("10% headroom"), refused.message)
+  try Test.eq(Server.with_headroom(Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 1)).bytes, 110)
   group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]))
   try Test.eq(Server.parts_of(group), 2)
   try Test.eq(Server.parts_of(Tensor.Backend.Reference), 1)

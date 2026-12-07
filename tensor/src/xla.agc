@@ -805,6 +805,18 @@ def buffers() -> Int
   XlaRaw.buffers()
 end
 
+## The bytes of the buffers alive in the process, as `[live, peak, unknown]`: `live` is their sum (the size of
+## the dtype and dims for an upload, the plugin's own for the outputs of a run), `peak` the most `live` was
+## since the last call, which sets it to `live`, and `unknown` is 1 when a buffer whose size the plugin did not
+## tell lived since the last call (no figure counts it), else 0. It is not the exact memory of the device: a
+## buffer that a run took as a donated input counts until its handle is closed (`Lift.close`), together with
+## the output that reuses its memory.
+## Zeros without the module.
+def buffer_bytes() -> List[Int]
+  return [0, 0, 0] if !loaded?()
+  XlaRaw.buffer_bytes()
+end
+
 ## What the host asked of the plugin since the process began: the uploads, the readbacks, the runs and the buffers made,
 ## then the ns inside the uploads, the readbacks and the runs; zeros without the module. `tools/bench_xla_host.agc` reads it.
 def stats() -> List[Int]

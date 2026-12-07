@@ -25,7 +25,7 @@ import WarmupCoord from "warmup_coord"
 import {
   Opened, Meeting, SlotNeed, warmed_into, warm_grouped, warm_jobs, precompiled, log_audits, jobs_for, auto_jobs,
   machine_jobs, cpus_of, memory_gb_of, meeting_of, meet, watch_ready, abandon_any, abandon, kv_fits, slot_need,
-  parts_of, free_of, slot_fit, slot_caches, warm_rooms, neuron?,
+  parts_of, free_of, slot_fit, warm_rooms, neuron?, precompile_job, with_headroom,
 } from "warmup_coord"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
@@ -70,6 +70,7 @@ export WarmupCoord.neuron?
 export WarmupCoord.warm_grouped
 export WarmupCoord.warm_jobs
 export WarmupCoord.precompiled
+export WarmupCoord.precompile_job
 export WarmupCoord.log_audits
 export WarmupCoord.jobs_for
 export WarmupCoord.auto_jobs
@@ -82,11 +83,11 @@ export WarmupCoord.watch_ready
 export WarmupCoord.abandon_any
 export WarmupCoord.abandon
 export WarmupCoord.kv_fits
+export WarmupCoord.with_headroom
 export WarmupCoord.slot_need
 export WarmupCoord.parts_of
 export WarmupCoord.free_of
 export WarmupCoord.slot_fit
-export WarmupCoord.slot_caches
 export WarmupCoord.warm_rooms
 
 ## How the server checks its clients (ml#457). With `api_key` every route needs `Authorization: Bearer <key>`; without

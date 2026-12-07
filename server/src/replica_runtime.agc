@@ -134,11 +134,10 @@ def boot(cfg: Startup) -> Result[Booted]
     run_limits = cfg.limits.with(slot_room: warm_rooms(cfg.warm, opened[0].model.config.max_position_embeddings).last)
   end
 
-  # the warm-up's tasks each hold slots of their own: no more of them at once than the device holds (ml#558)
-  slot_at_once = at_once
+  # the warm-up holds one slot cache at a time: it must fit the device (ml#558)
   for o in opened
-    case kv_fits(o, run_limits, at_once)
-      ok(n) -> slot_at_once = [slot_at_once, n].min.unwrap!
+    case kv_fits(o, run_limits)
+      ok(_) -> nil
       error(e) ->
         close_opened(opened, drafts)
         return error(e.message)
@@ -149,7 +148,7 @@ def boot(cfg: Startup) -> Result[Booted]
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
     prepare = ->(g: Generate.Generator) {
-      warmed_into(o.with(generator: g), run_limits, cfg.warm, i, meeting, out, at_once, slot_at_once)
+      warmed_into(o.with(generator: g), run_limits, cfg.warm, i, meeting, out, at_once)
     }
 
     case Serving.start(o.generator, run_limits, prepare: some(prepare), draft: serving_draft(cfg.draft, drafts, i))
