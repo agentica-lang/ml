@@ -1047,7 +1047,7 @@ def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[Lis
 
   uploading = Time.monotonic_ms
   compiled = KvDecoder.buckets?(s.backend)
-  own = rows.map { |r| [Padded.capacity(r.cache.length + 1, s.limit), KvDecoder.cache_rows(r.cache)].max.unwrap! }
+  own = rows.map { |r| KvDecoder.room_for(r.cache, 1, s.limit) }
   room = own.max.unwrap!
 
   # On XLA each row grows to the room of the batch, so that the plan is one per width and room.

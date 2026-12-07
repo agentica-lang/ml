@@ -56,6 +56,7 @@ import {
   grouped?,
   finish,
   grown,
+  grow_key,
   kept,
 } from "kv_cache"
 import Placement from "placement"
@@ -72,6 +73,7 @@ export KvCache.Cache
 export KvCache.start
 export KvCache.phase_of
 export KvCache.cache_rows
+export KvCache.room_for
 export KvCache.buckets?
 export KvCache.growable?
 export KvCache.grouped?
@@ -81,6 +83,7 @@ export KvCache.rollback
 export KvCache.grow_plan
 export KvCache.grown
 export KvCache.rollback_plan
+export KvCache.grow_key
 export KvCache.padded_all
 
 ## One step to run: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose prediction is
@@ -560,7 +563,7 @@ def lane_ready?[M](g: Core[M], cache: Cache, remaining: Int) -> Bool
   at = cache.length + 1
   while at <= cache.length + remaining
     room = [Padded.capacity(at, s.limit), rows].max.unwrap!
-    return false if room > rows and !Stepping.ready?(g.plans, KvCache.grow_key(rows, room, 2 * s.layers))
+    return false if room > rows and !Stepping.ready?(g.plans, grow_key(rows, room, 2 * s.layers))
 
     key = Stepping.plan_key(1, room, room, room, Stepping.Head.Pick) + lane_tag(cache)
     return false if !Stepping.ready?(g.plans, key)
