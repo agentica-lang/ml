@@ -234,7 +234,9 @@ def padded_all(xs: List[Tensor.Tensor], room: Int, split: Bool) -> Result[List[T
 end
 
 ## The cache tensors of `xs` (`[1, heads, rows, width]`, all but the last) with zero rows from the length on, which the
-## last of `xs` holds (`[1]` I32). Exact: a product by a 0/1 mask, in F32 for a cache of another dtype (as ggml's).
+## last of `xs` holds (`[1]` I32). A select, in F32 for a cache of another dtype (as ggml's), so a rejected row of any
+## value, an infinity or a NaN too, becomes zero where the backend selects (the reference, libtorch, XLA); ggml lowers
+## `where` as a product by the mask, so there a non-finite row stays NaN.
 def zeroed_from(xs: List[Tensor.Tensor], split: Bool) -> Result[List[Tensor.Tensor]]
   length = xs[xs.size - 1]
   out: List[Tensor.Tensor] = []
@@ -247,18 +249,15 @@ def zeroed_from(xs: List[Tensor.Tensor], split: Bool) -> Result[List[Tensor.Tens
       try Tensor.broadcast_to(length, [rows]),
     )
 
-    mask = try Tensor.broadcast_to(
-      try Tensor.reshape(try Tensor.to_dtype(below, Tensor.Dtype.F32), [1, 1, rows, 1]),
-      shape,
-    )
-
+    live = try Tensor.broadcast_to(try Tensor.reshape(below, [1, 1, rows, 1]), shape)
     dtype = Tensor.dtype(t)
     if dtype == Tensor.Dtype.F32
-      out = out.push(try kept(try Tensor.mul(t, mask), split))
+      out = out.push(try kept(try Tensor.where(live, t, try Tensor.zeros(shape, dtype, backend)), split))
       next
     end
 
-    zeroed = try Tensor.mul(try Tensor.to_dtype(t, Tensor.Dtype.F32), mask)
+    wide = try Tensor.to_dtype(t, Tensor.Dtype.F32)
+    zeroed = try Tensor.where(live, wide, try Tensor.zeros(shape, Tensor.Dtype.F32, backend))
     out = out.push(try kept(try Tensor.to_dtype(zeroed, dtype), split))
   end
 

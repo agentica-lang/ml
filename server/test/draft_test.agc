@@ -7,6 +7,7 @@ import Server from "../src/server"
 import Replicas from "replicas_support"
 import OP from "std/option_parser"
 import HTTP from "std/http"
+import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"
 import Tensor from "pkg/tensor/tensor"
@@ -88,7 +89,7 @@ end
 
 ## After the warm-up of `--warm-context`, the draft rounds of a replica on XLA compile nothing (ml#603): answers to
 ## other prompts and of other lengths, whose verify steps and rollbacks keep other lengths, add no program to the
-## process.
+## process, nor a plan to the generator of the model or to the one of its draft, a model of another shape.
 def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
   device = Tensor.xla_device()
   return ok() if !try Replicas.xla_present(device)
@@ -104,11 +105,12 @@ def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
       [Tensor.Backend.Xla(device)],
       warm: 64,
       compile_on_demand: some(true),
-      draft: some(draft(chat)),
+      draft: some(draft("#{dir}/draft")),
     )
 
     port = Server.local_port(running)
     before = Xla.compiles()
+    plans_before = plan_compiles(running)
     asked = [["hi", "6"], ["hello there, how are you", "9"], ["tell me a story", "13"]]
     answered: Result[String] = ok("")
     for a in asked
@@ -118,16 +120,24 @@ def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
     end
 
     compiled = Xla.compiles() - before
+    plans_after = plan_compiles(running)
     seen = metrics(port, asked.size)
     try Server.stop(running)
     _ = try answered
     m = try seen
     try Test.assert(m.spec_target_steps >= asked.size, "#{m.spec_target_steps} draft rounds")
-    Test.eq(compiled, 0)
+    try Test.eq(compiled, 0)
+    Test.eq(plans_after, plans_before)
   end
 end
 
 private
+
+## The plans compiled so far by the generator of the first replica and by the one of its draft.
+def plan_compiles(running: Server.Running) -> List[Int]
+  replica = running.replicas[0]
+  [Generate.counters(replica.generator).compiles, Generate.counters(replica.draft.unwrap!.generator).compiles]
+end
 
 def from(parsed: OP.Parsed, weights: Tensor.Dtype) -> Result[Optional[Server.DraftModel]]
   Server.draft_from(

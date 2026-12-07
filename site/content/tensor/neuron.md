@@ -111,7 +111,7 @@ TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 200000000 --only xla
 
 Speculative decoding (`Generate.generate_speculative`: drafts from the prompt and the answer so far, checked in one step of the model) gives the ids of greedy decoding. `tools/speculative_check.agc DIR xla` checks that on a Qwen3 checkpoint and prints how many drafts were accepted and the speed of both. On the CPU plugin with Qwen3-0.6B and 16 new tokens the ids match greedy.
 
-Draft-model speculation (`Generate.generate_drafted`: a small model of the same tokens drafts, the target checks its drafts in one step) runs on XLA too; `tools/draft_check.agc TARGET_DIR DRAFT_DIR xla` checks it on a real pair. The server does not use it yet ([ml#603](https://github.com/agentica-lang/ml/issues/603)).
+Draft-model speculation (`Generate.generate_drafted`: a small model of the same tokens drafts, the target checks its drafts in one step) runs on XLA too; `tools/draft_check.agc TARGET_DIR DRAFT_DIR xla` checks it on a real pair. The server drafts with `--draft-model` (its README has the options; [ml#603](https://github.com/agentica-lang/ml/issues/603)).
 
 ## Serve on Neuron
 

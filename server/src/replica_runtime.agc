@@ -339,7 +339,8 @@ def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
 
   if sealed
     return error(
-      "--draft-model needs --compile-on-demand: the warm-up does not compile the moves between the slots and a draft cache yet (ml#603)",
+      "--draft-model needs --compile-on-demand: the warm-up does not compile the moves between the slots and a draft " +
+      "cache yet (ml#603)",
     )
   end
 

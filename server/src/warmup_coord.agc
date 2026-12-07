@@ -64,7 +64,8 @@ struct SlotNeed
 end
 
 ## The warm-up of replica `i` (`warmup`, or `warm_grouped` with `warm` when the replicas meet, in the reverse order
-## for the odd ones, with the plans of `draft`), sent to `out`, and one summary line: the plans it compiled, their ms and the time it took.
+## for the odd ones, with the plans of `draft`), sent to `out`, and one summary line: the plans it compiled, their ms
+## and the time it took.
 def warmed_into(
   o: Opened,
   limits: Serving.Limits,
