@@ -211,7 +211,7 @@ def rollback_plan(
     [],
     [],
     specs,
-    ->(xs: List[Tensor.Tensor]) { zeroed_from(xs, split) },
+    ->(xs: List[Tensor.Tensor]) { zeroed_from(xs, split, buckets?(specs[0].backend)) },
   )
 end
 
@@ -234,10 +234,11 @@ def padded_all(xs: List[Tensor.Tensor], room: Int, split: Bool) -> Result[List[T
 end
 
 ## The cache tensors of `xs` (`[1, heads, rows, width]`, all but the last) with zero rows from the length on, which the
-## last of `xs` holds (`[1]` I32). A select, in F32 for a cache of another dtype (as ggml's), so a rejected row of any
-## value, an infinity or a NaN too, becomes zero where the backend selects (the reference, libtorch, XLA); ggml lowers
-## `where` as a product by the mask, so there a non-finite row stays NaN.
-def zeroed_from(xs: List[Tensor.Tensor], split: Bool) -> Result[List[Tensor.Tensor]]
+## last of `xs` holds (`[1]` I32). A select, in the dtype of the cache with `half` (XLA: a half cache stays half, with no
+## copy of it in F32 on the device) and in F32 for a cache of another dtype otherwise (as ggml's), so a rejected row of
+## any value, an infinity or a NaN too, becomes zero where the backend selects (the reference, libtorch, XLA); ggml
+## lowers `where` as a product by the mask, so there a non-finite row stays NaN.
+def zeroed_from(xs: List[Tensor.Tensor], split: Bool, half: Bool = false) -> Result[List[Tensor.Tensor]]
   length = xs[xs.size - 1]
   out: List[Tensor.Tensor] = []
   for t in xs.take(xs.size - 1)
@@ -251,7 +252,7 @@ def zeroed_from(xs: List[Tensor.Tensor], split: Bool) -> Result[List[Tensor.Tens
 
     live = try Tensor.broadcast_to(try Tensor.reshape(below, [1, 1, rows, 1]), shape)
     dtype = Tensor.dtype(t)
-    if dtype == Tensor.Dtype.F32
+    if dtype == Tensor.Dtype.F32 or half
       out = out.push(try kept(try Tensor.where(live, t, try Tensor.zeros(shape, dtype, backend)), split))
       next
     end

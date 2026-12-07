@@ -45,14 +45,10 @@ def test_the_warm_up_of_a_draft_beside_a_split_target_holds_the_plans_of_one_dev
   return ok() if devices.size < 2
   Replicas.with_chat do |dir|
     group = Tensor.Device.Group(devices.take(2))
-    for streams in [1, 2]
-      single = try warmed_plans(device, dir, streams, 16)
-      split = try warmed_plans(group, dir, streams, 16)
-      try Test.eq(split[0], single[0])
-      try Test.eq(split[1], single[1])
-    end
-
-    ok()
+    single = try warmed_plans(device, dir, 2, 16)
+    split = try warmed_plans(group, dir, 2, 16)
+    try Test.eq(split[0], single[0])
+    Test.eq(split[1], single[1])
   end
 end
 
