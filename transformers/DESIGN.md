@@ -1006,8 +1006,10 @@ the last draft round. A round (`spec_round`) decides for every sequence at once:
 - The live count (`active.size`) pauses the drafting through `SpecPolicy.paused?` (`spec_mode`, `State.spec_paused`):
   above `max_streams`, back at `resume_streams` or fewer.
 - Below it each sequence picks k (`picked`: `choose` over the live count and its room, the ids left less one, 0 when the
-  draft model cannot hold the sequence). Only the picks of sequences whose prompt ran and whose room fits a draft count
-  (`choosing?`): a new sequence, or one a step from its end, runs wherever the others do, so a lone request never moves.
+  draft model cannot hold the sequence). Only the picks of sequences whose prompt ran count (`choosing?`), when their
+  room fits a draft or the draft model cannot hold them (a pick of 0 for good): a new sequence, or one a step from its
+  end, runs wherever the others do. A request that arrives when no prompt has run (and no slot lane is parked) starts in
+  the drafting place, so a lone request moves only when its policy picks 0, and back after a probe.
   When one picks more than 0 the round drafts (`drafted_round`): each sequence takes one `drafting_step` of its pick,
   kept within what is left, then the new prompts run on caches of their own (`prompts_run` with `own`, never into the
   slots), so a new sequence drafts from the next round. The ids go to the consumer one by one (`settle_row`), so a stop

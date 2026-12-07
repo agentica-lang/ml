@@ -66,7 +66,8 @@ def test_one_client_drafts_and_hears_its_greedy_ids_on_ggml_or_reference_and_xla
 end
 
 ## Three clients that arrive together pause the drafting from the first round: they step as without a draft model
-## (in the slots on XLA), all end in the same round, and nothing is drafted. A fourth, alone, drafts again.
+## (in the slots on XLA), all end in the same round, and nothing is drafted. A fourth, alone, drafts again, from its
+## prompt on: it never moves.
 def test_three_clients_pause_the_draft_and_one_resumes_it_on_ggml_or_reference_and_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try backends()
@@ -110,6 +111,7 @@ def test_three_clients_pause_the_draft_and_one_resumes_it_on_ggml_or_reference_a
       try Test.eq(paused.spec_target_steps, 0)
       try Test.eq(paused.spec_drafted, 0)
       try Test.eq(resumed.spec_resumes, 1)
+      try Test.eq(resumed.spec_handovers, paused.spec_handovers)
       try Test.assert(resumed.spec_drafted > 0, "nothing drafted after the resume on #{backend}")
     end
 

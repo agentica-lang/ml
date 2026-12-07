@@ -1197,6 +1197,12 @@ end
 ## counted in `Stats.spec_handovers` when one moved).
 def spec_round(a: Args, d: Draft, st: State) -> State
   st = picked(d, spec_mode(d, st))
+  # with no prompt run and no slot lane parked, nothing is in the slots or a lane: new sequences start in the drafting
+  # place, with no move
+  if st.spec_plain and !st.spec_paused and st.slot_lane.none? and !st.active.any? { |r| r.fed }
+    st = st.with(spec_plain: false)
+  end
+
   choosing = st.active.select { |r| choosing?(d, r) }
   drafting = (
     !st.spec_paused and
