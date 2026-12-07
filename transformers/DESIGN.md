@@ -939,3 +939,58 @@ that would cross a room whose plans are not compiled stays on plain steps, and t
 `lane_open` is greedy only (`Head.Pick`, no draws). A sampled lane must index its draws by the step of the whole
 sequence (the count of ids it has produced), not by the lane's own step, which restarts at every open: a sequence that
 is handed over and laned again would otherwise repeat the draws of its first steps.
+
+## Draft-model speculation
+
+ml#603. One stream on inf2 is bound by reading the weights (Qwen3-8B FP8 with the slot lane: 26.5 ms a step, 25 ms of it
+on the device), so a step that checks several tokens costs about one step. A small model of the same tokens (Qwen3-0.6B
+for Qwen3-8B) proposes k ids, and the target checks them in one step. `Speculative.generate_drafted`
+(`Generate.generate_drafted`) does it for one sequence; the server does not use it yet.
+
+**A round.** The target's cache holds every id of the history but the last (`current`). The policy picks k (below).
+With k 0 the round is a plain `step`. Otherwise the draft proposes k ids greedily, one step each, and the target runs one
+step of k + 1 tokens, `[current] + drafts`, with `step_picks`: its greedy pick after each token fed. `verdict` (pure)
+accepts the drafts while each equals the target's pick before it, then gives the target's pick at the first difference,
+or after the last draft (the bonus id); a stop id ends the sequence before it. A round gives 1 to k + 1 ids.
+
+**Greedy exactness.** Every id given out is the target's greedy pick after the ids before it: an accepted draft equals
+that pick, and the id after it is the pick itself. So the ids are those of `KvDecoder.generate` with no sampling,
+whatever the draft proposes; a bad draft costs time, never a different id. A pick in a step of k + 1 tokens may differ
+from a one-token step at a near tie, as for the n-gram drafts (#478); the tests compare the ids on the reference
+backend, the XLA CPU plugin and ggml. Sampling (the rejection-sampling form) is not done.
+
+**Rollback.** The verify step writes k + 1 rows; the target keeps the history's length (`rollback`, which zeroes the
+rows after it and keeps the capacity). The draft's cache holds a prefix of the history and catches up lazily: the first
+draft step of a round feeds every id it lacks (`step_picks` over them: the prompt at first, the target's last pick, or
+the ids of plain rounds), then one id per step. After a round it keeps `min(its length, the old history + accepted)`
+rows. Both caches are consumed on an error, as a cache is.
+
+**The policy** (`spec_policy.agc`, pure, tested without a device by `test/spec_policy_test.agc`). `choose(config, state,
+streams, room)` gives k among `Config.widths` (0, 2 and 4 by default), and `observe(config, state, drafted, accepted)`
+learns from a round. It keeps, per draft position, the acceptance given that every position before it was accepted:
+counts decayed by 0.8 at every round, shrunk to a prior of 0.6. A step of length k is expected to give `1 + p1 + p1 p2 +
+... + p1...pk` ids for a cost of `verify_cost[k] + k * draft_cost` plain steps (1.05 and 1.1 for k 2 and 4, a draft step
+0.12: a memory-bound step). It picks the best expected ids per cost, with hysteresis: leaving plain decoding needs a gain
+of 10%, moving between lengths 3%. In plain decoding a probe of the shortest length runs after 8 plain steps, the gap
+doubling to 128 after a probe that was not accepted whole and back to 8 after one that was, so the acceptance of the
+text stays known. Drafting pauses when more than `max_streams` (2) streams decode and resumes at `resume_streams` (1) or
+fewer: at c64 a step is compute-bound, and the slot lane stays as it is. `room` (the ids left, less one) caps k.
+
+**Stats.** `Speculative.Stats`: target steps (the prompt's included), drafted, accepted, `accept_rate`, the draft steps,
+and target steps per token given out (`per_token`; 1.0 is plain decoding). vLLM's counters are the same (drafted,
+accepted, emitted).
+
+**From LocalAI (v5.2.0, its llama.cpp patch 0017 and `serving_policy.h`).** The acceptance per draft position with a
+decay; the pick by expected tokens over step time, with a margin to start drafting and a smaller one to change; probes
+in plain decoding with a growing gap; the pause above a number of streams with hysteresis; the drafter's lazy catch-up
+(`spec_sync_seq`). **What differs.** LocalAI picks any length up to 16 and times each arm as it serves; a NeuronCore
+needs static shapes, so k is one of a few widths, each a verify plan (`k + 1` tokens) compiled at warm-up, and the costs
+are a table measured once per device (the node A/B), not timed per step. Its policy is C++ beside the server loop; here
+it is a function over plain data beside `DecodeCore`, which a Lean model can transcribe.
+
+**Pure core and ports.** `spec_policy.agc` and `verdict` hold every decision and touch no backend; `generate_drafted`
+is the glue that runs them against two `KvDecoder.Core`s (`step`, `step_picks`, `rollback`), as `decode_lane.agc` runs
+`DecodeCore`. The next steps keep that split: in the server the draft is a second generator with its own weights and
+cache (about 0.6 GB per core for Qwen3-0.6B FP8), the verify step a plan per width and room over the slot cache, and the
+policy's state one per sequence with the stream count from the scheduler. The draft's catch-up must take a fixed width
+there too (1, 2, or the prompt bucket after a pause).
