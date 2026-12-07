@@ -301,6 +301,279 @@ def slots?(g: Generator) -> Bool
   end
 end
 
+## True when `precompile_*` can compile the plans of `g` from shapes alone: a step on XLA that takes the ids, the positions
+## and the mask over a plain cache (no states, no extra inputs).
+def shape_plans?(g: Generator) -> Bool
+  s = core(g).stepper
+  KvDecoder.buckets?(s.backend) and s.states == 0 and s.inputs.none?
+end
+
+## The splits over a group of devices of what a step reads whole (`[0]`) and of its KV caches (`[1]`, by heads); none
+## on one device.
+def splits_of(backend: Tensor.Backend) -> List[Optional[Tensor.Split]]
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(devices)) ->
+      [some(Tensor.Split(devices: devices)), some(Tensor.Split(devices: devices, axis: some(1)))]
+    _ -> [none, none]
+  end
+end
+
+## The `precompile_*` compile the plans that a warm-up job would run, from shapes alone: nothing is uploaded or run, so
+## no job holds device memory while it compiles. `precompile_slot_decode` is the step of `width` slots over `capacity`
+## slots of `room` rows.
+def precompile_slot_decode(g: Generator, width: Int, capacity: Int, room: Int) -> Result[Void]
+  c = core(g)
+  s = c.stepper
+  n = ShapeRules.slot_width(width - 1, capacity)
+  split = splits_of(s.backend)
+  dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
+  cache = Trace.Spec(
+    shape: [capacity, s.kv_shape[0], room, s.kv_shape[1]],
+    dtype: dtype,
+    backend: s.backend,
+    split: split[1],
+  )
+
+  caches = List.repeat(cache, 2 * s.layers)
+  fed = [
+    Trace.Spec(shape: [n], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [n], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [n, 1], dtype: Tensor.Dtype.F32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [n, 2], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+  ]
+
+  step = try Trace.compile(
+    fed + caches,
+    ->(xs: List[Tensor.Tensor]) { slot_batch(s.traced.call(c.model), xs, s.layers, c.usable) },
+    Trace.Phase.Decode,
+  )
+
+  Trace.close(step)
+  return ok() if !KvDecoder.lanes?(c)
+  state = Trace.Spec(shape: [3, n], dtype: Tensor.Dtype.F32, backend: s.backend, split: split[0])
+  lane = try Trace.compile(
+    [state] + caches,
+    ->(xs: List[Tensor.Tensor]) { slot_lane_batch(s.traced.call(c.model), xs, s.layers, c.usable) },
+    Trace.Phase.Decode,
+    checked: false,
+  )
+
+  Trace.close(lane)
+  ok()
+end
+
+## The writes of a prompt of `tokens` into slots of `capacity` slots of at least `reserve` rows (`fill_slot`).
+def precompile_slot_fill(g: Generator, tokens: Int, capacity: Int, reserve: Int) -> Result[Void]
+  s = core(g).stepper
+  rows = Padded.capacity(tokens, s.limit)
+  room = [Padded.capacity(tokens + 1, s.limit), reserve].max.unwrap!
+  split = splits_of(s.backend)
+  dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
+  shape = [1, s.kv_shape[0], rows, s.kv_shape[1]]
+  cache = Trace.Spec(shape: shape, dtype: dtype, backend: s.backend, split: split[1])
+  slab = Trace.Spec(shape: [capacity, shape[1], room, shape[3]], dtype: dtype, backend: s.backend, split: split[1])
+  start = Trace.Spec(shape: [4], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0])
+  made = List.repeat(cache, 2 * s.layers)
+  for fresh in [true, false]
+    held: List[Trace.Spec] = []
+    if not fresh
+      held = List.repeat(slab, 2 * s.layers)
+    end
+
+    _ = try Stepping.planned(
+      g.plans,
+      "slots fill #{rows} #{room} #{capacity} #{fresh}",
+      [],
+      [],
+      held + made + [start],
+      ->(xs: List[Tensor.Tensor]) { filled_slots(xs, fresh, capacity, room, dtype, KvDecoder.grouped?(s.backend)) },
+    )
+  end
+
+  ok()
+end
+
+## The prompt of `tokens` of a cache that starts empty (`step`).
+def precompile_prompt(g: Generator, tokens: Int) -> Result[Void]
+  c = core(g)
+  s = c.stepper
+  room = Padded.capacity(tokens, s.limit)
+  split = splits_of(s.backend)
+  inputs = [
+    Trace.Spec(shape: [room], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [room], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [1, room], dtype: Tensor.Dtype.F32, backend: s.backend, split: split[0]),
+  ]
+
+  compiled = try Trace.compile(
+    inputs,
+    ->(xs: List[Tensor.Tensor]) {
+      s.stepped.call(
+        s.traced.call(c.model),
+        KvDecoder.Request(
+          usable: c.usable,
+          xs: xs,
+          room: room,
+          reach: room,
+          mode: Stepping.Head.Pick,
+          in_place: false,
+          half: KvDecoder.cache_dtype(s),
+          split: KvDecoder.grouped?(s.backend),
+        ),
+      )
+    },
+    Trace.Phase.Prompt,
+    checked: false,
+  )
+
+  Trace.close(compiled)
+  ok()
+end
+
+## The growth of a cache of `from` rows to `room` (`grown`).
+def precompile_growth(g: Generator, from: Int, room: Int) -> Result[Void]
+  s = core(g).stepper
+  rows = Padded.capacity(from, s.limit)
+  return ok() if rows >= room
+  split = splits_of(s.backend)
+  dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
+  cache = Trace.Spec(shape: [1, s.kv_shape[0], rows, s.kv_shape[1]], dtype: dtype, backend: s.backend, split: split[1])
+  compiled = try Trace.compile(
+    List.repeat(cache, 2 * s.layers),
+    ->(xs: List[Tensor.Tensor]) { KvDecoder.padded_all(xs, room, KvDecoder.grouped?(s.backend)) },
+  )
+
+  Trace.close(compiled)
+  ok()
+end
+
+## The decode step of `width` caches of prompts of `length` tokens, in a batch of `width` (alone for one), with the
+## growth of its cache and the lane steps that follow it.
+def precompile_decode(g: Generator, width: Int, length: Int) -> Result[Void]
+  c = core(g)
+  s = c.stepper
+  room = Padded.capacity(length + 1, s.limit)
+  try precompile_growth(g, length, room)
+  split = splits_of(s.backend)
+  dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
+  cache = Trace.Spec(shape: [1, s.kv_shape[0], room, s.kv_shape[1]], dtype: dtype, backend: s.backend, split: split[1])
+  fed = [
+    Trace.Spec(shape: [1], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [1], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [1, 1], dtype: Tensor.Dtype.F32, backend: s.backend, split: split[0]),
+  ]
+
+  row = fed + List.repeat(cache, 2 * s.layers)
+  if width > 1
+    inputs: List[Trace.Spec] = []
+    for _ in 0...width
+      inputs = inputs + row
+    end
+
+    batch = try Trace.compile(
+      inputs,
+      ->(xs: List[Tensor.Tensor]) { batch_in_place(s.traced.call(c.model), xs, width, s.layers, c.usable) },
+      Trace.Phase.Decode,
+    )
+
+    Trace.close(batch)
+    return ok()
+  end
+
+  step = try Trace.compile(
+    row,
+    ->(xs: List[Tensor.Tensor]) {
+      s.stepped.call(
+        s.traced.call(c.model),
+        KvDecoder.Request(
+          usable: c.usable,
+          xs: xs,
+          room: room,
+          reach: room,
+          mode: Stepping.Head.Pick,
+          in_place: true,
+          half: KvDecoder.cache_dtype(s),
+          split: KvDecoder.grouped?(s.backend),
+        ),
+      )
+    },
+    Trace.Phase.Decode,
+    checked: false,
+  )
+
+  Trace.close(step)
+  return ok() if !KvDecoder.lanes?(c)
+  for position in (length + 1)...[length + 4, s.limit].min.unwrap!
+    next_room = Padded.capacity(position + 1, s.limit)
+    try precompile_growth(g, position, next_room)
+    lane_cache = cache.with(shape: [1, s.kv_shape[0], next_room, s.kv_shape[1]])
+    head = Trace.Spec(shape: [1], dtype: Tensor.Dtype.F32, backend: s.backend, split: split[0])
+    at = Trace.Spec(shape: [1], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0])
+    lane = try Trace.compile(
+      [head, at] + List.repeat(lane_cache, 2 * s.layers),
+      ->(xs: List[Tensor.Tensor]) {
+        pick = try Tensor.full([1, 1], Tensor.Values.Float(1.0), Tensor.Dtype.F32, Tensor.backend(xs[0]))
+        outs = try s.stepped.call(
+          s.traced.call(c.model),
+          KvDecoder.Request(
+            usable: c.usable,
+            xs: [try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), xs[1], pick] + xs.drop(2),
+            room: next_room,
+            reach: next_room,
+            mode: Stepping.Head.Pick,
+            in_place: true,
+            half: KvDecoder.cache_dtype(s),
+            split: KvDecoder.grouped?(s.backend),
+          ),
+        )
+
+        one = try Tensor.full([1], Tensor.Values.Float(1.0), Tensor.Dtype.F32, Tensor.backend(xs[0]))
+        sum = try Tensor.add(try Tensor.to_dtype(xs[1], Tensor.Dtype.F32), try Tensor.to_dtype(one, Tensor.Dtype.F32))
+        ok(outs + [try Tensor.to_dtype(sum, Tensor.Dtype.I32)])
+      },
+      Trace.Phase.Decode,
+      checked: false,
+    )
+
+    Trace.close(lane)
+  end
+
+  ok()
+end
+
+## `count` prompts of `tokens` prefilled together into slots of `capacity` slots of at least `reserve` rows
+## (`prefill_slots`).
+def precompile_slot_prefill(g: Generator, count: Int, tokens: Int, capacity: Int, reserve: Int) -> Result[Void]
+  c = core(g)
+  s = c.stepper
+  span = Padded.capacity(tokens, s.limit)
+  room = [Padded.capacity(tokens + 1, s.limit), reserve].max.unwrap!
+  split = splits_of(s.backend)
+  dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
+  cache = Trace.Spec(
+    shape: [capacity, s.kv_shape[0], room, s.kv_shape[1]],
+    dtype: dtype,
+    backend: s.backend,
+    split: split[1],
+  )
+
+  fed = [
+    Trace.Spec(shape: [count, span], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [count, span], dtype: Tensor.Dtype.F32, backend: s.backend, split: split[0]),
+    Trace.Spec(shape: [count * span, 2], dtype: Tensor.Dtype.I32, backend: s.backend, split: split[0]),
+  ]
+
+  slab = Slab(capacity: capacity, room: room, dtype: dtype, split: KvDecoder.grouped?(s.backend), fresh: false)
+  compiled = try Trace.compile(
+    fed + List.repeat(cache, 2 * s.layers),
+    ->(xs: List[Tensor.Tensor]) { prompt_batch(s.traced.call(c.model), xs, s.layers, c.usable, slab) },
+    Trace.Phase.Prompt,
+  )
+
+  Trace.close(compiled)
+  ok()
+end
+
 ## `count` free slots (`1..MAX_BATCH`), with no tensors yet: the first `fill_slot` makes them, with at least `room`
 ## rows, so that a run that knows its longest sequence never grows them (a warmed server, whose plans are one per room).
 def open_slots(count: Int, room: Int = 0) -> Result[Slots]
