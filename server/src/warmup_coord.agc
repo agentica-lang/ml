@@ -5,7 +5,9 @@
 ## execution stays in `warmup_steps`; the owner chain, the scheduler lifecycle, the HTTP serving and the command line
 ## stay in `server`, which re-exports this module's public names as `Server.*`.
 
-import {Warmup, WarmJob, warmup, run_job, label, warmed_by, prefill_jobs} from "warmup_steps"
+import {
+  Warmup, WarmJob, warmup, run_job, run_slot_job, slot_shape, label, warmed_by, reported, prefill_jobs,
+} from "warmup_steps"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
@@ -51,12 +53,11 @@ def warmed_into(
   meeting: Optional[Meeting],
   out: Channel[Warmup],
   at_once: Int = 1,
-  slot_at_once: Int = 1,
 ) -> Result[Void]
   began = Time.monotonic_ms
   before = Generate.counters(o.generator)
   w = case meeting
-    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once, slot_at_once)
+    some(m) -> try warm_grouped(o, limits, warm, i, m, at_once)
     none ->
       # the paged steps of `--kv-blocks` are other plans than these
       if limits.kv_blocks == 0 and at_once > 1 and Generate.buckets?(o.generator)
@@ -115,7 +116,6 @@ def warm_grouped(
   i: Int,
   meeting: Meeting,
   at_once: Int = 1,
-  slot_at_once: Int = 1,
 ) -> Result[Warmup]
   g = o.generator
   device = "#{o.backend}"
@@ -131,12 +131,6 @@ def warm_grouped(
   # the prompts of the decode steps too, so that the decode group's tasks find them compiled
   lengths = ([1] + rooms + rooms.map { |room| [room / 2, 1].max.unwrap! }).uniq
   slotted = Serving.slotted?(g, limits)
-  # the jobs of the growths and the decodes, each with slots of its own over slots
-  fill_at_once = at_once
-  if slotted
-    fill_at_once = slot_at_once
-  end
-
   if slotted
     # over slots of the room of `warm` from the start: the writes of each prompt, and a step per width; a prompt one
     # token short of a room has the cache of that room and leaves a row for the next token, and the 1-token prompt
@@ -156,14 +150,14 @@ def warm_grouped(
       growths = lengths.map { |n| WarmJob.SlotFill(n, Serving.batch_width(g, limits), limits.slot_room) }
     end
 
-    grows = warm_jobs(o, device, growths, fill_at_once)
+    grows = warm_jobs(o, device, growths, at_once)
   end
 
   meet(meeting, i)
   # the prompts prefilled together are prompt plans, compiled with other flags than the fills: a group of their own
   together: Result[Void] = ok()
   if prompts.ok? and grows.ok?
-    together = warm_jobs(o, device, prefill_jobs(g, limits, lengths), fill_at_once)
+    together = warm_jobs(o, device, prefill_jobs(g, limits, lengths), at_once)
   end
 
   meet(meeting, i)
@@ -171,37 +165,57 @@ def warm_grouped(
   try grows
   try together
   # the steps of `warmup` are the decode steps at room 8, which `decodes` holds (`warm_rooms` starts there)
-  precompiled(o, device, decodes, fill_at_once)
+  precompiled(o, device, decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
-  for job in decodes
-    try warmed_by(g, device, label(job)) do run_job(g, job) end
-  end
+  try warm_jobs(o, device, decodes, 1)
 
   ok(w.with(context_compiles: Generate.compiles(g) - start - w.compiles))
 end
 
-## `jobs` on the generator of `o`, in order, each logged when it compiled; first compiled in up to `at_once` tasks.
+## `jobs` on the generator of `o`, in order, each logged when it compiled; first compiled in up to `at_once` tasks. The
+## slot jobs of one run share one slot cache, which each leaves free, and the device runs one job at a time.
 def warm_jobs(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> Result[Void]
   precompiled(o, device, jobs, at_once)
+  g = o.generator
+  slots: Optional[Generate.Slots] = none
   for job in jobs
-    try warmed_by(o.generator, device, label(job)) do run_job(o.generator, job) end
+    shape = slot_shape(job)
+    if shape.empty?
+      try warmed_by(g, device, label(job)) do run_job(g, job) end
+      next
+    end
+
+    before = Generate.counters(g)
+    held = case slots
+      some(q) -> q
+      none -> try Generate.open_slots(shape[0], shape[1])
+    end
+
+    slots = some(try run_slot_job(g, job, held))
+    reported(g, device, label(job), before)
+  end
+
+  case slots
+    some(q) -> Generate.close_slots(q)
+    none -> nil
   end
 
   ok()
 end
 
-## `jobs` run at once in up to `at_once` tasks, each on a generator of its own over the model of `o` (ml#547), so that
-## the compiled programs are cached (xla.c's own cache of the last programs, and Neuron's compile cache on disk) and
+## `jobs` compiled at once in up to `at_once` tasks, each on a generator of its own over the model of `o` (ml#547), so
+## that the compiled programs are cached (xla.c's own cache of the last programs, and Neuron's compile cache on disk) and
 ## the warm-up after, in its scheduler's task, only loads them. A plan belongs to the task that compiled it, so the
-## tasks' plans close with them and none goes into the plans of `o`. Each task runs its step on the device too, with
-## its own caches. A job that fails is logged and left to the warm-up after, which runs every job and gives the error.
-## Nothing runs with `at_once` 1 or fewer than two jobs. The compiles are logged in one line, not counted.
+## tasks' plans close with them and none goes into the plans of `o`. A model whose plans `Generate.shape_plans?` can
+## compile from shapes holds no device memory in its task; for any other model the task runs its job, with its own
+## caches. A job that fails is logged and left to the warm-up after, which runs every job and gives the error. Nothing
+## runs with `at_once` 1 or fewer than two jobs. The compiles are logged in one line, not counted.
 def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> Void
-  return if at_once < 2 or jobs.size < 2
+  return if at_once < 2 or jobs.size < 2 or !Generate.buckets?(o.generator)
   began = Time.monotonic_ms
   done = Task.map(jobs, at_once, MEET_MS) do |job|
     g = try Generate.open(o.model, o.generator.usable, o.generator.kv)
-    ran = run_job(g, job)
+    ran = compiled(g, job)
     Generate.close(g)
     ran
   end
@@ -216,6 +230,22 @@ def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) ->
   )
 
   IO.flush()
+end
+
+## The plans of `job` compiled on `g`: from shapes alone where `Generate.shape_plans?` allows, else by running it.
+def compiled(g: Generate.Generator, job: WarmJob) -> Result[Void]
+  return run_job(g, job) if !Generate.shape_plans?(g)
+  case job
+    WarmJob.Prefill(tokens) -> Generate.precompile_prompt(g, tokens)
+    WarmJob.Grow(from, room) -> Generate.precompile_growth(g, from, room)
+    WarmJob.Decode(width, length, _) -> Generate.precompile_decode(g, width, length)
+    WarmJob.SlotFill(tokens, slots, room) -> Generate.precompile_slot_fill(g, tokens, slots, room)
+    WarmJob.SlotPrefill(count, tokens, slots, room) -> Generate.precompile_slot_prefill(g, count, tokens, slots, room)
+    WarmJob.SlotDecode(width, slots, room) ->
+      # the 1-token prompts of the slots have the cache of the smallest room (`slot_decoded`)
+      smallest = [8, g.model.config.max_position_embeddings].min.unwrap!
+      Generate.precompile_slot_decode(g, width, slots, [room, smallest].max.unwrap!)
+  end
 end
 
 ## At `--log-level debug`, one line per warmed plan on XLA: what it does with the weights (`Generate.audits`, ml#555).
@@ -360,14 +390,15 @@ def abandon(m: Meeting) -> Void
   end
 end
 
-## How many slot caches of a run of `o` under `limits` (`Serving.slotted?`, with the room of `--warm-context`) the
-## warm-up may hold at once, at most `at_once`: as many as the free memory of its XLA device holds, and an error when
-## not one fits, before anything warms (ml#558). Its size is logged as `kv slots DEVICE: ...`. A run without slots of
-## a fixed room, or on a device whose plugin does not tell its memory (our CPU plugin), is not checked: `at_once`.
-def kv_fits(o: Opened, limits: Serving.Limits, at_once: Int) -> Result[Int]
-  return ok(at_once) if !Serving.slotted?(o.generator, limits)
+## An error unless a slot cache of a run of `o` under `limits` (`Serving.slotted?`, with the room of `--warm-context`)
+## fits in the free memory of its XLA device, before anything warms (ml#558): the warm-up holds one at a time. Its size
+## is logged as `kv slots DEVICE: ...`. A run without slots of a fixed room, or on a device whose plugin does not tell
+## its memory (our CPU plugin), is not checked.
+def kv_fits(o: Opened, limits: Serving.Limits) -> Result[Void]
+  return ok() if !Serving.slotted?(o.generator, limits)
   need = slot_need(o.generator, limits, o.backend)
-  slot_fit("#{o.backend}", need, try free_of(o.backend, need.room), at_once)
+  _ = try slot_fit("#{o.backend}", need, try free_of(o.backend, need.room), 1)
+  ok()
 end
 
 ## The slot cache of a run of `g` on `backend` under `limits`: `Serving.batch_width` slots of `Limits.slot_room` rows.

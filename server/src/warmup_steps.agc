@@ -6,6 +6,7 @@
 
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
+import Stepping from "pkg/transformers/stepping"
 
 ## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many
 ## graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
@@ -132,26 +133,52 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       Generate.finish(try Generate.grown(g, held.cache, room))
       ok()
     WarmJob.Decode(width, length, _) -> decoded(g, width, length)
-    WarmJob.SlotFill(tokens, slots, room) ->
-      q = try Generate.open_slots(slots, room)
-      for slot in 0...[2, slots].min.unwrap!
+    _ ->
+      shape = slot_shape(job)
+      q = try Generate.open_slots(shape[0], shape[1])
+      Generate.close_slots(try run_slot_job(g, job, q))
+      ok()
+  end
+end
+
+## The `[slots, room]` of the slot cache that `job` runs over, empty for a job that has none.
+def slot_shape(job: WarmJob) -> List[Int]
+  case job
+    WarmJob.SlotFill(_, slots, room) -> [slots, room]
+    WarmJob.SlotDecode(_, slots, room) -> [slots, room]
+    WarmJob.SlotPrefill(_, _, slots, room) -> [slots, room]
+    _ -> []
+  end
+end
+
+## A slot job (`slot_shape`) over `slots`, which it leaves with every slot free, so that the next job runs over the same
+## cache; consumed, even when this fails.
+def run_slot_job(g: Generate.Generator, job: WarmJob, slots: Generate.Slots) -> Result[Generate.Slots]
+  ran = case job
+    WarmJob.SlotFill(tokens, count, _) ->
+      q = slots
+      for slot in 0...[2, count].min.unwrap!
         q = try filled_slot(g, q, slot, tokens)
       end
 
-      Generate.close_slots(q)
-      ok()
-    WarmJob.SlotDecode(width, slots, room) ->
-      q = try Generate.open_slots(slots, room)
-      q = try slot_decoded(g, q, width)
-      Generate.close_slots(q)
-      ok()
-    WarmJob.SlotPrefill(count, tokens, slots, room) ->
+      ok(q)
+    WarmJob.SlotDecode(width, _, _) -> slot_decoded(g, slots, width)
+    WarmJob.SlotPrefill(count, tokens, _, _) ->
       prompts = (0...count).map { |k| Generate.SlotPrompt(slot: k, ids: List.repeat(0, tokens)) }
       # into slots that hold caches, as serving runs them (`Serving.prefilled_together`)
-      q = Generate.release_slot(try filled_slot(g, try Generate.open_slots(slots, room), 0, tokens), 0)
-      Generate.close_slots((try Generate.prefill_slots(g, q, prompts)).slots)
-      ok()
+      q = Generate.release_slot(try filled_slot(g, slots, 0, tokens), 0)
+      ok((try Generate.prefill_slots(g, q, prompts)).slots)
+    _ ->
+      Generate.close_slots(slots)
+      error("#{label(job)} runs over no slots")
   end
+
+  q = try ran
+  for slot in 0...q.lengths.size
+    q = Generate.release_slot(q, slot)
+  end
+
+  ok(q)
 end
 
 ## `slots` with a prompt of `tokens` zero ids in its free `slot`; consumed, even when this fails.
@@ -230,6 +257,12 @@ end
 def warmed_by(g: Generate.Generator, device: String, what: String, body: Fn[Result[Void]]) -> Result[Void]
   before = Generate.counters(g)
   try body.call()
+  reported(g, device, what, before)
+  ok()
+end
+
+## Logs `what` when plans of `g` compiled since `before` (`Generate.counters`), with their ms.
+def reported(g: Generate.Generator, device: String, what: String, before: Stepping.Counters) -> Void
   after = Generate.counters(g)
   if after.compiles > before.compiles
     puts(
@@ -238,8 +271,6 @@ def warmed_by(g: Generate.Generator, device: String, what: String, body: Fn[Resu
 
     IO.flush()
   end
-
-  ok()
 end
 
 ## The lane that a lone sequence takes after a step that gave `id` over `cache` (`Serving.laned_start`): its plan is

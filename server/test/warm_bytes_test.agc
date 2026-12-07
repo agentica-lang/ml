@@ -6,6 +6,43 @@ import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
 
+## Runs `warm` on a replica of the chat model on XLA, which must leave the buffers it began with and hold at most
+## `bound` bytes above them at its peak: the warm-up holds one slot cache at a time.
+def warmed_within(bound: Int, warm: Fn[Server.Opened, Result[Void]]) -> Result[Void]
+  device = Tensor.xla_device()
+  return ok() if !try Replicas.xla_present(device)
+  Replicas.with_chat do |dir|
+    backend = Tensor.Backend.Xla(device)
+    model = try Qwen3.open("#{dir}/chat", backend)
+    g = try Generate.open(model)
+    before = Xla.buffer_bytes()
+    result = warm.call(Server.Opened(model: model, generator: g, backend: backend))
+    after = Xla.buffer_bytes()
+    Generate.close(g)
+    Qwen3.close_model(model)
+    try result
+    try Test.eq(after[2], 0)
+    try Test.eq(after[0], before[0])
+    Test.assert(after[1] <= before[0] + bound, "baseline=#{before[0]} peak=#{after[1]} bound=#{bound}")
+  end
+end
+
+## Four jobs at once over one slot cache of 4 slots of 64 rows: serially 60,528 bytes at the peak, 110,000 with a cache
+## for each job.
+def test_slot_jobs_share_one_cache() -> Result[Void]
+  jobs = [1, 2, 3, 4].map { |w| Server.WarmJob.SlotDecode(w, 4, 64) }
+  warmed_within(75_000) do |o| Server.warm_jobs(o, "cpu", jobs, 4) end
+end
+
+def test_the_grouped_warm_up_holds_one_slot_cache() -> Result[Void]
+  limits = Serving.Limits(max_active: 4, max_batch: 4, slot_room: 32)
+  warmed_within(30_000) do |o|
+    w = Server.warm_grouped(o, limits, 32, 0, Server.meeting_of(1), 4)
+    return error(w.message) if !w.ok?
+    ok()
+  end
+end
+
 def test_shape_only_plans_match_execution() -> Result[Void]
   device = Tensor.xla_device()
   return ok() if !try Replicas.xla_present(device)

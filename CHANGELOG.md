@@ -4,6 +4,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- The server's warm-up holds one slot cache at a time and frees each job's buffers as it ends: the jobs of `--warm-jobs` compile from shapes in parallel without holding device memory, and the device runs one job at a time over one shared slot cache, so Qwen3-8B with `--split 2 --max-batch 64 --warm-context 512` no longer exhausts the HBM of an inf2 core (ml#604). `Xla.buffer_bytes()` gives the live and peak bytes of the XLA buffers.
 - On XLA `generate` runs a decode scheduler (`DecodeCore`, `DecodeLane`): the id, the cache and the next position stay on the device from step to step with two steps in flight, so a greedy step uploads nothing and reads one id back, and the host reads an id while the next step runs; `AGENTICA_ML_LANE_DEPTH` sets how many steps are in flight (a positive integer, 2 when unset), and `AGENTICA_ML_LANE=0` keeps the loop one step behind; it is a temporary kill switch, to be removed once Neuron confirms the lane (ml#493).
 - Decode steps on XLA are compiled without the flag of an index outside the rows (`Trace.compile(..., checked: false)`): one readback and one buffer less per step.
 - `Trace.start`, `Trace.finish`, `Xla.read_start` and `Xla.read_values` start a run and a readback without waiting for them; `Xla.stats()` counts the uploads, readbacks, runs and buffers made and the ns inside the plugin's calls; `tools/bench_xla_host.agc` measures the host gap of a decode step.
