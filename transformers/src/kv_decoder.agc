@@ -2,7 +2,8 @@
 ## Qwen3.5 (`generate_qwen35.agc`) and Qwen4-Exp (`src/generate_qwen4_exp.agc`) share, over a key-value cache
 ## (`transformers/DESIGN.md`), the design of `asr/`'s decoder (`asr/src/asr.agc`); the cache helpers are shared in
 ## `nn/src/kv.agc`. A model gives a `Stepper`: its sizes, its backend, `traced` and its `stepped` function, the graph of
-## one step; everything else is here:
+## one step; the cache of a sequence, its growth and its rollback are `kv_cache.agc` (re-exported here), and everything
+## else is here:
 ##
 ## - The cache of a layer is `[1, kv_heads, rows, head_dim]`, the keys already normalized and rotated, padded with zero
 ##   rows to a capacity of 8, 16, 32 and so on (`capacity`), so a graph changes shape only when the capacity grows. The
@@ -41,6 +42,23 @@ import Xla from "pkg/tensor/xla"
 import DecodeLane from "decode_lane"
 import Lift from "lift"
 import Mrope from "mrope"
+import KvCache from "kv_cache"
+import {
+  HEADS,
+  Cache,
+  Sight,
+  start,
+  phase_of,
+  cache_rows,
+  room_for,
+  buckets?,
+  growable?,
+  grouped?,
+  finish,
+  grown,
+  grow_key,
+  kept,
+} from "kv_cache"
 import Placement from "placement"
 import Sample from "sample"
 import Stepping from "stepping"
@@ -49,9 +67,23 @@ import Stepping from "stepping"
 ## lists end in it, so a tool that sorts plans by phase (`tools/neuron_emit.agc`) reads them with `lane_plan?`.
 LANE_SUFFIX = " lane"
 
-## The axis of the heads of a cache tensor `[1, heads, rows, width]`: on a group of XLA devices the cache is split
-## along it, as the model's heads are (ml#250).
-HEADS = 1
+export KvCache.HEADS
+export KvCache.Sight
+export KvCache.Cache
+export KvCache.start
+export KvCache.phase_of
+export KvCache.cache_rows
+export KvCache.room_for
+export KvCache.buckets?
+export KvCache.growable?
+export KvCache.grouped?
+export KvCache.kept
+export KvCache.finish
+export KvCache.rollback
+export KvCache.grow_plan
+export KvCache.grown
+export KvCache.grow_key
+export KvCache.padded_all
 
 ## One step to run: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose prediction is
 ## wanted, for a prompt of a model with `taps` the `valid` and `keep` of its `Delta.Padding`, and per layer the keys then
@@ -92,15 +124,6 @@ end
 struct Splice
   at: Tensor.Tensor
   features: Tensor.Tensor
-end
-
-## The images of a prompt: their `features` (`[n, width]`, the rows of the image tokens in the order of the prompt,
-## which the caller keeps and closes), the id of the `image_token` of the prompt and where `Mrope.layout` put the
-## tokens.
-struct Sight
-  features: Tensor.Tensor
-  image_token: Int
-  layout: Mrope.Layout
 end
 
 ## The old keys and values of one layer, which a step reads and (in place) writes.
@@ -196,23 +219,6 @@ struct Core[M]
   whole: Bool
 end
 
-## What `step` keeps between calls: per layer the keys and the values of the `length` tokens so far, padded to the
-## capacity. On `Ggml` a one-token step of the same capacity writes its row into these very tensors (they are the
-## tensors of the cache it returns), so a cache that was stepped is dead.
-struct Cache
-  keys: List[Tensor.Tensor]
-  values: List[Tensor.Tensor]
-  length: Int
-  ## The states of a model that has them, new tensors at every step.
-  states: List[Tensor.Tensor] = []
-  ## How far the position of the next token is from its index, after a prompt with images (0 for a text prompt).
-  delta: Int = 0
-  ## The images of the prompt that the first step reads (`start`); none after it.
-  sight: Optional[Sight] = none
-  ## The ids fed so far, kept only for a model whose `Stepper` makes `inputs` from them.
-  fed: List[Int] = []
-end
-
 ## `step_logits`: the logits after the last token fed, and the cache.
 struct Scored
   logits: List[Float]
@@ -303,85 +309,6 @@ end
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
 def compiles[M](g: Core[M]) -> Int = counters(g).compiles
 
-## The phase of a step over `cache` (`Trace.Phase`): a prompt reads into an empty cache (none of its rows in use,
-## after a rollback to 0 too), every other step decodes over one.
-def phase_of(cache: Cache) -> Trace.Phase
-  return Trace.Phase.Prompt if cache.length == 0
-  Trace.Phase.Decode
-end
-
-## The rows the tensors of `cache` hold: its KV room, 0 for an empty cache.
-def cache_rows(cache: Cache) -> Int
-  return 0 if cache.keys.empty?
-  Tensor.shape(cache.keys[0])[2]
-end
-
-## The plan that grows a cache of `rows` rows, whose tensors have `specs`, to `room`: compiled, or found in the plans of
-## `g`. `grown` asks it of the tensors it holds and a warm-up from shapes of the specs it would have.
-def grow_plan[M](g: Core[M], rows: Int, room: Int, specs: List[Trace.Spec], split: Bool) -> Result[Trace.Compiled]
-  Stepping.planned(
-    g.plans,
-    grow_key(rows, room, specs.size),
-    [],
-    [],
-    specs,
-    ->(xs: List[Tensor.Tensor]) { padded_all(xs, room, split) },
-  )
-end
-
-## `cache` with its keys and values padded with zero rows to `room`, by a compiled plan of `g` (one per number of rows
-## and room), so that the step that grows a cache takes the plan of its room, as the steps after it do. The cache passed
-## in is consumed, even when this fails.
-def grown[M](g: Core[M], cache: Cache, room: Int) -> Result[Cache]
-  return ok(cache) if not growable?(cache) or cache_rows(cache) >= room
-  tensors = cache.keys + cache.values
-  plan = grow_plan(
-    g,
-    cache_rows(cache),
-    room,
-    tensors.map { |t| Trace.spec_of(t) },
-    grouped?(Tensor.backend(tensors[0])),
-  )
-
-  if not plan.ok?
-    finish(cache)
-    return error(plan.message)
-  end
-
-  outs = Stepping.run_plan(g.plans, plan.unwrap!, tensors)
-  Lift.close(tensors)
-  kept = try outs
-  layers = cache.keys.size
-  ok(cache.with(keys: kept.take(layers), values: kept.drop(layers)))
-end
-
-## True where the shapes of a step are kept to one plan per width and room: `Xla`, where a plan compiles for seconds to
-## minutes (Neuron). ggml compiles a step at once and keeps its F16 cache as it is, padded inside the step.
-def buckets?(backend: Tensor.Backend) -> Bool
-  case backend
-    Tensor.Backend.Xla(_) -> true
-    _ -> false
-  end
-end
-
-## True when `cache` holds rows where steps are bucketed (`buckets?`): a cache kept on the host
-## (`Placement.Kv.Host`) is not grown.
-def growable?(cache: Cache) -> Bool
-  cache.length > 0 and not cache.keys.empty? and buckets?(Tensor.backend(cache.keys[0]))
-end
-
-## Each cache tensor of `xs` (`[1, heads, rows, width]`) with zero rows after its own up to `room`.
-def padded_all(xs: List[Tensor.Tensor], room: Int, split: Bool) -> Result[List[Tensor.Tensor]]
-  out: List[Tensor.Tensor] = []
-  for t in xs
-    shape = Tensor.shape(t)
-    gap = try Tensor.zeros([shape[0], shape[1], room - shape[2], shape[3]], Tensor.dtype(t), Tensor.backend(t))
-    out = out.push(try kept(try Tensor.concat([t, gap], 2), split))
-  end
-
-  ok(out)
-end
-
 ## The dtype a compiled step of `s` keeps its cache in: `F16` on ggml (`Stepping.half_cache?`), `BF16` on XLA for a
 ## model of half weights (`Stepper.half_kv`, ml#491); none keeps `F32`.
 def cache_dtype[M](s: Stepper[M]) -> Optional[Tensor.Dtype]
@@ -392,21 +319,6 @@ def cache_dtype[M](s: Stepper[M]) -> Optional[Tensor.Dtype]
       none
     _ -> none
   end
-end
-
-## True on a group of XLA devices (ml#250), where a cache lies split by heads.
-def grouped?(backend: Tensor.Backend) -> Bool
-  case backend
-    Tensor.Backend.Xla(Tensor.Device.Group(_)) -> true
-    _ -> false
-  end
-end
-
-## The cache tensor `t`, kept split by heads when `split` (`Tensor.keep_split`); elsewhere `t`, which ggml's half cache
-## needs.
-def kept(t: Tensor.Tensor, split: Bool) -> Result[Tensor.Tensor]
-  return ok(t) if !split
-  Tensor.keep_split(t, HEADS)
 end
 
 ## The cache `t` a step without `in_place` wrote, as the step answers it: on a group of XLA devices already in the dtype
@@ -447,11 +359,6 @@ def plain_sight(features: Tensor.Tensor, image_token: Int, ids: List[Int]) -> Si
   Sight(features: features, image_token: image_token, layout: Mrope.indexed(ids, image_token))
 end
 
-## The empty cache, or, with `sight`, the one of a prompt with images: the first `step` splices their `features` in and
-## positions the tokens by their `layout`, and the cache it gives remembers the `delta` for the tokens after. A model
-## that does not read images (`Stepper.sighted`) refuses the step.
-def start(sight: Optional[Sight] = none) -> Cache = Cache(keys: [], values: [], length: 0, sight: sight)
-
 ## Feeds `ids` after the tokens of `cache`: a prompt of any length when the cache is empty (the images of a prompt come
 ## from `start(sight)`), one id after that. The cache
 ## that `step` takes is dead afterwards, even when the step fails: on ggml a step of the same capacity writes the new
@@ -485,44 +392,6 @@ def step_picks[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Stepping.P
   end
 
   ok(Stepping.Picks(ids: try found, cache: s.cache))
-end
-
-## Rolls `cache` back to `length` valid tokens by zeroing rows from `length` onward while keeping the same capacity.
-## The `cache` passed in is consumed when `length < cache.length`.
-def rollback(cache: Cache, length: Int) -> Result[Cache]
-  if length < 0 or length > cache.length
-    finish(cache)
-    return error("rollback needs length in 0..#{cache.length}, got #{length}")
-  end
-
-  if not cache.states.empty?
-    finish(cache)
-    return error("rollback does not support caches with recurrent states")
-  end
-
-  return ok(cache) if length == cache.length
-
-  tensors = cache.keys + cache.values
-  # no model with `Stepper.inputs` reaches here yet: Qwen4-Exp keeps states, refused above
-  fed = cache.fed.take(length)
-  return ok(cache.with(length: length, fed: fed)) if tensors.empty?
-
-  rolled = case Tensor.backend(tensors[0])
-    Tensor.Backend.Ggml(_) ->
-      Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length, false) })
-    Tensor.Backend.Xla(device) ->
-      split = grouped?(Tensor.Backend.Xla(device))
-      Trace.eval_many(tensors, ->(xs: List[Tensor.Tensor]) { truncated_all(xs, length, split) })
-    _ ->
-      ran: Result[List[Tensor.Tensor]] = Native.arena do truncated_all(tensors, length, false) end
-
-      ran
-  end
-
-  Lift.close(tensors)
-  kept = try rolled
-  layers = cache.keys.size
-  ok(cache.with(keys: kept.take(layers), values: kept.drop(layers), length: length, fed: fed))
 end
 
 ## `step` with the logits of the last token fed, `[vocab]`, in place of the choice.
@@ -704,9 +573,6 @@ def lane_ready?[M](g: Core[M], cache: Cache, remaining: Int) -> Bool
   true
 end
 
-## The key of the plan that grows a cache of `rows` rows of `tensors` tensors to `room` (`grown`).
-def grow_key(rows: Int, room: Int, tensors: Int) -> String = "grow #{rows} #{room} #{tensors}"
-
 ## A lane over the `cache` of a sequence whose prompt ran and whose last id, `token`, was given out already and is the
 ## one to feed next: `remaining` more ids follow it, with `depth` steps in flight. The cache is consumed, also when this
 ## fails; `lane_ready?` says whether it can run. The id of `token` is read and dropped, as the lane gives it first.
@@ -813,11 +679,6 @@ end
 ## Whether a step on `backend` draws a sampled id in its graph (`step_draw`): on XLA (`buckets?`), whose `top_ids` are
 ## in order.
 def draws?(backend: Tensor.Backend) -> Bool = buckets?(backend)
-
-## Ends a sequence: closes the tensors of `cache`.
-def finish(cache: Cache) -> Void
-  Lift.close(cache.keys + cache.values + cache.states)
-end
 
 ## The `Reading` of the step `req` under `mask` (of the dtype of the stream), whose positions are the second input.
 def reading(req: Request, mask: Tensor.Tensor) -> Result[Reading]
@@ -1195,15 +1056,6 @@ struct Feed
   draw: Optional[Tensor.Tensor] = none
 end
 
-def truncated_all(xs: List[Tensor.Tensor], length: Int, split: Bool) -> Result[List[Tensor.Tensor]]
-  out: List[Tensor.Tensor] = []
-  for x in xs
-    out = out.push(try kept(try Padded.truncated(x, length), split))
-  end
-
-  ok(out)
-end
-
 ## The tensors of `feed` that a compiled step takes after the cache, in the order that `traced` reads them.
 def feed_args(f: Feed) -> List[Tensor.Tensor]
   args: List[Tensor.Tensor] = []
@@ -1304,11 +1156,11 @@ def advance[M](
   end
 
   n = ids.size
-  # A cache keeps the rows it holds (after a rollback, or the room of a batch it was in), and grows before the step to
-  # the room it needs where the step compiles: the plan of a step is then one per width and room.
-  room = [Padded.capacity(cache.length + n, s.limit), cache_rows(cache)].max.unwrap!
+  # A cache grows before the step to the room it needs where the step compiles: the plan of a step is then one per
+  # width and room.
+  room = room_for(cache, n, s.limit)
   if cache_rows(cache) < room and growable?(cache)
-    cache = try grown(g, cache, room)
+    cache = try grown(g.plans, cache, room)
   end
 
   # A prompt is padded to the capacity; a later step is `n` tokens (1 for single-token decode).
@@ -2307,9 +2159,9 @@ def lane_step[M](
     return error("a lane step needs at most #{s.limit} positions, the cache has #{cache.length} and a token more")
   end
 
-  room = [Padded.capacity(cache.length + 1, s.limit), cache_rows(cache)].max.unwrap!
+  room = room_for(cache, 1, s.limit)
   if cache_rows(cache) < room and growable?(cache)
-    cache = try grown(g, cache, room)
+    cache = try grown(g.plans, cache, room)
   end
 
   own: List[Tensor.Tensor] = []

@@ -161,7 +161,7 @@ end
 def compiles(g: Generator) -> Int = KvDecoder.compiles(core(g))
 
 ## `cache` grown to `room` rows of zeros past its own (`KvDecoder.grown`), consumed even when this fails.
-def grown(g: Generator, cache: Cache, room: Int) -> Result[Cache] = KvDecoder.grown(core(g), cache, room)
+def grown(g: Generator, cache: Cache, room: Int) -> Result[Cache] = KvDecoder.grown(g.plans, cache, room)
 
 ## What the compiled steps of `g` cost so far, on its one device (`Stepping.Counters`).
 def counters(g: Generator) -> Stepping.Counters = KvDecoder.counters(core(g))
@@ -377,7 +377,7 @@ def precompile_growth(g: Generator, from: Int, room: Int) -> Result[Void]
   rows = Padded.capacity(from, s.limit)
   return ok() if rows >= room
   _ = try KvDecoder.grow_plan(
-    c,
+    c.plans,
     rows,
     room,
     kv_specs(s, [1, s.kv_shape[0], rows, s.kv_shape[1]]),
@@ -1012,7 +1012,7 @@ def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[Lis
 
   uploading = Time.monotonic_ms
   compiled = KvDecoder.buckets?(s.backend)
-  own = rows.map { |r| [Padded.capacity(r.cache.length + 1, s.limit), KvDecoder.cache_rows(r.cache)].max.unwrap! }
+  own = rows.map { |r| KvDecoder.room_for(r.cache, 1, s.limit) }
   room = own.max.unwrap!
 
   # On XLA each row grows to the room of the batch, so that the plan is one per width and room.
@@ -1020,7 +1020,7 @@ def step_batch(g: Generator, rows: List[BatchRow], width: Int = 0) -> Result[Lis
   for i in 0...rows.size
     cache = rows[i].cache
     if compiled and KvDecoder.cache_rows(cache) < room and KvDecoder.growable?(cache)
-      case KvDecoder.grown(c, cache, room)
+      case KvDecoder.grown(c.plans, cache, room)
         ok(grew) -> cache = grew
         error(e) ->
           KvDecoder.finish_all(caches + rows.drop(i + 1).map { |q| q.cache })

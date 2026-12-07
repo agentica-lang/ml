@@ -14,37 +14,40 @@ Qwen3.8-Flash-Next and Qwen4 MoE, from safetensors or GGUF) has its forward and 
 
 ## Generation
 
-`kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/src/kv.agc`; each model keeps its own
-forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
-`generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper` (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their
-`Generator`, `stepped` and `layer`. `Request.half` tells `stepped` the dtype a traced step keeps its cache in
-(`KvDecoder.cache_dtype`): `F16` on ggml, `BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE
-keeps `F32` always. `Generate.open(m)` is the generator of a Qwen3 model, which
-holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and `Generate.generate(g, ids, max_new, stop,
-sampling)` decodes greedily, or by `sample.agc` (below); `start`, then `step` (the id with the largest logit) or
-`step_logits` per call, then `finish`, are the same by hand. `Generate.step_batch(g, rows)` is one greedy decode
-step for up to `Generate.batch_width` decode-ready caches (`MAX_BATCH`, 64, on XLA; `MAX_HOST_BATCH`, 10, elsewhere) in one forward, each row with its own positions, mask,
-capacity and cache; `step_pair` is its two-row wrapper. On XLA `Generate.step_slots(g, slots, rows)` steps a batch
-over a slot cache instead (ml#557): one key and one value tensor per layer, `[slots, kv_heads, room, head_dim]`, kept on
-the device; `fill_slot` writes a prefilled cache into a free slot, and a step writes each row at its `[slot,
-position]` in place and reads the first `ShapeRules.slot_width` slots, row `r` being slot `r`, so no cache is copied.
-`prefill_slots(g, slots, prompts)` runs several prompts in one graph straight into their free slots (ml#587): padded
-to one span (`prompt_span`), each attends causally over its own tokens and writes every token at its `[slot,
-position]`; the serving scheduler uses it for prompts that wait together (`Serving.prefill_widths`, at most
-`PREFILL_BATCH_TOKENS` tokens a graph), and the server warms those plans. Elsewhere a prompt runs alone with `step`, and a generator belongs
-to one task at a time. `Generate.close(g)` ends the compiled steps, before `Qwen3.close_model`. `Generate.open(m, usable = 0)` is how many ids a step may
-answer (below, "The ids the tokenizer cannot decode"): the embedding of Qwen3 has 151,936 rows and its tokenizer
-151,669 tokens, so a caller with a tokenizer opens with `tok.pieces.size` and the sampler never gives an id that
-`Bpe.decode` rejects. The default 0 is no mask, as in Hugging Face. `Generate.open(m, usable, kv)` takes a
-`Placement.Kv` (`placement.agc`): with `Host`, `KvDecoder.hosted` copies the keys and values that a compiled step gives
-on a Vulkan device to `Ggml(Cpu)` and closes the old ones (the next steps write in place into the host tensors, and the
-scheduler runs the attention on the CPU, as a node that reads host memory does); `Device`, the default, leaves them where
-the step made them. Only the step of the prompt copies: it makes the whole cache on the card, at the capacity of the
-prompt, so that is the card's peak with `Host`, and the copy is its cost; the one-token steps are in place, and the step
-that grows the capacity reads the old host tensors, so by the rule that a node which reads host memory runs on the CPU
-its new tensors are on the CPU already (a test checks it: no copy after the prompt). An output on the CPU, asked of the
-graph, would remove that peak; it is not done. On the CPU engine, or for blocks that are on the CPU already, `Host`
-changes nothing, and the states of a model with them (`Stepper.states`) stay where they are made.
+`kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/src/kv.agc`; each model keeps its
+own forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
+`generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper`
+(the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their `Generator`,
+`stepped` and `layer`. The cache of one sequence (`Cache`), the rules over it and its growth and rollback are
+`kv_cache.agc`, which `KvDecoder` re-exports; the steps, lanes and the paged pool stay in `kv_decoder.agc`.
+`Request.half` tells `stepped` the dtype a traced step keeps its cache in (`KvDecoder.cache_dtype`): `F16` on ggml,
+`BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE keeps `F32` always. `Generate.open(m)` is the
+generator of a Qwen3 model, which holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and
+`Generate.generate(g, ids, max_new, stop, sampling)` decodes greedily, or by `sample.agc` (below); `start`, then `step`
+(the id with the largest logit) or `step_logits` per call, then `finish`, are the same by hand. `Generate.step_batch(g,
+rows)` is one greedy decode step for up to `Generate.batch_width` decode-ready caches (`MAX_BATCH`, 64, on XLA;
+`MAX_HOST_BATCH`, 10, elsewhere) in one forward, each row with its own positions, mask, capacity and cache; `step_pair`
+is its two-row wrapper. On XLA `Generate.step_slots(g, slots, rows)` steps a batch over a slot cache instead (ml#557):
+one key and one value tensor per layer, `[slots, kv_heads, room, head_dim]`, kept on the device; `fill_slot` writes a
+prefilled cache into a free slot, and a step writes each row at its `[slot, position]` in place and reads the first
+`ShapeRules.slot_width` slots, row `r` being slot `r`, so no cache is copied. `prefill_slots(g, slots, prompts)` runs
+several prompts in one graph straight into their free slots (ml#587): padded to one span (`prompt_span`), each attends
+causally over its own tokens and writes every token at its `[slot, position]`; the serving scheduler uses it for prompts
+that wait together (`Serving.prefill_widths`, at most `PREFILL_BATCH_TOKENS` tokens a graph), and the server warms those
+plans. Elsewhere a prompt runs alone with `step`, and a generator belongs to one task at a time. `Generate.close(g)`
+ends the compiled steps, before `Qwen3.close_model`. `Generate.open(m, usable = 0)` is how many ids a step may answer
+(below, "The ids the tokenizer cannot decode"): the embedding of Qwen3 has 151,936 rows and its tokenizer 151,669
+tokens, so a caller with a tokenizer opens with `tok.pieces.size` and the sampler never gives an id that `Bpe.decode`
+rejects. The default 0 is no mask, as in Hugging Face. `Generate.open(m, usable, kv)` takes a `Placement.Kv`
+(`placement.agc`): with `Host`, `KvDecoder.hosted` copies the keys and values that a compiled step gives on a Vulkan
+device to `Ggml(Cpu)` and closes the old ones (the next steps write in place into the host tensors, and the scheduler
+runs the attention on the CPU, as a node that reads host memory does); `Device`, the default, leaves them where the step
+made them. Only the step of the prompt copies: it makes the whole cache on the card, at the capacity of the prompt, so
+that is the card's peak with `Host`, and the copy is its cost; the one-token steps are in place, and the step that grows
+the capacity reads the old host tensors, so by the rule that a node which reads host memory runs on the CPU its new
+tensors are on the CPU already (a test checks it: no copy after the prompt). An output on the CPU, asked of the graph,
+would remove that peak; it is not done. On the CPU engine, or for blocks that are on the CPU already, `Host` changes
+nothing, and the states of a model with them (`Stepper.states`) stay where they are made.
 
 - The cache of a layer is `[1, kv_heads, rows, head_dim]`: the keys already
   normalized and rotated, so a step never rotates the past. Rows are padded
