@@ -32,6 +32,10 @@ import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 
+## The default of `--draft-max-streams`: one, since a drafting sequence steps alone, outside the slots, so at two streams
+## the slot lane serves each faster than drafting does until the verify step runs in the slots (ml#603).
+DRAFT_MAX_STREAMS = 1
+
 export WarmupSteps.Warmup
 export WarmupSteps.WarmJob
 export WarmupSteps.warmup
@@ -315,8 +319,10 @@ def parser() -> OP.Parser
       Opt(
         name: "draft-max-streams",
         kind: Kind.Int,
-        default: "#{SpecPolicy.config().max_streams}",
-        help: "the streams above which drafting pauses (it goes on at one), 0 or more",
+        default: "#{DRAFT_MAX_STREAMS}",
+        help: (
+          "the streams above which drafting pauses, 0 or more; it goes on at one (at none with 0); 1 by default: two streams step faster in the slots"
+        ),
       ),
       Opt(
         name: "warm-context",
@@ -469,8 +475,8 @@ def compute_from(
 end
 
 ## The draft model of `--draft-model` `dir` (none without it): its weights (`--draft-weights`, else `target`, those of
-## `--weights`), its compute (`--draft-compute`) and the streams above which it pauses (`--draft-max-streams`; it goes
-## on at one or fewer).
+## `--weights`), its compute (`--draft-compute`) and the streams above which it pauses (`--draft-max-streams`); it goes
+## on at one stream or fewer (`resume_streams`, at none when the maximum is 0).
 def draft_from(
   dir: Optional[String],
   weights: Optional[String],
@@ -592,6 +598,10 @@ def main() -> Void
     if OP.flag(options, "require-precompiled")
       IO.warn("--prepare compiles what the store lacks: drop --require-precompiled")
       System.exit(2)
+    end
+
+    if OP.optional_string(options, "draft-model").some?
+      IO.warn("--prepare warms the model alone: the plans of --draft-model compile when it serves")
     end
 
     stored = prepare(

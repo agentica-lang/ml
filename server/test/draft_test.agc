@@ -15,7 +15,7 @@ import Tensor from "pkg/tensor/tensor"
 ## `--weights` unless `--draft-weights` names others, and `--draft-max-streams` sets where it pauses.
 def test_the_command_line_takes_the_draft_flags() -> Result[Void]
   defaults = try OP.parse(Server.parser(), [])
-  try Test.eq(OP.int(defaults, "draft-max-streams"), SpecPolicy.config().max_streams)
+  try Test.eq(OP.int(defaults, "draft-max-streams"), 1)
   try Test.assert((try from(defaults, Tensor.Dtype.F32)).none?, "a draft without --draft-model")
   try Test.error?(from(try OP.parse(Server.parser(), ["--draft-weights", "bf16"]), Tensor.Dtype.F32))
   some_draft = try OP.parse(Server.parser(), ["--draft-model", "small", "--draft-max-streams", "3"])
@@ -40,8 +40,8 @@ def test_the_command_line_takes_the_draft_flags() -> Result[Void]
   )
 end
 
-## A draft over a split model, half weights on the reference backend, and plans sealed without a warm-up of the draft are
-## refused before any model opens.
+## A draft over a split model, half weights on the reference backend, plans sealed without a warm-up of the draft and a
+## pool are refused before any model opens; a policy the scheduler refuses fails the start after.
 def test_start_refuses_a_draft_it_cannot_serve() -> Result[Void]
   Replicas.with_chat do |dir|
     chat = "#{dir}/chat"
@@ -52,21 +52,27 @@ def test_start_refuses_a_draft_it_cannot_serve() -> Result[Void]
     half = start(chat, [Tensor.Backend.Reference], d.with(weights: Tensor.Dtype.BF16), none)
     try Test.assert(half.message.include?("--draft-weights"), half.message)
     sealed = start(chat, [Tensor.Backend.Reference], d, some(false))
-    Test.assert(sealed.message.include?("--compile-on-demand"), sealed.message)
+    try Test.assert(sealed.message.include?("--compile-on-demand"), sealed.message)
+    pooled = start(chat, [Tensor.Backend.Reference], d, none, kv_blocks: 64)
+    try Test.eq(pooled.message, "--draft-model keeps a cache per sequence: not with --kv-blocks")
+    # a policy the scheduler refuses fails its start once both models are open: they are closed again
+    bad = start(chat, [Tensor.Backend.Reference], d.with(policy: d.policy.with(widths: [2, 4])), none)
+    Test.assert(bad.message.include?("widths"), bad.message)
   end
 end
 
 ## A replica with a draft of its own model answers as the one without, and `/metrics` counts the rounds, the drafts (all
-## taken) and their rates.
+## taken) and their rates: of 6 ids, the first round gives 2 (the prompt, then a plain step: no sequence has a pick
+## yet), the second drafts 2 and gives 3, and the last has no room to draft.
 def test_a_replica_drafts_for_its_model() -> Result[Void]
   Replicas.with_chat do |dir|
     chat = "#{dir}/chat"
     plain = try start(chat, [Tensor.Backend.Reference], draft(chat), none, false)
-    want = try Replicas.answer_to(Server.local_port(plain), "hi", 4)
+    want = try Replicas.answer_to(Server.local_port(plain), "hi", 6)
     try Server.stop(plain)
     running = try start(chat, [Tensor.Backend.Reference], draft(chat), none)
     port = Server.local_port(running)
-    got = Replicas.answer_to(port, "hi", 4)
+    got = Replicas.answer_to(port, "hi", 6)
     seen = metrics(port)
     try Server.stop(running)
     try Test.eq(try got, want)
@@ -112,13 +118,14 @@ def start(
   d: Server.DraftModel,
   on_demand: Optional[Bool],
   drafting: Bool = true,
+  kv_blocks: Int = 0,
 ) -> Result[Server.Running]
   chosen: Optional[Server.DraftModel] = none
   if drafting
     chosen = some(d)
   end
 
-  limits = Serving.Limits(max_active: 2, max_batch: 2)
+  limits = Serving.Limits(max_active: 2, max_batch: 2, kv_blocks: kv_blocks)
   Server.start(
     dir,
     "chat-test",

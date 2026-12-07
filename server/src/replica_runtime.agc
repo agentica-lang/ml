@@ -309,8 +309,8 @@ def serving_draft(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Op
   some(Serving.Draft(generator: drafts[i].generator, policy: dm.unwrap!.policy))
 end
 
-## An error unless the replicas of `cfg` can take its draft model: one device each (not `--split`), weights the backend
-## holds, and plans compiled on demand, since the warm-up does not compile the draft's plans and the target's verify
+## An error unless the replicas of `cfg` can take its draft model: one device each (not `--split`), no `--kv-blocks`,
+## weights the backend holds, and plans compiled on demand, since the warm-up does not compile the draft's plans and the target's verify
 ## plans yet (ml#603).
 def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
   return ok() if cfg.draft.none?
@@ -318,6 +318,8 @@ def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
   if cfg.backends.any? { |b| grouped?(b) }
     return error("--draft-model runs each replica over one device: not with --split")
   end
+
+  return error("--draft-model keeps a cache per sequence: not with --kv-blocks") if cfg.limits.kv_blocks > 0
 
   if dm.weights != Tensor.Dtype.F32 and cfg.backends.any? { |b| b == Tensor.Backend.Reference }
     return error("--draft-weights #{dm.weights} needs --backend xla: the reference backend holds F32 weights only")
