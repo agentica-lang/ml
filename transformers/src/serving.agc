@@ -193,8 +193,9 @@ end
 ##   draft ids proposed and taken), `spec_draft_steps` (the steps of the draft model), `spec_accept_rate`
 ##   (`spec_accepted / spec_drafted`) and `spec_steps_per_token` (`spec_target_steps / spec_tokens`; 1.0 is plain
 ##   decoding), 0 when there is nothing to divide; `spec_plain_rounds`, the rounds at or below `max_streams` that ran as
-##   without a draft because no sequence picked a draft length above 0, and `spec_handovers`, the times the sequences
-##   moved between caches of their own (drafting) and the place of a run without a draft (the slots, a lane).
+##   without a draft because no pick that counts (a sequence whose prompt ran, with room for a draft or one the draft
+##   model cannot hold) was above 0, and `spec_handovers`, the times the round left or entered the drafting place
+##   (caches of their own) for the place of a run without a draft (the slots, a lane) with a sequence whose prompt ran.
 struct Stats
   lane_opens: Int = 0
   lane_handovers: Int = 0
@@ -1191,8 +1192,9 @@ end
 ## picks its draft length (`picked`). When one picks more than 0 the sequences step on caches of their own
 ## (`drafted_round`); when the picks that count (`choosing`) are all 0 the round runs as in a run without a draft
 ## (`undrafted_round`: the slots and their lane, or a lone lane, which drafting never beats at k 0) and each policy
-## counts a plain step. With no pick that counts the round stays where it is. The sequences move between the two places
-## only when the choice changes (`spec_started`, `spec_stopped`, counted in `Stats.spec_handovers` when one moved).
+## counts a plain step. With no pick that counts the round stays where it is, or goes back to drafting when no prompt
+## ran yet. The sequences move between the two places only when the choice changes (`spec_started`, `spec_stopped`,
+## counted in `Stats.spec_handovers` when one moved).
 def spec_round(a: Args, d: Draft, st: State) -> State
   st = picked(d, spec_mode(d, st))
   choosing = st.active.select { |r| choosing?(d, r) }
@@ -1225,11 +1227,12 @@ def spec_round(a: Args, d: Draft, st: State) -> State
   after.with(active: active, stats: after.stats.with(spec_plain_rounds: after.stats.spec_plain_rounds + 1))
 end
 
-## Whether the pick of `r` says where the round runs: its prompt ran and its room fits a draft, so a pick of 0 is the
-## policy's (a new sequence, or one a step from its end, runs wherever the others do).
+## Whether the pick of `r` says where the round runs: its prompt ran, and the draft model cannot hold it (a pick of 0
+## for good) or its room fits a draft, so a pick of 0 is the policy's. A new sequence, or one a step from its end, runs
+## wherever the others do.
 def choosing?(d: Draft, r: Live) -> Bool
   room = room_of(d, r)
-  r.fed and d.policy.widths.any? { |w| w > 0 and w <= room }
+  r.fed and (!holds?(d, r) or d.policy.widths.any? { |w| w > 0 and w <= room })
 end
 
 ## `after` counting a handover when a sequence of `before` moved (its prompt ran, so it had caches).
@@ -1270,8 +1273,13 @@ end
 ## The draft ids `r` may take in a round: the ids it has left, less one (so that the round ends within `max_new`), 0
 ## when the draft model cannot hold the sequence.
 def room_of(d: Draft, r: Live) -> Int
-  return 0 if r.want.prompt.size + r.want.max_new - 1 > d.generator.model.config.max_position_embeddings
+  return 0 if !holds?(d, r)
   r.want.max_new - r.ids.size - 1
+end
+
+## Whether the draft model `d` holds every position `r` may reach.
+def holds?(d: Draft, r: Live) -> Bool
+  r.want.prompt.size + r.want.max_new - 1 <= d.generator.model.config.max_position_embeddings
 end
 
 ## `st` where every sequence stopped drafting: its draft cache is finished (the next draft catches up in one step), its

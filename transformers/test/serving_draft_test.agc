@@ -238,6 +238,30 @@ def test_rounds_where_no_sequence_drafts_step_as_without_a_draft_on_ggml_or_refe
   end
 end
 
+## A sequence longer than the draft model holds never drafts: its rounds are those of a run without a draft (the slot
+## lane on XLA), not steps alone on its own cache.
+def test_a_sequence_the_draft_cannot_hold_steps_as_without_a_draft_on_ggml_or_reference_and_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try backends()
+      want = try standalone(dir, "roomy", [1, 5, 2], 40, backend)
+      pair = try open_pair(dir, "roomy", "tiny", backend)
+      before = Xla.buffers()
+      server = try Serving.start(pair.g, limits(1024), draft: some(drafting(pair.d)))
+      try Test.eq(try answer(server, [1, 5, 2], 40, []), want)
+      stats = try ended(server, 1)
+      try Serving.stop(server)
+      try close_pair(pair, before)
+      try Test.eq(stats.spec_target_steps, 0)
+      try Test.assert(stats.spec_plain_rounds > 0, "no round without a draft: #{stats}")
+      if xla?(backend)
+        try Test.assert(stats.lane_opens >= 1, "no slot lane: #{stats}")
+      end
+    end
+
+    ok()
+  end
+end
+
 ## A cancel, a client that goes away and a stop, each while its sequence drafts: the cancelled one hears it, the others
 ## go on or fail with the stop, and every cache, the draft's too, is finished: the buffers of the idle server are those
 ## of before.
