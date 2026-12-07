@@ -72,13 +72,14 @@ def test_a_model_split_over_two_devices_answers_as_the_reference_does() -> Resul
 end
 
 ## A draft model beside each XLA replica (`--draft-model`, ml#603), here the model itself: one request after the other,
-## a request per replica, each answers the reference's text, every replica drafted and had every draft taken, and the
-## rate of the sum is made from the summed counts, not added up.
-def test_a_draft_model_on_xla_answers_as_the_reference_does() -> Result[Void]
+## a request per replica, each answers the text of the replicas without a draft (the reference's, by the case above),
+## every replica drafted and had every draft taken, and the rate of the sum is made from the summed counts, not added
+## up.
+def test_a_draft_model_on_xla_answers_as_without_one() -> Result[Void]
   return ok() if !try Replicas.xla_present(Tensor.xla_device())
   Replicas.with_chat do |dir|
-    want = try with_server("#{dir}/chat", [Tensor.Backend.Reference]) do |port| long_answer(port) end
     on = Server.xla_backends()
+    want = try with_server("#{dir}/chat", on) do |port| long_answer(port) end
     with_server("#{dir}/chat", on, draft: some(drafting("#{dir}/chat"))) do |port|
       for _ in 0...on.size
         try Test.eq(try long_answer(port), want)
