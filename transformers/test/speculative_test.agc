@@ -2,6 +2,7 @@
 ## with `Generate.generate` across Reference, ggml, and XLA. Run from `transformers/`.
 
 import Generate from "../src/generate"
+import KvCache from "../src/kv_cache"
 import KvDecoder from "../src/kv_decoder"
 import Padded from "pkg/nn/kv"
 import Qwen3 from "../src/qwen3"
@@ -123,10 +124,29 @@ def test_rollback_bounds() -> Result[Void]
     try Test.error?(Generate.rollback(g, b0.cache, -1))
     b1 = try Generate.step(g, Generate.start(), prompt)
     try Test.error?(Generate.rollback(g, b1.cache, prompt.size + 1))
+    state = try Tensor.zeros([1, 4], Tensor.Dtype.F32, S.REF)
+    stateful = KvDecoder.Cache(keys: [], values: [], length: 3, states: [state])
+    refused = Generate.rollback(g, stateful, 2)
     Generate.close(g)
     Qwen3.close_model(m)
-    ok()
+    try Test.error?(refused)
+    Test.assert(refused.message.include?("recurrent states"), refused.message)
   end
+end
+
+## The lengths a cache may roll back to: 0 to its length, and none for a cache with recurrent states.
+def test_rollable_takes_the_lengths_of_a_plain_cache() -> Result[Void]
+  plain = KvDecoder.Cache(keys: [], values: [], length: 3)
+  for keep in [0, 2, 3]
+    try Test.assert(KvCache.rollable(plain, keep).ok?, "rollable refused #{keep} of 3")
+  end
+
+  try Test.error?(KvCache.rollable(plain, -1))
+  try Test.error?(KvCache.rollable(plain, 4))
+  state = try Tensor.zeros([1, 4], Tensor.Dtype.F32, S.REF)
+  refused = KvCache.rollable(plain.with(states: [state]), 2)
+  try Test.error?(refused)
+  Test.assert(refused.message.include?("recurrent states"), refused.message)
 end
 
 def test_step_picks_and_rollback_on_ggml_and_xla() -> Result[Void]
