@@ -37,6 +37,26 @@ def test_one_slot_cache_at_a_time() -> Result[Void]
   warmed_within(BOUND_ONE_CACHE) do |o| Server.warm_jobs(o, "cpu", jobs, 4) end
 end
 
+## A job that fails (a prefill of more prompts than the slots) closes the slot cache it opened.
+def test_a_failing_job_leaves_no_bytes() -> Result[Void]
+  jobs = [Server.WarmJob.SlotPrefill(3, 4, 2, 64)]
+  device = Tensor.xla_device()
+  return ok() if !try Replicas.xla_present(device)
+  Replicas.with_chat do |dir|
+    backend = Tensor.Backend.Xla(device)
+    model = try Qwen3.open("#{dir}/chat", backend)
+    g = try Generate.open(model)
+    before = Xla.buffer_bytes()
+    ran = Server.run_job(g, jobs[0])
+    after = Xla.buffer_bytes()
+    Generate.close(g)
+    Qwen3.close_model(model)
+    try Test.error?(ran)
+    try Test.eq(after[0], before[0])
+    Test.eq(after[2], 0)
+  end
+end
+
 def test_the_grouped_warm_up_holds_one_slot_cache() -> Result[Void]
   limits = Serving.Limits(max_active: 4, max_batch: 4, slot_room: 32)
   warmed_within(BOUND_GROUPED) do |o|
@@ -81,14 +101,14 @@ def test_a_sealed_server_fills_its_first_prompt_into_empty_slots() -> Result[Voi
   end
 end
 
-## What `Server.compiled` compiles from shapes (`Server.compiled`) on one generator and what the same jobs compile by running on
+## What `Server.precompile_job` compiles from shapes on one generator and what the same jobs compile by running on
 ## another: the same plans under the same keys, with the same StableHLO. This does not depend on xla.c's cache of
 ## programs, which the whole process shares. The runs then compile nothing, as long as the cache still holds the
 ## programs (32 of them, so a group is small).
 def matches(jobs: List[Server.WarmJob], model: Qwen3.Qwen3, held: Bool) -> Result[Void]
   from_shapes = try Generate.open(model)
   for job in jobs
-    try Server.compiled(from_shapes, job)
+    try Server.precompile_job(from_shapes, job)
   end
 
   wanted = try Generate.plan_texts(from_shapes)

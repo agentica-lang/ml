@@ -149,7 +149,13 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       prompts = (0...count).map { |k| Generate.SlotPrompt(slot: k, ids: List.repeat(0, tokens)) }
       # into slots that hold caches, as serving runs them (`Serving.prefilled_together`)
       q = Generate.release_slot(try filled_slot(g, try Generate.open_slots(slots, room), 0, tokens), 0)
-      Generate.close_slots((try Generate.prefill_slots(g, q, prompts)).slots)
+      stepped = Generate.prefill_slots(g, q, prompts)
+      if not stepped.ok?
+        Generate.close_slots(q)
+        return error(stepped.message)
+      end
+
+      Generate.close_slots(stepped.unwrap!.slots)
       ok()
   end
 end

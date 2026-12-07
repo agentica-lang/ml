@@ -186,7 +186,7 @@ minutes); on another XLA device a group past 32 programs compiles again. Two tas
 cache's growth) may both compile it. One replica's plans used to compile one at a time: this is what speeds up the
 cold start of `--split N`, whose one replica holds every core. The tasks hold no device memory, and the replica's pass
 runs one job at a time, each slot job over an empty slot cache of its own that it closes as it ends, so the warm-up's
-peak of device memory is one slot cache (`--warm-context` and `--max-batch` set that), whatever `N` is. A model whose
+peak of device memory is at most one slot cache (`--warm-context` and `--max-batch` set that) above the loaded model's, whatever `N` is. A model whose
 plans cannot be compiled from shapes (one with states, such as Qwen3.5) runs nothing ahead: its plans compile in the
 replica's pass, one job at a time, as with `--warm-jobs 1`. A task whose job fails is logged (`precompiling ...`) and
 leaves it to the replica's pass, which gives the error. `0`, the default, is
