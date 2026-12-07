@@ -132,6 +132,7 @@ struct program {
   int64_t *parts; /* the devices of a program split over several (SPMD), `nparts` of them; NULL for one */
   size_t nparts;
   int64_t *out_bytes; /* the bytes of each of the `outputs * max(nparts, 1)` outputs of a run, NULL until one ran; atomic */
+  int out_unknown; /* atomic: 1 once a run could not get every size from the plugin, so that no later run asks again */
   char *text; /* the key with `flags`, `len` bytes */
   size_t len;
   char *flags; /* the flags of Neuron's compiler it was compiled with, `flags_len` bytes */
@@ -248,24 +249,44 @@ static void buffer_release(struct buffer *b) {
   __atomic_sub_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
 }
 
-/* The bytes `pb` holds on its device, or -1 when the plugin does not tell. */
+/* The bytes `pb` holds on its device, or -1 when the plugin does not tell. It waits for the buffer to be ready first
+   (a run's output is read this way only on the first run of a program, see `out_bytes`). */
 static int64_t buffer_size(PJRT_Buffer *pb) {
+  const PJRT_Api *a = loaded();
   PJRT_Buffer_OnDeviceSizeInBytes_Args size = {.struct_size = PJRT_Buffer_OnDeviceSizeInBytes_Args_STRUCT_SIZE,
                                                .buffer = pb};
   PJRT_Error *err;
 
-  if (loaded()->PJRT_Buffer_OnDeviceSizeInBytes == NULL) return -1;
-  err = loaded()->PJRT_Buffer_OnDeviceSizeInBytes(&size);
+  if (a->struct_size < offsetof(PJRT_Api, PJRT_Buffer_OnDeviceSizeInBytes) + sizeof a->PJRT_Buffer_OnDeviceSizeInBytes ||
+      a->PJRT_Buffer_OnDeviceSizeInBytes == NULL)
+    return -1;
+  if (a->PJRT_Buffer_ReadyEvent != NULL) {
+    PJRT_Buffer_ReadyEvent_Args re = {.struct_size = PJRT_Buffer_ReadyEvent_Args_STRUCT_SIZE, .buffer = pb};
+
+    err = a->PJRT_Buffer_ReadyEvent(&re);
+    if (err == NULL) err = await_event(re.event);
+    if (err != NULL) {
+      char ignored[8];
+      message_of(a, err, ignored, sizeof ignored);
+      return -1;
+    }
+  }
+  err = a->PJRT_Buffer_OnDeviceSizeInBytes(&size);
   if (err != NULL) {
     char ignored[8];
-    message_of(loaded(), err, ignored, sizeof ignored);
+    message_of(a, err, ignored, sizeof ignored);
     return -1;
   }
   return size.on_device_size_in_bytes > INT64_MAX ? -1 : (int64_t)size.on_device_size_in_bytes;
 }
 
+/* `buffer_new` asks the plugin for the size of a buffer, or takes it as not known without asking. */
+#define BYTES_ASK (-1)
+#define BYTES_UNKNOWN (-2)
+
 /* A new buffer of one count over `pb`, on the device of index `device`, or NULL. `bytes` is its size when the caller
-   knows it (an upload: its dtype and dims; a copy: the source's), else -1 and the plugin is asked. */
+   knows it (an upload: its dtype and dims; a copy: the source's), else BYTES_ASK (the plugin is asked) or
+   BYTES_UNKNOWN (it is not). */
 static struct buffer *buffer_new(PJRT_Buffer *pb, int64_t device, int64_t bytes) {
   struct buffer *b = (struct buffer *)malloc(sizeof *b);
   int64_t live, peak;
@@ -274,7 +295,7 @@ static struct buffer *buffer_new(PJRT_Buffer *pb, int64_t device, int64_t bytes)
   b->refs = 1;
   b->b = pb;
   b->device = device;
-  b->bytes = bytes >= 0 ? bytes : buffer_size(pb);
+  b->bytes = bytes >= 0 ? bytes : bytes == BYTES_ASK ? buffer_size(pb) : -1;
   if (b->bytes < 0) {
     __atomic_add_fetch(&unknown_buffers, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&unknown_seen, 1, __ATOMIC_RELAXED);
@@ -1779,6 +1800,7 @@ static an_term execute_call(an_env *env, struct xla_Call_state *c, bool wait) {
   size_t i, j, d, n, per, parts, nkept = 0;
   bool short_of_memory = false, donated, c_portable, keeping;
   int64_t one, *sizes, *measured = NULL;
+  bool asking;
   an_term term;
 
   if (c->ran) return failed(env, "a call runs once");
@@ -1865,13 +1887,14 @@ static an_term execute_call(an_env *env, struct xla_Call_state *c, bool wait) {
   c_portable = c->program->device == ANY_DEVICE;
   xla_list_Buffer_begin(env, &list, n * parts);
   sizes = __atomic_load_n(&c->program->out_bytes, __ATOMIC_ACQUIRE);
-  if (sizes == NULL) measured = (int64_t *)malloc((n * parts ? n * parts : 1) * sizeof *measured);
+  asking = sizes == NULL && !__atomic_load_n(&c->program->out_unknown, __ATOMIC_RELAXED);
+  if (asking) measured = (int64_t *)malloc((n * parts ? n * parts : 1) * sizeof *measured);
   for (i = 0; measured != NULL && i < n * parts; i++) measured[i] = -1;
   for (i = 0; i < n * parts; i++) {
     struct buffer *b;
 
     if (outs[i] == NULL) continue;
-    b = buffer_new(outs[i], on[i / (n ? n : 1)], sizes != NULL ? sizes[i] : -1);
+    b = buffer_new(outs[i], on[i / (n ? n : 1)], sizes != NULL ? sizes[i] : asking ? BYTES_ASK : BYTES_UNKNOWN);
     if (b == NULL) {
       buffer_drop(a, outs[i]);
       short_of_memory = true;
@@ -1881,13 +1904,15 @@ static an_term execute_call(an_env *env, struct xla_Call_state *c, bool wait) {
     xla_Buffer_new(env, &term)->buffer = b;
     xla_list_Buffer_push(env, &list, term);
   }
-  /* The first run that tells every size keeps them with its program: the next runs ask the plugin nothing. */
+  /* The first run that tells every size keeps them with its program, and one that cannot marks the program: the next
+     runs ask the plugin nothing either way (a failed run says nothing of the plugin). */
   for (i = 0; measured != NULL && i < n * parts; i++) {
     if (outs[i] == NULL || measured[i] < 0) {
       free(measured);
       measured = NULL;
     }
   }
+  if (asking && measured == NULL && err == NULL) __atomic_store_n(&c->program->out_unknown, 1, __ATOMIC_RELAXED);
   if (measured != NULL) {
     int64_t *none = NULL;
 
