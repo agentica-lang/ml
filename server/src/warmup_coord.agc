@@ -199,7 +199,7 @@ def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) ->
   began = Time.monotonic_ms
   done = Task.map(jobs, at_once, MEET_MS) do |job|
     g = try Generate.open(o.model, o.generator.usable, o.generator.kv)
-    ran = compiled(g, job)
+    ran = precompile_job(g, job)
     Generate.close(g)
     ran
   end
@@ -217,7 +217,7 @@ def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) ->
 end
 
 ## The plans of `job` compiled on `g` from shapes alone (`Generate.shape_plans?`).
-def compiled(g: Generate.Generator, job: WarmJob) -> Result[Void]
+def precompile_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
   case job
     WarmJob.Prefill(tokens) -> Generate.precompile_prompt(g, tokens)
     WarmJob.Grow(from, room) -> Generate.precompile_growth(g, from, room)
@@ -380,8 +380,7 @@ end
 def kv_fits(o: Opened, limits: Serving.Limits) -> Result[Void]
   return ok() if !Serving.slotted?(o.generator, limits)
   need = with_headroom(slot_need(o.generator, limits, o.backend))
-  _ = try slot_fit("#{o.backend}", need, try free_of(o.backend, need.room), 1)
-  ok()
+  slot_fit("#{o.backend}", need, try free_of(o.backend, need.room))
 end
 
 ## `need` with `KV_HEADROOM_PERCENT` more bytes: the free memory has to hold the cache and the scratchpad of its steps.
@@ -412,36 +411,27 @@ def free_of(backend: Tensor.Backend, room: Int) -> Result[Optional[Int]]
   end
 end
 
-## `kv_fits` once its numbers are read: logs them, and gives `slot_caches` of them, `at_once` for slots that grow.
-def slot_fit(device: String, n: SlotNeed, free: Optional[Int], at_once: Int) -> Result[Int]
+## `kv_fits` once its numbers are read: logs them (`bytes` with the headroom of `need`) and refuses a cache that does
+## not fit `free`. Slots that grow are not checked.
+def slot_fit(device: String, n: SlotNeed, free: Optional[Int]) -> Result[Void]
   if n.room < 1
     puts("kv slots #{device}: slots=#{n.slots} grow from the first prompt: not checked")
     IO.flush()
-    return ok(at_once)
+    return ok()
   end
 
   told = free.map { |f| "#{f}" }.unwrap_or("unknown")
-  puts("kv slots #{device}: slots=#{n.slots} room=#{n.room} bytes=#{n.bytes} parts=#{n.parts} free=#{told}")
+  puts(
+    "kv slots #{device}: slots=#{n.slots} room=#{n.room} bytes=#{n.bytes} (with #{KV_HEADROOM_PERCENT}% headroom) parts=#{n.parts} free=#{told}",
+  )
+
   IO.flush()
-  fits = slot_caches(n.bytes, n.parts, free, at_once)
-  return error("#{device}: #{fits.message}") if !fits.ok?
-  fits
-end
-
-## How many caches of `need` bytes split over `parts` devices fit in `free` bytes of each, at most `at_once`: `at_once`
-## when `free` is not known, and an error when not one fits. It keeps no margin for the programs and their
-## activations, which a device that is nearly full may still lack.
-def slot_caches(need: Int, parts: Int, free: Optional[Int], at_once: Int) -> Result[Int]
-  each = (need + parts - 1) / parts
-  return ok(at_once) if free.none?
-  f = free.unwrap!
-  if each > f
-    return error(
-      "#{parts} part(s) of #{each} bytes of KV cache, the device has #{f} free: lower --max-batch or --warm-context",
-    )
-  end
-
-  ok([at_once, f / [each, 1].max.unwrap!].min.unwrap!)
+  return ok() if free.none?
+  each = (n.bytes + n.parts - 1) / n.parts
+  return ok() if each <= free.unwrap!
+  error(
+    "#{device}: #{n.parts} part(s) of #{each} bytes of KV cache (with #{KV_HEADROOM_PERCENT}% headroom), the device has #{free.unwrap!} free: lower --max-batch or --warm-context",
+  )
 end
 
 ## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.
