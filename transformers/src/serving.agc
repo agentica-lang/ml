@@ -1294,14 +1294,14 @@ def drafted_round(a: Args, d: Draft, st: State) -> State
 end
 
 ## One round of draft-model speculation (`Speculative.drafting_step`) of the sequence at `i`, with `streams` live: the
-## policy picks the draft length (0 when the draft model cannot hold the sequence, `Args.draft_limit`), and each id the
-## round gives goes to the consumer in turn (`settle_row`), then the end when a stop id ended it. The room of the pick
-## (the ids left, less one) keeps every id within `max_new`. A step that fails consumed both caches: the sequence fails.
+## policy picks the draft length (0 when the draft model cannot hold the sequence), and each id the round gives goes to
+## the consumer in turn (`settle_row`), then the end when a stop id ended it. The room of the pick (the ids left, less
+## one) keeps every id within `max_new`. A step that fails consumed both caches: the sequence fails.
 def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: Stats, streams: Int) -> Settled
   r = active[i]
   sp = r.spec.unwrap!
   room = 0
-  if r.want.prompt.size + r.want.max_new - 1 <= Generate.core(d.generator).stepper.limit
+  if r.want.prompt.size + r.want.max_new - 1 <= d.generator.model.config.max_position_embeddings
     room = r.want.max_new - r.ids.size - 1
   end
 
