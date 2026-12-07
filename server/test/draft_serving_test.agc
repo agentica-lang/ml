@@ -1,9 +1,9 @@
 ## A replica on XLA that drafts, after its warm-up (`--warm-context`, ml#603): it compiles nothing while it serves, at
 ## one stream and above the maximum (the drafting pauses, the sequences move into the slots, and back), and with no
 ## stream to draft with (`--draft-max-streams 0`), on one device and split over two (`--split 2`, where the draft runs
-## on the first device of the group and the target's verify steps, rollbacks and slot moves run split). The transitions are forced by the order of the requests, as in
-## `transformers/test/serving_draft_test.agc`. `draft_test.agc` has the flags and the counts; `draft_plans_test.agc` the
-## plans that the warm-up holds. Run from `server/`.
+## on the first device of the group and the target's verify steps, rollbacks and slot moves run split). The transitions
+## are forced by the order of the requests, as in `transformers/test/serving_draft_test.agc`. `draft_test.agc` has the
+## flags and the counts; `draft_plans_test.agc` the plans that the warm-up holds. Run from `server/`.
 
 import Server from "../src/server"
 import Replicas from "replicas_support"
@@ -84,8 +84,8 @@ def compiles_nothing(dir: String, backend: Tensor.Backend) -> Result[Void]
   ok()
 end
 
-## A server of three slots over `dir` on the XLA `backend`, warmed for `warm` tokens (none: what it needs compiles on demand), drafting
-## with `d`.
+## A server of three slots over `dir` on the XLA `backend`, warmed for `warm` tokens (none: what it needs compiles on
+## demand), drafting with `d`.
 def serve_on(backend: Tensor.Backend, dir: String, d: Optional[Server.DraftModel], warm: Int) -> Result[Server.Running]
   Server.start(
     dir,

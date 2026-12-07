@@ -25,7 +25,7 @@ import neuron_compile_check as check
 SLOW = os.environ.get("NEURON_COMPILE_CHECK") == "1"
 HOME = Path(os.environ.get("NEURON_HOME", Path.home() / ".cache/agentica-ml/neuron"))
 GATHERS = "https://github.com/agentica-lang/ml/issues/587"
-DRAFT = "https://github.com/agentica-lang/ml/issues/603"
+DRAFT = "https://github.com/agentica-lang/ml/issues/627"
 
 EMITTED = """module attributes {mhlo.num_partitions = 2 : i32} {
   sdy.mesh @mesh = <["m"=2]>
@@ -190,7 +190,7 @@ class Compiled(unittest.TestCase):
         for pin, got in self.report["pins"].items():
             names = sorted(got["steps"])
             for part in ("3_8_8_8_picks_Phase_Decode", "rollback_", "grow_", "slots_read_"):
-                self.assertTrue(any(part in n for n in names), f"{pin}: no plan with {part} in {names}")
+                self.assertTrue(any(n.startswith(part) for n in names), f"{pin}: no plan {part}... in {names}")
 
     def test_a_decode_step_reduces_twice_per_layer(self):
         counts = {f"{pin} {name}": step["layer_reduces"] for pin, name, step in self.steps(True)}

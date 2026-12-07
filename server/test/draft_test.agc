@@ -43,14 +43,21 @@ def test_the_command_line_takes_the_draft_flags() -> Result[Void]
 end
 
 ## Half weights on the reference backend, plans sealed without a warm-up of the draft and a pool are refused before any
-## model opens; a policy the scheduler refuses fails the start after. A split target is not refused (`--split`).
+## model opens; a policy the scheduler refuses fails the start after. A split target is not refused (`--split`), whatever
+## the host.
 def test_start_refuses_a_draft_it_cannot_serve() -> Result[Void]
   Replicas.with_chat do |dir|
     chat = "#{dir}/chat"
     d = draft(chat)
     group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]))
-    split = start(chat, [group], d, none)
-    try Test.assert(!split.message.include?("--split"), split.message)
+    split = Server.Startup(
+      dir: chat,
+      backends: [group],
+      limits: Serving.Limits(max_active: 2, max_batch: 2),
+      draft: some(d),
+    )
+
+    try Server.check_draft(split, false)
     half = start(chat, [Tensor.Backend.Reference], d.with(weights: Tensor.Dtype.BF16), none)
     try Test.assert(half.message.include?("--draft-weights"), half.message)
     sealed = start(chat, [Tensor.Backend.Reference], d, some(false))
