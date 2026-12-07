@@ -1088,6 +1088,12 @@ def generate_speculative(
   Speculative.generate(core(g), ids, max_new, stop, options, sight)
 end
 
+## The `KvDecoder.Core` of `g`: its model, its steps and its compiled plans, for the decoders of `kv_decoder.agc` and
+## `speculative.agc`.
+def core(g: Generator) -> KvDecoder.Core[Qwen3.Qwen3]
+  KvDecoder.Core(model: g.model, stepper: stepper(g.model, g.kv), plans: g.plans, usable: g.usable, whole: g.whole)
+end
+
 ## Exact greedy decoding from `ids` with the draft model of `d` (such as Qwen3-0.6B for Qwen3-8B), its draft length
 ## chosen by `SpecPolicy` (`Speculative.generate_drafted`).
 def generate_drafted(
@@ -1577,10 +1583,6 @@ def first_slots(t: Tensor.Tensor, width: Int) -> Result[Tensor.Tensor]
   shape = Tensor.shape(t)
   return ok(t) if shape[0] == width
   Tensor.slice(t, [0, 0, 0, 0], [width, shape[1], shape[2], shape[3]])
-end
-
-def core(g: Generator) -> KvDecoder.Core[Qwen3.Qwen3]
-  KvDecoder.Core(model: g.model, stepper: stepper(g.model, g.kv), plans: g.plans, usable: g.usable, whole: g.whole)
 end
 
 ## What the decoder needs of `m`.

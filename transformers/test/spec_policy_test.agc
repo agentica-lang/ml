@@ -153,6 +153,8 @@ def test_plain_decoding_probes_with_a_growing_gap() -> Result[Void]
   s = SpecPolicy.observe(c, s, s.k, s.k)
   try Test.eq(s.gap, 2)
   try Test.eq(s.idle, 0)
+  # The probe's length is not the incumbent of the next pick: at equal rates plain decoding stays.
+  try Test.eq(s.k, 0)
   Test.assert(!s.probing, "the probe is over")
 end
 

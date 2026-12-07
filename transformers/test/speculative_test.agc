@@ -451,6 +451,17 @@ def test_verdict_accepts_the_drafts_the_target_picks() -> Result[Void]
     Speculative.Verdict(emitted: [2, 3], matched: 1, stopped: false),
   )
 
+  # A rejection at the first draft and at the last one.
+  try Test.eq(
+    Speculative.verdict([9, 3, 4, 1], [2, 3, 4, 1, 2], []),
+    Speculative.Verdict(emitted: [2], matched: 0, stopped: false),
+  )
+
+  try Test.eq(
+    Speculative.verdict([2, 3, 4, 9], [2, 3, 4, 1, 2], []),
+    Speculative.Verdict(emitted: [2, 3, 4, 1], matched: 3, stopped: false),
+  )
+
   # No drafts: a plain step.
   try Test.eq(Speculative.verdict([], [7], []), Speculative.Verdict(emitted: [7], matched: 0, stopped: false))
   # A stop id ends the sequence before it, whether a draft, the pick at a difference or the last pick.
@@ -521,6 +532,119 @@ def test_a_synthetic_draft_model_gives_the_targets_greedy_ids() -> Result[Void]
   KvDecoder.close(same)
   KvDecoder.close(off)
   ok()
+end
+
+## The counts of a run: target steps, drafted, accepted and draft steps.
+def counts(o: Speculative.Outcome) -> List[Int]
+  [o.stats.steps, o.stats.drafted, o.stats.accepted, o.stats.draft_steps]
+end
+
+def test_drafted_rounds_take_the_steps_their_verdicts_say() -> Result[Void]
+  target = try synthetic_core({1: 2, 2: 3, 3: 4, 4: 1}, 5)
+  same = try synthetic_core({1: 2, 2: 3, 3: 4, 4: 1}, 5)
+  never = try synthetic_core({}, 5)
+  prompt = [1, 2, 3, 4]
+  want = try KvDecoder.generate(target, prompt, 16)
+  four = some(eager([0, 4]))
+
+  # Every draft taken: two rounds of 4 drafts and a bonus give 10 ids after the prompt's. The draft's steps: the prompt
+  # and 3 more, then a catch-up of 2 ids (the last draft and the bonus) in one step and 3 more.
+  whole = try Speculative.generate_drafted(target, same, prompt, 11, policy: four)
+  try Test.eq(whole.ids, want.take(11))
+  try Test.eq(counts(whole), [3, 8, 8, 8])
+
+  # Every draft rejected at index 0: six rounds of 4 drafts give one id each, then 4 plain steps where 4 drafts do not
+  # fit; each round after the first catches up the one id the target picked.
+  none_taken = try Speculative.generate_drafted(target, never, prompt, 11, policy: four)
+  try Test.eq(none_taken.ids, want.take(11))
+  try Test.eq(counts(none_taken), [11, 24, 0, 24])
+
+  # No prior: plain steps, a probe of 2 after 4 of them, rejected, 4 more plain steps, a probe whose draft catches up 5
+  # ids (in steps of 4 and 1), and plain steps to the end.
+  cold = some(eager([0, 2, 4]).with(prior: 0.0, probe_min: 4, probe_max: 4))
+  probed = try Speculative.generate_drafted(target, never, prompt, 16, policy: cold)
+  try Test.eq(probed.ids, want)
+  try Test.eq(counts(probed), [16, 4, 0, 5])
+
+  # The same with a draft that is right: the probe is taken whole, and the rounds after it draft.
+  warmed = try Speculative.generate_drafted(target, same, prompt, 16, policy: cold)
+  try Test.eq(warmed.ids, want)
+  try Test.assert(warmed.stats.drafted > 2 and warmed.stats.steps < 12, "drafting after the probe: #{warmed.stats}")
+
+  # One draft wrong after each id of the cycle: the rejection falls on every index of a round of 4.
+  for wrong in [1, 2, 3, 4]
+    rules = {1: 2, 2: 3, 3: 4, 4: 1, 9: 1}
+    off = try synthetic_core(rules.put(wrong, 9), 5)
+    for policy in [four, cold, none]
+      out = try Speculative.generate_drafted(target, off, prompt, 16, policy: policy)
+      try Test.eq(out.ids, want)
+    end
+
+    out = try Speculative.generate_drafted(target, off, prompt, 16, policy: four)
+    try Test.assert(out.stats.accepted < out.stats.drafted, "a rejection after #{wrong}: #{out.stats}")
+    KvDecoder.close(off)
+  end
+
+  KvDecoder.close(target)
+  KvDecoder.close(same)
+  KvDecoder.close(never)
+  ok()
+end
+
+## `stepped` that fails every step of a room of 16 rows or more.
+def failing(
+  stepped: Fn[Qwen3.Qwen3, KvDecoder.Request, Result[List[Tensor.Tensor]]],
+  m: Qwen3.Qwen3,
+  req: KvDecoder.Request,
+) -> Result[List[Tensor.Tensor]]
+  return error("a step of #{req.room} rows fails") if req.room >= 16
+  stepped.call(m, req)
+end
+
+## The core of `g` with steps that fail from 16 rows on.
+def broken(g: Generate.Generator) -> KvDecoder.Core[Qwen3.Qwen3]
+  c = Generate.core(g)
+  inner = c.stepper.stepped
+  c.with(stepper: c.stepper.with(stepped: ->(m: Qwen3.Qwen3, req: KvDecoder.Request) { failing(inner, m, req) }))
+end
+
+## A target and a draft whose steps fail mid-run, on `backend`: the error comes back, and on XLA every buffer is closed.
+def check_drafted_failures(dir: String, backend: Tensor.Backend) -> Result[Void]
+  prompt = [1, 2, 3, 4, 5]
+  for side in ["target", "draft"]
+    for policy in [some(eager([0, 2, 4])), some(eager([0, 4]).with(prior: 0.0, probe_min: 2, probe_max: 2))]
+      # Fresh generators each time: a plan compiled in one run would skip the failing `stepped` of the next.
+      before = Xla.buffers()
+      m = try Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F32)
+      g = try Generate.open(m)
+      other = try Qwen3.open("#{dir}/untied", backend, Tensor.Dtype.F32)
+      d = try Generate.open(other)
+      ran = Speculative.generate_drafted(broken(g), Generate.core(d), prompt, 20, policy: policy)
+      if side == "draft"
+        ran = Speculative.generate_drafted(Generate.core(g), broken(d), prompt, 20, policy: policy)
+      end
+
+      try Test.error?(ran)
+      Generate.close(d)
+      Qwen3.close_model(other)
+      Generate.close(g)
+      Qwen3.close_model(m)
+      try Test.eq(Xla.buffers(), before)
+    end
+  end
+
+  ok()
+end
+
+def test_a_failed_step_mid_run_closes_both_caches_on_reference_and_xla() -> Result[Void]
+  with_peer do |dir|
+    try check_drafted_failures(dir, S.REF)
+    for backend in try S.xla_backends()
+      try check_drafted_failures(dir, backend)
+    end
+
+    ok()
+  end
 end
 
 def test_drafted_decoding_refuses_what_it_cannot_run() -> Result[Void]

@@ -177,13 +177,12 @@ def observe(c: Config, s: State, drafted: Int, accepted: Int) -> State
     taken = taken.push(s.taken[i] * c.decay + hit)
   end
 
-  gap = s.gap
-  if s.probing
-    gap = c.probe_min
-    if accepted < drafted
-      gap = [s.gap * 2, c.probe_max].min.unwrap!
-    end
+  # A probe is a one-off from plain decoding: the next pick starts from k 0 again, with its margin to leave it.
+  return s.with(offered: offered, taken: taken, idle: 0, probing: false) if not s.probing
+  gap = c.probe_min
+  if accepted < drafted
+    gap = [s.gap * 2, c.probe_max].min.unwrap!
   end
 
-  s.with(offered: offered, taken: taken, idle: 0, gap: gap, probing: false)
+  s.with(offered: offered, taken: taken, idle: 0, gap: gap, probing: false, k: 0)
 end

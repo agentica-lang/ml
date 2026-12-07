@@ -4,6 +4,10 @@
 import KvDecoder from "kv_decoder"
 import SpecPolicy from "spec_policy"
 
+## The widths of the draft's catch-up steps, widest first: 2 is the usual catch-up after a round that accepted every
+## draft (the last draft and the target's pick).
+CATCH_UP = [4, 2, 1]
+
 ## Options for n-gram speculative decoding: `draft_tokens` (max draft tokens proposed per step), `ngram` (longest
 ## suffix length to match against prompt + generated history), and `min_ngram` (shortest suffix length to try).
 struct Options
@@ -182,7 +186,7 @@ def generate_drafted[M, D](
 
   while run.out.size < max_new and not run.stopped
     chosen = SpecPolicy.choose(config, run.policy, streams, max_new - run.out.size - 1)
-    run = try drafting_step(g, d, run.with(policy: chosen), stop, config)
+    run = try drafting_step(g, d, run.with(policy: chosen), stop, config, max_new)
   end
 
   KvDecoder.finish(run.target)
@@ -214,13 +218,14 @@ struct Proposal
   steps: Int
 end
 
-## One round of `generate_drafted` with the length `run.policy.k`. Both caches of `run` are consumed, even on an error.
+## One round of `generate_drafted` with the length `run.policy.k`, toward `max_new` ids. Both caches of `run` are consumed, even on an error.
 def drafting_step[M, D](
   g: KvDecoder.Core[M],
   d: KvDecoder.Core[D],
   run: Drafting,
   stop: List[Int],
   config: SpecPolicy.Config,
+  max_new: Int,
 ) -> Result[Drafting]
   k = run.policy.k
   current = run.history.last
@@ -236,7 +241,8 @@ def drafting_step[M, D](
   fed = run.history.size
   kept = run.with(draft: proposal.cache, draft_steps: run.draft_steps + proposal.steps, drafted: run.drafted + k)
   after = settled(kept, picked.cache, v, k, config)
-  return ok(after) if v.stopped
+  # The last round needs no rollback: both caches are finished next.
+  return ok(after) if v.stopped or after.out.size >= max_new
   target = try finishing(KvDecoder.rollback(after.target, fed + v.matched), after.draft)
   draft = try finishing(KvDecoder.rollback(after.draft, [after.draft.length, fed + v.matched].min.unwrap!), target)
   ok(after.with(target: target, draft: draft))
@@ -264,19 +270,35 @@ def settled(run: Drafting, target: KvDecoder.Cache, v: Verdict, k: Int, config: 
   )
 end
 
-## `k` ids of the draft model after `history`, greedily: the first step feeds the ids of `history` its cache lacks,
-## each later step the id before. The cache passed in is consumed, even on an error.
+## `k` ids of the draft model after `history`, greedily. The ids of `history` its cache lacks go first: a prompt in
+## one step, else in chunks of `CATCH_UP` widths (the widest that fits first), so a catch-up after many plain rounds
+## compiles no plan of a new width; then each later step feeds the id before. The cache passed in is consumed, even on
+## an error.
 def proposed[D](d: KvDecoder.Core[D], cache: KvDecoder.Cache, history: List[Int], k: Int) -> Result[Proposal]
   pending = history.drop(cache.length)
+  steps = 0
   last = 0
-  if cache.length == 0 or pending.size == 1
+  if cache.length == 0
     s = try KvDecoder.step(d, cache, pending)
     last = s.id
     cache = s.cache
-  else
-    s = try KvDecoder.step_picks(d, cache, pending)
-    last = s.ids.last
-    cache = s.cache
+    steps = 1
+  end
+
+  while cache.length < history.size
+    pending = history.drop(cache.length)
+    width = CATCH_UP.select { |w| w <= pending.size }.first
+    if width == 1
+      s = try KvDecoder.step(d, cache, pending.take(1))
+      last = s.id
+      cache = s.cache
+    else
+      s = try KvDecoder.step_picks(d, cache, pending.take(width))
+      last = s.ids.last
+      cache = s.cache
+    end
+
+    steps += 1
   end
 
   out = [last]
@@ -285,9 +307,10 @@ def proposed[D](d: KvDecoder.Core[D], cache: KvDecoder.Cache, history: List[Int]
     last = s.id
     cache = s.cache
     out = out.push(last)
+    steps += 1
   end
 
-  ok(Proposal(ids: out, cache: cache, steps: k))
+  ok(Proposal(ids: out, cache: cache, steps: steps))
 end
 
 def validate_drafted[M, D](
