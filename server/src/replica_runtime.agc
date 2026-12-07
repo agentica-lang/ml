@@ -318,12 +318,13 @@ def warm_draft_of(
 ) -> Optional[WarmDraft]
   return none if dm.none? or i >= drafts.size
   opened = Opened(model: drafts[i].model, generator: drafts[i].generator, backend: backend)
-  some(WarmDraft(opened: opened, lengths: dm.unwrap!.policy.widths))
+  some(WarmDraft(opened: opened, policy: dm.unwrap!.policy))
 end
 
 ## An error unless the replicas of `cfg` can take its draft model: one device each (not `--split`), no `--kv-blocks`,
-## weights the backend holds, and plans compiled on demand: the warm-up compiles the plans of a draft round
-## (`warm_draft`), not those of the moves between the slots and a cache of its own (ml#603).
+## weights the backend holds, and plans compiled on demand: the warm-up compiles the plans a draft round and the moves
+## between the slots and a cache of its own take (`warm_draft`), but sealing them with a draft has not been run on a
+## NeuronCore (ml#603).
 def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
   return ok() if cfg.draft.none?
   dm = cfg.draft.unwrap!
@@ -339,8 +340,8 @@ def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
 
   if sealed
     return error(
-      "--draft-model needs --compile-on-demand: the warm-up does not compile the moves between the slots and a draft " +
-      "cache yet (ml#603)",
+      "--draft-model needs --compile-on-demand: sealed plans with a draft are not supported yet, as no run has shown " +
+      "that the warm-up covers every plan a draft round and its moves take (ml#603)",
     )
   end
 
