@@ -1040,9 +1040,11 @@ the last draft round. A round (`spec_round`) decides for every sequence at once:
   `settle_row`); a failed round has consumed both, and fails its sequence alone. The scheduler is one task, so a
   command is heard between rounds, never inside one.
 
-Greedy only, as the server is: it refuses sampling. One device per model (a group, `--split`, is refused, as is a pool,
-`kv_blocks`). A drafting sequence steps alone on its own cache, outside the slots: at two streams the slot lane serves
-each one faster, so the server pauses above one stream by default (`--draft-max-streams 1`), until the verify step runs
+Greedy only, as the server is: it refuses sampling. The draft model runs on one device, and the target may be a group
+(`--split`): its verify steps, rollbacks and slot moves keep the cache split by heads, and the draft's ids reach it as
+host values, so no tensor crosses from the draft's device to the group (the server puts the draft on the group's first
+device, `draft_backend`). A pool (`kv_blocks`) is refused. A drafting sequence steps alone on its own cache, outside
+the slots: at two streams the slot lane serves each one faster, so the server pauses above one stream by default (`--draft-max-streams 1`), until the verify step runs
 in the slots. The verify step of k + 1 tokens, the draft's steps and the moves (`slots fill`, `slots read`) are plans of
 their own per k and room. With `--warm-context` the server's warm-up compiles those of a round (`warm_draft`) that the
 policy can serve, and no others: on the target, over a cache of its own, each room's growth and per room a plain step,

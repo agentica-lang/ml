@@ -78,7 +78,9 @@ picks a draft (all at 0) runs as without a draft, in the slots and their lane or
 costs a plain round; the sequences move between their own caches and the slots only when that choice changes. Above
 the maximum the drafting pauses and the sequences step as without a draft; it goes on at one stream (at none with
 `--draft-max-streams 0`). `--draft-weights` (by default those of `--weights`) and `--draft-compute` are the draft's
-`--weights` and `--compute`. Each replica must be one device (`--split` is refused), and `--kv-blocks` is refused.
+`--weights` and `--compute`. With `--split N` the target stays split by heads over its group, with its verify steps,
+rollbacks and slot moves split too, and the draft runs on one device of the group, its first: a small model gains
+nothing from a collective in each layer, and its heads need not divide over the group. `--kv-blocks` is refused.
 
 Drafting adds plans: the draft model's steps (its prompt, its catch-up of 2 or 1 ids, one id), the model's verify
 step of 3 or 5 tokens per room, and on XLA the moves between a cache and the slots (`slots fill` per cache rows and
@@ -98,8 +100,10 @@ Each plan is a program loaded on the core, so their count bounds the core's HBM 
 `--warm-context 512` there are 47 plans without a draft and 122 with one (counted on the XLA CPU plugin; a count does
 not depend on the model's size), and the start fails with `NRT_RESOURCE` when the core cannot hold them. The selective
 warm-up does not lower that count at the default `--draft-max-streams 1`: the catch-up plans it drops are the reads it
-adds. `--split 2` would give the plans the HBM of two cores, but a draft refuses it for now, so a draft on one core
-needs fewer slots or a smaller `--warm-context`. Where the plans
+adds. With `--split 2` the plans are the same (the keys do not name devices, `test/draft_plans_test.agc`) and the
+target's hold half the weights and cache on each core, so a split replica fits more slots and a larger
+`--warm-context`; the draft's plans load on the first core only. A draft on one core needs fewer slots or a smaller
+`--warm-context`. Where the plans
 are sealed (a NeuronCore with `--warm-context`) a draft needs `--compile-on-demand`, since no run on a core has shown
 that the sealed set covers a draft, and `--prepare` leaves the draft out with a warning. `/metrics` counts
 `spec_pauses`, `spec_resumes`,
