@@ -14,12 +14,16 @@ import {
   warmed_by,
   prefill_jobs,
   drafted_jobs,
+  read_jobs,
+  read_prompt,
+  drafts?,
   verify_widths,
   draft_widths,
 } from "warmup_steps"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
+import SpecPolicy from "pkg/transformers/spec_policy"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
@@ -48,11 +52,11 @@ struct Opened
   backend: Tensor.Backend
 end
 
-## A draft model to warm beside its target (ml#603): its model and generator, and the draft lengths of its policy
-## (`SpecPolicy.Config.widths`).
+## A draft model to warm beside its target (ml#603): its model and generator, and its policy, which says what a draft
+## round can serve.
 struct WarmDraft
   opened: Opened
-  lengths: List[Int]
+  policy: SpecPolicy.Config
 end
 
 ## The slot cache of a run, for `slot_fit`: `slots` of `room` rows (0: they grow), `bytes` in all over `parts` devices.
@@ -193,22 +197,26 @@ def warm_grouped(
   w = try warmup(g, limits, i % 2 == 1)
   try warm_jobs(o, device, decodes, 1)
   case draft
-    some(d) -> try warm_draft(o, d, warm, at_once)
+    some(d) -> try warm_draft(o, d, limits, warm, at_once)
     none -> nil
   end
 
   ok(w.with(context_compiles: Generate.compiles(g) - start - w.compiles))
 end
 
-## The plans of the draft rounds of a run up to `warm` tokens (ml#603), so that a draft round compiles nothing: over
-## caches of their own (`drafted_jobs`), on the target the verify steps of each draft length of `d`, and on the draft
-## model its prompts and the steps of its widths (`draft_widths`), each room with its growth and its rollback.
-def warm_draft(o: Opened, d: WarmDraft, warm: Int, at_once: Int) -> Result[Void]
+## The plans of the draft rounds of a run up to `warm` tokens (ml#603), so that a draft round compiles nothing, and no
+## more than a round can serve (`drafts?`, `verify_widths`, `draft_widths` hold the reasons): over caches of their own
+## (`drafted_jobs`), on the target the verify steps of each draft length of the policy of `d` and, over slots, the read
+## of a sequence out of them when drafting goes on (`read_jobs`), and on the draft model its prompts and the steps of its
+## widths, each room with its growth and its rollback. A policy that never drafts warms none.
+def warm_draft(o: Opened, d: WarmDraft, limits: Serving.Limits, warm: Int, at_once: Int) -> Result[Void]
+  return ok() if !drafts?(d.policy)
   rooms = warm_rooms(warm, o.model.config.max_position_embeddings)
-  try warm_jobs(o, "#{o.backend}", drafted_jobs(rooms, verify_widths(d.lengths)), at_once)
+  jobs = drafted_jobs(rooms, verify_widths(d.policy)) + read_jobs(o.generator, limits, rooms)
+  try warm_jobs(o, "#{o.backend}", jobs, at_once)
   drafts = warm_rooms(warm, d.opened.model.config.max_position_embeddings)
   prompts = ([1] + drafts).map { |n| WarmJob.Prefill(n) }
-  warm_jobs(d.opened, "#{d.opened.backend} draft", prompts + drafted_jobs(drafts, draft_widths()), at_once)
+  warm_jobs(d.opened, "#{d.opened.backend} draft", prompts + drafted_jobs(drafts, draft_widths(d.policy)), at_once)
 end
 
 ## `jobs` on the generator of `o`, in order, each logged when it compiled; first compiled in up to `at_once` tasks. A
@@ -270,6 +278,11 @@ def precompile_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       try Generate.precompile_verify(g, width, room)
       return ok() if width == 1
       Generate.precompile_rollback(g, room)
+    WarmJob.SlotRead(rows, slots, room) ->
+      tokens = read_prompt(rows)
+      try Generate.precompile_prompt(g, tokens)
+      try Generate.precompile_slot_fill(g, tokens, slots, room)
+      Generate.precompile_slot_read(g, rows, slots, room)
   end
 end
 

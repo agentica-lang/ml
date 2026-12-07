@@ -355,6 +355,15 @@ def precompile_slot_fill(g: Generator, tokens: Int, capacity: Int, reserve: Int)
   ok()
 end
 
+## The read of a sequence of `rows` rows out of `capacity` slots of `room` rows into a cache of its own (`slot_cache`).
+def precompile_slot_read(g: Generator, rows: Int, capacity: Int, room: Int) -> Result[Void]
+  c = core(g)
+  s = c.stepper
+  held = kv_specs(s, [capacity, s.kv_shape[0], room, s.kv_shape[1]])
+  _ = try slot_read_plan(c, rows, room, capacity, held + [fed_spec(s, [1], Tensor.Dtype.I32)])
+  ok()
+end
+
 ## The prompt of `tokens` of a cache that starts empty (`step`).
 def precompile_prompt(g: Generator, tokens: Int) -> Result[Void]
   c = core(g)
@@ -789,17 +798,8 @@ def slot_cache(g: Generator, slots: Slots, slot: Int) -> Result[Cache]
 
   index = try Tensor.from_list([Tensor.Values.Int(slot)], [1], Tensor.Dtype.I32, c.stepper.backend)
   args = slots.keys + slots.values + [index]
-  split = KvDecoder.grouped?(c.stepper.backend)
   rows = [Padded.capacity(slots.positions[slot] + 1, c.stepper.limit), slot_room(slots)].min.unwrap!
-  plan = Stepping.planned(
-    c.plans,
-    "slots read #{slot_room(slots)} #{slots.lengths.size} #{rows}",
-    [],
-    [],
-    args.map { |t| Trace.spec_of(t) },
-    ->(xs: List[Tensor.Tensor]) { read_slot(xs, rows, split) },
-  )
-
+  plan = slot_read_plan(c, rows, slot_room(slots), slots.lengths.size, args.map { |t| Trace.spec_of(t) })
   outs = case plan
     ok(p) -> Stepping.run_plan(c.plans, p, args)
     error(e) -> error(e.message)
@@ -814,6 +814,27 @@ def slot_cache(g: Generator, slots: Slots, slot: Int) -> Result[Cache]
       length: slots.lengths[slot],
       delta: 0,
     ),
+  )
+end
+
+## The plan that reads the first `rows` rows of one slot of `capacity` slots of `room` rows (`slot_cache`), for inputs of
+## `specs` (the slots' tensors, then the index of the slot): compiled, or found in the plans of `c`. `slot_cache` asks it
+## of the tensors it holds and a warm-up from shapes of the specs it would have.
+def slot_read_plan(
+  c: KvDecoder.Core[Qwen3.Qwen3],
+  rows: Int,
+  room: Int,
+  capacity: Int,
+  specs: List[Trace.Spec],
+) -> Result[Trace.Compiled]
+  split = KvDecoder.grouped?(c.stepper.backend)
+  Stepping.planned(
+    c.plans,
+    "slots read #{room} #{capacity} #{rows}",
+    [],
+    [],
+    specs,
+    ->(xs: List[Tensor.Tensor]) { read_slot(xs, rows, split) },
   )
 end
 

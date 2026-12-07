@@ -7,6 +7,7 @@
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
 import Speculative from "pkg/transformers/speculative"
+import SpecPolicy from "pkg/transformers/spec_policy"
 
 ## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many
 ## graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
@@ -26,7 +27,8 @@ end
 ## and into another (`SlotFill`), the decode step of `width` slots (`SlotDecode`), and `count` prompts of `tokens`
 ## prefilled together into slots that hold caches (`SlotPrefill(count, tokens, slots, room)`, ml#587). A step of a
 ## draft round (ml#603) over a cache of its own of `room` rows: `width` tokens, with the rollback after it for more than
-## one (`Verify(width, room)`).
+## one (`Verify(width, room)`); and the read of a sequence of `rows` rows out of `slots` slots of `room` rows into such a
+## cache, when drafting goes on after a pause (`SlotRead(rows, slots, room)`).
 enum WarmJob
   Prefill(Int)
   Grow(Int, Int)
@@ -35,6 +37,7 @@ enum WarmJob
   SlotDecode(Int, Int, Int)
   SlotPrefill(Int, Int, Int, Int)
   Verify(Int, Int)
+  SlotRead(Int, Int, Int)
 end
 
 ## Warms up the decode batch widths a run takes (`Serving.widths`: powers of two up to the run's batch width
@@ -135,11 +138,29 @@ def drafted_jobs(rooms: List[Int], widths: List[Int]) -> List[WarmJob]
   growths + steps
 end
 
-## The verify widths of a target whose draft proposes each of `lengths` ids: `k + 1` tokens for each `k` above 0.
-def verify_widths(lengths: List[Int]) -> List[Int] = lengths.select { |k| k > 0 }.map { |k| k + 1 }
+## The reads of a sequence out of the slots into a cache of its own, one per room of `rooms` that the slots hold
+## (`SlotRead`): the move that drafting makes when it goes on after a pause or a plain round. None where the run is
+## not over slots, where a sequence has no move.
+def read_jobs(g: Generate.Generator, limits: Serving.Limits, rooms: List[Int]) -> List[WarmJob]
+  return [] if !Serving.slotted?(g, limits)
+  slots = Serving.batch_width(g, limits)
+  rooms.select { |room| room <= limits.slot_room }.map { |room| WarmJob.SlotRead(room, slots, limits.slot_room) }
+end
 
-## The widths of the steps of a draft model: its catch-up steps (`Speculative.CATCH_UP`), one id among them.
-def draft_widths() -> List[Int] = Speculative.CATCH_UP
+## Whether a run under `policy` ever drafts: a sequence drafts while at most `max_streams` are live, with a length above
+## 0. With no stream (`--draft-max-streams 0`) the draft model is never stepped, so no plan of a draft round is served.
+def drafts?(policy: SpecPolicy.Config) -> Bool = policy.max_streams >= 1 and policy.widths.any? { |k| k > 0 }
+
+## The widths of the verify steps of the target: `k + 1` tokens for each draft length `k` above 0 of `policy`.
+def verify_widths(policy: SpecPolicy.Config) -> List[Int] = policy.widths.select { |k| k > 0 }.map { |k| k + 1 }
+
+## The widths of the steps of the draft model of `policy` beside its prompt: one id, and the catch-up of 2 after a round
+## that took every draft (`Speculative.CATCH_UP`). A catch-up of more follows plain rounds of a sequence that stays
+## drafting, which another drafting sequence causes: a sequence alone (`max_streams` 1) that picks no draft leaves the
+## drafting place, and its draft cache is empty when it returns (a prompt of the whole history).
+def draft_widths(policy: SpecPolicy.Config) -> List[Int]
+  Speculative.CATCH_UP.select { |w| w <= 2 or policy.max_streams >= 2 }
+end
 
 def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
   case job
@@ -177,8 +198,22 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       Generate.close_slots(stepped.unwrap!.slots)
       ok()
     WarmJob.Verify(width, room) -> verified(g, width, room)
+    WarmJob.SlotRead(rows, slots, room) -> slot_read(g, rows, slots, room)
   end
 end
+
+## A sequence of `rows` rows (its prompt fills the room before it) read out of `slots` slots of `room` rows into a cache
+## of its own, as drafting resumes (`slot_cache`).
+def slot_read(g: Generate.Generator, rows: Int, slots: Int, room: Int) -> Result[Void]
+  q = try filled_slot(g, try Generate.open_slots(slots, room), 0, read_prompt(rows))
+  read = Generate.slot_cache(g, q, 0)
+  Generate.close_slots(q)
+  Generate.finish(try read)
+  ok()
+end
+
+## The tokens of the prompt whose cache has `rows` rows and a row left for its next token.
+def read_prompt(rows: Int) -> Int = [rows - 1, 1].max.unwrap!
 
 ## The step of `width` zero ids over a cache of its own of `room` rows, whose prompt leaves room for them, then, for
 ## more than one, the rollback to the prompt and one id, as a draft round keeps the ids it accepted.
@@ -265,6 +300,7 @@ def label(job: WarmJob) -> String
     WarmJob.SlotPrefill(count, tokens, slots, room) ->
       "slot prefill count=#{count} tokens=#{tokens} slots=#{slots} room=#{room}"
     WarmJob.Verify(width, room) -> "verify width=#{width} room=#{room}"
+    WarmJob.SlotRead(rows, slots, room) -> "slot read rows=#{rows} slots=#{slots} room=#{room}"
   end
 end
 

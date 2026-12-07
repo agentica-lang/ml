@@ -44,6 +44,7 @@ export WarmupSteps.label
 export WarmupSteps.warmed_by
 export WarmupSteps.prefill_jobs
 export WarmupSteps.drafted_jobs
+export WarmupSteps.read_jobs
 export WarmupSteps.verified
 export WarmupSteps.decoded
 export WarmupSteps.laned_decode
