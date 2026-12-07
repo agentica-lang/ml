@@ -16,7 +16,7 @@ import Xla from "pkg/tensor/xla"
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.
 TIMEOUT_MS = 30000
 
-## B decodes while A provably still runs: both answers match the standalone greedy ids for different prompts.
+## A and B, admitted together, decode in the same rounds: both answers match the standalone greedy ids of their prompts.
 def test_interleaved_sequences_match_standalone_generation() -> Result[Void] = with_peer do |dir| interleaved(dir) end
 
 ## Cancelling A frees its cache and reports it, while B runs on and the server takes new work.
@@ -1138,39 +1138,36 @@ def interleaved(dir: String) -> Result[Void]
   want_a = try standalone(dir, [1, 5, 2], 5)
   want_b = try standalone(dir, [4, 4, 9], 5)
   g = try Generate.open(m)
-  server = try Serving.start(g, Serving.Limits(max_active: 2, max_pending: 4))
-  # Two slots: A cannot complete unseen, so whatever is buffered, `Done` needs more sends than could have landed.
-  a_ch: Channel[Serving.Event] = Channel.new(2)
+  # A and B queue before the first round (its preparation waits for `gate`), so both are admitted at once and step in
+  # the same rounds: B's first token comes while A still runs, whatever the speed of the scheduler or of this task.
+  gate: Channel[Int] = Channel.new(1)
+  server = try Serving.start(
+    g,
+    Serving.Limits(max_active: 2, max_pending: 4),
+    prepare: some(->(_g: Generate.Generator) { gated(gate) }),
+  )
+
+  a_ch: Channel[Serving.Event] = Channel.new(32)
   b_ch: Channel[Serving.Event] = Channel.new(32)
   try Serving.submit(server, [1, 5, 2], 5, [], a_ch)
-  # B is admitted before anything is consumed, so no consumer stall lets A run alone: the only head start A can
-  # get is the scheduler spinning between the two sends, bounded by the drain of one round and far short of the
-  # three extra steps that would drop A (a channel of two holding at most one more). What remains is fail-only
-  # flake, never a false pass.
   try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
-  first_a = try expect_token(a_ch)
-  # B decoded while A provably still runs: its first token arrived, and A cannot be done — `Done` would be the sixth
-  # send through a channel of two with one consumed, so at most three could have landed. The probe keeps what it takes.
-  first_b = try expect_token(b_ch)
-  extra: List[Int] = []
-  case a_ch.recv(0)
-    ok(ev) ->
-      case ev
-        Serving.Event.Done -> return error("A ended before B decoded")
-        Serving.Event.Token(id) -> extra = [id]
-        _ -> nil
-      end
-
-    error(_) -> nil
-  end
-
-  got_a = [first_a] + extra + try collect(a_ch)
-  got_b = [first_b] + try collect(b_ch)
+  try gate.send(1, TIMEOUT_MS)
+  got_a = try collect(a_ch)
+  got_b = try collect(b_ch)
   try Serving.stop(server)
+  stats = try Serving.stats(server)
   Generate.close(g)
   Qwen3.close_model(m)
+  try Test.eq(stats.admitted_requests, 2)
+  try Test.assert(stats.pair_runs > 0, "A and B never stepped in one batch")
   try Test.eq(got_a, want_a)
   Test.eq(got_b, want_b)
+end
+
+## Holds the scheduler's preparation until `gate` hears, so that requests queue before its first round.
+def gated(gate: Channel[Int]) -> Result[Void]
+  _ = try gate.recv(TIMEOUT_MS)
+  ok()
 end
 
 def cancelled(dir: String) -> Result[Void]

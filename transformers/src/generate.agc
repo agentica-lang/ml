@@ -18,6 +18,7 @@ import Lift from "lift"
 import Placement from "placement"
 import Qwen3 from "qwen3"
 import Sample from "sample"
+import SpecPolicy from "spec_policy"
 import Speculative from "speculative"
 import Stepping from "stepping"
 
@@ -732,6 +733,55 @@ def close_slots(slots: Slots) -> Void
   Lift.close(slots.keys + slots.values)
 end
 
+## The sequence in `slot` of `slots` read back into a cache of its own (ml#603): per layer its keys and values `[1,
+## kv_heads, rows, head_dim]` and its length, where `rows` is the padded capacity of its next token (`Padded.capacity`,
+## at most the slots' room), as a cache stepped alone holds, so that its steps take the bucketed plans of such caches
+## (`step`, `step_picks`). One compiled plan of `g` per room, count of slots and rows. `slots` is not consumed and the
+## slot stays live: `release_slot` frees it. A slot whose position is not its length (a cache with a delta) is refused:
+## its rows would not be those of such a cache.
+def slot_cache(g: Generator, slots: Slots, slot: Int) -> Result[Cache]
+  c = core(g)
+  return error("slot_cache runs on XLA only, for a model without states: this #{c.stepper.backend}") if !slots?(g)
+  if slot < 0 or slot >= slots.lengths.size or slots.lengths[slot] < 1 or slots.keys.empty?
+    return error("slot_cache needs a slot of 0...#{slots.lengths.size} that holds a sequence, got #{slot}")
+  end
+
+  if slots.positions[slot] != slots.lengths[slot]
+    return error(
+      "slot_cache needs a slot whose position is its length, got #{slots.positions[slot]} for #{slots.lengths[slot]}",
+    )
+  end
+
+  index = try Tensor.from_list([Tensor.Values.Int(slot)], [1], Tensor.Dtype.I32, c.stepper.backend)
+  args = slots.keys + slots.values + [index]
+  split = KvDecoder.grouped?(c.stepper.backend)
+  rows = [Padded.capacity(slots.positions[slot] + 1, c.stepper.limit), slot_room(slots)].min.unwrap!
+  plan = Stepping.planned(
+    c.plans,
+    "slots read #{slot_room(slots)} #{slots.lengths.size} #{rows}",
+    [],
+    [],
+    args.map { |t| Trace.spec_of(t) },
+    ->(xs: List[Tensor.Tensor]) { read_slot(xs, rows, split) },
+  )
+
+  outs = case plan
+    ok(p) -> Stepping.run_plan(c.plans, p, args)
+    error(e) -> error(e.message)
+  end
+
+  Lift.close([index])
+  all = try outs
+  ok(
+    KvDecoder.Cache(
+      keys: all.take(c.stepper.layers),
+      values: all.drop(c.stepper.layers),
+      length: slots.lengths[slot],
+      delta: 0,
+    ),
+  )
+end
+
 ## Whether `slot_lane_open` of `rows` over `slots` would run now (a refusal leaves `slots` with the caller): the steps of
 ## `g` may leave their ids on the device (`KvDecoder.lanes?`) and slots exist for them, `rows` are all the live slots,
 ## each with a position the slot holds and a row left for its next token, and the plan of the lane step is compiled or
@@ -1238,6 +1288,26 @@ def generate_speculative(
   Speculative.generate(core(g), ids, max_new, stop, options, sight)
 end
 
+## The `KvDecoder.Core` of `g`: its model, its steps and its compiled plans, for the decoders of `kv_decoder.agc` and
+## `speculative.agc`.
+def core(g: Generator) -> KvDecoder.Core[Qwen3.Qwen3]
+  KvDecoder.Core(model: g.model, stepper: stepper(g.model, g.kv), plans: g.plans, usable: g.usable, whole: g.whole)
+end
+
+## Exact greedy decoding from `ids` with the draft model of `d` (such as Qwen3-0.6B for Qwen3-8B), its draft length
+## chosen by `SpecPolicy` (`Speculative.generate_drafted`).
+def generate_drafted(
+  g: Generator,
+  d: Generator,
+  ids: List[Int],
+  max_new: Int,
+  stop: List[Int] = [],
+  policy: Optional[SpecPolicy.Config] = none,
+  streams: Int = 1,
+) -> Result[Speculative.Outcome]
+  Speculative.generate_drafted(core(g), core(d), ids, max_new, stop, policy, streams)
+end
+
 private
 
 ## The slot tensors a prompt batch writes into: made of zeros `[capacity, kv_heads, room, head_dim]` of `dtype` when
@@ -1562,6 +1632,20 @@ def filled_slots(
   ok(out)
 end
 
+## The traced read of `slot_cache`: `xs` holds the slots' tensors, then the index of the slot; the first `rows` rows of
+## each one's slot.
+def read_slot(xs: List[Tensor.Tensor], rows: Int, split: Bool) -> Result[List[Tensor.Tensor]]
+  index = xs.last
+  out: List[Tensor.Tensor] = []
+  for t in xs.take(xs.size - 1)
+    shape = Tensor.shape(t)
+    row = try Tensor.slice(try Tensor.gather(t, index), [0, 0, 0, 0], [1, shape[1], rows, shape[3]])
+    out = out.push(try KvDecoder.kept(row, split))
+  end
+
+  ok(out)
+end
+
 ## The inputs of `prefill_slots`: the ids `[n, span]` (padded with 0), the one-hot `[n, span]` of each prompt's last
 ## token, and the `[slot, position]` of every token of every row (`ShapeRules.slot_write_index`), `[n * span, 2]`.
 def prompt_inputs(prompts: List[SlotPrompt], span: Int, backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
@@ -1855,10 +1939,6 @@ def first_slots(t: Tensor.Tensor, width: Int) -> Result[Tensor.Tensor]
   shape = Tensor.shape(t)
   return ok(t) if shape[0] == width
   Tensor.slice(t, [0, 0, 0, 0], [width, shape[1], shape[2], shape[3]])
-end
-
-def core(g: Generator) -> KvDecoder.Core[Qwen3.Qwen3]
-  KvDecoder.Core(model: g.model, stepper: stepper(g.model, g.kv), plans: g.plans, usable: g.usable, whole: g.whole)
 end
 
 ## What the decoder needs of `m`.

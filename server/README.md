@@ -68,6 +68,27 @@ to trade accuracy for speed on hardware with fast FP8 matmuls. This mode quantiz
 FP8 for both matmul operands. It is experimental: it compiles for Neuron but is not measured there yet. The embedding table and output head use the BF16 weight policy. Use the same
 `--weights` and `--compute` options for `--prepare` and `--require-precompiled`.
 
+`--draft-model DIR` (off by default, ml#603) opens a small model of the same token ids (Qwen3-0.6B for Qwen3-8B)
+beside each replica, on its device, with a KV cache of its own per sequence. While at most `--draft-max-streams`
+sequences decode, each one may draft: the small model proposes 0, 2 or 4 ids (`SpecPolicy` picks from how many were
+accepted) and the model checks them in one step, so the answer stays the model's greedy ids and a bad draft costs only
+time. A drafting sequence steps alone on its own cache, outside the slots, so `--draft-max-streams` is 1 by default:
+at two streams the slot lane serves each faster until the verify step runs in the slots. A round in which no sequence
+picks a draft (all at 0) runs as without a draft, in the slots and their lane or in a lone lane, so drafting never
+costs a plain round; the sequences move between their own caches and the slots only when that choice changes. Above
+the maximum the drafting pauses and the sequences step as without a draft; it goes on at one stream (at none with
+`--draft-max-streams 0`). `--draft-weights` (by default those of `--weights`) and `--draft-compute` are the draft's
+`--weights` and `--compute`. Each replica must be one device (`--split` is refused), and `--kv-blocks` is refused.
+
+Drafting adds plans: the draft model's steps (its prompt, its catch-up of 4, 2 or 1 ids, one id), the model's verify
+step of 3 or 5 tokens per room, and on XLA the moves between a cache and the slots (`slots fill` per cache rows and
+room, `slots read` per room and rows). The warm-up does not compile them yet, so where the plans are sealed (a
+NeuronCore with `--warm-context`) a draft needs `--compile-on-demand`, and `--prepare` leaves the draft out with a
+warning. `/metrics` counts `spec_pauses`, `spec_resumes`, `spec_plain_rounds`, `spec_handovers`,
+`spec_target_steps`, `spec_tokens`, `spec_drafted`, `spec_accepted` and `spec_draft_steps`, with `spec_accept_rate`
+and `spec_steps_per_token` made from the summed counts. Only tiny models on the reference backend, ggml and the XLA
+CPU plugin have run it so far.
+
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 
 - Reached directly, with a key: `ML_API_KEY=... agentica src/server.agc --model DIR --host 0.0.0.0 --api-key-env
