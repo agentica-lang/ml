@@ -142,11 +142,12 @@ def generate[M](
 end
 
 ## Exact greedy decoding from `ids` with a draft model `d` (ml#603): before each target step the policy
-## (`SpecPolicy.choose` over `policy`, `SpecPolicy.config()` when none, `streams` decoding) picks a draft length k; the draft proposes k ids greedily, one step each,
-## and the target checks them in one step of k + 1 tokens (`KvDecoder.step_picks`), or takes a plain step when k is 0.
-## Both caches roll back to the ids kept. The draft's cache catches up lazily: its first step of a round feeds every id
-## it has not seen (the prompt, the ids of plain steps, the pick of the last verify step). Gives the ids of
-## `KvDecoder.generate` with no sampling, whatever the draft proposes; the draft must share the target's token ids.
+## (`SpecPolicy.choose` over `policy`, `SpecPolicy.config()` when none, with `streams` decoding) picks a draft length k;
+## the draft proposes k ids greedily, one step each, and the target checks them in one step of k + 1 tokens
+## (`KvDecoder.step_picks`), or takes a plain step when k is 0. Both caches roll back to the ids kept. The draft's cache
+## catches up lazily: its first step of a round feeds every id it has not seen (the prompt, the ids of plain steps, the
+## pick of the last verify step). Gives the ids of `KvDecoder.generate` with no sampling, whatever the draft proposes;
+## the draft must share the target's token ids.
 def generate_drafted[M, D](
   g: KvDecoder.Core[M],
   d: KvDecoder.Core[D],
