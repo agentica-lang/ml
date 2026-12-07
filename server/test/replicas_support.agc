@@ -1,6 +1,8 @@
 ## Helpers of `replicas_test.agc`, `xla_serve_test.agc` and `xla_replicas_probe.agc` (not a test file itself): the chat
 ## fixture, the streamed answers, the settled `/metrics` with each replica's counts, and whether XLA is there.
 
+import Server from "../src/server"
+import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
@@ -88,6 +90,19 @@ def settled(port: Int, completed: Int) -> Result[Metrics]
   end
 
   error("unreachable")
+end
+
+## The summed `/metrics` once `n` requests ended.
+def summed(port: Int, n: Int = 1) -> Result[Serving.Stats]
+  _ = try settled(port, n)
+  res = try HTTP.get_response("http://127.0.0.1:#{port}/metrics")
+  JSON.decode(try HTTP.text(res.body, res.headers), Serving.Stats)
+end
+
+## The plans compiled so far by the generator of the first replica and by the one of its draft.
+def plan_compiles(running: Server.Running) -> List[Int]
+  replica = running.replicas[0]
+  [Generate.counters(replica.generator).compiles, Generate.counters(replica.draft.unwrap!.generator).compiles]
 end
 
 ## The chat fixture of `chat_peer.py` in a folder of its own, removed after `body`.

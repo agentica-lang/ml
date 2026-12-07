@@ -6,8 +6,8 @@
 import Server from "../src/server"
 import Replicas from "replicas_support"
 import OP from "std/option_parser"
-import HTTP from "std/http"
 import Generate from "pkg/transformers/generate"
+import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"
 import Tensor from "pkg/tensor/tensor"
@@ -74,7 +74,7 @@ def test_a_replica_drafts_for_its_model() -> Result[Void]
     running = try start(chat, [Tensor.Backend.Reference], draft(chat), none)
     port = Server.local_port(running)
     got = Replicas.answer_to(port, "hi", 6)
-    seen = metrics(port)
+    seen = Replicas.summed(port)
     try Server.stop(running)
     try Test.eq(try got, want)
     m = try seen
@@ -110,7 +110,7 @@ def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
 
     port = Server.local_port(running)
     before = Xla.compiles()
-    plans_before = plan_compiles(running)
+    plans_before = Replicas.plan_compiles(running)
     asked = [["hi", "6"], ["hello there, how are you", "9"], ["tell me a story", "13"]]
     answered: Result[String] = ok("")
     for a in asked
@@ -120,8 +120,8 @@ def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
     end
 
     compiled = Xla.compiles() - before
-    plans_after = plan_compiles(running)
-    seen = metrics(port, asked.size)
+    plans_after = Replicas.plan_compiles(running)
+    seen = Replicas.summed(port, asked.size)
     try Server.stop(running)
     _ = try answered
     m = try seen
@@ -131,13 +131,38 @@ def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
   end
 end
 
-private
-
-## The plans compiled so far by the generator of the first replica and by the one of its draft.
-def plan_compiles(running: Server.Running) -> List[Int]
-  replica = running.replicas[0]
-  [Generate.counters(replica.generator).compiles, Generate.counters(replica.draft.unwrap!.generator).compiles]
+## What a draft warms follows its policy (ml#603): the verify widths are the draft lengths plus one, the draft's catch-up
+## of 4 ids needs a second drafting stream, and a policy that never drafts warms nothing. The jobs run on any backend
+## (a step on the reference one): the warm-up of a model and its draft completes, and over no slots it holds no read.
+def test_the_warm_up_of_a_draft_follows_its_policy() -> Result[Void]
+  one = SpecPolicy.config().with(max_streams: 1, resume_streams: 1)
+  try Test.eq(Server.verify_widths(one), [3, 5])
+  try Test.eq(Server.draft_widths(one), [2, 1])
+  try Test.eq(Server.draft_widths(one.with(max_streams: 2)), [4, 2, 1])
+  try Test.assert(Server.drafts?(one), "one stream drafts")
+  try Test.assert(!Server.drafts?(one.with(max_streams: 0, resume_streams: 0)), "no stream does not draft")
+  try Test.assert(!Server.drafts?(one.with(widths: [0], verify_cost: [1.0])), "no length above 0 does not draft")
+  Replicas.with_chat do |dir|
+    backend = Tensor.Backend.Reference
+    target = try Qwen3.open("#{dir}/chat", backend)
+    drafter = try Qwen3.open("#{dir}/draft", backend)
+    g = try Generate.open(target)
+    gd = try Generate.open(drafter)
+    o = Server.Opened(model: target, generator: g, backend: backend)
+    d = Server.WarmDraft(opened: Server.Opened(model: drafter, generator: gd, backend: backend), policy: one)
+    limits = Serving.Limits(max_active: 2, max_batch: 2, slot_room: 8)
+    warmed = Server.warm_draft(o, d, limits, 8, 1)
+    reads = Server.read_jobs(g, limits, [8])
+    Generate.close(g)
+    Generate.close(gd)
+    Qwen3.close_model(target)
+    Qwen3.close_model(drafter)
+    try warmed
+    Test.eq(reads, [])
+  end
 end
+
+private
 
 def from(parsed: OP.Parsed, weights: Tensor.Dtype) -> Result[Optional[Server.DraftModel]]
   Server.draft_from(
@@ -188,11 +213,4 @@ def start(
     compile_on_demand: on_demand,
     draft: chosen,
   )
-end
-
-## The summed `/metrics` once `n` requests ended.
-def metrics(port: Int, n: Int = 1) -> Result[Serving.Stats]
-  _ = try Replicas.settled(port, n)
-  res = try HTTP.get_response("http://127.0.0.1:#{port}/metrics")
-  JSON.decode(try HTTP.text(res.body, res.headers), Serving.Stats)
 end

@@ -96,7 +96,10 @@ those moves can take, for each room, and no others (the plan counts, ml#603):
 After the warm-up a drafted run compiles nothing, at one stream or above the maximum (`test/draft_serving_test.agc`).
 Each plan is a program loaded on the core, so their count bounds the core's HBM at start: for 8 slots and
 `--warm-context 512` there are 47 plans without a draft and 122 with one (counted on the XLA CPU plugin; a count does
-not depend on the model's size), and the start fails with `NRT_RESOURCE` when the core cannot hold them. Where the plans
+not depend on the model's size), and the start fails with `NRT_RESOURCE` when the core cannot hold them. The selective
+warm-up does not lower that count at the default `--draft-max-streams 1`: the catch-up plans it drops are the reads it
+adds. `--split 2` would give the plans the HBM of two cores, but a draft refuses it for now, so a draft on one core
+needs fewer slots or a smaller `--warm-context`. Where the plans
 are sealed (a NeuronCore with `--warm-context`) a draft needs `--compile-on-demand`, since no run on a core has shown
 that the sealed set covers a draft, and `--prepare` leaves the draft out with a warning. `/metrics` counts
 `spec_pauses`, `spec_resumes`,
