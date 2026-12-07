@@ -12,6 +12,7 @@ import Ggml from "pkg/tensor/ggml"
 import GgmlRaw from "pkg/tensor/ggml_native"
 import KvDecoder from "../src/kv_decoder"
 import Lift from "../src/lift"
+import Padded from "pkg/nn/kv"
 import Placement from "../src/placement"
 import Qwen3 from "../src/qwen3"
 import S from "support"
@@ -645,6 +646,19 @@ def cut_off(few: Generate.Generator, prompt: List[Int], cut: Int) -> Result[Void
   ok()
 end
 
+## The values of the first `length` rows of the cache tensor `t` (`[1, heads, rows, width]`), head by head.
+def held_rows(t: Tensor.Tensor, length: Int) -> Result[List[Tensor.Values]]
+  shape = Tensor.shape(t)
+  all = try Tensor.to_list(t)
+  out: List[Tensor.Values] = []
+  for h in 0...shape[1]
+    base = h * shape[2] * shape[3]
+    out = out + all.drop(base).take(length * shape[3])
+  end
+
+  ok(out)
+end
+
 def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
   S.with_fixtures("test/qwen_peer.py", "agentica-qwen-", body)
 end
@@ -1090,6 +1104,53 @@ def test_an_xla_batch_keeps_a_bf16_cache_past_its_capacity() -> Result[Void]
       end
 
       Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## A sequence written into a slot (`fill_slot`) and read back (`slot_cache`, ml#603), for slots 0 and 2 of 3: the
+## keys and values of its tokens, its length and its delta are the source cache's, its rows the padded capacity of its
+## next token, and the next step gives the id and the cache rows of the source's own next step.
+def test_xla_a_slot_reads_back_into_the_cache_written_into_it() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F32)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      prompts = [[1, 5, 2], [4, 4, 9, 2, 7], [2, 6, 1, 1, 3, 5, 8, 9, 4]]
+      slots = try Generate.open_slots(3, 16)
+      firsts: List[Int] = []
+      for i in 0...prompts.size
+        s = try Generate.step(g, Generate.start(), prompts[i])
+        firsts = firsts.push(s.id)
+        slots = try Generate.fill_slot(g, slots, i, s.cache)
+      end
+
+      for i in [0, 2]
+        source = try Generate.step(g, Generate.start(), prompts[i])
+        read = try Generate.slot_cache(g, slots, i)
+        try Test.eq(read.length, source.cache.length)
+        try Test.eq(read.delta, source.cache.delta)
+        try Test.eq(KvDecoder.cache_rows(read), Padded.capacity(prompts[i].size + 1, 32))
+        for k in 0...read.keys.size
+          try Test.eq(try held_rows(read.keys[k], read.length), try held_rows(source.cache.keys[k], read.length))
+          try Test.eq(try held_rows(read.values[k], read.length), try held_rows(source.cache.values[k], read.length))
+        end
+
+        after = try Generate.step(g, read, [firsts[i]])
+        alone = try Generate.step(g, source.cache, [firsts[i]])
+        try Test.eq(after.id, alone.id)
+        try Test.eq(after.cache.length, alone.cache.length)
+        Generate.finish(after.cache)
+        Generate.finish(alone.cache)
+      end
+
+      Generate.close_slots(slots)
+      Generate.close(g)
+      try Test.eq(Xla.buffers(), before)
       Qwen3.close_model(m)
     end
 

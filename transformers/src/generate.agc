@@ -583,8 +583,10 @@ def close_slots(slots: Slots) -> Void
 end
 
 ## The sequence in `slot` of `slots` read back into a cache of its own (ml#603): per layer its keys and values `[1,
-## kv_heads, room, head_dim]` and its length, by a compiled plan of `g` (one per room and count of slots), so that it
-## steps alone again (`step`, `step_picks`). `slots` is not consumed and the slot stays live: `release_slot` frees it.
+## kv_heads, rows, head_dim]` and its length, where `rows` is the padded capacity of its next token (`Padded.capacity`,
+## at most the slots' room), as a cache stepped alone holds, so that its steps take the bucketed plans of such caches
+## (`step`, `step_picks`). One compiled plan of `g` per room, count of slots and rows. `slots` is not consumed and the
+## slot stays live: `release_slot` frees it.
 def slot_cache(g: Generator, slots: Slots, slot: Int) -> Result[Cache]
   c = core(g)
   return error("slot_cache runs on XLA only, for a model without states: this #{c.stepper.backend}") if !slots?(g)
@@ -595,13 +597,14 @@ def slot_cache(g: Generator, slots: Slots, slot: Int) -> Result[Cache]
   index = try Tensor.from_list([Tensor.Values.Int(slot)], [1], Tensor.Dtype.I32, c.stepper.backend)
   args = slots.keys + slots.values + [index]
   split = KvDecoder.grouped?(c.stepper.backend)
+  rows = [Padded.capacity(slots.positions[slot] + 1, c.stepper.limit), slot_room(slots)].min.unwrap!
   plan = Stepping.planned(
     c.plans,
-    "slots read #{slot_room(slots)} #{slots.lengths.size}",
+    "slots read #{slot_room(slots)} #{slots.lengths.size} #{rows}",
     [],
     [],
     args.map { |t| Trace.spec_of(t) },
-    ->(xs: List[Tensor.Tensor]) { read_slot(xs, split) },
+    ->(xs: List[Tensor.Tensor]) { read_slot(xs, rows, split) },
   )
 
   outs = case plan
@@ -1320,12 +1323,15 @@ def filled_slots(
   ok(out)
 end
 
-## The traced read of `slot_cache`: `xs` holds the slots' tensors, then the index of the slot; each one's row of it.
-def read_slot(xs: List[Tensor.Tensor], split: Bool) -> Result[List[Tensor.Tensor]]
+## The traced read of `slot_cache`: `xs` holds the slots' tensors, then the index of the slot; the first `rows` rows of
+## each one's slot.
+def read_slot(xs: List[Tensor.Tensor], rows: Int, split: Bool) -> Result[List[Tensor.Tensor]]
   index = xs.last
   out: List[Tensor.Tensor] = []
   for t in xs.take(xs.size - 1)
-    out = out.push(try KvDecoder.kept(try Tensor.gather(t, index), split))
+    shape = Tensor.shape(t)
+    row = try Tensor.slice(try Tensor.gather(t, index), [0, 0, 0, 0], [1, shape[1], rows, shape[3]])
+    out = out.push(try KvDecoder.kept(row, split))
   end
 
   ok(out)
