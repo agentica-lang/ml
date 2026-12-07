@@ -6,9 +6,11 @@ import KvDecoder from "../src/kv_decoder"
 import Padded from "pkg/nn/kv"
 import Qwen3 from "../src/qwen3"
 import S from "support"
+import SpecPolicy from "../src/spec_policy"
 import Speculative from "../src/speculative"
 import Stepping from "../src/stepping"
 import Tensor from "pkg/tensor/tensor"
+import Xla from "pkg/tensor/xla"
 
 private
 
@@ -434,4 +436,164 @@ def test_synthetic_full_partial_stop_and_rollback() -> Result[Void]
   KvDecoder.close(core)
   KvDecoder.close(pcore)
   ok()
+end
+
+def test_verdict_accepts_the_drafts_the_target_picks() -> Result[Void]
+  # Every draft taken, then the target's own pick after the last one.
+  try Test.eq(
+    Speculative.verdict([2, 3], [2, 3, 4], []),
+    Speculative.Verdict(emitted: [2, 3, 4], matched: 2, stopped: false),
+  )
+
+  # The first difference ends the drafts: the target's pick there follows.
+  try Test.eq(
+    Speculative.verdict([2, 9, 1], [2, 3, 4, 1], []),
+    Speculative.Verdict(emitted: [2, 3], matched: 1, stopped: false),
+  )
+
+  # No drafts: a plain step.
+  try Test.eq(Speculative.verdict([], [7], []), Speculative.Verdict(emitted: [7], matched: 0, stopped: false))
+  # A stop id ends the sequence before it, whether a draft, the pick at a difference or the last pick.
+  try Test.eq(
+    Speculative.verdict([2, 3], [2, 3, 4], [3]),
+    Speculative.Verdict(emitted: [2], matched: 1, stopped: true),
+  )
+
+  try Test.eq(
+    Speculative.verdict([2, 9], [2, 3, 4], [3]),
+    Speculative.Verdict(emitted: [2], matched: 1, stopped: true),
+  )
+
+  Test.eq(Speculative.verdict([2, 3], [2, 3, 4], [4]), Speculative.Verdict(emitted: [2, 3], matched: 2, stopped: true))
+end
+
+## A policy that drafts whenever the room allows, over `widths`.
+def eager(widths: List[Int]) -> SpecPolicy.Config
+  SpecPolicy.config().with(
+    widths: widths,
+    verify_cost: widths.map { |_w| 1.0 },
+    draft_cost: 0.0,
+    prior: 1.0,
+    start_margin: 0.0,
+    switch_margin: 0.0,
+  )
+end
+
+def test_a_synthetic_draft_model_gives_the_targets_greedy_ids() -> Result[Void]
+  target = try synthetic_core({1: 2, 2: 3, 3: 4, 4: 1}, 5)
+  same = try synthetic_core({1: 2, 2: 3, 3: 4, 4: 1}, 5)
+  # After 3 this draft says 9 where the target says 4: the drafts from 1 are [2, 3, 9], and 9 is rejected.
+  off = try synthetic_core({1: 2, 2: 3, 3: 9, 9: 1, 4: 1}, 5)
+  prompt = [1, 2, 3, 4]
+  for widths in [[0, 2, 4], [0, 1, 3], [0, 4]]
+    policy = some(eager(widths))
+    for max_new in [0, 1, 2, 3, 7, 12]
+      want = try KvDecoder.generate(target, prompt, max_new)
+      whole = try Speculative.generate_drafted(target, same, prompt, max_new, policy: policy)
+      try Test.eq(whole.ids, want)
+      try Test.eq(whole.stats.accepted, whole.stats.drafted)
+      part = try Speculative.generate_drafted(target, off, prompt, max_new, policy: policy)
+      try Test.eq(part.ids, want)
+      try Test.eq(part.stats.steps <= max_new, true)
+      if max_new >= 7
+        try Test.assert(whole.stats.steps < max_new, "whole drafts save steps: #{whole.stats}")
+        try Test.assert(part.stats.accepted < part.stats.drafted, "some drafts rejected: #{part.stats}")
+        try Test.eq(whole.stats.draft_steps, whole.stats.drafted)
+        try Test.assert(near(whole.stats.per_token, whole.stats.steps.to_f / max_new.to_f), "#{whole.stats}")
+      end
+    end
+
+    # A stop id inside an accepted draft, at a rejected one and as the last pick.
+    for stop in [[3], [4], [1], [9]]
+      try Test.eq(
+        (try Speculative.generate_drafted(target, off, prompt, 12, stop: stop, policy: policy)).ids,
+        try KvDecoder.generate(target, prompt, 12, stop: stop),
+      )
+    end
+  end
+
+  # Under load the policy never drafts: plain steps, one per id.
+  loaded = try Speculative.generate_drafted(target, same, prompt, 6, streams: 3)
+  try Test.eq(loaded.ids, try KvDecoder.generate(target, prompt, 6))
+  try Test.eq(loaded.stats.drafted, 0)
+  try Test.eq(loaded.stats.steps, 6)
+  KvDecoder.close(target)
+  KvDecoder.close(same)
+  KvDecoder.close(off)
+  ok()
+end
+
+def test_drafted_decoding_refuses_what_it_cannot_run() -> Result[Void]
+  target = try synthetic_core({1: 2}, 5)
+  wide = try synthetic_core({1: 2}, 5, vocab: 40)
+  short = try synthetic_core({1: 2}, 5, limit: 8)
+  bad = SpecPolicy.config().with(widths: [2, 4], verify_cost: [1.0, 1.0])
+  try Test.error?(Speculative.generate_drafted(target, target, [1, 2], 4, policy: some(bad)))
+  try Test.error?(Speculative.generate_drafted(target, target, [1, 2], -1))
+  try Test.error?(Speculative.generate_drafted(target, wide, [1, 2], 4))
+  try Test.error?(Speculative.generate_drafted(target, short, [1, 2, 3, 4], 8))
+  KvDecoder.close(target)
+  KvDecoder.close(wide)
+  KvDecoder.close(short)
+  ok()
+end
+
+def near(a: Float, b: Float) -> Bool = (a - b).abs < 1e-9
+
+## Greedy ids of the tiny model with each draft (itself, and `untied`, a model of other weights), the same as its own
+## greedy decode, on `backend`.
+def check_drafted_parity(dir: String, backend: Tensor.Backend) -> Result[Void]
+  m = try Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F32)
+  g = try Generate.open(m)
+  other = try Qwen3.open("#{dir}/untied", backend, Tensor.Dtype.F32)
+  d = try Generate.open(other)
+  itself = try Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F32)
+  e = try Generate.open(itself)
+  drafted = 0
+  for prompt in [[1, 2, 3, 1, 2, 3], [0, 4, 8, 11, 12], [5]]
+    for widths in [[0, 2, 4], [0, 3]]
+      want = try Generate.generate(g, prompt, 14)
+      a = try Generate.generate_drafted(g, d, prompt, 14, policy: some(eager(widths)))
+      try Test.eq(a.ids, want)
+      b = try Generate.generate_drafted(g, e, prompt, 14, policy: some(eager(widths)))
+      try Test.eq(b.ids, want)
+      try Test.eq(b.stats.accepted, b.stats.drafted)
+      drafted += a.stats.drafted
+      stop = [want[want.size / 2]]
+      try Test.eq(
+        (try Generate.generate_drafted(g, d, prompt, 14, stop: stop, policy: some(eager(widths)))).ids,
+        try Generate.generate(g, prompt, 14, stop: stop),
+      )
+    end
+  end
+
+  try Test.assert(drafted > 0, "the draft drafted")
+  Generate.close(e)
+  Qwen3.close_model(itself)
+  Generate.close(d)
+  Qwen3.close_model(other)
+  Generate.close(g)
+  Qwen3.close_model(m)
+  ok()
+end
+
+def test_a_draft_model_gives_the_targets_greedy_ids_on_reference() -> Result[Void]
+  with_peer do |dir| check_drafted_parity(dir, S.REF) end
+end
+
+## On XLA, also every buffer is closed after the runs.
+def test_a_draft_model_gives_the_targets_greedy_ids_on_ggml_and_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.ggml_backends()
+      try check_drafted_parity(dir, backend)
+    end
+
+    for backend in try S.xla_backends()
+      before = Xla.buffers()
+      try check_drafted_parity(dir, backend)
+      try Test.eq(Xla.buffers(), before)
+    end
+
+    ok()
+  end
 end

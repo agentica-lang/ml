@@ -18,6 +18,7 @@ import Lift from "lift"
 import Placement from "placement"
 import Qwen3 from "qwen3"
 import Sample from "sample"
+import SpecPolicy from "spec_policy"
 import Speculative from "speculative"
 import Stepping from "stepping"
 
@@ -1085,6 +1086,20 @@ def generate_speculative(
   sight: Optional[KvDecoder.Sight] = none,
 ) -> Result[Speculative.Outcome]
   Speculative.generate(core(g), ids, max_new, stop, options, sight)
+end
+
+## Exact greedy decoding from `ids` with the draft model of `d` (such as Qwen3-0.6B for Qwen3-8B), its draft length
+## chosen by `SpecPolicy` (`Speculative.generate_drafted`).
+def generate_drafted(
+  g: Generator,
+  d: Generator,
+  ids: List[Int],
+  max_new: Int,
+  stop: List[Int] = [],
+  policy: Optional[SpecPolicy.Config] = none,
+  streams: Int = 1,
+) -> Result[Speculative.Outcome]
+  Speculative.generate_drafted(core(g), core(d), ids, max_new, stop, policy, streams)
 end
 
 private
