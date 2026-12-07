@@ -1189,15 +1189,21 @@ end
 
 ## A round of a run with the draft model `d`. The live count pauses the drafting (`spec_mode`); below it each sequence
 ## picks its draft length (`picked`). When one picks more than 0 the sequences step on caches of their own
-## (`drafted_round`), else the round runs as in a run without a draft (`undrafted_round`: the slots and their lane, or a
-## lone lane, which drafting never beats at k 0) and each policy counts a plain step. The sequences move between the
-## two places only when the choice changes (`spec_started`, `spec_stopped`, counted in `Stats.spec_handovers`).
+## (`drafted_round`); when the picks that count (`choosing`) are all 0 the round runs as in a run without a draft
+## (`undrafted_round`: the slots and their lane, or a lone lane, which drafting never beats at k 0) and each policy
+## counts a plain step. With no pick that counts the round stays where it is. The sequences move between the two places
+## only when the choice changes (`spec_started`, `spec_stopped`, counted in `Stats.spec_handovers` when one moved).
 def spec_round(a: Args, d: Draft, st: State) -> State
   st = picked(d, spec_mode(d, st))
-  drafting = !st.spec_paused and st.active.any? { |r| r.fed and r.spec.unwrap!.policy.k > 0 }
+  choosing = st.active.select { |r| choosing?(d, r) }
+  drafting = (
+    !st.spec_paused and
+    (choosing.any? { |r| r.spec.unwrap!.policy.k > 0 } or (choosing.empty? and !st.spec_plain))
+  )
+
   if drafting
     if st.spec_plain
-      st = handed(spec_started(a, st)).with(spec_plain: false)
+      st = handed(spec_started(a, st), st).with(spec_plain: false)
       return st if st.broken.some?
     end
 
@@ -1205,7 +1211,7 @@ def spec_round(a: Args, d: Draft, st: State) -> State
   end
 
   if !st.spec_plain
-    st = handed(spec_stopped(a, st)).with(spec_plain: true)
+    st = handed(spec_stopped(a, st), st).with(spec_plain: true)
     return st if st.broken.some?
   end
 
@@ -1219,7 +1225,18 @@ def spec_round(a: Args, d: Draft, st: State) -> State
   after.with(active: active, stats: after.stats.with(spec_plain_rounds: after.stats.spec_plain_rounds + 1))
 end
 
-def handed(st: State) -> State = st.with(stats: st.stats.with(spec_handovers: st.stats.spec_handovers + 1))
+## Whether the pick of `r` says where the round runs: its prompt ran and its room fits a draft, so a pick of 0 is the
+## policy's (a new sequence, or one a step from its end, runs wherever the others do).
+def choosing?(d: Draft, r: Live) -> Bool
+  room = room_of(d, r)
+  r.fed and d.policy.widths.any? { |w| w > 0 and w <= room }
+end
+
+## `after` counting a handover when a sequence of `before` moved (its prompt ran, so it had caches).
+def handed(after: State, before: State) -> State
+  return after if !before.active.any? { |r| r.fed }
+  after.with(stats: after.stats.with(spec_handovers: after.stats.spec_handovers + 1))
+end
 
 ## `st` with the pause of drafting its live count asks of the draft model `d` (`SpecPolicy.paused?`, with its
 ## hysteresis): above `max_streams` it pauses, at `resume_streams` or fewer it goes on. Counted in `Stats.spec_pauses`
@@ -1338,13 +1355,14 @@ def spec_started(a: Args, st: State) -> State
   st.with(active: active, slots: some(q))
 end
 
-## A round of a run that drafts (the draft model `d`, not paused): the prompts each on a cache of its own
-## (`prompts_run`), then a round of draft-model speculation for every sequence (`drafted_row`); a lane that could not
-## give its sequence back takes its next id (`lane_pass`).
+## A round of a run that drafts (the draft model `d`, not paused): a round of draft-model speculation for every
+## sequence whose prompt ran (`drafted_row`), a lane that could not give its sequence back taking its next id
+## (`lane_pass`), then the new prompts each on a cache of its own (`prompts_run`), so that a new sequence first drafts
+## at the pick of the next round.
 def drafted_round(a: Args, d: Draft, st: State) -> State
-  st = prompts_run(a, st, true)
-  laned = st.active.select { |r| r.lane.some? }
-  plain = st.active.select { |r| r.lane.none? }
+  fresh = st.active.select { |r| !r.fed }
+  laned = st.active.select { |r| r.fed and r.lane.some? }
+  plain = st.active.select { |r| r.fed and r.lane.none? }
   stepped = st
   if !laned.empty?
     stepped = lane_pass(a, st.with(active: laned))
@@ -1355,11 +1373,6 @@ def drafted_round(a: Args, d: Draft, st: State) -> State
   ended = stepped.ended
   i = 0
   while i < active.size
-    if !active[i].fed
-      i += 1
-      next
-    end
-
     settled = drafted_row(a, d, i, active, stats)
     active = settled.active
     i = settled.next
@@ -1372,7 +1385,10 @@ def drafted_round(a: Args, d: Draft, st: State) -> State
     kept = active + stepped.active
   end
 
-  stepped.with(active: kept, stats: stats, ended: ended)
+  after = stepped.with(active: kept, stats: stats, ended: ended)
+  return after if fresh.empty?
+  prompted = prompts_run(a, after.with(active: fresh), true)
+  prompted.with(active: kept + prompted.active)
 end
 
 ## One round of draft-model speculation (`Speculative.drafting_step`) of the sequence at `i`, of the length its policy

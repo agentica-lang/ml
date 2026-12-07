@@ -56,6 +56,7 @@ def test_one_client_drafts_and_hears_its_greedy_ids_on_ggml_or_reference_and_xla
           try Test.assert(stats.spec_target_steps < stats.spec_tokens, "#{stats.spec_target_steps} target steps")
           try Test.eq(stats.spec_accepted, stats.spec_drafted)
           try Test.eq(stats.spec_accept_rate, 1.0)
+          try Test.eq(stats.spec_handovers, 0)
         end
       end
     end

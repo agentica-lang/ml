@@ -1005,24 +1005,29 @@ the last draft round. A round (`spec_round`) decides for every sequence at once:
 
 - The live count (`active.size`) pauses the drafting through `SpecPolicy.paused?` (`spec_mode`, `State.spec_paused`):
   above `max_streams`, back at `resume_streams` or fewer.
-- Below it each sequence picks k (`picked`: `choose` over the live count and its room, the ids left less one, 0 when
-  the draft model cannot hold the sequence). When one picks more than 0 the round drafts (`drafted_round`): the
-  prompts run on caches of their own (`prompts_run` with `own`, never into the slots), then each sequence takes one
-  `drafting_step` of its pick, kept within what is left. The ids go to the consumer one by one (`settle_row`), so a
-  stop id or `max_new` ends the sequence as anywhere else; the room keeps k + 1 within the ids left, so nothing past
+- Below it each sequence picks k (`picked`: `choose` over the live count and its room, the ids left less one, 0 when the
+  draft model cannot hold the sequence). Only the picks of sequences whose prompt ran and whose room fits a draft count
+  (`choosing?`): a new sequence, or one a step from its end, runs wherever the others do, so a lone request never moves.
+  When one picks more than 0 the round drafts (`drafted_round`): each sequence takes one `drafting_step` of its pick,
+  kept within what is left, then the new prompts run on caches of their own (`prompts_run` with `own`, never into the
+  slots), so a new sequence drafts from the next round. The ids go to the consumer one by one (`settle_row`), so a stop
+  id or `max_new` ends the sequence as anywhere else; the room keeps k + 1 within the ids left, so nothing past
   `max_new` is computed, and a stop id ends it before the id. A lone lane that cannot be handed back runs to its end
   beside (`lane_pass`).
-- When none picks more than 0, or the drafting paused, the round is a round without a draft (`undrafted_round`: the
-  slots and their lane, a lone lane, batches), and each policy counts a plain step (`observe` with 0), so its probes
+- When the picks that count are all 0, or the drafting paused, the round is a round without a draft (`undrafted_round`:
+  the slots and their lane, a lone lane, batches), and each policy counts a plain step (`observe` with 0), so its probes
   come. A drafting sequence steps alone, which at k 0 loses to a batch of the slots or to a lane; this way drafting
   never costs a plain round (`Stats.spec_plain_rounds`).
-- The sequences move between the two places only when that choice changes (`Stats.spec_handovers`). Into the place of a
-  run without a draft (`spec_stopped`): the draft caches are finished (the next draft catches up in one prompt step),
-  and in a slotted run each cache goes into a free slot (`Generate.fill_slot`, as a prompt's does); a sequence with no
-  position left fails alone. Out of it (`spec_started`): a lone lane gives its cache back (`lanes_suspended`), the slot
-  lane gives the slots back (`slot_unlane`, its ids in flight settled in order), and each sequence in a slot is read
-  back into a cache of its own (`Generate.slot_cache`: one gather and slice per tensor, at the padded capacity of its
-  next token, so its steps take the bucketed plans of such caches), freeing the slot.
+- The sequences move between the two places only when that choice changes (`Stats.spec_handovers`, counted when a
+  sequence moved). Into the place of a run without a draft (`spec_stopped`): the draft caches are finished (the next
+  draft catches up in one prompt step), and in a slotted run each cache goes into a free slot (`Generate.fill_slot`, as
+  a prompt's does); a sequence with no position left fails alone. Out of it (`spec_started`): a lone lane gives its
+  cache back (`lanes_suspended`), the slot lane gives the slots back (`slot_unlane`, its ids in flight settled in
+  order), and each sequence in a slot is read back into a cache of its own (`Generate.slot_cache`: one gather and slice
+  per tensor, at the padded capacity of its next token, so its steps take the bucketed plans of such caches), freeing
+  the slot. A move back, a probe's included, prefills the draft with the prompt and every id so far: O(history) per
+  move, at most one per probe gap (`probe_min`). The draft cache is not kept while the sequence runs without drafting:
+  it would hold device memory for each live sequence for a probe that may never take.
 - A cancel, a stop, a gone consumer or a lost pool or slot cache finish the draft cache with the target's (`release`,
   `settle_row`); a failed round has consumed both, and fails its sequence alone. The scheduler is one task, so a
   command is heard between rounds, never inside one.
