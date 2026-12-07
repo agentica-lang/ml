@@ -41,6 +41,22 @@ struct Verdict
   stopped: Bool
 end
 
+## A run of `generate_drafted`, or one sequence of a scheduler that drafts (`Serving`): both caches (the target's holds
+## every id of `history` but the last, the draft's a prefix of `history`), the ids given out, the policy and the
+## counts.
+struct Drafting
+  target: KvDecoder.Cache
+  draft: KvDecoder.Cache
+  out: List[Int]
+  history: List[Int]
+  policy: SpecPolicy.State
+  steps: Int
+  draft_steps: Int
+  drafted: Int
+  accepted: Int
+  stopped: Bool
+end
+
 ## The verdict of a verify step that fed the last id and `drafts`, where `picks` are the target's greedy picks after each
 ## fed id (`drafts.size + 1` of them): the drafts are accepted while each equals the pick before it, then the pick at the
 ## first difference (or after the last draft) follows. A stop id among them ends the sequence before it.
@@ -194,31 +210,9 @@ def generate_drafted[M, D](
   ok(outcome(run.out, run.steps, run.drafted, run.accepted, run.draft_steps))
 end
 
-private
-
-## A run of `generate_drafted`: both caches (the target's holds every id of `history` but the last, the draft's a prefix
-## of `history`), the ids given out, the policy and the counts.
-struct Drafting
-  target: KvDecoder.Cache
-  draft: KvDecoder.Cache
-  out: List[Int]
-  history: List[Int]
-  policy: SpecPolicy.State
-  steps: Int
-  draft_steps: Int
-  drafted: Int
-  accepted: Int
-  stopped: Bool
-end
-
-## The draft's proposal: its ids, its cache after them and the steps it took.
-struct Proposal
-  ids: List[Int]
-  cache: KvDecoder.Cache
-  steps: Int
-end
-
-## One round of `generate_drafted` with the length `run.policy.k`, toward `max_new` ids. Both caches of `run` are consumed, even on an error.
+## One round of `generate_drafted` with the length `run.policy.k` (0: a plain step), toward `max_new` ids: the ids it
+## gives are `out` past the ids before, and `stopped` says a stop id ended the sequence. The round that ends the
+## sequence rolls back nothing. Both caches of `run` are consumed, even on an error.
 def drafting_step[M, D](
   g: KvDecoder.Core[M],
   d: KvDecoder.Core[D],
@@ -246,6 +240,15 @@ def drafting_step[M, D](
   target = try finishing(KvDecoder.rollback(after.target, fed + v.matched), after.draft)
   draft = try finishing(KvDecoder.rollback(after.draft, [after.draft.length, fed + v.matched].min.unwrap!), target)
   ok(after.with(target: target, draft: draft))
+end
+
+private
+
+## The draft's proposal: its ids, its cache after them and the steps it took.
+struct Proposal
+  ids: List[Int]
+  cache: KvDecoder.Cache
+  steps: Int
 end
 
 ## `r`, finishing `other` when it is an error: the other cache of a step that failed.

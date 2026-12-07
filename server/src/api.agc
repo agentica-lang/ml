@@ -294,6 +294,20 @@ def summed(each: List[JSON.Value]) -> Map[String, JSON.Value]
   out
 end
 
+## `out` with the rates of a draft model (ml#603) made again from the summed counts, since rates do not add up: the
+## drafts accepted per draft, and the target steps per token of the rounds that drafted.
+def rated(out: Map[String, JSON.Value]) -> Map[String, JSON.Value]
+  return out if out.get("spec_drafted").none?
+  out.put("spec_accept_rate", JSON.from(ratio(out, "spec_accepted", "spec_drafted")))
+    .put("spec_steps_per_token", JSON.from(ratio(out, "spec_target_steps", "spec_tokens")))
+end
+
+def ratio(out: Map[String, JSON.Value], part: String, whole: String) -> Float
+  of = ->(key: String) { out.get(key).map { |v| v.int.unwrap_or(0) }.unwrap_or(0) }
+  return 0.0 if of.call(whole) <= 0
+  of.call(part).to_f / of.call(whole).to_f
+end
+
 def slowest(most: Optional[JSON.Value], x: JSON.Value) -> JSON.Value
   return x if most.none?
   JSON.from([most.unwrap!.int.unwrap_or(0), x.int.unwrap_or(0)].max.unwrap!)
@@ -320,7 +334,7 @@ def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     error(e) -> return ok(Bond.halt(conn, 503, e.message))
   end
 
-  out = summed(each).put("not_warmed_requests", JSON.from(api.counters.get("not_warmed").unwrap_or(0)))
+  out = rated(summed(each)).put("not_warmed_requests", JSON.from(api.counters.get("not_warmed").unwrap_or(0)))
   ok(Bond.json(conn, 200, JSON.object(out.put("replicas", JSON.array(each)))))
 end
 

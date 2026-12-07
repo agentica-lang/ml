@@ -16,14 +16,31 @@ import {
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
+import SpecPolicy from "pkg/transformers/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 
-## One copy of the model on one backend, its generator and its scheduler, and what its warm-up ran.
+## One copy of the model on one backend, its generator and its scheduler, what its warm-up ran, and its draft model.
 struct Replica
   serving: Serving.Server
   generator: Generate.Generator
   model: Qwen3.Qwen3
   warmup: Warmup
+  draft: Optional[Drafted] = none
+end
+
+## The draft model of every replica (`--draft-model`, ml#603): its folder (the same token ids as the target), the type of
+## its weights and of its projections (as `weights` and `compute` of the target), and the policy of its draft length.
+struct DraftModel
+  dir: String
+  weights: Tensor.Dtype = Tensor.Dtype.F32
+  compute: Tensor.Dtype = Tensor.Dtype.BF16
+  policy: SpecPolicy.Config
+end
+
+## A draft model opened on the backend of one replica, and its generator, which its scheduler borrows.
+struct Drafted
+  model: Qwen3.Qwen3
+  generator: Generate.Generator
 end
 
 ## What `boot` borrows to open, warm and seal: one replica per backend of `backends`, warmed up to `warm` tokens.
@@ -42,6 +59,8 @@ struct Startup
   cache_root: String = ""
   require_precompiled: Bool = false
   put_all: Bool = false
+  ## A draft model beside each replica (ml#603), none without one.
+  draft: Optional[DraftModel] = none
 end
 
 ## What `boot` hands back: the warmed, sealed replicas, the programs it put into the compile-cache store, and the
@@ -60,6 +79,8 @@ end
 ## names the device in its error. `limits` holds for each replica.
 def boot(cfg: Startup) -> Result[Booted]
   return error("backends: at least one backend") if cfg.backends.empty?
+  sealed = not cfg.compile_on_demand.unwrap_or(not (cfg.warm > 0 and cfg.backends.any? { |b| neuron?(b) }))
+  try check_draft(cfg, sealed)
   root = cfg.cache_root
   if root == "" and (!CompileCache.local?(cfg.compile_cache) or cfg.require_precompiled)
     root = try CompileCache.local_root()
@@ -73,12 +94,25 @@ def boot(cfg: Startup) -> Result[Booted]
 
   cached = try CompileCache.entries(root)
   opened: List[Opened] = []
+  drafts: List[Drafted] = []
   for backend in cfg.backends
     case open_replica(cfg.dir, backend, cfg.weights, cfg.compute)
       ok(o) -> opened = opened.push(o)
       error(e) ->
-        close_opened(opened)
+        close_opened(opened, drafts)
         return error(e.message)
+    end
+
+    case cfg.draft
+      some(dm) ->
+        case open_draft(dm, backend)
+          ok(d) -> drafts = drafts.push(d)
+          error(e) ->
+            close_opened(opened, drafts)
+            return error("--draft-model: #{e.message}")
+        end
+
+      none -> nil
     end
   end
 
@@ -106,7 +140,7 @@ def boot(cfg: Startup) -> Result[Booted]
     case kv_fits(o, run_limits, at_once)
       ok(n) -> slot_at_once = [slot_at_once, n].min.unwrap!
       error(e) ->
-        close_opened(opened)
+        close_opened(opened, drafts)
         return error(e.message)
     end
   end
@@ -118,14 +152,14 @@ def boot(cfg: Startup) -> Result[Booted]
       warmed_into(o.with(generator: g), run_limits, cfg.warm, i, meeting, out, at_once, slot_at_once)
     }
 
-    case Serving.start(o.generator, run_limits, prepare: some(prepare))
+    case Serving.start(o.generator, run_limits, prepare: some(prepare), draft: serving_draft(cfg.draft, drafts, i))
       ok(serving) ->
         started = started.push(serving)
         outs = outs.push(out)
       error(e) ->
         abandon_any(meeting)
-        _ = undo_started(opened, started)
-        close_opened(opened.drop(i))
+        _ = undo_started(opened, started, drafts)
+        close_opened(opened.drop(i), drafts.drop(i))
         return error(e.message)
     end
   end
@@ -140,14 +174,14 @@ def boot(cfg: Startup) -> Result[Booted]
   end
 
   if failure != ""
-    _ = undo_started(opened, started)
+    _ = undo_started(opened, started, drafts)
     return error(failure)
   end
 
   if cfg.require_precompiled
     checked = CompileCache.none_added(root, cached)
     if not checked.ok?
-      _ = undo_started(opened, started)
+      _ = undo_started(opened, started, drafts)
       return error("--require-precompiled: #{checked.message}")
     end
   end
@@ -160,7 +194,7 @@ def boot(cfg: Startup) -> Result[Booted]
   # a store that cannot take the new programs costs the next start their compiles, not this one its serving
   put = CompileCache.put(cfg.compile_cache, root, before)
   if not put.ok? and cfg.put_all
-    _ = undo_started(opened, started)
+    _ = undo_started(opened, started, drafts)
     return error("compile cache: the programs were not stored: #{put.message}")
   end
 
@@ -177,7 +211,14 @@ def boot(cfg: Startup) -> Result[Booted]
   for i in 0...opened.size
     o = opened[i]
     w = outs[i].recv(0)
-    replicas = replicas.push(Replica(serving: started[i], generator: o.generator, model: o.model, warmup: w.unwrap!))
+    draft: Optional[Drafted] = none
+    if i < drafts.size
+      draft = some(drafts[i])
+    end
+
+    replicas = replicas.push(
+      Replica(serving: started[i], generator: o.generator, model: o.model, warmup: w.unwrap!, draft: draft),
+    )
   end
 
   if cfg.limits.debug
@@ -186,14 +227,13 @@ def boot(cfg: Startup) -> Result[Booted]
     end
   end
 
-  sealed = not cfg.compile_on_demand.unwrap_or(not (cfg.warm > 0 and cfg.backends.any? { |b| neuron?(b) }))
   warmed_tokens = 0
   if sealed
     for o in opened
       case Generate.seal(o.generator)
         ok(_) -> nil
         error(e) ->
-          _ = undo_started(opened, started)
+          _ = undo_started(opened, started, drafts)
           return error("#{o.backend}: #{e.message}")
       end
     end
@@ -218,8 +258,9 @@ def open_replica(
 end
 
 ## Undoes the schedulers `started` of `opened` after a failed start: each one whose warm-up went well is stopped (after
-## it ended), the others ended already; then each generator and model is closed.
-def undo_started(opened: List[Opened], started: List[Serving.Server]) -> Result[Void]
+## it ended), the others ended already; then each generator and model is closed, the draft model's (`drafts`, one per
+## replica when there is one) too.
+def undo_started(opened: List[Opened], started: List[Serving.Server], drafts: List[Drafted] = []) -> Result[Void]
   failed: Result[Void] = ok()
   for i in 0...started.size
     if Serving.ready(started[i]).ok?
@@ -232,15 +273,71 @@ def undo_started(opened: List[Opened], started: List[Serving.Server]) -> Result[
 
     Generate.close(opened[i].generator)
     Qwen3.close_model(opened[i].model)
+    close_drafts(drafts.drop(i).take(1))
   end
 
   failed
 end
 
-def close_opened(opened: List[Opened]) -> Void
+## Closes each generator and model of `opened` and of `drafts`.
+def close_opened(opened: List[Opened], drafts: List[Drafted] = []) -> Void
   for o in opened
     Generate.close(o.generator)
     Qwen3.close_model(o.model)
+  end
+
+  close_drafts(drafts)
+end
+
+def close_drafts(drafts: List[Drafted]) -> Void
+  for d in drafts
+    Generate.close(d.generator)
+    Qwen3.close_model(d.model)
+  end
+end
+
+## The draft model of `dm` opened on `backend`, with its generator.
+def open_draft(dm: DraftModel, backend: Tensor.Backend) -> Result[Drafted]
+  model = try Qwen3.open(dm.dir, backend, dm.weights, compute: dm.compute)
+  generator = try undone(model, Generate.open(model))
+  ok(Drafted(model: model, generator: generator))
+end
+
+## The draft of the scheduler of replica `i`: its draft model's generator and the policy of `dm`, none without one.
+def serving_draft(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Optional[Serving.Draft]
+  return none if dm.none? or i >= drafts.size
+  some(Serving.Draft(generator: drafts[i].generator, policy: dm.unwrap!.policy))
+end
+
+## An error unless the replicas of `cfg` can take its draft model: one device each (not `--split`), no `--kv-blocks`,
+## weights the backend holds, and plans compiled on demand, since the warm-up does not compile the draft's plans and the target's verify
+## plans yet (ml#603).
+def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
+  return ok() if cfg.draft.none?
+  dm = cfg.draft.unwrap!
+  if cfg.backends.any? { |b| grouped?(b) }
+    return error("--draft-model runs each replica over one device: not with --split")
+  end
+
+  return error("--draft-model keeps a cache per sequence: not with --kv-blocks") if cfg.limits.kv_blocks > 0
+
+  if dm.weights != Tensor.Dtype.F32 and cfg.backends.any? { |b| b == Tensor.Backend.Reference }
+    return error("--draft-weights #{dm.weights} needs --backend xla: the reference backend holds F32 weights only")
+  end
+
+  if sealed
+    return error(
+      "--draft-model needs --compile-on-demand: the warm-up does not compile the plans of the draft model yet (ml#603)",
+    )
+  end
+
+  ok()
+end
+
+def grouped?(b: Tensor.Backend) -> Bool
+  case b
+    Tensor.Backend.Xla(Tensor.Device.Group(_)) -> true
+    _ -> false
   end
 end
 
@@ -259,6 +356,11 @@ def close_replicas(replicas: List[Replica]) -> Result[Void]
       ok(_) ->
         Generate.close(r.generator)
         Qwen3.close_model(r.model)
+        case r.draft
+          some(d) -> close_drafts([d])
+          none -> nil
+        end
+
       error(e) ->
         if failed.ok?
           failed = error(e.message)

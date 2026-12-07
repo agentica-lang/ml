@@ -7,7 +7,9 @@
 import Server from "../src/server"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
+import SpecPolicy from "pkg/transformers/spec_policy"
 import Tensor from "pkg/tensor/tensor"
+import HTTP from "std/http"
 
 def test_the_routes_on_xla_answer_as_the_reference_does() -> Result[Void]
   return ok() if !try Replicas.xla_present(Tensor.xla_device())
@@ -69,14 +71,68 @@ def test_a_model_split_over_two_devices_answers_as_the_reference_does() -> Resul
   end
 end
 
+## A draft model beside each XLA replica (`--draft-model`, ml#603), here the model itself: one request after the other,
+## a request per replica, each answers the text of the replicas without a draft (the reference's, by the case above),
+## every replica drafted and had every draft taken, and the rate of the sum is made from the summed counts, not added
+## up.
+def test_a_draft_model_on_xla_answers_as_without_one() -> Result[Void]
+  return ok() if !try Replicas.xla_present(Tensor.xla_device())
+  Replicas.with_chat do |dir|
+    on = Server.xla_backends()
+    want = try with_server("#{dir}/chat", on) do |port| long_answer(port) end
+    with_server("#{dir}/chat", on, draft: some(drafting("#{dir}/chat"))) do |port|
+      for _ in 0...on.size
+        try Test.eq(try long_answer(port), want)
+      end
+
+      seen = try Replicas.settled(port, on.size)
+      try Test.assert(seen.replicas.all? { |s| s.spec_drafted > 0 }, "a replica drafted nothing: #{seen}")
+      try Test.assert(seen.replicas.all? { |s| s.spec_accepted == s.spec_drafted }, "a draft was refused: #{seen}")
+      res = try HTTP.get_response("http://127.0.0.1:#{port}/metrics")
+      sum = try JSON.decode(try HTTP.text(res.body, res.headers), Serving.Stats)
+      Test.eq(sum.spec_accept_rate, 1.0)
+    end
+  end
+end
+
 private
+
+## The chat model of `dir` as its own draft, drafting from the first round.
+def drafting(dir: String) -> Server.DraftModel
+  policy = SpecPolicy.config().with(
+    verify_cost: [1.0, 1.0, 1.0],
+    draft_cost: 0.0,
+    prior: 1.0,
+    start_margin: 0.0,
+    switch_margin: 0.0,
+  )
+
+  Server.DraftModel(dir: dir, policy: policy)
+end
 
 def long_answer(port: Int) -> Result[String] = Replicas.answer_to(port, "hi", 6)
 
 ## `body` over a server on `backends`, stopped after it whatever it answers.
-def with_server[T](dir: String, backends: List[Tensor.Backend], body: Fn[Int, Result[T]], warm: Int = 0) -> Result[T]
+def with_server[T](
+  dir: String,
+  backends: List[Tensor.Backend],
+  body: Fn[Int, Result[T]],
+  warm: Int = 0,
+  draft: Optional[Server.DraftModel] = none,
+) -> Result[T]
   limits = Serving.Limits(max_active: 2, max_batch: 2)
-  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends, warm: warm)
+  running = try Server.start(
+    dir,
+    "chat-test",
+    "127.0.0.1",
+    0,
+    limits,
+    Server.Auth(),
+    backends,
+    warm: warm,
+    draft: draft,
+  )
+
   result = body.call(Server.local_port(running))
   stop = Server.stop(running)
   out = try result
