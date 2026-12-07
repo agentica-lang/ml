@@ -36,6 +36,26 @@ def test_the_warm_up_of_a_draft_holds_the_plans_its_policy_can_serve() -> Result
   end
 end
 
+## Split over two devices (`--split 2`) the warm-up holds the same plans as on one, the target's split and the draft's on
+## the first device: the keys do not name devices, so each list is the one of the single device (ml#603).
+def test_the_warm_up_of_a_draft_beside_a_split_target_holds_the_plans_of_one_device() -> Result[Void]
+  device = Tensor.xla_device()
+  return ok() if !try Replicas.xla_present(device)
+  devices = Tensor.xla_devices()
+  return ok() if devices.size < 2
+  Replicas.with_chat do |dir|
+    group = Tensor.Device.Group(devices.take(2))
+    for streams in [1, 2]
+      single = try warmed_plans(device, dir, streams, 16)
+      split = try warmed_plans(group, dir, streams, 16)
+      try Test.eq(split[0], single[0])
+      try Test.eq(split[1], single[1])
+    end
+
+    ok()
+  end
+end
+
 private
 
 ## The keys of the plans of a replica of `dir` warmed for `warm` tokens with a draft that serves `max_streams` streams, of

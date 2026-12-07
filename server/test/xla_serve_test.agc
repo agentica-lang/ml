@@ -95,6 +95,26 @@ def test_a_draft_model_on_xla_answers_as_without_one() -> Result[Void]
   end
 end
 
+## A draft model beside a replica split over two devices (`--split 2 --draft-model`, ml#603): the target splits by
+## heads, the draft (the model itself, so every draft is taken, the verify steps keep all but the last row and the
+## rollbacks drop that one) runs on the first device, and the answers are those of the split replica without a draft.
+def test_a_draft_model_beside_a_split_replica_answers_as_without_one() -> Result[Void]
+  return ok() if !try Replicas.xla_present(Tensor.xla_device())
+  return ok() if Tensor.xla_devices().size < 2
+  split = (try Server.backends_from("xla", 2)).take(1)
+  Replicas.with_chat do |dir|
+    want = try with_server("#{dir}/chat", split) do |port| long_answer(port) end
+    with_server("#{dir}/chat", split, warm: 64, draft: some(drafting("#{dir}/chat")), on_demand: some(true)) do |port|
+      try Test.eq(try long_answer(port), want)
+      try Test.eq(try long_answer(port), want)
+      seen = try Replicas.settled(port, 2)
+      try Test.eq(seen.replicas.size, 1)
+      try Test.assert(seen.replicas[0].spec_drafted > 0, "the split replica drafted nothing: #{seen}")
+      Test.eq(seen.replicas[0].spec_accepted, seen.replicas[0].spec_drafted)
+    end
+  end
+end
+
 private
 
 ## The chat model of `dir` as its own draft, drafting from the first round.
@@ -119,6 +139,7 @@ def with_server[T](
   body: Fn[Int, Result[T]],
   warm: Int = 0,
   draft: Optional[Server.DraftModel] = none,
+  on_demand: Optional[Bool] = none,
 ) -> Result[T]
   limits = Serving.Limits(max_active: 2, max_batch: 2)
   running = try Server.start(
@@ -130,6 +151,7 @@ def with_server[T](
     Server.Auth(),
     backends,
     warm: warm,
+    compile_on_demand: on_demand,
     draft: draft,
   )
 

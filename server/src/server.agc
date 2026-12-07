@@ -66,6 +66,7 @@ export ReplicaRuntime.Startup
 export ReplicaRuntime.Booted
 export ReplicaRuntime.DraftModel
 export ReplicaRuntime.Drafted
+export ReplicaRuntime.draft_backend
 export ReplicaRuntime.boot
 export ReplicaRuntime.open_replica
 export ReplicaRuntime.undo_started

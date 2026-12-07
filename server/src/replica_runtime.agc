@@ -37,10 +37,12 @@ struct DraftModel
   policy: SpecPolicy.Config
 end
 
-## A draft model opened on the backend of one replica, and its generator, which its scheduler borrows.
+## A draft model opened beside one replica (on `draft_backend` of its backend), and its generator, which its scheduler
+## borrows.
 struct Drafted
   model: Qwen3.Qwen3
   generator: Generate.Generator
+  backend: Tensor.Backend
 end
 
 ## What `boot` borrows to open, warm and seal: one replica per backend of `backends`, warmed up to `warm` tokens.
@@ -147,7 +149,7 @@ def boot(cfg: Startup) -> Result[Booted]
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
-    warm_draft = warm_draft_of(cfg.draft, drafts, i, o.backend)
+    warm_draft = warm_draft_of(cfg.draft, drafts, i)
     prepare = ->(g: Generate.Generator) {
       warmed_into(o.with(generator: g), run_limits, cfg.warm, i, meeting, out, at_once, warm_draft)
     }
@@ -296,11 +298,26 @@ def close_drafts(drafts: List[Drafted]) -> Void
   end
 end
 
-## The draft model of `dm` opened on `backend`, with its generator.
+## Where the draft model of a replica on `backend` runs: the backend itself, or with `--split` the first device of its
+## group. The draft is small and its steps are short, so splitting it would add a collective to each layer of each step
+## for little weight to read, and it would need its own heads to divide over the group (Qwen3-0.6B has them, a tiny draft
+## need not); on one device it keeps one plan per width, and the verify, the rollback and the slots stay the target's,
+## split by heads.
+def draft_backend(backend: Tensor.Backend) -> Tensor.Backend
+  case backend
+    Tensor.Backend.Xla(Tensor.Device.Group(devices)) ->
+      return backend if devices.empty?
+      draft_backend(Tensor.Backend.Xla(devices[0]))
+    _ -> backend
+  end
+end
+
+## The draft model of `dm` opened beside a replica on `backend`, with its generator.
 def open_draft(dm: DraftModel, backend: Tensor.Backend) -> Result[Drafted]
-  model = try Qwen3.open(dm.dir, backend, dm.weights, compute: dm.compute)
+  where = draft_backend(backend)
+  model = try Qwen3.open(dm.dir, where, dm.weights, compute: dm.compute)
   generator = try undone(model, Generate.open(model))
-  ok(Drafted(model: model, generator: generator))
+  ok(Drafted(model: model, generator: generator, backend: where))
 end
 
 ## The draft of the scheduler of replica `i`: its draft model's generator and the policy of `dm`, none without one.
@@ -309,29 +326,20 @@ def serving_draft(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Op
   some(Serving.Draft(generator: drafts[i].generator, policy: dm.unwrap!.policy))
 end
 
-## The draft model of replica `i` on `backend` to warm with its target, none without one.
-def warm_draft_of(
-  dm: Optional[DraftModel],
-  drafts: List[Drafted],
-  i: Int,
-  backend: Tensor.Backend,
-) -> Optional[WarmDraft]
+## The draft model of replica `i` to warm with its target, none without one.
+def warm_draft_of(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Optional[WarmDraft]
   return none if dm.none? or i >= drafts.size
-  opened = Opened(model: drafts[i].model, generator: drafts[i].generator, backend: backend)
+  opened = Opened(model: drafts[i].model, generator: drafts[i].generator, backend: drafts[i].backend)
   some(WarmDraft(opened: opened, policy: dm.unwrap!.policy))
 end
 
-## An error unless the replicas of `cfg` can take its draft model: one device each (not `--split`), no `--kv-blocks`,
-## weights the backend holds, and plans compiled on demand: the warm-up compiles the plans a draft round and the moves
-## between the slots and a cache of its own take (`warm_draft`), but sealing them with a draft has not been run on a
-## NeuronCore (ml#603).
+## An error unless the replicas of `cfg` can take its draft model: no `--kv-blocks`, weights the backend holds, and
+## plans compiled on demand: the warm-up compiles the plans a draft round and the moves between the slots and a cache
+## of its own take (`warm_draft`), but sealing them with a draft has not been run on a NeuronCore (ml#603). With
+## `--split` the target stays split and the draft runs on one device of the group (`draft_backend`).
 def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
   return ok() if cfg.draft.none?
   dm = cfg.draft.unwrap!
-  if cfg.backends.any? { |b| grouped?(b) }
-    return error("--draft-model runs each replica over one device: not with --split")
-  end
-
   return error("--draft-model keeps a cache per sequence: not with --kv-blocks") if cfg.limits.kv_blocks > 0
 
   if dm.weights != Tensor.Dtype.F32 and cfg.backends.any? { |b| b == Tensor.Backend.Reference }
@@ -346,13 +354,6 @@ def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
   end
 
   ok()
-end
-
-def grouped?(b: Tensor.Backend) -> Bool
-  case b
-    Tensor.Backend.Xla(Tensor.Device.Group(_)) -> true
-    _ -> false
-  end
 end
 
 ## `Backend.Xla` on every device the XLA plugin serves: each NeuronCore that `NEURON_RT_VISIBLE_CORES` shows, or the

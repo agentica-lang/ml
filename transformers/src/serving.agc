@@ -534,8 +534,9 @@ def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
   ok()
 end
 
-## An error unless the run of `g` under `limits` can take `draft`: a usable policy (`SpecPolicy.check`), no pool, one
-## device for each model (not a group, `--split`), no recurrent states, and no more token ids in the draft than in `g`.
+## An error unless the run of `g` under `limits` can take `draft`: a usable policy (`SpecPolicy.check`), no pool, a
+## draft on one device (the target may be a group, `--split`: it stays split, and its ids reach the draft as host
+## values), no recurrent states, and no more token ids in the draft than in `g`.
 def check_draft(g: Generate.Generator, limits: Limits, draft: Optional[Draft]) -> Result[Void]
   return ok() if draft.none?
   d = draft.unwrap!
@@ -543,8 +544,8 @@ def check_draft(g: Generate.Generator, limits: Limits, draft: Optional[Draft]) -
   return error("serving: a draft model keeps a cache per sequence, not kv_blocks") if limits.kv_blocks > 0
   target = Generate.core(g).stepper
   drafter = Generate.core(d.generator).stepper
-  if KvDecoder.grouped?(target.backend) or KvDecoder.grouped?(drafter.backend)
-    return error("serving: a draft model runs over one device, not a group of them (--split)")
+  if KvDecoder.grouped?(drafter.backend)
+    return error("serving: a draft model runs over one device, not a group of them")
   end
 
   return error("serving: a draft model needs models without recurrent states") if target.states + drafter.states > 0

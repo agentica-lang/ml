@@ -42,15 +42,15 @@ def test_the_command_line_takes_the_draft_flags() -> Result[Void]
   )
 end
 
-## A draft over a split model, half weights on the reference backend, plans sealed without a warm-up of the draft and a
-## pool are refused before any model opens; a policy the scheduler refuses fails the start after.
+## Half weights on the reference backend, plans sealed without a warm-up of the draft and a pool are refused before any
+## model opens; a policy the scheduler refuses fails the start after. A split target is not refused (`--split`).
 def test_start_refuses_a_draft_it_cannot_serve() -> Result[Void]
   Replicas.with_chat do |dir|
     chat = "#{dir}/chat"
     d = draft(chat)
-    group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Cpu, Tensor.Device.Cpu]))
+    group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]))
     split = start(chat, [group], d, none)
-    try Test.eq(split.message, "--draft-model runs each replica over one device: not with --split")
+    try Test.assert(!split.message.include?("--split"), split.message)
     half = start(chat, [Tensor.Backend.Reference], d.with(weights: Tensor.Dtype.BF16), none)
     try Test.assert(half.message.include?("--draft-weights"), half.message)
     sealed = start(chat, [Tensor.Backend.Reference], d, some(false))
@@ -61,6 +61,18 @@ def test_start_refuses_a_draft_it_cannot_serve() -> Result[Void]
     bad = start(chat, [Tensor.Backend.Reference], d.with(policy: d.policy.with(widths: [2, 4])), none)
     Test.assert(bad.message.include?("widths"), bad.message)
   end
+end
+
+## The draft of a replica runs on one device: its backend, or the first device of its group with `--split` (ml#603).
+def test_the_draft_runs_on_one_device_of_the_replica() -> Result[Void]
+  cores = [Tensor.Device.Neuron(2), Tensor.Device.Neuron(3)]
+  try Test.eq(Server.draft_backend(Tensor.Backend.Xla(Tensor.Device.Group(cores))), Tensor.Backend.Xla(cores[0]))
+  try Test.eq(Server.draft_backend(Tensor.Backend.Xla(cores[1])), Tensor.Backend.Xla(cores[1]))
+  try Test.eq(Server.draft_backend(Tensor.Backend.Reference), Tensor.Backend.Reference)
+  nested = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Group(cores), Tensor.Device.Neuron(4)]))
+  try Test.eq(Server.draft_backend(nested), Tensor.Backend.Xla(cores[0]))
+  empty = Tensor.Backend.Xla(Tensor.Device.Group([]))
+  Test.eq(Server.draft_backend(empty), empty)
 end
 
 ## A replica with a draft of its own model answers as the one without, and `/metrics` counts the rounds, the drafts (all

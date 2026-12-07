@@ -484,6 +484,19 @@ jobs:
           export AGENTICA_ML_NEURON_PLUGIN="$1"
           agentica test --max-steps 10000000 test/xla_serve_test.agc test/warm_parallel_test.agc test/warm_bytes_test.agc
 
+      # The draft model of the server on XLA, on one device and split over two (`--split 2`, ml#603): the plans its
+      # warm-up holds, and no compile while it serves. A split plan lowers in many steps, hence the larger budget.
+      - name: Test the draft model of the server on one and two XLA devices
+        working-directory: server
+        env:
+          TENSOR_REQUIRE_XLA: '1'
+          AGENTICA_ML_XLA_CPU_DEVICES: '2'
+        run: |
+          set -- "$AGENTICA_ML_CACHE"/xla/*/pjrt_c_api_cpu_plugin.so
+          test "$#" -eq 1 && test -f "$1"
+          export AGENTICA_ML_NEURON_PLUGIN="$1"
+          agentica test --max-steps 200000000 test/draft_plans_test.agc test/draft_serving_test.agc
+
   # The libtorch backend of tensor/ (Backend.Torch) on Ubuntu's own libtorch-dev, the system package: the repository never
   # downloads or vendors libtorch. tools/build-torch.sh finds it, `agentica install` builds the optional native module,
   # and TENSOR_REQUIRE_TORCH=1 makes a module that did not build fail the torch tests instead of passing them as absent.
