@@ -59,8 +59,8 @@ def step_picks(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Pi
   KvDecoder.step_picks(core(g), cache, ids)
 end
 
-## Rolls `cache` back to `length` valid tokens.
-def rollback(cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(cache, length)
+## Rolls `cache` back to `length` valid tokens (`KvDecoder.rollback`).
+def rollback(g: Generator, cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(g.plans, cache, length)
 
 ## Ends a sequence: closes the tensors of `cache`.
 def finish(cache: Cache) -> Void

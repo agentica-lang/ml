@@ -967,12 +967,15 @@ cap). The tests compare the ids on the reference backend, the XLA CPU plugin and
 rejection-sampling form) is not done.
 
 **Rollback.** The verify step writes k + 1 rows; the target keeps the history's length (`rollback`, which zeroes the
-rows after it and keeps the capacity). The draft's cache holds a prefix of the history and catches up lazily before it
-drafts: the prompt in one step at first, then the ids it lacks (the target's last pick, the last draft after a round
-taken whole, the ids of plain rounds) in steps of 4, 2 and 1 ids, so a catch-up after many plain rounds compiles no new
-width; then one id per step. After a round it keeps `min(its length, the old history + accepted)` rows. The round that
-fills `max_new` rolls back nothing. Both caches are consumed on an error, as a cache is. Text only: there is no
-`sight`.
+rows after it and keeps the capacity). The length is an input of one plan per room (`KvCache.rollback_plan`: a select
+by `row < length`, exact for any value on XLA, where a rejected infinity or NaN becomes zero; ggml lowers `where` as a
+product by a 0/1 mask, so a non-finite rejected row stays NaN there), so a round compiles nothing; with the length a
+constant each length was a program of its own, two compiles a round on inf2 (the A/B of ml#603). The draft's cache
+holds a prefix of the history and catches up lazily before it drafts: the prompt in one step at first, then the ids it
+lacks (the target's last pick, the last draft after a round taken whole, the ids of plain rounds) in steps of 4, 2 and
+1 ids, so a catch-up after many plain rounds compiles no new width; then one id per step. After a round it keeps
+`min(its length, the old history + accepted)` rows. The round that fills `max_new` rolls back nothing. Both caches are
+consumed on an error, as a cache is. Text only: there is no `sight`.
 
 **The policy** (`spec_policy.agc`, pure, tested without a device by `test/spec_policy_test.agc`). `choose(config, state,
 streams, room)` gives k among `Config.widths` (0, 2 and 4 by default), and `observe(config, state, drafted, accepted)`
@@ -1041,10 +1044,13 @@ Greedy only, as the server is: it refuses sampling. One device per model (a grou
 `kv_blocks`). A drafting sequence steps alone on its own cache, outside the slots: at two streams the slot lane serves
 each one faster, so the server pauses above one stream by default (`--draft-max-streams 1`), until the verify step runs
 in the slots. The verify step of k + 1 tokens, the draft's steps and the moves (`slots fill`, `slots read`) are plans of
-their own per k and room: the warm-up does not compile them yet, and a server whose plans are sealed refuses a draft
-(`--compile-on-demand`). `Serving.Stats` counts the pauses, resumes, plain rounds and handovers, and over the rounds
-that drafted the target steps, the ids, the drafts proposed and taken, the draft's steps and the two rates. The tests
+their own per k and room. With `--warm-context` the server's warm-up compiles those of a round (`warm_draft`): on the
+target, over a cache of its own, each room's growth and per room a plain step and the verify step of each k with its
+rollback (`WarmJob.Verify`); on the draft model, its prompts, growths and the steps of its catch-up widths. The moves
+are not warmed, so a server whose plans are sealed still refuses a draft (`--compile-on-demand`). `Serving.Stats`
+counts the pauses, resumes, plain rounds and handovers, and over the rounds that drafted the target steps, the ids, the
+drafts proposed and taken, the draft's steps and the two rates. The tests
 (`test/serving_draft_test.agc`) force each transition by the order of the requests: three that queue before the first
 round, or a long answer that the test cancels itself, so it is live whenever another request arrives. They check the
 counters, not the timing, and count the buffers of the idle server on XLA, which grow when a cache is not finished.
-Next: the warm-up of these plans per k, a verify step over the slot cache, and the inf2 A/B at c1, c2 and c4.
+Next: a verify step over the slot cache, and the warm-up of the moves.

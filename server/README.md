@@ -82,12 +82,13 @@ the maximum the drafting pauses and the sequences step as without a draft; it go
 
 Drafting adds plans: the draft model's steps (its prompt, its catch-up of 4, 2 or 1 ids, one id), the model's verify
 step of 3 or 5 tokens per room, and on XLA the moves between a cache and the slots (`slots fill` per cache rows and
-room, `slots read` per room and rows). The warm-up does not compile them yet, so where the plans are sealed (a
-NeuronCore with `--warm-context`) a draft needs `--compile-on-demand`, and `--prepare` leaves the draft out with a
-warning. `/metrics` counts `spec_pauses`, `spec_resumes`, `spec_plain_rounds`, `spec_handovers`,
-`spec_target_steps`, `spec_tokens`, `spec_drafted`, `spec_accepted` and `spec_draft_steps`, with `spec_accept_rate`
-and `spec_steps_per_token` made from the summed counts. Only tiny models on the reference backend, ggml and the XLA
-CPU plugin have run it so far.
+room, `slots read` per room and rows). With `--warm-context` the warm-up compiles the draft model's steps and the
+verify steps (with each room's growth and rollback) of a draft round; it does not compile the moves (`slots fill`,
+`slots read`), so where the plans are sealed (a NeuronCore with `--warm-context`) a draft needs `--compile-on-demand`,
+and `--prepare` leaves the draft out with a warning. `/metrics` counts `spec_pauses`, `spec_resumes`,
+`spec_plain_rounds`, `spec_handovers`, `spec_target_steps`, `spec_tokens`, `spec_drafted`, `spec_accepted` and
+`spec_draft_steps`, with `spec_accept_rate` and `spec_steps_per_token` made from the summed counts. Only tiny models on the reference
+backend, ggml and the XLA CPU plugin have run it so far.
 
 Auth is off by default, for a server behind a proxy or an app that does it. There are two ways to run the server:
 

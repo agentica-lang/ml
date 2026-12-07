@@ -7,9 +7,11 @@ import Server from "../src/server"
 import Replicas from "replicas_support"
 import OP from "std/option_parser"
 import HTTP from "std/http"
+import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"
 import Tensor from "pkg/tensor/tensor"
+import Xla from "pkg/tensor/xla"
 
 ## Without `--draft-model` there is no draft and the other draft flags are refused; with it the weights are those of
 ## `--weights` unless `--draft-weights` names others, and `--draft-max-streams` sets where it pauses.
@@ -85,7 +87,57 @@ def test_a_replica_drafts_for_its_model() -> Result[Void]
   end
 end
 
+## After the warm-up of `--warm-context`, the draft rounds of a replica on XLA compile nothing (ml#603): answers to
+## other prompts and of other lengths, whose verify steps and rollbacks keep other lengths, add no program to the
+## process, nor a plan to the generator of the model or to the one of its draft, a model of another shape.
+def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
+  device = Tensor.xla_device()
+  return ok() if !try Replicas.xla_present(device)
+  Replicas.with_chat do |dir|
+    chat = "#{dir}/chat"
+    running = try Server.start(
+      chat,
+      "chat-test",
+      "127.0.0.1",
+      0,
+      Serving.Limits(max_active: 2, max_batch: 2),
+      Server.Auth(),
+      [Tensor.Backend.Xla(device)],
+      warm: 64,
+      compile_on_demand: some(true),
+      draft: some(draft("#{dir}/draft")),
+    )
+
+    port = Server.local_port(running)
+    before = Xla.compiles()
+    plans_before = plan_compiles(running)
+    asked = [["hi", "6"], ["hello there, how are you", "9"], ["tell me a story", "13"]]
+    answered: Result[String] = ok("")
+    for a in asked
+      if answered.ok?
+        answered = Replicas.answer_to(port, a[0], a[1].to_i.unwrap!)
+      end
+    end
+
+    compiled = Xla.compiles() - before
+    plans_after = plan_compiles(running)
+    seen = metrics(port, asked.size)
+    try Server.stop(running)
+    _ = try answered
+    m = try seen
+    try Test.assert(m.spec_target_steps >= asked.size, "#{m.spec_target_steps} draft rounds")
+    try Test.eq(compiled, 0)
+    Test.eq(plans_after, plans_before)
+  end
+end
+
 private
+
+## The plans compiled so far by the generator of the first replica and by the one of its draft.
+def plan_compiles(running: Server.Running) -> List[Int]
+  replica = running.replicas[0]
+  [Generate.counters(replica.generator).compiles, Generate.counters(replica.draft.unwrap!.generator).compiles]
+end
 
 def from(parsed: OP.Parsed, weights: Tensor.Dtype) -> Result[Optional[Server.DraftModel]]
   Server.draft_from(
@@ -138,9 +190,9 @@ def start(
   )
 end
 
-## The summed `/metrics` once the request ended.
-def metrics(port: Int) -> Result[Serving.Stats]
-  _ = try Replicas.settled(port, 1)
+## The summed `/metrics` once `n` requests ended.
+def metrics(port: Int, n: Int = 1) -> Result[Serving.Stats]
+  _ = try Replicas.settled(port, n)
   res = try HTTP.get_response("http://127.0.0.1:#{port}/metrics")
   JSON.decode(try HTTP.text(res.body, res.headers), Serving.Stats)
 end

@@ -8,7 +8,9 @@ Usage, from `server/`: python3 test/chat_peer.py. Writes into a new temporary fo
   with `vocab_size` 259 (256 byte tokens, then the three added ones);
 - `chat/tokenizer.json`: Qwen's `tokenizer.json` form with no merges, so every byte is one token and any text
   encodes, and the template markers cut out as added tokens;
-- `chat/config.json`: `model_type` qwen3 with room for 64 positions.
+- `chat/config.json`: `model_type` qwen3 with room for 64 positions;
+- `draft/`: the same vocabulary and tokenizer over a model of another shape (one key head of 4 where `chat` has two),
+  for a draft whose cache is not the target's.
 """
 
 import json
@@ -23,6 +25,7 @@ import qwen_peer as q
 # 256 byte tokens, then `<|im_start|>`, `<|im_end|>` and `<|endoftext|>`, all special.
 CONFIG = dict(q.CONFIG, vocab_size=259, max_position_embeddings=64, bos_token_id=258, eos_token_id=257,
               tie_word_embeddings=True, num_hidden_layers=1)
+DRAFT_CONFIG = dict(CONFIG, num_attention_heads=2, num_key_value_heads=1)
 IDS = {"<|im_start|>": 256, "<|im_end|>": 257, "<|endoftext|>": 258}
 
 
@@ -57,6 +60,10 @@ def write(out):
     q.plain(CONFIG, 7).save(out / "chat" / "model.safetensors")
     (out / "chat" / "config.json").write_text(json.dumps(CONFIG))
     write_tokenizer(out / "chat")
+    (out / "draft").mkdir()
+    q.plain(DRAFT_CONFIG, 11).save(out / "draft" / "model.safetensors")
+    (out / "draft" / "config.json").write_text(json.dumps(DRAFT_CONFIG))
+    write_tokenizer(out / "draft")
 
 
 def main():

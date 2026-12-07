@@ -255,8 +255,8 @@ def step_picks(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Pi
   KvDecoder.step_picks(core(g), cache, ids)
 end
 
-## Rolls `cache` back to `length` valid tokens (`KvDecoder.rollback`).
-def rollback(cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(cache, length)
+## Rolls `cache` back to `length` valid tokens by a plan of `g` that takes the length as an input (`KvDecoder.rollback`).
+def rollback(g: Generator, cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(g.plans, cache, length)
 
 ## A paged cache of `blocks` blocks of `size` tokens for many sequences of `g` (`KvDecoder.open_pool`).
 def open_pool(g: Generator, blocks: Int, size: Int = 16) -> Result[Pool] = KvDecoder.open_pool(core(g), blocks, size)
@@ -416,6 +416,41 @@ def precompile_decode(g: Generator, width: Int, length: Int) -> Result[Void]
       next_room,
     )
   end
+
+  ok()
+end
+
+## The step of `width` tokens of a draft round over a cache of its own of `room` rows (ml#603): the target's verify
+## step (`step_picks`) for more than one, a plain step (`step`) for one.
+def precompile_verify(g: Generator, width: Int, room: Int) -> Result[Void]
+  c = core(g)
+  s = c.stepper
+  fed = [
+    fed_spec(s, [width], Tensor.Dtype.I32),
+    fed_spec(s, [width], Tensor.Dtype.I32),
+    fed_spec(s, [1, width], Tensor.Dtype.F32),
+  ]
+
+  caches = kv_specs(s, [1, s.kv_shape[0], room, s.kv_shape[1]])
+  mode = Stepping.Head.Picks
+  if width == 1
+    mode = Stepping.Head.Pick
+  end
+
+  _ = try KvDecoder.shaped_step(c, fed + caches, room, width, room, width == 1, Trace.Phase.Decode, mode)
+  ok()
+end
+
+## The rollback of a cache of `room` rows to any length (`rollback`).
+def precompile_rollback(g: Generator, room: Int) -> Result[Void]
+  s = core(g).stepper
+  caches = kv_specs(s, [1, s.kv_shape[0], room, s.kv_shape[1]])
+  _ = try KvDecoder.rollback_plan(
+    g.plans,
+    room,
+    caches + [fed_spec(s, [1], Tensor.Dtype.I32)],
+    KvDecoder.grouped?(s.backend),
+  )
 
   ok()
 end

@@ -182,6 +182,12 @@ def test_shape_only_plans_match_execution_for_every_width() -> Result[Void]
   end
 end
 
+## The steps of a draft round (ml#603): a plain step and verify steps of 3 and 5 tokens with their rollback, and the
+## growth to the next room.
+def test_shape_only_plans_match_execution_for_draft_rounds() -> Result[Void]
+  agree do |model, room| matches(Server.drafted_jobs([room / 2, room], [3, 5]), model, true) end
+end
+
 def test_shape_only_plans_match_split_execution() -> Result[Void]
   return ok() if !try Replicas.xla_present(Tensor.xla_device())
   devices = Tensor.xla_devices()

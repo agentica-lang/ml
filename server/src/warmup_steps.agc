@@ -6,6 +6,7 @@
 
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
+import Speculative from "pkg/transformers/speculative"
 
 ## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many
 ## graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).
@@ -23,7 +24,9 @@ end
 ## `width` rows whose prompts are `length` tokens (`decoded`) at the KV `room` it is logged with. Over a slot cache
 ## (`Serving.slotted?`, ml#557) of `slots` slots of `room` rows: the writes of a prompt of `tokens` into the first slot
 ## and into another (`SlotFill`), the decode step of `width` slots (`SlotDecode`), and `count` prompts of `tokens`
-## prefilled together into slots that hold caches (`SlotPrefill(count, tokens, slots, room)`, ml#587).
+## prefilled together into slots that hold caches (`SlotPrefill(count, tokens, slots, room)`, ml#587). A step of a
+## draft round (ml#603) over a cache of its own of `room` rows: `width` tokens, with the rollback after it for more than
+## one (`Verify(width, room)`).
 enum WarmJob
   Prefill(Int)
   Grow(Int, Int)
@@ -31,6 +34,7 @@ enum WarmJob
   SlotFill(Int, Int, Int)
   SlotDecode(Int, Int, Int)
   SlotPrefill(Int, Int, Int, Int)
+  Verify(Int, Int)
 end
 
 ## Warms up the decode batch widths a run takes (`Serving.widths`: powers of two up to the run's batch width
@@ -122,6 +126,21 @@ def prefill_jobs(g: Generate.Generator, limits: Serving.Limits, lengths: List[In
   }
 end
 
+## The jobs of the draft rounds over caches of their own in `rooms` (ml#603): the growth of each room to the next, and
+## per room a plain step and the steps of each of `widths` that fit in it, each with its rollback.
+def drafted_jobs(rooms: List[Int], widths: List[Int]) -> List[WarmJob]
+  sorted = rooms.sort
+  growths = (1...sorted.size).map { |i| WarmJob.Grow(sorted[i - 1], sorted[i]) }
+  steps = rooms.flat_map { |room| ([1] + widths).uniq.select { |w| w < room }.map { |w| WarmJob.Verify(w, room) } }
+  growths + steps
+end
+
+## The verify widths of a target whose draft proposes each of `lengths` ids: `k + 1` tokens for each `k` above 0.
+def verify_widths(lengths: List[Int]) -> List[Int] = lengths.select { |k| k > 0 }.map { |k| k + 1 }
+
+## The widths of the steps of a draft model: its catch-up steps (`Speculative.CATCH_UP`), one id among them.
+def draft_widths() -> List[Int] = Speculative.CATCH_UP
+
 def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
   case job
     WarmJob.Prefill(tokens) ->
@@ -157,7 +176,23 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
 
       Generate.close_slots(stepped.unwrap!.slots)
       ok()
+    WarmJob.Verify(width, room) -> verified(g, width, room)
   end
+end
+
+## The step of `width` zero ids over a cache of its own of `room` rows, whose prompt leaves room for them, then, for
+## more than one, the rollback to the prompt and one id, as a draft round keeps the ids it accepted.
+def verified(g: Generate.Generator, width: Int, room: Int) -> Result[Void]
+  prompt = room - width
+  held = try Generate.step(g, Generate.start(), List.repeat(0, prompt))
+  if width == 1
+    Generate.finish((try Generate.step(g, held.cache, [0])).cache)
+    return ok()
+  end
+
+  picked = try Generate.step_picks(g, held.cache, List.repeat(0, width))
+  Generate.finish(try Generate.rollback(g, picked.cache, prompt + 1))
+  ok()
 end
 
 ## `slots` with a prompt of `tokens` zero ids in its free `slot`; consumed, even when this fails.
@@ -229,6 +264,7 @@ def label(job: WarmJob) -> String
     WarmJob.SlotDecode(width, slots, room) -> "slot decode width=#{width} slots=#{slots} room=#{room}"
     WarmJob.SlotPrefill(count, tokens, slots, room) ->
       "slot prefill count=#{count} tokens=#{tokens} slots=#{slots} room=#{room}"
+    WarmJob.Verify(width, room) -> "verify width=#{width} room=#{room}"
   end
 end
 

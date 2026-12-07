@@ -82,6 +82,7 @@ export KvCache.finish
 export KvCache.rollback
 export KvCache.grow_plan
 export KvCache.grown
+export KvCache.rollback_plan
 export KvCache.grow_key
 export KvCache.padded_all
 
@@ -990,6 +991,7 @@ def shaped_step[M](
   room: Int,
   in_place: Bool,
   phase: Trace.Phase,
+  mode: Stepping.Head = Stepping.Head.Pick,
 ) -> Result[Trace.Compiled]
   step_plan(
     g,
@@ -1000,7 +1002,7 @@ def shaped_step[M](
     width,
     room,
     room,
-    Stepping.Head.Pick,
+    mode,
     in_place,
     phase,
   )

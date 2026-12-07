@@ -154,7 +154,7 @@ def generate[M](
     end
 
     current = history.last
-    cache = try KvDecoder.rollback(picked.cache, fed + v.matched)
+    cache = try KvDecoder.rollback(g.plans, picked.cache, fed + v.matched)
   end
 
   KvDecoder.finish(cache)
@@ -237,8 +237,12 @@ def drafting_step[M, D](
   after = settled(kept, picked.cache, v, k, config)
   # The last round needs no rollback: both caches are finished next.
   return ok(after) if v.stopped or after.out.size >= max_new
-  target = try finishing(KvDecoder.rollback(after.target, fed + v.matched), after.draft)
-  draft = try finishing(KvDecoder.rollback(after.draft, [after.draft.length, fed + v.matched].min.unwrap!), target)
+  target = try finishing(KvDecoder.rollback(g.plans, after.target, fed + v.matched), after.draft)
+  draft = try finishing(
+    KvDecoder.rollback(d.plans, after.draft, [after.draft.length, fed + v.matched].min.unwrap!),
+    target,
+  )
+
   ok(after.with(target: target, draft: draft))
 end
 
