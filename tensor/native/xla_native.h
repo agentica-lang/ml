@@ -255,6 +255,12 @@ an_term xla_stats(an_env *env);
 /* How many buffers are alive in the process, for a test. */
 an_term xla_buffers(an_env *env);
 
+/* The bytes of the buffers alive in the process, as `[live, peak, unknown]`: `live` is their sum (the size of
+   the dtype and dims for an upload, the plugin's own for the outputs of a run), `peak` the most `live` was
+   since the last call, which sets it to `live`, and `unknown` is 1 when a buffer whose size the plugin did not
+   tell lived since the last call (no figure counts it), else 0. It is not the exact memory of the device: a
+   buffer that a run took as a donated input counts until its handle is closed (`Lift.close`), together with
+   the output that reuses its memory. */
 an_term xla_buffer_bytes(an_env *env);
 
 /* How many programs the process has compiled (the misses of the cache), for a test. */

@@ -55,11 +55,12 @@ static char *opened_path;
 static int64_t opened_cpu_devices;
 static const PJRT_Api *initialized; /* the plugin whose Plugin_Initialize ran, under `open_lock` */
 static int64_t live_buffers; /* atomic: for a test (`xla_buffers`) */
-CC_LOCK_LEVEL(5) static pthread_mutex_t bytes_lock = PTHREAD_MUTEX_INITIALIZER;
+/* The bytes of the buffers alive (`xla_buffer_bytes`), all atomic and relaxed: a buffer is freed on finalizer paths,
+   which never block. The peak is raised by a compare-and-swap; a read is not one snapshot of the three. */
 static int64_t live_bytes;
 static int64_t peak_bytes;
-static int64_t unknown_bytes;
-static int64_t unknown_seen;
+static int64_t unknown_buffers; /* the buffers alive whose size the plugin did not tell */
+static int64_t unknown_seen;    /* 1 when a buffer of unknown size lived since the last read */
 
 /* What the host asked of the plugin since the process began, for the host-gap benchmark (`xla_stats`): the
    counts and the ns spent inside the plugin's calls. Atomic and relaxed, one clock read at each end of a call. */
@@ -119,7 +120,7 @@ struct buffer {
   int refs; /* atomic */
   PJRT_Buffer *b;
   int64_t device;
-  int64_t bytes;
+  int64_t bytes; /* -1 when not known */
 };
 
 /* A compiled program. The cache holds one count while it lists it, and each `Program` and `Call` one more. */
@@ -130,6 +131,7 @@ struct program {
   int64_t device;
   int64_t *parts; /* the devices of a program split over several (SPMD), `nparts` of them; NULL for one */
   size_t nparts;
+  int64_t *out_bytes; /* the bytes of each of the `outputs * max(nparts, 1)` outputs of a run, NULL until one ran; atomic */
   char *text; /* the key with `flags`, `len` bytes */
   size_t len;
   char *flags; /* the flags of Neuron's compiler it was compiled with, `flags_len` bytes */
@@ -237,49 +239,51 @@ static void buffer_drop(const PJRT_Api *a, PJRT_Buffer *pb) {
 static void buffer_release(struct buffer *b) {
   if (b == NULL || __atomic_sub_fetch(&b->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
   buffer_drop(loaded(), b->b);
-  pthread_mutex_lock(&bytes_lock);
   if (b->bytes < 0) {
-    unknown_bytes--;
+    __atomic_sub_fetch(&unknown_buffers, 1, __ATOMIC_RELAXED);
   } else {
-    live_bytes -= b->bytes;
+    __atomic_sub_fetch(&live_bytes, b->bytes, __ATOMIC_RELAXED);
   }
-  pthread_mutex_unlock(&bytes_lock);
   free(b);
   __atomic_sub_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
 }
 
-/* A new buffer of one count over `pb`, on the device of index `device`, or NULL. */
-static struct buffer *buffer_new(PJRT_Buffer *pb, int64_t device) {
-  struct buffer *b = (struct buffer *)malloc(sizeof *b);
+/* The bytes `pb` holds on its device, or -1 when the plugin does not tell. */
+static int64_t buffer_size(PJRT_Buffer *pb) {
   PJRT_Buffer_OnDeviceSizeInBytes_Args size = {.struct_size = PJRT_Buffer_OnDeviceSizeInBytes_Args_STRUCT_SIZE,
                                                .buffer = pb};
   PJRT_Error *err;
+
+  if (loaded()->PJRT_Buffer_OnDeviceSizeInBytes == NULL) return -1;
+  err = loaded()->PJRT_Buffer_OnDeviceSizeInBytes(&size);
+  if (err != NULL) {
+    char ignored[8];
+    message_of(loaded(), err, ignored, sizeof ignored);
+    return -1;
+  }
+  return size.on_device_size_in_bytes > INT64_MAX ? -1 : (int64_t)size.on_device_size_in_bytes;
+}
+
+/* A new buffer of one count over `pb`, on the device of index `device`, or NULL. `bytes` is its size when the caller
+   knows it (an upload: its dtype and dims; a copy: the source's), else -1 and the plugin is asked. */
+static struct buffer *buffer_new(PJRT_Buffer *pb, int64_t device, int64_t bytes) {
+  struct buffer *b = (struct buffer *)malloc(sizeof *b);
+  int64_t live, peak;
 
   if (b == NULL) return NULL;
   b->refs = 1;
   b->b = pb;
   b->device = device;
-  err = NULL;
-  if (loaded()->PJRT_Buffer_OnDeviceSizeInBytes != NULL)
-    err = loaded()->PJRT_Buffer_OnDeviceSizeInBytes(&size);
-  if (loaded()->PJRT_Buffer_OnDeviceSizeInBytes == NULL || err != NULL || size.on_device_size_in_bytes > INT64_MAX) {
-    if (err != NULL) {
-      char ignored[8];
-      message_of(loaded(), err, ignored, sizeof ignored);
-    }
-    b->bytes = -1;
-  } else {
-    b->bytes = (int64_t)size.on_device_size_in_bytes;
-  }
-  pthread_mutex_lock(&bytes_lock);
+  b->bytes = bytes >= 0 ? bytes : buffer_size(pb);
   if (b->bytes < 0) {
-    unknown_bytes++;
-    unknown_seen = 1;
+    __atomic_add_fetch(&unknown_buffers, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&unknown_seen, 1, __ATOMIC_RELAXED);
   } else {
-    live_bytes += b->bytes;
-    if (live_bytes > peak_bytes) peak_bytes = live_bytes;
+    live = __atomic_add_fetch(&live_bytes, b->bytes, __ATOMIC_RELAXED);
+    peak = __atomic_load_n(&peak_bytes, __ATOMIC_RELAXED);
+    while (live > peak && !__atomic_compare_exchange_n(&peak_bytes, &peak, live, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
   }
-  pthread_mutex_unlock(&bytes_lock);
   __atomic_add_fetch(&live_buffers, 1, __ATOMIC_RELAXED);
   stat_add(ST_BUFFERS, 1);
   return b;
@@ -294,6 +298,7 @@ static void program_release(struct program *p) {
     char ignored[8];
     message_of(loaded(), err, ignored, sizeof ignored);
   }
+  free(p->out_bytes);
   free(p->text);
   free(p->flags);
   free(p->donated);
@@ -920,6 +925,8 @@ static bool upload_buffer(an_env *env, const void *bytes, int dtype, const int64
   const PJRT_Api *a = loaded();
   struct buffer *b;
   PJRT_Error *err;
+  int64_t logical = 1;
+  size_t i;
 
   PJRT_Client_BufferFromHostBuffer_Args args = {
       .struct_size = PJRT_Client_BufferFromHostBuffer_Args_STRUCT_SIZE,
@@ -943,7 +950,8 @@ static bool upload_buffer(an_env *env, const void *bytes, int dtype, const int64
     *failure = pjrt_failed(env, err, "the upload failed");
     return false;
   }
-  b = buffer_new(args.buffer, device);
+  for (i = 0; i < rank; i++) logical *= dims[i];
+  b = buffer_new(args.buffer, device, logical * (int64_t)SIZES[dtype]);
   if (b == NULL) {
     buffer_drop(a, args.buffer);
     *failure = failed(env, "out of memory");
@@ -1233,7 +1241,7 @@ an_term xla_copy(an_env *env, struct xla_Buffer_state *b, int64_t device) {
   PJRT_Buffer_ReadyEvent_Args re = {.struct_size = PJRT_Buffer_ReadyEvent_Args_STRUCT_SIZE, .buffer = cp.dst_buffer};
   err = a->PJRT_Buffer_ReadyEvent(&re);
   if (err == NULL) err = await_event(re.event);
-  moved = err == NULL ? buffer_new(cp.dst_buffer, device) : NULL;
+  moved = err == NULL ? buffer_new(cp.dst_buffer, device, b->buffer->bytes) : NULL;
   if (moved == NULL) {
     buffer_drop(a, cp.dst_buffer);
     if (err != NULL) return pjrt_failed(env, err, "the copy failed");
@@ -1770,7 +1778,7 @@ static an_term execute_call(an_env *env, struct xla_Call_state *c, bool wait) {
   int64_t *kept, *on;
   size_t i, j, d, n, per, parts, nkept = 0;
   bool short_of_memory = false, donated, c_portable, keeping;
-  int64_t one;
+  int64_t one, *sizes, *measured = NULL;
   an_term term;
 
   if (c->ran) return failed(env, "a call runs once");
@@ -1856,18 +1864,37 @@ static an_term execute_call(an_env *env, struct xla_Call_state *c, bool wait) {
   if (!keeping) free(done);
   c_portable = c->program->device == ANY_DEVICE;
   xla_list_Buffer_begin(env, &list, n * parts);
+  sizes = __atomic_load_n(&c->program->out_bytes, __ATOMIC_ACQUIRE);
+  if (sizes == NULL) measured = (int64_t *)malloc((n * parts ? n * parts : 1) * sizeof *measured);
+  for (i = 0; measured != NULL && i < n * parts; i++) measured[i] = -1;
   for (i = 0; i < n * parts; i++) {
     struct buffer *b;
 
     if (outs[i] == NULL) continue;
-    b = buffer_new(outs[i], on[i / (n ? n : 1)]);
+    b = buffer_new(outs[i], on[i / (n ? n : 1)], sizes != NULL ? sizes[i] : -1);
     if (b == NULL) {
       buffer_drop(a, outs[i]);
       short_of_memory = true;
       continue;
     }
+    if (measured != NULL) measured[i] = b->bytes;
     xla_Buffer_new(env, &term)->buffer = b;
     xla_list_Buffer_push(env, &list, term);
+  }
+  /* The first run that tells every size keeps them with its program: the next runs ask the plugin nothing. */
+  for (i = 0; measured != NULL && i < n * parts; i++) {
+    if (outs[i] == NULL || measured[i] < 0) {
+      free(measured);
+      measured = NULL;
+    }
+  }
+  if (measured != NULL) {
+    int64_t *none = NULL;
+
+    if (!__atomic_compare_exchange_n(&c->program->out_bytes, &none, measured, false, __ATOMIC_RELEASE,
+                                     __ATOMIC_RELAXED)) {
+      free(measured);
+    }
   }
   free(outs);
   if (keeping) {
@@ -1958,17 +1985,16 @@ an_term xla_stats(an_env *env) {
 
 an_term xla_buffers(an_env *env) { return an_int(env, __atomic_load_n(&live_buffers, __ATOMIC_RELAXED)); }
 
+/* [live, peak, unknown]: the bytes of the buffers alive; the most they were since the last read (which sets the peak to
+   the live bytes); 1 when a buffer of a size the plugin did not tell lived since then, which no figure counts. */
 an_term xla_buffer_bytes(an_env *env) {
   xla_list_Int_builder out;
   int64_t live, peak, unknown;
 
-  pthread_mutex_lock(&bytes_lock);
-  live = live_bytes;
-  peak = peak_bytes;
-  unknown = unknown_seen;
-  peak_bytes = live_bytes;
-  unknown_seen = unknown_bytes > 0;
-  pthread_mutex_unlock(&bytes_lock);
+  live = __atomic_load_n(&live_bytes, __ATOMIC_RELAXED);
+  peak = __atomic_exchange_n(&peak_bytes, live, __ATOMIC_RELAXED);
+  if (peak < live) peak = live;
+  unknown = __atomic_exchange_n(&unknown_seen, __atomic_load_n(&unknown_buffers, __ATOMIC_RELAXED) > 0, __ATOMIC_RELAXED);
 
   xla_list_Int_begin(env, &out, 3);
   xla_list_Int_push(env, &out, live);

@@ -79,13 +79,17 @@ Auth is off by default, for a server behind a proxy or an app that does it. Ther
   that the network in front of the server is trusted. Without a key or `--no-auth` such a host is refused before
   anything loads, and `--no-auth` with a key is refused too.
 
-`--max-active` is how many sequences step at once (1 or more), `--max-batch` how many of the decode-ready ones share
-one graph (1 to 10, or up to 64 over the slot cache of XLA: `--max-active` at most `--max-batch`, no `--kv-blocks`), `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's
-capacity minus its one command), and `--max-queue-wait-ms` how many milliseconds a pending request may wait in the
-queue before admission (1 to 86,400,000, i.e. 24 h); the defaults are 2, 2, 4 and 30000 (30 s). A width is clamped to the live rows, so
+`--max-active` is how many sequences step at once (1 or more), `--max-batch` how many of the decode-ready ones share one
+graph (1 to 10, or up to 64 over the slot cache of XLA: `--max-active` at most `--max-batch`, no `--kv-blocks`),
+`--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's capacity minus its one command),
+and `--max-queue-wait-ms` how many milliseconds a pending request may wait in the queue before admission (1 to
+86,400,000, i.e. 24 h); the defaults are 2, 2, 4 and 30000 (30 s). A width is clamped to the live rows, so
 `--max-active` may be larger than `--max-batch`. The bounds are read once per process and checked before the model
 loads, except the width of the backend (`--max-batch` over 10 off the slots of XLA), which is refused once it has
-loaded; they are not per-request knobs. With `--warm-context` on a slot cache, the KV cache of `--max-batch` slots of that room is checked against the device's free memory before the warm-up (per device of a `--split`), and logged as `kv slots ...`; the server refuses to start when the one slot cache of the warm-up does not fit. Ten is the test case below, not a fixed deployment size.
+loaded; they are not per-request knobs. With `--warm-context` on a slot cache, the KV cache of `--max-batch` slots of
+that room is checked against the device's free memory, with 10% to spare for the steps' scratchpad, before the warm-up
+(per device of a `--split`), and logged as `kv slots ...`; the server refuses to start when the one slot cache of the
+warm-up does not fit. Ten is the test case below, not a fixed deployment size.
 
 `--kv-blocks N` (0 by default: a cache per sequence) keeps the KV of every sequence in one paged pool of `N` blocks of
 `--kv-block-size` tokens (16 by default), one of them the zero block. The answers are the same. A request is admitted
@@ -155,14 +159,16 @@ as `not_warmed_requests`, and a step whose plan is missing anyway fails with the
 
 `--warm-jobs N` (ml#547) runs each group of a replica's warm-up plans in up to `N` tasks at once before the replica's
 own task runs them in order. Each task compiles the plans of its job from shapes alone, on a generator of its own over
-the model (a model with states, such as Qwen3.5, runs the job instead), so its plans close with it; the replica's pass
-then takes the programs from xla.c's cache of the last 32 unheld programs when it still
-holds them, else from Neuron's compile cache (a load of seconds, not a compile of minutes); on another XLA device a
-group past 32 programs compiles again. Two tasks that need one program at once (a cache's growth) may both compile
-it. One replica's plans used to compile one at a time: this is what speeds up the cold start of `--split N`, whose
-one replica holds every core. The tasks hold no device memory, and the replica's pass runs one job at a time over one
-slot cache, so the warm-up's peak of device memory is the slot cache's (`--warm-context` and `--max-batch` set that),
-whatever `N` is. A task whose job fails is logged (`precompiling ...`) and leaves it to the replica's pass, which gives the error. `0`, the default, is
+the model, so its plans close with it; the replica's pass then takes the programs from xla.c's cache of the last 32
+unheld programs when it still holds them, else from Neuron's compile cache (a load of seconds, not a compile of
+minutes); on another XLA device a group past 32 programs compiles again. Two tasks that need one program at once (a
+cache's growth) may both compile it. One replica's plans used to compile one at a time: this is what speeds up the
+cold start of `--split N`, whose one replica holds every core. The tasks hold no device memory, and the replica's pass
+runs one job at a time, each slot job over an empty slot cache of its own that it closes as it ends, so the warm-up's
+peak of device memory is one slot cache (`--warm-context` and `--max-batch` set that), whatever `N` is. A model whose
+plans cannot be compiled from shapes (one with states, such as Qwen3.5) runs nothing ahead: its plans compile in the
+replica's pass, one job at a time, as with `--warm-jobs 1`. A task whose job fails is logged (`precompiling ...`) and
+leaves it to the replica's pass, which gives the error. `0`, the default, is
 on NeuronCores as many tasks as the machine (or its cgroup v2, whose page cache counts as used) holds once the models
 are loaded, about 4 CPUs and 4 GiB of free memory a compile (measured on Qwen3-8B with `--split 2`, where a
 `neuronx-cc` holds 2.5 to 2.7 GB; set `--warm-jobs` for a larger model), shared by the replicas, at least 1: 8 for one

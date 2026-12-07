@@ -316,20 +316,31 @@ def cache_rows(cache: Cache) -> Int
   Tensor.shape(cache.keys[0])[2]
 end
 
+## The plan that grows a cache of `rows` rows, whose tensors have `specs`, to `room`: compiled, or found in the plans of
+## `g`. `grown` asks it of the tensors it holds and a warm-up from shapes of the specs it would have.
+def grow_plan[M](g: Core[M], rows: Int, room: Int, specs: List[Trace.Spec], split: Bool) -> Result[Trace.Compiled]
+  Stepping.planned(
+    g.plans,
+    grow_key(rows, room, specs.size),
+    [],
+    [],
+    specs,
+    ->(xs: List[Tensor.Tensor]) { padded_all(xs, room, split) },
+  )
+end
+
 ## `cache` with its keys and values padded with zero rows to `room`, by a compiled plan of `g` (one per number of rows
 ## and room), so that the step that grows a cache takes the plan of its room, as the steps after it do. The cache passed
 ## in is consumed, even when this fails.
 def grown[M](g: Core[M], cache: Cache, room: Int) -> Result[Cache]
   return ok(cache) if not growable?(cache) or cache_rows(cache) >= room
   tensors = cache.keys + cache.values
-  key = "grow #{cache_rows(cache)} #{room} #{tensors.size}"
-  plan = Stepping.planned(
-    g.plans,
-    key,
-    [],
-    [],
+  plan = grow_plan(
+    g,
+    cache_rows(cache),
+    room,
     tensors.map { |t| Trace.spec_of(t) },
-    ->(xs: List[Tensor.Tensor]) { padded_all(xs, room, grouped?(Tensor.backend(tensors[0]))) },
+    grouped?(Tensor.backend(tensors[0])),
   )
 
   if not plan.ok?
@@ -661,7 +672,10 @@ def lanes?[M](g: Core[M]) -> Bool
 end
 
 ## The part of the key of a lane step's plan that follows `Stepping.plan_key(1, room, room, room, Head.Pick)`.
-def lane_tag(cache: Cache) -> String = " #{phase_of(cache)}#{LANE_SUFFIX}"
+def lane_tag(cache: Cache) -> String = lane_phase_tag(phase_of(cache))
+
+## The tag of the plans of a lane step in `phase`.
+def lane_phase_tag(phase: Trace.Phase) -> String = " #{phase}#{LANE_SUFFIX}"
 
 ## Whether `key` is the key of the plan of a lane step, which is always a decode step (a lane runs over a cache that
 ## holds a prompt).
@@ -1105,6 +1119,47 @@ def batch_pages[M](g: Core[M], pool: Pool, tables: List[Paged.Table]) -> Result[
   )
 end
 
+## The plan of a step with no input but the ids, the positions and the mask over a plain cache (`step_plan`), for a
+## warm-up from shapes: `specs` are those inputs, then the cache (none for a prompt), and `rows` the rows of the cache.
+def shaped_step[M](
+  g: Core[M],
+  specs: List[Trace.Spec],
+  rows: Int,
+  width: Int,
+  room: Int,
+  in_place: Bool,
+  phase: Trace.Phase,
+) -> Result[Trace.Compiled]
+  step_plan(
+    g,
+    specs,
+    Feed(rotary: none, splice: none, own: [], tag: ""),
+    false,
+    rows,
+    width,
+    room,
+    room,
+    Stepping.Head.Pick,
+    in_place,
+    phase,
+  )
+end
+
+## The plan of a lane step over a plain cache of `rows` rows that leaves `room` (`lane_plan`), for a warm-up from
+## shapes: `specs` are the head, the position, then the cache.
+def shaped_lane[M](g: Core[M], specs: List[Trace.Spec], rows: Int, room: Int) -> Result[Trace.Compiled]
+  lane_plan(
+    g,
+    specs,
+    Feed(rotary: none, splice: none, own: [], tag: ""),
+    rows,
+    room,
+    Stepping.Head.Pick,
+    true,
+    Trace.Phase.Decode,
+  )
+end
+
 private
 
 ## What `prefilled` gives: the step and how many tokens of the prompt it reused.
@@ -1343,31 +1398,25 @@ def advance[M](
   ok(Advanced(head: r.head, cache: r.cache.with(length: cache.length + n, delta: delta, fed: fed_ids), held: r.held))
 end
 
-## The graph of one step as a compiled function of its inputs on `Ggml` or `Xla`; `in_place` writes the new row with
-## `Tensor.set_rows`: into the cache's own tensors on `Ggml`, which come back as the keys and values of the new one, and
-## into the buffers of the cache on `Xla`, whose run consumes the old tensors. Its attention reads the first `reach`
-## rows of the cache. Each reach is a graph of its own, and a capacity keeps one: a step takes the graph of a larger reach when
-## there is one (its mask hides the rows after the length), and compiling the graph of a reach ends the graphs of the
-## smaller ones.
-def compiled_step[M](
+## The plan of a step of `width` tokens over a cache of `rows` rows that leaves `room` and reads `reach` of them, for
+## inputs of `specs` (the ids, positions and mask, the cache, then what `feed` adds): compiled, or found in the plans of
+## `g`. `compiled_step` asks it of the tensors it holds, and a warm-up from shapes of the specs it would have, so that
+## both name and trace the same plan. `carried` is a step fed the head of the one before.
+def step_plan[M](
   g: Core[M],
-  cache: Cache,
-  fed: List[Tensor.Tensor],
+  specs: List[Trace.Spec],
   feed: Feed,
+  carried: Bool,
+  rows: Int,
+  width: Int,
   room: Int,
   reach: Int,
   mode: Stepping.Head,
   in_place: Bool,
-  keep: Bool = false,
-) -> Result[Advanced]
+  phase: Trace.Phase,
+) -> Result[Trace.Compiled]
   s = g.stepper
-  args = fed + cache.keys + cache.values + cache.states + feed_args(feed)
-  # a step fed the head of the one before takes its id as a float on the device (`advance` with `token`)
-  carried = Tensor.dtype(fed[0]) == Tensor.Dtype.F32
-  rows = cache_rows(cache)
-  width = Tensor.shape(fed[0])[0]
   keys = Stepping.reaches(width, rows, room, reach, mode)
-  phase = phase_of(cache)
   # on XLA the phase is part of the key: a prompt and a step of one shape are two programs where the flags differ
   tag = case s.backend
     Tensor.Backend.Xla(_) -> feed.tag + " #{phase}"
@@ -1378,12 +1427,12 @@ def compiled_step[M](
     tag = tag + " carried"
   end
 
-  plan = try Stepping.planned(
+  Stepping.planned(
     g.plans,
     keys.key + tag,
     keys.ahead.map { |k| k + tag },
     keys.behind.map { |k| k + tag },
-    args.map { |t| Trace.spec_of(t) },
+    specs,
     ->(xs: List[Tensor.Tensor]) {
       split = xs.size - feed_args(feed).size
       seen = feed_traced(feed, xs.drop(split))
@@ -1416,6 +1465,42 @@ def compiled_step[M](
     },
     phase,
     checked: false,
+  )
+end
+
+## The graph of one step as a compiled function of its inputs on `Ggml` or `Xla`; `in_place` writes the new row with
+## `Tensor.set_rows`: into the cache's own tensors on `Ggml`, which come back as the keys and values of the new one, and
+## into the buffers of the cache on `Xla`, whose run consumes the old tensors. Its attention reads the first `reach`
+## rows of the cache. Each reach is a graph of its own, and a capacity keeps one: a step takes the graph of a larger reach when
+## there is one (its mask hides the rows after the length), and compiling the graph of a reach ends the graphs of the
+## smaller ones.
+def compiled_step[M](
+  g: Core[M],
+  cache: Cache,
+  fed: List[Tensor.Tensor],
+  feed: Feed,
+  room: Int,
+  reach: Int,
+  mode: Stepping.Head,
+  in_place: Bool,
+  keep: Bool = false,
+) -> Result[Advanced]
+  s = g.stepper
+  args = fed + cache.keys + cache.values + cache.states + feed_args(feed)
+  # a step fed the head of the one before takes its id as a float on the device (`advance` with `token`)
+  carried = Tensor.dtype(fed[0]) == Tensor.Dtype.F32
+  plan = try step_plan(
+    g,
+    args.map { |t| Trace.spec_of(t) },
+    feed,
+    carried,
+    cache_rows(cache),
+    Tensor.shape(fed[0])[0],
+    room,
+    reach,
+    mode,
+    in_place,
+    phase_of(cache),
   )
 
   outs = try Stepping.run_plan(g.plans, plan, args)
@@ -2136,6 +2221,74 @@ def lane_id(r: Xla.Reading, usable: Int) -> Result[List[Int]]
   ok([try Stepping.chosen([Tensor.Values.Float(values[0])], usable)])
 end
 
+## The plan of a lane step over a cache of `rows` rows that leaves `room`, for inputs of `specs` (the head, the position,
+## the cache, then what `feed` adds): compiled, or found in the plans of `g`. `lane_step` asks it of the tensors it holds
+## and a warm-up from shapes of the specs it would have, so that both name and trace the same plan.
+def lane_plan[M](
+  g: Core[M],
+  specs: List[Trace.Spec],
+  feed: Feed,
+  rows: Int,
+  room: Int,
+  mode: Stepping.Head,
+  in_place: Bool,
+  phase: Trace.Phase,
+) -> Result[Trace.Compiled]
+  s = g.stepper
+  keys = Stepping.reaches(1, rows, room, room, mode)
+  tag = feed.tag + lane_phase_tag(phase)
+  Stepping.planned(
+    g.plans,
+    keys.key + tag,
+    keys.ahead.map { |k| k + tag },
+    keys.behind.map { |k| k + tag },
+    specs,
+    ->(xs: List[Tensor.Tensor]) {
+      split = xs.size - feed_args(feed).size
+      seen = feed_traced(feed, xs.drop(split))
+      asked = case mode
+        Stepping.Head.Draw(k) -> Stepping.Head.Top(k)
+        _ -> mode
+      end
+
+      pick = try Tensor.full([1, 1], Tensor.Values.Float(1.0), Tensor.Dtype.F32, Tensor.backend(xs[0]))
+      rotary: Optional[Tensor.Tensor] = none
+      case seen.rotary
+        some(delta) -> rotary = some(try summed(xs[1], delta))
+        none -> nil
+      end
+
+      outs = try s.stepped.call(
+        s.traced.call(g.model),
+        Request(
+          usable: g.usable,
+          xs: [try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), xs[1], pick] + xs.take(split).drop(2),
+          room: room,
+          reach: room,
+          mode: asked,
+          in_place: in_place,
+          half: cache_dtype(s),
+          rotary: rotary,
+          splice: seen.splice,
+          split: grouped?(s.backend),
+        ),
+      )
+
+      one = try Tensor.full([1], Tensor.Values.Float(1.0), Tensor.Dtype.F32, Tensor.backend(xs[0]))
+      answered = case mode
+        Stepping.Head.Draw(k) -> [try Stepping.drawn(outs[0], k, seen.draw.unwrap!)] + outs.drop(1)
+        _ -> outs
+      end
+
+      next_at = try summed(xs[1], one)
+
+      ok(answered + [next_at])
+    },
+    phase,
+    checked: false,
+  )
+end
+
 ## One step of a lane over `carry` and the `head` of the step before, started and not waited for. The step reads the
 ## id as a float on the device, takes its position from `carry.at` and answers the next one, so no input is uploaded
 ## but the `draw` of a `Head.Draw`. The cache of `carry` is consumed (closed here), and `head` is only read: the lane
@@ -2178,57 +2331,15 @@ def lane_step[M](
 
   in_place = Stepping.in_place?(backend, cache.keys, 1, room)
   args = [head, carry.at] + cache.keys + cache.values + cache.states + feed_args(feed)
-  keys = Stepping.reaches(1, cache_rows(cache), room, room, mode)
-  tag = feed.tag + lane_tag(cache)
-  plan = Stepping.planned(
-    g.plans,
-    keys.key + tag,
-    keys.ahead.map { |k| k + tag },
-    keys.behind.map { |k| k + tag },
+  plan = lane_plan(
+    g,
     args.map { |t| Trace.spec_of(t) },
-    ->(xs: List[Tensor.Tensor]) {
-      split = xs.size - feed_args(feed).size
-      seen = feed_traced(feed, xs.drop(split))
-      asked = case mode
-        Stepping.Head.Draw(k) -> Stepping.Head.Top(k)
-        _ -> mode
-      end
-
-      pick = try Tensor.full([1, 1], Tensor.Values.Float(1.0), Tensor.Dtype.F32, Tensor.backend(xs[0]))
-      rotary: Optional[Tensor.Tensor] = none
-      case seen.rotary
-        some(delta) -> rotary = some(try summed(xs[1], delta))
-        none -> nil
-      end
-
-      outs = try s.stepped.call(
-        s.traced.call(g.model),
-        Request(
-          usable: g.usable,
-          xs: [try Tensor.to_dtype(xs[0], Tensor.Dtype.I32), xs[1], pick] + xs.take(split).drop(2),
-          room: room,
-          reach: room,
-          mode: asked,
-          in_place: in_place,
-          half: cache_dtype(s),
-          rotary: rotary,
-          splice: seen.splice,
-          split: grouped?(backend),
-        ),
-      )
-
-      one = try Tensor.full([1], Tensor.Values.Float(1.0), Tensor.Dtype.F32, Tensor.backend(xs[0]))
-      answered = case mode
-        Stepping.Head.Draw(k) -> [try Stepping.drawn(outs[0], k, seen.draw.unwrap!)] + outs.drop(1)
-        _ -> outs
-      end
-
-      next_at = try summed(xs[1], one)
-
-      ok(answered + [next_at])
-    },
+    feed,
+    cache_rows(cache),
+    room,
+    mode,
+    in_place,
     phase_of(cache),
-    checked: false,
   )
 
   if not plan.ok?

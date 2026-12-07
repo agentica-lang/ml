@@ -1476,6 +1476,7 @@ def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
   refused = Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 1), some(99), 3)
   try Test.error?(refused)
   try Test.assert(refused.message.start_with?("dev: "), refused.message)
+  try Test.eq(Server.with_headroom(Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 1)).bytes, 110)
   group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]))
   try Test.eq(Server.parts_of(group), 2)
   try Test.eq(Server.parts_of(Tensor.Backend.Reference), 1)

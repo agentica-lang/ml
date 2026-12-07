@@ -473,7 +473,7 @@ jobs:
           TENSOR_REQUIRE_XLA: '1'
         run: agentica test --max-steps 10000000 test/replicas_test.agc test/warmup_test.agc
 
-      - name: Test the server routes and the parallel warm-up on two XLA devices
+      - name: Test the server routes, the parallel warm-up and its memory on two XLA devices
         working-directory: server
         env:
           TENSOR_REQUIRE_XLA: '1'
@@ -482,7 +482,7 @@ jobs:
           set -- "$AGENTICA_ML_CACHE"/xla/*/pjrt_c_api_cpu_plugin.so
           test "$#" -eq 1 && test -f "$1"
           export AGENTICA_ML_NEURON_PLUGIN="$1"
-          agentica test --max-steps 10000000 test/xla_serve_test.agc test/warm_parallel_test.agc
+          agentica test --max-steps 10000000 test/xla_serve_test.agc test/warm_parallel_test.agc test/warm_bytes_test.agc
 
   # The libtorch backend of tensor/ (Backend.Torch) on Ubuntu's own libtorch-dev, the system package: the repository never
   # downloads or vendors libtorch. tools/build-torch.sh finds it, `agentica install` builds the optional native module,
