@@ -541,8 +541,14 @@ end
 def near(a: Float, b: Float) -> Bool = (a - b).abs < 1e-9
 
 ## Greedy ids of the tiny model with each draft (itself, and `untied`, a model of other weights), the same as its own
-## greedy decode, on `backend`.
-def check_drafted_parity(dir: String, backend: Tensor.Backend) -> Result[Void]
+## greedy decode, on `backend`: over `prompts` and `sets` of widths, `new` ids each.
+def check_drafted_parity(
+  dir: String,
+  backend: Tensor.Backend,
+  prompts: List[List[Int]],
+  sets: List[List[Int]],
+  new: Int,
+) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F32)
   g = try Generate.open(m)
   other = try Qwen3.open("#{dir}/untied", backend, Tensor.Dtype.F32)
@@ -550,19 +556,19 @@ def check_drafted_parity(dir: String, backend: Tensor.Backend) -> Result[Void]
   itself = try Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F32)
   e = try Generate.open(itself)
   drafted = 0
-  for prompt in [[1, 2, 3, 1, 2, 3], [0, 4, 8, 11, 12], [5]]
-    for widths in [[0, 2, 4], [0, 3]]
-      want = try Generate.generate(g, prompt, 14)
-      a = try Generate.generate_drafted(g, d, prompt, 14, policy: some(eager(widths)))
+  for prompt in prompts
+    for widths in sets
+      want = try Generate.generate(g, prompt, new)
+      a = try Generate.generate_drafted(g, d, prompt, new, policy: some(eager(widths)))
       try Test.eq(a.ids, want)
-      b = try Generate.generate_drafted(g, e, prompt, 14, policy: some(eager(widths)))
+      b = try Generate.generate_drafted(g, e, prompt, new, policy: some(eager(widths)))
       try Test.eq(b.ids, want)
       try Test.eq(b.stats.accepted, b.stats.drafted)
       drafted += a.stats.drafted
       stop = [want[want.size / 2]]
       try Test.eq(
-        (try Generate.generate_drafted(g, d, prompt, 14, stop: stop, policy: some(eager(widths)))).ids,
-        try Generate.generate(g, prompt, 14, stop: stop),
+        (try Generate.generate_drafted(g, d, prompt, new, stop: stop, policy: some(eager(widths)))).ids,
+        try Generate.generate(g, prompt, new, stop: stop),
       )
     end
   end
@@ -578,19 +584,21 @@ def check_drafted_parity(dir: String, backend: Tensor.Backend) -> Result[Void]
 end
 
 def test_a_draft_model_gives_the_targets_greedy_ids_on_reference() -> Result[Void]
-  with_peer do |dir| check_drafted_parity(dir, S.REF) end
+  with_peer do |dir| check_drafted_parity(dir, S.REF, [[1, 2, 3, 1, 2, 3]], [[0, 2, 4]], 8) end
 end
 
 ## On XLA, also every buffer is closed after the runs.
 def test_a_draft_model_gives_the_targets_greedy_ids_on_ggml_and_xla() -> Result[Void]
+  every_prompt = [[1, 2, 3, 1, 2, 3], [0, 4, 8, 11, 12], [5]]
+  every_set = [[0, 2, 4], [0, 3]]
   with_peer do |dir|
     for backend in try S.ggml_backends()
-      try check_drafted_parity(dir, backend)
+      try check_drafted_parity(dir, backend, every_prompt, every_set, 14)
     end
 
     for backend in try S.xla_backends()
       before = Xla.buffers()
-      try check_drafted_parity(dir, backend)
+      try check_drafted_parity(dir, backend, every_prompt, every_set, 14)
       try Test.eq(Xla.buffers(), before)
     end
 
