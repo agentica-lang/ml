@@ -17,7 +17,8 @@ Qwen3.8-Flash-Next and Qwen4 MoE, from safetensors or GGUF) has its forward and 
 `kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/src/kv.agc`; each model keeps its own
 forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
 `generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper` (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their
-`Generator`, `stepped` and `layer`. `Request.half` tells `stepped` the dtype a traced step keeps its cache in
+`Generator`, `stepped` and `layer`. The cache of one sequence (`Cache`), the rules over it and its growth and rollback
+are `kv_cache.agc`, which `KvDecoder` re-exports; the steps, lanes and the paged pool stay in `kv_decoder.agc`. `Request.half` tells `stepped` the dtype a traced step keeps its cache in
 (`KvDecoder.cache_dtype`): `F16` on ggml, `BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE
 keeps `F32` always. `Generate.open(m)` is the generator of a Qwen3 model, which
 holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and `Generate.generate(g, ids, max_new, stop,
