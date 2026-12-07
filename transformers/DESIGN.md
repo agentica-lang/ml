@@ -1000,32 +1000,41 @@ the glue that runs a round against two `KvDecoder.Core`s (`step`, `step_picks`, 
 
 **In the scheduler.** `Serving.start(..., draft: some(Serving.Draft(...)))` lends the scheduler a second generator (the
 server's `--draft-model`, opened on each replica's device: about 0.6 GB per core for Qwen3-0.6B FP8). Each live
-sequence keeps a `Spec`: the draft's cache and its own `SpecPolicy.State`, which outlives a pause. The run has one
-mode, `State.spec_paused`, from `SpecPolicy.paused?` over the live count (`active.size`), so every sequence drafts or
-none does:
+sequence keeps a `Spec`: the draft's cache, its own `SpecPolicy.State` (which outlives a pause) and its history after
+the last draft round. A round (`spec_round`) decides for every sequence at once:
 
-- Drafting (`drafted_round`): each prompt runs on a cache of its own (`prompts_run` with `own`, never into the slots),
-  then each sequence takes one `drafting_step` per round, with k from `choose` over the live count and the room of its
-  `max_new` (k 0 when the draft cannot hold the sequence: a plain step on its cache). The ids of the round go to the
-  consumer one by one (`settle_row`), so a stop id or `max_new` ends it as anywhere else; the room keeps k + 1 within
-  the ids left, so nothing past `max_new` is computed, and a stop id ends it before the id. A lone lane that cannot be
-  handed back runs to its end beside (`lane_pass`).
-- A pause (`spec_stopped`, above `max_streams`): the draft caches are finished (the next draft catches up in one
-  prompt step), and in a slotted run each cache goes into a free slot (`Generate.fill_slot`, as a prompt's does); the
-  round then runs as in a run without a draft, so batching, the slots and the slot lane are unchanged.
-- A resume (`spec_started`, at `resume_streams` or fewer): a lone lane gives its cache back (`lanes_suspended`), the
-  slot lane gives the slots back (`slot_unlane`, its ids in flight settled in order), and each sequence in a slot is
-  read back into a cache of its own (`Generate.slot_cache`: one gather per tensor, a plan per room and count of slots),
-  freeing the slot.
+- The live count (`active.size`) pauses the drafting through `SpecPolicy.paused?` (`spec_mode`, `State.spec_paused`):
+  above `max_streams`, back at `resume_streams` or fewer.
+- Below it each sequence picks k (`picked`: `choose` over the live count and its room, the ids left less one, 0 when
+  the draft model cannot hold the sequence). When one picks more than 0 the round drafts (`drafted_round`): the
+  prompts run on caches of their own (`prompts_run` with `own`, never into the slots), then each sequence takes one
+  `drafting_step` of its pick, kept within what is left. The ids go to the consumer one by one (`settle_row`), so a
+  stop id or `max_new` ends the sequence as anywhere else; the room keeps k + 1 within the ids left, so nothing past
+  `max_new` is computed, and a stop id ends it before the id. A lone lane that cannot be handed back runs to its end
+  beside (`lane_pass`).
+- When none picks more than 0, or the drafting paused, the round is a round without a draft (`undrafted_round`: the
+  slots and their lane, a lone lane, batches), and each policy counts a plain step (`observe` with 0), so its probes
+  come. A drafting sequence steps alone, which at k 0 loses to a batch of the slots or to a lane; this way drafting
+  never costs a plain round (`Stats.spec_plain_rounds`).
+- The sequences move between the two places only when that choice changes (`Stats.spec_handovers`). Into the place of a
+  run without a draft (`spec_stopped`): the draft caches are finished (the next draft catches up in one prompt step),
+  and in a slotted run each cache goes into a free slot (`Generate.fill_slot`, as a prompt's does); a sequence with no
+  position left fails alone. Out of it (`spec_started`): a lone lane gives its cache back (`lanes_suspended`), the slot
+  lane gives the slots back (`slot_unlane`, its ids in flight settled in order), and each sequence in a slot is read
+  back into a cache of its own (`Generate.slot_cache`: one gather and slice per tensor, at the padded capacity of its
+  next token, so its steps take the bucketed plans of such caches), freeing the slot.
 - A cancel, a stop, a gone consumer or a lost pool or slot cache finish the draft cache with the target's (`release`,
   `settle_row`); a failed round has consumed both, and fails its sequence alone. The scheduler is one task, so a
   command is heard between rounds, never inside one.
 
 Greedy only, as the server is: it refuses sampling. One device per model (a group, `--split`, is refused, as is a pool,
-`kv_blocks`). The verify step of k + 1 tokens and the draft's steps run on the sequence's own cache, so they are plans
-of their own per k and room: the warm-up does not compile them yet, and a server whose plans are sealed refuses a draft
-(`--compile-on-demand`). `Serving.Stats` counts the pauses and resumes, and over the rounds that drafted or might have
-the target steps, the ids, the drafts proposed and taken, the draft's steps and the two rates. The tests
-(`test/serving_draft_test.agc`) force each transition by the order of the requests (three that queue before the first
-round, two that arrive while the first one drafts) and check the counters, not the timing. Next: the warm-up of the
-verify and draft plans per k, a verify step over the slot cache, and the inf2 A/B at c1, c2 and c4.
+`kv_blocks`). A drafting sequence steps alone on its own cache, outside the slots: at two streams the slot lane serves
+each one faster, so the server pauses above one stream by default (`--draft-max-streams 1`), until the verify step runs
+in the slots. The verify step of k + 1 tokens, the draft's steps and the moves (`slots fill`, `slots read`) are plans of
+their own per k and room: the warm-up does not compile them yet, and a server whose plans are sealed refuses a draft
+(`--compile-on-demand`). `Serving.Stats` counts the pauses, resumes, plain rounds and handovers, and over the rounds
+that drafted the target steps, the ids, the drafts proposed and taken, the draft's steps and the two rates. The tests
+(`test/serving_draft_test.agc`) force each transition by the order of the requests: three that queue before the first
+round, or a long answer that the test cancels itself, so it is live whenever another request arrives. They check the
+counters, not the timing, and count the buffers of the idle server on XLA, which grow when a cache is not finished.
+Next: the warm-up of these plans per k, a verify step over the slot cache, and the inf2 A/B at c1, c2 and c4.
