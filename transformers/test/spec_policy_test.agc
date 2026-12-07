@@ -36,7 +36,21 @@ def test_check_refuses_bad_configs() -> Result[Void]
   try Test.error?(SpecPolicy.check(c.with(switch_margin: -0.1)))
   try Test.error?(SpecPolicy.check(c.with(probe_min: 0)))
   try Test.error?(SpecPolicy.check(c.with(probe_min: 9, probe_max: 8)))
-  Test.error?(SpecPolicy.check(c.with(resume_streams: 3)))
+  try Test.error?(SpecPolicy.check(c.with(resume_streams: 3)))
+  # Not a number and infinity fail every bound.
+  inf = Math.exp(1000.0)
+  nan = inf - inf
+  for bad in [nan, inf]
+    try Test.error?(SpecPolicy.check(c.with(verify_cost: [1.0, bad, 1.0])))
+    try Test.error?(SpecPolicy.check(c.with(draft_cost: bad)))
+    try Test.error?(SpecPolicy.check(c.with(decay: bad)))
+    try Test.error?(SpecPolicy.check(c.with(prior: bad)))
+    try Test.error?(SpecPolicy.check(c.with(weight: bad)))
+    try Test.error?(SpecPolicy.check(c.with(start_margin: bad)))
+    try Test.error?(SpecPolicy.check(c.with(switch_margin: bad)))
+  end
+
+  ok()
 end
 
 def test_a_fresh_state_predicts_from_the_prior() -> Result[Void]
@@ -169,10 +183,10 @@ def test_drafting_pauses_under_load_with_hysteresis() -> Result[Void]
   Test.eq(SpecPolicy.choose(never, SpecPolicy.open(never), 1, 100).k, 0)
 end
 
-## The next draw in 0..1 and the next seed.
+## The next seed and a draw in 0...10000 from its high bits (the low bits of this generator have short periods).
 def drawn(seed: Int) -> List[Int]
   next = (seed * 1103515245 + 12345) % 2147483648
-  [next, next % 10000]
+  [next, (next / 65536) % 10000]
 end
 
 ## The accepted prefix of `k` drafts under `sim`, and the next seed.
@@ -201,7 +215,9 @@ def simulated(c: SpecPolicy.Config, p: Float, streams: List[Int], steps: Int, se
   for n in 0...steps
     live = streams[n % streams.size]
     room = (n * 7) % 6
+    before = s
     s = SpecPolicy.choose(c, s, live, room)
+    try picked_by_rate(c, before, s, room)
     try Test.assert(c.widths.include?(s.k), "k #{s.k} is a width")
     try Test.assert(s.k <= room, "k #{s.k} fits the room #{room}")
     try Test.assert(s.k == 0 or live <= c.max_streams, "no draft above the stream limit")
@@ -215,10 +231,53 @@ def simulated(c: SpecPolicy.Config, p: Float, streams: List[Int], steps: Int, se
     ks = ks.push(s.k)
     took = accepted_by(sim, s.k)
     sim = Sim(p: p, seed: took.seed)
+    chosen = s
     s = SpecPolicy.observe(c, s, s.k, took.count)
+    try Test.assert(s.gap >= c.probe_min and s.gap <= c.probe_max, "gap #{s.gap}")
+    try Test.assert(!s.probing, "a probe ends with its round")
+    if chosen.k > 0
+      try Test.eq(s.idle, 0)
+    elsif chosen.paused
+      try Test.eq(s.idle, chosen.idle)
+    else
+      try Test.eq(s.idle, chosen.idle + 1)
+    end
   end
 
   ok(ks)
+end
+
+## That `after`, the pick of `choose` from `before` with `room`, follows the rule recomputed here: a probe is the
+## shortest width after `gap` idle steps, where the rule picks plain; otherwise the length moves from the incumbent (the
+## widest allowed width up to the last k) only to the best rate, and only when that beats the incumbent's by the margin.
+def picked_by_rate(c: SpecPolicy.Config, before: SpecPolicy.State, after: SpecPolicy.State, room: Int) -> Result[Void]
+  allowed = c.widths.select { |w| w <= room }.size
+  return Test.eq(after.k, 0) if after.paused or allowed < 2
+  rates = (0...allowed).map { |i| SpecPolicy.rate(c, before, i) }
+  incumbent = 0
+  for i in 0...allowed
+    if c.widths[i] <= before.k
+      incumbent = i
+    end
+  end
+
+  margin = c.switch_margin
+  if incumbent == 0
+    margin = c.start_margin
+  end
+
+  best = rates.max.unwrap!
+  bar = rates[incumbent] * (1.0 + margin)
+  if after.probing
+    try Test.eq(after.k, c.widths[1])
+    try Test.assert(before.idle >= before.gap, "a probe after its gap")
+    return Test.assert(incumbent == 0 and best <= bar, "a probe only where the rule keeps plain decoding")
+  end
+
+  j = c.widths.index(after.k).unwrap!
+  return Test.assert(best <= bar, "kept #{after.k}: no rate beats #{bar}, rates #{rates}") if j == incumbent
+  try Test.assert(rates[j] > bar, "moved to #{after.k} for a gain over the margin, rates #{rates}")
+  Test.assert(rates[j] >= best, "moved to the best rate, rates #{rates}")
 end
 
 def test_random_runs_keep_the_invariants_and_follow_the_acceptance() -> Result[Void]

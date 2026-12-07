@@ -1,21 +1,8 @@
-## The draft length of draft-model speculative decoding (ml#603, `transformers/DESIGN.md`, "Draft-model speculation"):
-## how many tokens the draft proposes before the next target step, from the acceptance seen so far and the number of
-## streams decoding. A pure function over plain data, like `decode_core.agc`: it does no I/O and calls no backend.
-##
-## `k` is one of `Config.widths`, the draft lengths whose verify step (k + 1 tokens) has a compiled plan; 0 is a plain
-## step. The pick maximizes the expected tokens per unit of step cost, and changes only on a clear gain (hysteresis):
-##
-## - the acceptance of draft position i (given every position before it was accepted) is a count decayed by `decay` at
-##   every verify step, shrunk to `prior` with the weight `weight`: a position no verify reaches any more drifts back to
-##   the prior instead of keeping an old estimate;
-## - the expected tokens of a step of length k are 1 + p1 + p1 p2 + ... + p1 ... pk, and its cost is
-##   `verify_cost[k]` plus k draft steps of `draft_cost` (both relative to a plain target step);
-## - the pick leaves plain decoding only for a gain over `start_margin`, and moves between lengths only for a gain over
-##   `switch_margin`;
-## - in plain decoding a probe of the shortest length runs after `gap` plain steps, so the acceptance of the text stays
-##   known: the gap doubles from `probe_min` to `probe_max` after a probe that was not accepted whole, and goes back to
-##   `probe_min` after one that was;
-## - drafting pauses when more than `max_streams` streams decode, and resumes when `resume_streams` or fewer do.
+## The draft length of draft-model speculative decoding (ml#603): k among `Config.widths` (0 is a plain step) from the
+## decayed acceptance of each draft position and the streams decoding, with hysteresis. A pure function over plain data,
+## like `decode_core.agc`; `transformers/DESIGN.md`, "Draft-model speculation", has the rules.
+
+FINITE_MAX = 1.0e308
 
 ## The knobs. `widths` start at 0 and ascend; `verify_cost[i]` is the cost of the verify step of `widths[i]` relative
 ## to a plain step (1.0 for k 0); `draft_cost` is the cost of one draft step relative to a plain target step. `config`
@@ -63,12 +50,24 @@ def check(c: Config) -> Result[Void]
     return error("one verify cost per draft width, got #{c.verify_cost.size} for #{c.widths.size}")
   end
 
-  return error("the verify costs must be positive, got #{c.verify_cost}") if c.verify_cost.any? { |x| x <= 0.0 }
-  return error("the draft cost must be 0 or more, got #{c.draft_cost}") if c.draft_cost < 0.0
-  return error("the decay must be in (0, 1], got #{c.decay}") if c.decay <= 0.0 or c.decay > 1.0
-  return error("the prior must be in [0, 1], got #{c.prior}") if c.prior < 0.0 or c.prior > 1.0
-  return error("the prior weight must be positive, got #{c.weight}") if c.weight <= 0.0
-  return error("the margins must be 0 or more") if c.start_margin < 0.0 or c.switch_margin < 0.0
+  # Each test is written so that NaN fails it: a comparison with NaN is false.
+  if !c.verify_cost.all? { |x| x > 0.0 and x < FINITE_MAX }
+    return error("the verify costs must be positive, got #{c.verify_cost}")
+  end
+
+  if !(c.draft_cost >= 0.0 and c.draft_cost < FINITE_MAX)
+    return error("the draft cost must be 0 or more, got #{c.draft_cost}")
+  end
+
+  return error("the decay must be in (0, 1], got #{c.decay}") if !(c.decay > 0.0 and c.decay <= 1.0)
+  return error("the prior must be in [0, 1], got #{c.prior}") if !(c.prior >= 0.0 and c.prior <= 1.0)
+  return error("the prior weight must be positive, got #{c.weight}") if !(c.weight > 0.0 and c.weight < FINITE_MAX)
+  if !(
+    c.start_margin >= 0.0 and c.start_margin < FINITE_MAX and c.switch_margin >= 0.0 and c.switch_margin < FINITE_MAX
+  )
+    return error("the margins must be finite and 0 or more")
+  end
+
   return error("the probe gaps need 1 <= probe_min <= probe_max") if c.probe_min < 1 or c.probe_max < c.probe_min
   if c.resume_streams < 0 or c.resume_streams > c.max_streams
     return error("resume_streams must be in 0..#{c.max_streams}, got #{c.resume_streams}")
