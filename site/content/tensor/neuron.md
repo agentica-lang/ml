@@ -111,6 +111,8 @@ TENSOR_REQUIRE_XLA=1 timeout 2400 agentica test --max-steps 200000000 --only xla
 
 Speculative decoding (`Generate.generate_speculative`: drafts from the prompt and the answer so far, checked in one step of the model) gives the ids of greedy decoding. `tools/speculative_check.agc DIR xla` checks that on a Qwen3 checkpoint and prints how many drafts were accepted and the speed of both. On the CPU plugin with Qwen3-0.6B and 16 new tokens the ids match greedy.
 
+Draft-model speculation (`Generate.generate_drafted`: a small model of the same tokens drafts, the target checks its drafts in one step) runs on XLA too; `tools/draft_check.agc TARGET_DIR DRAFT_DIR xla` checks it on a real pair. The server does not use it yet ([ml#603](https://github.com/agentica-lang/ml/issues/603)).
+
 ## Serve on Neuron
 
 The chat server of the `server` package (its README has the routes and the options) is meant to serve a Qwen3 model on the NeuronCores with `--backend xla`: one replica per core that `NEURON_RT_VISIBLE_CORES` shows, each a copy of the model with its own scheduler, and the requests go round them in turn. A NeuronCore takes one process, so one server process holds both cores. From the `server` folder, with the variables set and both cores visible:

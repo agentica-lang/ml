@@ -955,15 +955,20 @@ or after the last draft (the bonus id); a stop id ends the sequence before it. A
 
 **Greedy exactness.** Every id given out is the target's greedy pick after the ids before it: an accepted draft equals
 that pick, and the id after it is the pick itself. So the ids are those of `KvDecoder.generate` with no sampling,
-whatever the draft proposes; a bad draft costs time, never a different id. A pick in a step of k + 1 tokens may differ
-from a one-token step at a near tie, as for the n-gram drafts (#478); the tests compare the ids on the reference
-backend, the XLA CPU plugin and ggml. Sampling (the rejection-sampling form) is not done.
+whatever the draft proposes; a bad draft costs time, never a different id. That is exact in F32, and in BF16 up to
+near ties of a wider step (#478): a pick in a step of k + 1 tokens may differ from a one-token step's at a near tie, as
+for the n-gram drafts. On the XLA CPU plugin, Qwen3-0.6B with n-gram drafts of 4 on a prose prompt left greedy at id 41
+of 64 in BF16 and matched all 64 in F32 (`tools/draft_check.agc`; the F32 pair with a draft model did not fit a 4 GB
+cap). The tests compare the ids on the reference backend, the XLA CPU plugin and ggml. Sampling (the
+rejection-sampling form) is not done.
 
 **Rollback.** The verify step writes k + 1 rows; the target keeps the history's length (`rollback`, which zeroes the
-rows after it and keeps the capacity). The draft's cache holds a prefix of the history and catches up lazily: the first
-draft step of a round feeds every id it lacks (`step_picks` over them: the prompt at first, the target's last pick, or
-the ids of plain rounds), then one id per step. After a round it keeps `min(its length, the old history + accepted)`
-rows. Both caches are consumed on an error, as a cache is.
+rows after it and keeps the capacity). The draft's cache holds a prefix of the history and catches up lazily before it
+drafts: the prompt in one step at first, then the ids it lacks (the target's last pick, the last draft after a round
+taken whole, the ids of plain rounds) in steps of 4, 2 and 1 ids, so a catch-up after many plain rounds compiles no new
+width; then one id per step. After a round it keeps `min(its length, the old history + accepted)` rows. The round that
+fills `max_new` rolls back nothing. Both caches are consumed on an error, as a cache is. Text only: there is no
+`sight`.
 
 **The policy** (`spec_policy.agc`, pure, tested without a device by `test/spec_policy_test.agc`). `choose(config, state,
 streams, room)` gives k among `Config.widths` (0, 2 and 4 by default), and `observe(config, state, drafted, accepted)`
@@ -973,7 +978,7 @@ counts decayed by 0.8 at every round, shrunk to a prior of 0.6. A step of length
 0.12: a memory-bound step). It picks the best expected ids per cost, with hysteresis: leaving plain decoding needs a gain
 of 10%, moving between lengths 3%. In plain decoding a probe of the shortest length runs after 8 plain steps, the gap
 doubling to 128 after a probe that was not accepted whole and back to 8 after one that was, so the acceptance of the
-text stays known. Drafting pauses when more than `max_streams` (2) streams decode and resumes at `resume_streams` (1) or
+text stays known; the pick after a probe starts from plain decoding again, with its margin. Every knob must be finite. Drafting pauses when more than `max_streams` (2) streams decode and resumes at `resume_streams` (1) or
 fewer: at c64 a step is compute-bound, and the slot lane stays as it is. `room` (the ids left, less one) caps k.
 
 **Stats.** `Speculative.Stats`: target steps (the prompt's included), drafted, accepted, `accept_rate`, the draft steps,
@@ -992,5 +997,5 @@ it is a function over plain data beside `DecodeCore`, which a Lean model can tra
 is the glue that runs them against two `KvDecoder.Core`s (`step`, `step_picks`, `rollback`), as `decode_lane.agc` runs
 `DecodeCore`. The next steps keep that split: in the server the draft is a second generator with its own weights and
 cache (about 0.6 GB per core for Qwen3-0.6B FP8), the verify step a plan per width and room over the slot cache, and the
-policy's state one per sequence with the stream count from the scheduler. The draft's catch-up must take a fixed width
-there too (1, 2, or the prompt bucket after a pause).
+policy's state one per sequence with the stream count from the scheduler. The catch-up widths (4, 2, 1) and the prompt
+bucket of the draft are warmed as well.
