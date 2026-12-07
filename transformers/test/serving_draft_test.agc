@@ -158,8 +158,8 @@ def test_clients_arriving_mid_draft_pause_it_until_they_end_on_ggml_or_reference
 end
 
 ## With a policy of one stream on three slots: A drafts alone, B pauses it (A goes into a slot), B ends and A drafts
-## again (its slot is read back and freed), then C and D pause it again, three live in three slots, and the test
-## cancels A. A slot that a resume did not free leaves no slot for D.
+## again (its slot is read back and freed), then C and D pause it again, three live in three slots; once they end A
+## drafts alone again, and the test cancels it. A slot that a resume did not free leaves no slot for D.
 def test_a_pause_a_resume_and_a_pause_again_reuse_the_freed_slots_on_ggml_or_reference_and_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try backends()
@@ -181,6 +181,9 @@ def test_a_pause_a_resume_and_a_pause_again_reuse_the_freed_slots_on_ggml_or_ref
       try Serving.submit(server, [4, 4, 9], 5, [], c)
       try Serving.submit(server, [2, 6], 5, [], d)
       got = [try collect(c), try collect(d)]
+      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_resumes >= 2 }, "the second resume")
+      drafted = (try Serving.stats(server)).spec_target_steps
+      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps > drafted }, "a draft round after it")
       try Serving.cancel(server, a)
       got_a = try until_failed(a, "cancelled")
       stats = try ended(server, 3)
@@ -189,8 +192,7 @@ def test_a_pause_a_resume_and_a_pause_again_reuse_the_freed_slots_on_ggml_or_ref
       try close_pair(pair, before)
       try Test.eq(got, want)
       try Test.eq(stats.spec_pauses, 2)
-      # once C and D end, A alone resumes again unless the cancel lands first: one resume, or two
-      try Test.assert(stats.spec_resumes == 1 or stats.spec_resumes == 2, "#{stats.spec_resumes} resumes")
+      try Test.eq(stats.spec_resumes, 2)
       try Test.eq(stats.failed_requests, 0)
     end
 
