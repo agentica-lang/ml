@@ -192,7 +192,9 @@ end
 ##   step, also counted in `decode_steps`), `spec_tokens` (the ids they gave), `spec_drafted` and `spec_accepted` (the
 ##   draft ids proposed and taken), `spec_draft_steps` (the steps of the draft model), `spec_accept_rate`
 ##   (`spec_accepted / spec_drafted`) and `spec_steps_per_token` (`spec_target_steps / spec_tokens`; 1.0 is plain
-##   decoding), 0 when there is nothing to divide.
+##   decoding), 0 when there is nothing to divide; `spec_plain_rounds`, the rounds at or below `max_streams` that ran as
+##   without a draft because no sequence picked a draft length above 0, and `spec_handovers`, the times the sequences
+##   moved between caches of their own (drafting) and the place of a run without a draft (the slots, a lane).
 struct Stats
   lane_opens: Int = 0
   lane_handovers: Int = 0
@@ -238,6 +240,8 @@ struct Stats
   spec_draft_steps: Int = 0
   spec_accept_rate: Float = 0.0
   spec_steps_per_token: Float = 0.0
+  spec_plain_rounds: Int = 0
+  spec_handovers: Int = 0
 end
 
 ## One step of the scheduler, for its debug line: a `prefill` or a `decode`, the rows it ran (`rows` of a graph of
@@ -642,6 +646,9 @@ end
 struct Spec
   draft: Generate.Cache
   policy: SpecPolicy.State
+  ## The prompt and the ids after the last draft round, kept so that the next one does not join them again; stale (and
+  ## joined again) after the rounds without a draft.
+  history: List[Int] = []
 end
 
 ## A waiting request, its submission timestamp, and the monotonic millisecond deadline after which it expires.
@@ -671,6 +678,9 @@ struct State
   slot_lane: Optional[Generate.SlotLane] = none
   ## With a draft model: the live count stopped the drafting (`spec_mode`).
   spec_paused: Bool = false
+  ## With a draft model: the sequences are where a run without one keeps them (the slots, a lane), their draft caches
+  ## finished, because the drafting paused or no sequence drafts this round (`spec_round`).
+  spec_plain: Bool = false
 end
 
 ## What one batch of a round leaves: the sequences after settling every row, how many of the batch ended, updated
@@ -1156,13 +1166,15 @@ end
 ## step is issued cannot be handed back (`Generate.lane_suspendable?`): it runs to its end beside the others.
 def round(a: Args, st: State) -> State
   case a.draft
-    some(d) ->
-      st = spec_mode(a, d, st)
-      return st if st.broken.some?
-      return drafted_round(a, d, st) if !st.spec_paused
+    some(d) -> return spec_round(a, d, st)
     none -> nil
   end
 
+  undrafted_round(a, st)
+end
+
+## A round as a run without a draft model takes it (see `round`).
+def undrafted_round(a: Args, st: State) -> State
   return slot_round(a, st) if a.slot_lane
   return plain_round(a, st) if !a.lanes
   st = laned_start(a, unlaned(a, st))
@@ -1175,24 +1187,80 @@ def round(a: Args, st: State) -> State
   after.with(active: after.active + stepped.active)
 end
 
-## `st` in the mode its live count asks of a run with the draft model `d` (`SpecPolicy.paused?`, with its hysteresis):
-## above `max_streams` the drafting pauses and the sequences go on as in a run without one (`spec_stopped`); at
-## `resume_streams` or fewer it goes on (`spec_started`). Counted in `Stats.spec_pauses` and `spec_resumes`.
-def spec_mode(a: Args, d: Draft, st: State) -> State
-  paused = SpecPolicy.paused?(d.policy, st.spec_paused, st.active.size)
-  return st if paused == st.spec_paused
-  if paused
-    after = spec_stopped(a, st)
-    return after.with(spec_paused: true, stats: after.stats.with(spec_pauses: after.stats.spec_pauses + 1))
+## A round of a run with the draft model `d`. The live count pauses the drafting (`spec_mode`); below it each sequence
+## picks its draft length (`picked`). When one picks more than 0 the sequences step on caches of their own
+## (`drafted_round`), else the round runs as in a run without a draft (`undrafted_round`: the slots and their lane, or a
+## lone lane, which drafting never beats at k 0) and each policy counts a plain step. The sequences move between the
+## two places only when the choice changes (`spec_started`, `spec_stopped`, counted in `Stats.spec_handovers`).
+def spec_round(a: Args, d: Draft, st: State) -> State
+  st = picked(d, spec_mode(d, st))
+  drafting = !st.spec_paused and st.active.any? { |r| r.fed and r.spec.unwrap!.policy.k > 0 }
+  if drafting
+    if st.spec_plain
+      st = handed(spec_started(a, st)).with(spec_plain: false)
+      return st if st.broken.some?
+    end
+
+    return drafted_round(a, d, st)
   end
 
-  after = spec_started(a, st)
-  after.with(spec_paused: false, stats: after.stats.with(spec_resumes: after.stats.spec_resumes + 1))
+  if !st.spec_plain
+    st = handed(spec_stopped(a, st)).with(spec_plain: true)
+    return st if st.broken.some?
+  end
+
+  after = undrafted_round(a, st)
+  return after if st.spec_paused
+  active = after.active.map do |r|
+    sp = r.spec.unwrap!
+    r.with(spec: some(sp.with(policy: SpecPolicy.observe(d.policy, sp.policy, 0, 0))))
+  end
+
+  after.with(active: active, stats: after.stats.with(spec_plain_rounds: after.stats.spec_plain_rounds + 1))
+end
+
+def handed(st: State) -> State = st.with(stats: st.stats.with(spec_handovers: st.stats.spec_handovers + 1))
+
+## `st` with the pause of drafting its live count asks of the draft model `d` (`SpecPolicy.paused?`, with its
+## hysteresis): above `max_streams` it pauses, at `resume_streams` or fewer it goes on. Counted in `Stats.spec_pauses`
+## and `spec_resumes`.
+def spec_mode(d: Draft, st: State) -> State
+  paused = SpecPolicy.paused?(d.policy, st.spec_paused, st.active.size)
+  return st if paused == st.spec_paused
+  return st.with(spec_paused: true, stats: st.stats.with(spec_pauses: st.stats.spec_pauses + 1)) if paused
+
+  st.with(spec_paused: false, stats: st.stats.with(spec_resumes: st.stats.spec_resumes + 1))
+end
+
+## `st` where each sequence whose prompt ran holds the pick of its policy (`SpecPolicy.choose` over the live count and
+## the ids it has left, less one; 0 when the draft model cannot hold the sequence), unless the drafting paused.
+def picked(d: Draft, st: State) -> State
+  return st if st.spec_paused
+  streams = st.active.size
+  active = st.active.map { |r| picked_row(d, r, streams) }
+
+  st.with(active: active)
+end
+
+## `r` with the pick of its policy among `streams` live, once its prompt ran.
+def picked_row(d: Draft, r: Live, streams: Int) -> Live
+  return r if !r.fed
+  sp = r.spec.unwrap!
+  chosen = SpecPolicy.choose(d.policy, sp.policy.with(paused: false), streams, room_of(d, r))
+  r.with(spec: some(sp.with(policy: chosen)))
+end
+
+## The draft ids `r` may take in a round: the ids it has left, less one (so that the round ends within `max_new`), 0
+## when the draft model cannot hold the sequence.
+def room_of(d: Draft, r: Live) -> Int
+  return 0 if r.want.prompt.size + r.want.max_new - 1 > d.generator.model.config.max_position_embeddings
+  r.want.max_new - r.ids.size - 1
 end
 
 ## `st` where every sequence stopped drafting: its draft cache is finished (the next draft catches up in one step), its
 ## policy's state is kept, and in a slotted run its cache goes into a free slot (`Generate.fill_slot`), as a prompt's
-## does, so the steps after are those of the slots. A write that fails lost the slots.
+## does, so the steps after are those of the slots. A sequence with no position left for its next id fails alone, as
+## its next step would; a write that fails lost the slots.
 def spec_stopped(a: Args, st: State) -> State
   active = st.active.map do |r|
     draft_ended(r)
@@ -1204,13 +1272,26 @@ def spec_stopped(a: Args, st: State) -> State
 
   return st.with(active: active) if st.slots.none?
   q = st.slots.unwrap!
-  for i in 0...active.size
+  stats = st.stats
+  i = 0
+  while i < active.size
     r = active[i]
-    next if !r.fed or r.slot >= 0 or r.lane.some?
+    if !r.fed or r.slot >= 0 or r.lane.some?
+      i += 1
+      next
+    end
+
+    if !Generate.check_ids(a.g, r.cache.length, [r.last]).ok?
+      Generate.finish(r.cache)
+      active = fail_row(r, "serving: the sequence has no position left for its next id", i, active)
+      stats = stats.with(failed_requests: stats.failed_requests + 1)
+      next
+    end
+
     slot = Generate.free_slot(q)
     if slot < 0
       why = "serving: no free slot for a sequence that stops drafting (a bug of the bookkeeping)"
-      return lost(a, st.with(active: active, slots: some(q)), why)
+      return lost(a, st.with(active: active, slots: some(q), stats: stats), why)
     end
 
     case Generate.fill_slot(a.g, q, slot, r.cache)
@@ -1220,12 +1301,14 @@ def spec_stopped(a: Args, st: State) -> State
       error(e) ->
         Generate.finish(r.cache)
         Generate.close_slots(q)
-        kept = st.with(active: active.set(i, r.with(cache: Generate.start())), slots: none)
+        kept = st.with(active: active.set(i, r.with(cache: Generate.start())), slots: none, stats: stats)
         return lost(a, kept, "serving: the slots are lost: #{e.message}")
     end
+
+    i += 1
   end
 
-  st.with(active: active, slots: some(q))
+  st.with(active: active, slots: some(q), stats: stats)
 end
 
 ## `st` where every sequence may draft again: a lane gives its sequence back where it can (`lanes_suspended`), the slot
@@ -1260,7 +1343,6 @@ end
 ## give its sequence back takes its next id (`lane_pass`).
 def drafted_round(a: Args, d: Draft, st: State) -> State
   st = prompts_run(a, st, true)
-  streams = st.active.size
   laned = st.active.select { |r| r.lane.some? }
   plain = st.active.select { |r| r.lane.none? }
   stepped = st
@@ -1278,7 +1360,7 @@ def drafted_round(a: Args, d: Draft, st: State) -> State
       next
     end
 
-    settled = drafted_row(a, d, i, active, stats, streams)
+    settled = drafted_row(a, d, i, active, stats)
     active = settled.active
     i = settled.next
     stats = settled.stats
@@ -1293,24 +1375,29 @@ def drafted_round(a: Args, d: Draft, st: State) -> State
   stepped.with(active: kept, stats: stats, ended: ended)
 end
 
-## One round of draft-model speculation (`Speculative.drafting_step`) of the sequence at `i`, with `streams` live: the
-## policy picks the draft length (0 when the draft model cannot hold the sequence), and each id the round gives goes to
-## the consumer in turn (`settle_row`), then the end when a stop id ended it. The room of the pick (the ids left, less
+## One round of draft-model speculation (`Speculative.drafting_step`) of the sequence at `i`, of the length its policy
+## picked (`picked`, kept within what is left), and each id the round gives goes to the consumer in turn (`settle_row`), then the end when a stop id ended it. The room of the pick (the ids left, less
 ## one) keeps every id within `max_new`. A step that fails consumed both caches: the sequence fails.
-def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: Stats, streams: Int) -> Settled
+def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: Stats) -> Settled
   r = active[i]
   sp = r.spec.unwrap!
-  room = 0
-  if r.want.prompt.size + r.want.max_new - 1 <= d.generator.model.config.max_position_embeddings
-    room = r.want.max_new - r.ids.size - 1
+  # a pick made before a lane gave back the ids it ran ahead may no longer fit what is left
+  room = room_of(d, r)
+  chosen = sp.policy
+  if chosen.k > room
+    chosen = chosen.with(k: d.policy.widths.select { |w| w <= room }.max.unwrap_or(0))
   end
 
-  chosen = SpecPolicy.choose(d.policy, sp.policy.with(paused: false), streams, room)
+  history = sp.history
+  if history.size != r.want.prompt.size + r.ids.size
+    history = r.want.prompt + r.ids
+  end
+
   run = Speculative.Drafting(
     target: r.cache,
     draft: sp.draft,
     out: r.ids,
-    history: r.want.prompt + r.ids,
+    history: history,
     policy: chosen,
     steps: 0,
     draft_steps: 0,
@@ -1360,7 +1447,7 @@ def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: Stats, str
     ids = ids.push(r.want.stop[0])
   end
 
-  live = active.set(i, r.with(spec: some(Spec(draft: after.draft, policy: after.policy))))
+  live = active.set(i, r.with(spec: some(Spec(draft: after.draft, policy: after.policy, history: after.history))))
   settled = Settled(active: live, next: i + 1, removed: false, stats: next_stats)
   ended: List[Ended] = []
   for id in ids

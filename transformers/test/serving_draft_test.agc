@@ -1,9 +1,12 @@
 ## The scheduler of `serving.agc` with a draft model (ml#603), on ggml (the reference backend without it) and the XLA
 ## CPU plugin: the target `tiny` of `qwen_peer.py` drafted by `untied` (other weights, so some drafts are refused) or by
 ## itself (every draft taken), and `roomy` drafted by itself for the long answers. Every answer is the target's
-## standalone greedy ids; the transitions (a pause above two streams, the slots taking over, the resume, a cancel, a
-## gone client and a stop during draft rounds) are forced by the order of the requests and checked on the counters of
-## `Serving.Stats`, never on timing. On XLA no buffer stays alive. Run from `transformers/`.
+## standalone greedy ids. The transitions (a pause above the streams of the policy, the slots taking over, the resume,
+## a round where no sequence drafts, a cancel, a gone client and a stop during draft rounds) are forced by the order of
+## the requests: requests queued before the first round, or a long answer that the test cancels itself, so none can end
+## before the next request arrives; the counters of `Serving.Stats` check them. On XLA the buffers are counted while the
+## server is up and idle, right after the answers ended, so a cache that is not finished shows. Run from
+## `transformers/`.
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
@@ -15,7 +18,16 @@ import Xla from "pkg/tensor/xla"
 
 TIMEOUT_MS = 60000
 
-## One client, alone, drafts and hears the target's greedy ids, with and without a stop id, and nothing after the end.
+## A long answer that the test cancels itself, so that it is live whenever a request arrives.
+LONG = 1000
+
+## The answers that compile the plans before the buffers of an idle server are counted: the first ones also leave or
+## free buffers of the plugin's program cache (measured: steady from the third answer on, and growing by the draft's
+## cache at each answer when `draft_ended` finishes nothing).
+WARM = 3
+
+## One client, alone, drafts and hears the target's greedy ids, with and without a stop id, and nothing after the end;
+## once the first answers compiled the plans (`warmed`), each answer leaves the buffers as they were.
 def test_one_client_drafts_and_hears_its_greedy_ids_on_ggml_or_reference_and_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try backends()
@@ -25,20 +37,20 @@ def test_one_client_drafts_and_hears_its_greedy_ids_on_ggml_or_reference_and_xla
       for draft in ["untied", "tiny"]
         pair = try open_pair(dir, "tiny", draft, backend)
         before = Xla.buffers()
-        server = try Serving.start(pair.g, limits(backend), draft: some(drafting(pair.d)))
-        a: Channel[Serving.Event] = Channel.new(40)
-        try Serving.submit(server, [1, 5, 2], 25, [], a)
-        try Test.eq(try collect(a), want)
+        server = try Serving.start(pair.g, limits(), draft: some(drafting(pair.d)))
+        idle = try warmed(server, [1, 5, 2], 25, want)
+        try Test.eq(try answer(server, [1, 5, 2], 25, []), want)
+        try same_buffers(server, WARM + 1, idle, backend)
         b: Channel[Serving.Event] = Channel.new(40)
         try Serving.submit(server, [1, 5, 2], 25, [stop], b)
         try Test.eq(try collect(b), want.take(cut))
         try Test.eq((try left(b)).size, 0)
-        stats = try ended(server, 2)
+        try same_buffers(server, WARM + 2, idle, backend)
+        stats = try ended(server, WARM + 2)
         try Serving.stop(server)
         try close_pair(pair, before)
         try Test.assert(stats.spec_drafted > 0, "nothing drafted with #{draft} on #{backend}")
         try Test.eq(stats.spec_pauses, 0)
-        try Test.eq(stats.spec_tokens, 24 + [cut - 1, 0].max.unwrap!)
         try Test.assert(stats.spec_target_steps <= stats.spec_tokens, "#{stats.spec_target_steps} target steps")
         if draft == "tiny"
           try Test.assert(stats.spec_target_steps < stats.spec_tokens, "#{stats.spec_target_steps} target steps")
@@ -68,7 +80,7 @@ def test_three_clients_pause_the_draft_and_one_resumes_it_on_ggml_or_reference_a
       gate: Channel[Int] = Channel.new(1)
       server = try Serving.start(
         pair.g,
-        limits(backend),
+        limits(),
         prepare: some(->(_g: Generate.Generator) { gated(gate) }),
         draft: some(drafting(pair.d)),
       )
@@ -87,20 +99,16 @@ def test_three_clients_pause_the_draft_and_one_resumes_it_on_ggml_or_reference_a
       end
 
       paused = try ended(server, 3)
-      alone: Channel[Serving.Event] = Channel.new(20)
-      try Serving.submit(server, prompts[1], 10, [], alone)
-      got_alone = try collect(alone)
+      try Test.eq(try answer(server, prompts[1], 10, []), want[1])
       resumed = try ended(server, 4)
       try Serving.stop(server)
       try close_pair(pair, before)
       try Test.eq(got, want)
-      try Test.eq(got_alone, want[1])
       try Test.eq(paused.spec_pauses, 1)
       try Test.eq(paused.spec_resumes, 0)
       try Test.eq(paused.spec_target_steps, 0)
       try Test.eq(paused.spec_drafted, 0)
       try Test.eq(resumed.spec_resumes, 1)
-      try Test.eq(resumed.spec_tokens, 9)
       try Test.assert(resumed.spec_drafted > 0, "nothing drafted after the resume on #{backend}")
     end
 
@@ -109,23 +117,17 @@ def test_three_clients_pause_the_draft_and_one_resumes_it_on_ggml_or_reference_a
 end
 
 ## A long answer drafts alone; two clients that arrive during it pause the drafting (on XLA the slot lane takes the three
-## over), and once they end it drafts again alone. Every client hears its greedy ids.
+## over), and once they end it drafts again alone, until the test cancels it. Every client hears its greedy ids.
 def test_clients_arriving_mid_draft_pause_it_until_they_end_on_ggml_or_reference_and_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try backends()
-      long = 300
-      if !xla?(backend)
-        long = 60
-      end
-
-      want_a = try standalone(dir, "roomy", [1, 5, 2], long, backend)
       want_b = try standalone(dir, "roomy", [4, 4, 9], 6, backend)
       want_c = try standalone(dir, "roomy", [2, 6], 6, backend)
       pair = try open_pair(dir, "roomy", "roomy", backend)
       before = Xla.buffers()
-      server = try Serving.start(pair.g, limits(backend, 512), draft: some(drafting(pair.d)))
-      a: Channel[Serving.Event] = Channel.new(320)
-      try Serving.submit(server, [1, 5, 2], long, [], a)
+      server = try Serving.start(pair.g, limits(1024), draft: some(drafting(pair.d)))
+      a: Channel[Serving.Event] = Channel.new(LONG + 2)
+      try Serving.submit(server, [1, 5, 2], LONG, [], a)
       _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps >= 2 }, "a draft round")
       b: Channel[Serving.Event] = Channel.new(20)
       c: Channel[Serving.Event] = Channel.new(20)
@@ -133,11 +135,15 @@ def test_clients_arriving_mid_draft_pause_it_until_they_end_on_ggml_or_reference
       try Serving.submit(server, [2, 6], 6, [], c)
       got_b = try collect(b)
       got_c = try collect(c)
-      got_a = try collect(a)
-      stats = try ended(server, 3)
+      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_resumes >= 1 }, "the resume")
+      drafted = (try Serving.stats(server)).spec_target_steps
+      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps > drafted }, "a draft round after it")
+      try Serving.cancel(server, a)
+      got_a = try until_failed(a, "cancelled")
+      stats = try ended(server, 2)
       try Serving.stop(server)
+      try Test.eq(got_a, try standalone(dir, "roomy", [1, 5, 2], got_a.size, backend))
       try close_pair(pair, before)
-      try Test.eq(got_a, want_a)
       try Test.eq(got_b, want_b)
       try Test.eq(got_c, want_c)
       try Test.eq(stats.spec_pauses, 1)
@@ -151,33 +157,113 @@ def test_clients_arriving_mid_draft_pause_it_until_they_end_on_ggml_or_reference
   end
 end
 
+## With a policy of one stream on three slots: A drafts alone, B pauses it (A goes into a slot), B ends and A drafts
+## again (its slot is read back and freed), then C and D pause it again, three live in three slots. A slot that a resume
+## did not free leaves no slot for D.
+def test_a_pause_a_resume_and_a_pause_again_reuse_the_freed_slots_on_ggml_or_reference_and_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try backends()
+      want = [try standalone(dir, "roomy", [4, 4, 9], 5, backend), try standalone(dir, "roomy", [2, 6], 5, backend)]
+      pair = try open_pair(dir, "roomy", "roomy", backend)
+      before = Xla.buffers()
+      one = drafting(pair.d)
+      lone = one.with(policy: one.policy.with(max_streams: 1))
+      server = try Serving.start(pair.g, limits(1024), draft: some(lone))
+      a: Channel[Serving.Event] = Channel.new(LONG + 2)
+      try Serving.submit(server, [1, 5, 2], LONG, [], a)
+      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps >= 1 }, "a draft round")
+      try Test.eq(try answer(server, [4, 4, 9], 5, []), want[0])
+      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_resumes >= 1 }, "the resume")
+      drafted = (try Serving.stats(server)).spec_target_steps
+      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps > drafted }, "a draft round after it")
+      c: Channel[Serving.Event] = Channel.new(20)
+      d: Channel[Serving.Event] = Channel.new(20)
+      try Serving.submit(server, [4, 4, 9], 5, [], c)
+      try Serving.submit(server, [2, 6], 5, [], d)
+      got = [try collect(c), try collect(d)]
+      try Serving.cancel(server, a)
+      got_a = try until_failed(a, "cancelled")
+      stats = try ended(server, 3)
+      try Serving.stop(server)
+      try Test.eq(got_a, try standalone(dir, "roomy", [1, 5, 2], got_a.size, backend))
+      try close_pair(pair, before)
+      try Test.eq(got, want)
+      try Test.eq(stats.spec_pauses, 2)
+      try Test.eq(stats.spec_resumes, 1)
+      try Test.eq(stats.failed_requests, 0)
+    end
+
+    ok()
+  end
+end
+
+## A draft model that never pays (a draft step as dear as a target step) leaves every round to the steps of a run without
+## one: on XLA the slot lane takes the sequence, nothing is drafted and the sequence never leaves its place. With
+## probes every two steps the sequence moves back and forth between a cache of its own and that place, and still hears
+## its greedy ids.
+def test_rounds_where_no_sequence_drafts_step_as_without_a_draft_on_ggml_or_reference_and_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try backends()
+      want = try standalone(dir, "tiny", [1, 5, 2], 25, backend)
+      pair = try open_pair(dir, "tiny", "untied", backend)
+      before = Xla.buffers()
+      dear = SpecPolicy.config().with(draft_cost: 1.0, probe_min: 1000, probe_max: 1000)
+      server = try Serving.start(pair.g, limits(), draft: some(Serving.Draft(generator: pair.d, policy: dear)))
+      try Test.eq(try answer(server, [1, 5, 2], 25, []), want)
+      never = try ended(server, 1)
+      try Serving.stop(server)
+      probing = SpecPolicy.config().with(probe_min: 2, probe_max: 2, prior: 0.0, weight: 1000.0)
+      server = try Serving.start(pair.g, limits(), draft: some(Serving.Draft(generator: pair.d, policy: probing)))
+      try Test.eq(try answer(server, [1, 5, 2], 25, []), want)
+      probed = try ended(server, 1)
+      try Serving.stop(server)
+      try close_pair(pair, before)
+      try Test.eq(never.spec_target_steps, 0)
+      try Test.eq(never.spec_drafted, 0)
+      try Test.eq(never.spec_handovers, 1)
+      try Test.assert(never.spec_plain_rounds >= 20, "#{never.spec_plain_rounds} rounds without a draft")
+      if xla?(backend)
+        try Test.assert(never.lane_opens >= 1, "no slot lane without drafts: #{never}")
+      end
+
+      try Test.assert(probed.spec_drafted > 0, "no probe: #{probed}")
+      try Test.assert(probed.spec_handovers >= 3, "the probes moved the sequence #{probed.spec_handovers} times")
+    end
+
+    ok()
+  end
+end
+
 ## A cancel, a client that goes away and a stop, each while its sequence drafts: the cancelled one hears it, the others
-## go on or fail with the stop, and every cache, the draft's too, is finished.
+## go on or fail with the stop, and every cache, the draft's too, is finished: the buffers of the idle server are those
+## of before.
 def test_cancel_a_gone_client_and_stop_during_draft_rounds_on_ggml_or_reference_and_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try backends()
       pair = try open_pair(dir, "roomy", "roomy", backend)
       before = Xla.buffers()
-      server = try Serving.start(pair.g, limits(backend, 1024), draft: some(drafting(pair.d)))
-      a: Channel[Serving.Event] = Channel.new(620)
-      try Serving.submit(server, [1, 5, 2], 600, [], a)
-      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps >= 1 }, "a draft round of A")
+      server = try Serving.start(pair.g, limits(1024), draft: some(drafting(pair.d)))
+      idle = try warmed(server, [1, 5, 2], 30, try standalone(dir, "roomy", [1, 5, 2], 30, backend))
+      a: Channel[Serving.Event] = Channel.new(LONG + 2)
+      try Serving.submit(server, [1, 5, 2], LONG, [], a)
+      _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps >= 7 }, "a draft round of A")
       try Serving.cancel(server, a)
-      try expect_failed(a, "cancelled")
-      gone: Channel[Serving.Event] = Channel.new(620)
-      try Serving.submit(server, [4, 4, 9], 600, [], gone)
+      _ = try until_failed(a, "cancelled")
+      try same_buffers_when(server, ->(s: Serving.Stats) { s.cancelled_requests >= 1 }, idle, backend)
+      gone: Channel[Serving.Event] = Channel.new(LONG + 2)
+      try Serving.submit(server, [4, 4, 9], LONG, [], gone)
       _ = try expect_token(gone)
       seen = try Serving.stats(server)
       _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps > seen.spec_target_steps }, "a round")
       gone.close
-      _ = try await_stats(server, ->(s: Serving.Stats) { s.disconnected_requests >= 1 }, "the gone client")
-      b: Channel[Serving.Event] = Channel.new(620)
-      try Serving.submit(server, [2, 6], 600, [], b)
+      try same_buffers_when(server, ->(s: Serving.Stats) { s.disconnected_requests >= 1 }, idle, backend)
+      b: Channel[Serving.Event] = Channel.new(LONG + 2)
+      try Serving.submit(server, [2, 6], LONG, [], b)
       _ = try expect_token(b)
       held = try Serving.stats(server)
       _ = try await_stats(server, ->(s: Serving.Stats) { s.spec_target_steps > held.spec_target_steps }, "a round")
       try Serving.stop(server)
-      try expect_failed(b, "stopped")
+      _ = try until_failed(b, "stopped")
       stats = try Serving.stats(server)
       try close_pair(pair, before)
       try Test.eq(stats.cancelled_requests, 1)
@@ -190,19 +276,33 @@ def test_cancel_a_gone_client_and_stop_during_draft_rounds_on_ggml_or_reference_
   end
 end
 
-## `start` refuses a draft model it cannot run beside the target: a pool, a bad policy, or more token ids than the
-## target's. The generators stay the caller's.
-def test_start_refuses_a_draft_it_cannot_run() -> Result[Void]
+## `start` takes a draft model of the target's ids (the positive control), and refuses one it cannot run beside the
+## target: more token ids than the target's, a pool, or a bad policy, each with its own error. The generators stay
+## the caller's.
+def test_start_takes_a_draft_and_refuses_one_it_cannot_run_on_ggml_or_reference_and_xla() -> Result[Void]
   with_peer do |dir|
-    pair = try open_pair(dir, "tiny", "untied_even", S.REF)
-    one = Serving.Limits(max_active: 1, max_batch: 1)
-    try Test.error?(Serving.start(pair.g, one, draft: some(drafting(pair.d))))
-    same = try Generate.open(pair.m)
-    try Test.error?(Serving.start(pair.g, one.with(kv_blocks: 64), draft: some(drafting(same))))
-    bad = Serving.Draft(generator: same, policy: SpecPolicy.config().with(widths: [2, 4]))
-    try Test.error?(Serving.start(pair.g, one, draft: some(bad)))
-    Generate.close(same)
-    close_pair(pair, Xla.buffers())
+    for backend in try backends()
+      pair = try open_pair(dir, "tiny", "untied_even", backend)
+      before = Xla.buffers()
+      same = try Generate.open(pair.m)
+      one = Serving.Limits(max_active: 1, max_batch: 1)
+      taken = try Serving.start(pair.g, one, draft: some(drafting(same)))
+      try Serving.stop(taken)
+      wide = Serving.start(pair.g, one, draft: some(drafting(pair.d)))
+      try Test.assert(wide.message.include?("more than the target's"), wide.message)
+      if !xla?(backend)
+        pooled = Serving.start(pair.g, one.with(kv_blocks: 64), draft: some(drafting(same)))
+        try Test.assert(pooled.message.include?("kv_blocks"), pooled.message)
+      end
+
+      bad = Serving.Draft(generator: same, policy: SpecPolicy.config().with(widths: [2, 4]))
+      refused = Serving.start(pair.g, one, draft: some(bad))
+      try Test.assert(refused.message.include?("widths"), refused.message)
+      Generate.close(same)
+      try close_pair(pair, before)
+    end
+
+    ok()
   end
 end
 
@@ -239,11 +339,12 @@ def xla?(backend: Tensor.Backend) -> Bool
 end
 
 ## Three live sequences at most, all in one graph (in the slots on XLA, with `room` rows each).
-def limits(backend: Tensor.Backend, room: Int = 32) -> Serving.Limits
+def limits(room: Int = 32) -> Serving.Limits
   Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4, slot_room: room)
 end
 
-## A draft that drafts from the first round: every width at the cost of a plain step, and every draft taken at first.
+## A draft that drafts from the first round, at two streams or fewer: every width at the cost of a plain step, and
+## every draft taken at first.
 def drafting(d: Generate.Generator) -> Serving.Draft
   policy = SpecPolicy.config().with(
     verify_cost: [1.0, 1.0, 1.0],
@@ -288,6 +389,13 @@ def standalone(dir: String, model: String, ids: List[Int], n: Int, backend: Tens
   out
 end
 
+## The whole answer of one request.
+def answer(server: Serving.Server, prompt: List[Int], n: Int, stop: List[Int]) -> Result[List[Int]]
+  reply: Channel[Serving.Event] = Channel.new(n + 2)
+  try Serving.submit(server, prompt, n, stop, reply)
+  collect(reply)
+end
+
 ## Holds the scheduler's preparation until `gate` hears, so that requests queue before its first round.
 def gated(gate: Channel[Int]) -> Result[Void]
   _ = try gate.recv(TIMEOUT_MS)
@@ -299,12 +407,41 @@ def ended(server: Serving.Server, n: Int) -> Result[Serving.Stats]
   await_stats(server, ->(s: Serving.Stats) { s.completed_requests >= n }, "#{n} completed requests")
 end
 
-## The stats of `server` once `done` holds for them.
+## The buffers of the XLA plugin, the server up and idle, after `WARM` answers of `n` ids to `prompt`, each `want`.
+def warmed(server: Serving.Server, prompt: List[Int], n: Int, want: List[Int]) -> Result[Int]
+  for _ in 0...WARM
+    try Test.eq(try answer(server, prompt, n, []), want)
+  end
+
+  _ = try await_stats(server, ->(s: Serving.Stats) { s.completed_requests >= WARM and s.active_requests == 0 }, "idle")
+  ok(Xla.buffers())
+end
+
+## On XLA, the buffers once `n` requests completed are `idle`.
+def same_buffers(server: Serving.Server, n: Int, idle: Int, backend: Tensor.Backend) -> Result[Void]
+  same_buffers_when(server, ->(s: Serving.Stats) { s.completed_requests >= n }, idle, backend)
+end
+
+## On XLA, the buffers once `done` holds and no request is live are `idle`.
+def same_buffers_when(
+  server: Serving.Server,
+  done: Fn[Serving.Stats, Bool],
+  idle: Int,
+  backend: Tensor.Backend,
+) -> Result[Void]
+  _ = try await_stats(server, ->(s: Serving.Stats) { done.call(s) and s.active_requests == 0 }, "idle")
+  return ok() if !xla?(backend)
+  Test.eq(Xla.buffers(), idle)
+end
+
+## The stats of `server` once `done` holds for them, looked at every few ms.
 def await_stats(server: Serving.Server, done: Fn[Serving.Stats, Bool], what: String) -> Result[Serving.Stats]
   deadline = Time.monotonic_ms() + TIMEOUT_MS
+  pause: Channel[Int] = Channel.new(1)
   while Time.monotonic_ms() < deadline
     s = try Serving.stats(server)
     return ok(s) if done.call(s)
+    _ = pause.recv(2)
   end
 
   error("#{what} was not seen in #{TIMEOUT_MS}ms")
@@ -318,17 +455,20 @@ def expect_token(reply: Channel[Serving.Event]) -> Result[Int]
   end
 end
 
-## A failure holding `needle` arrives on `reply`, after any tokens still on the way.
-def expect_failed(reply: Channel[Serving.Event], needle: String) -> Result[Void]
+## The tokens before a failure holding `needle` on `reply`.
+def until_failed(reply: Channel[Serving.Event], needle: String) -> Result[List[Int]]
+  seen: List[Int] = []
   while true
     case try reply.recv(TIMEOUT_MS)
-      Serving.Event.Token(_) -> nil
+      Serving.Event.Token(id) -> seen = seen.push(id)
       Serving.Event.Done -> return error("the sequence ended instead of failing")
-      Serving.Event.Failed(message) -> return Test.assert(message.include?(needle), "#{message} lacks #{needle}")
+      Serving.Event.Failed(message) ->
+        try Test.assert(message.include?(needle), "#{message} lacks #{needle}")
+        return ok(seen)
     end
   end
 
-  ok()
+  ok(seen)
 end
 
 ## Every token until `Done`. A failure or a wait past `TIMEOUT_MS` is an error.
