@@ -119,6 +119,13 @@ class Audit(unittest.TestCase):
         self.assertIn("a collective whose result type the audit cannot read",
                       check.audit("Decode", EMITTED, untyped, layers=1)["unread"])
 
+    def test_a_cache_split_by_heads_that_is_not_aliased_is_a_cache(self):
+        # the verify step of a draft round reads its cache and returns a new one (ml#603), a weight is rank 2
+        text = EMITTED.replace("tf.aliasing_output = 1 : i32, ", "")
+        self.assertEqual(check.cache_shapes(text, 2), [((2, 4, 16, 128), "bf16"), ((2, 4, 16, 128), "f32")])
+        unsplit = text.replace('[{}, {"m"}, {}, {}]', "[{}, {}, {}, {}]")
+        self.assertEqual(check.cache_shapes(unsplit, 2), [((2, 8, 16, 128), "f32")])
+
     def test_the_verdicts_of_a_decode_step(self):
         got = check.audit("Decode", EMITTED, PARTITIONED, layers=1)
         self.assertEqual(got["unread"], [])
@@ -176,6 +183,13 @@ class Compiled(unittest.TestCase):
             phases = sorted(step["phase"] for step in got["steps"].values())
             self.assertIn("Prompt", phases, pin)
             self.assertGreaterEqual(phases.count("Decode"), 2, f"{pin}: a one-row and a slot decode step")
+
+    def test_the_plans_of_a_draft_round_on_the_split_cache_are_compiled(self):
+        # the verify step of 3 ids, the rollback and the growth of its cache, and the read of a slot (ml#603)
+        for pin, got in self.report["pins"].items():
+            names = sorted(got["steps"])
+            for part in ("3_8_8_8_picks_Phase_Decode", "rollback_", "grow_", "slots_read_"):
+                self.assertTrue(any(part in n for n in names), f"{pin}: no plan with {part} in {names}")
 
     def test_a_decode_step_reduces_twice_per_layer(self):
         counts = {f"{pin} {name}": step["layer_reduces"] for pin, name, step in self.steps(True)}
