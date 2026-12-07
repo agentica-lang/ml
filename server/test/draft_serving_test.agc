@@ -1,8 +1,9 @@
 ## A replica on XLA that drafts, after its warm-up (`--warm-context`, ml#603): it compiles nothing while it serves, at
 ## one stream and above the maximum (the drafting pauses, the sequences move into the slots, and back), and with no
-## stream to draft with (`--draft-max-streams 0`). The transitions are forced by the order of the requests, as in
-## `transformers/test/serving_draft_test.agc`. `draft_test.agc` has the flags and the counts; `draft_plans_test.agc` the
-## plans that the warm-up holds. Run from `server/`.
+## stream to draft with (`--draft-max-streams 0`), on one device and split over two (`--split 2`, where the draft runs
+## on the first device of the group and the target's verify steps, rollbacks and slot moves run split). The transitions
+## are forced by the order of the requests, as in `transformers/test/serving_draft_test.agc`. `draft_test.agc` has the
+## flags and the counts; `draft_plans_test.agc` the plans that the warm-up holds. Run from `server/`.
 
 import Server from "../src/server"
 import Replicas from "replicas_support"
@@ -23,42 +24,10 @@ LONG = 28
 ## nor the plans of the generators of the model and of its draft gain a program. The text of the answers that overlap is
 ## not compared: a batch step and a verify step differ at near ties of a random model.
 def test_a_warmed_replica_that_drafts_compiles_nothing_at_any_stream_count() -> Result[Void]
-  device = Tensor.xla_device()
-  return ok() if !try Replicas.xla_present(device)
+  return ok() if !try Replicas.xla_present(Tensor.xla_device())
   Replicas.with_chat do |dir|
-    plain = try serve_on(device, "#{dir}/chat", none, 0)
-    want = try one_stream(plain.replicas[0].serving)
-    try Server.stop(plain)
-    for streams in [1, 0]
-      policy = SpecPolicy.config().with(max_streams: streams, resume_streams: [1, streams].min.unwrap!)
-      running = try serve_on(device, "#{dir}/chat", some(Server.DraftModel(dir: "#{dir}/draft", policy: policy)), 32)
-      server = running.replicas[0].serving
-      before = Xla.compiles()
-      plans_before = Replicas.plan_compiles(running)
-      got = one_stream(server)
-      done = 2
-      overlap: Result[Void] = ok()
-      if streams > 0 and got.ok?
-        done = 5
-        overlap = overlapped(server)
-      end
-
-      compiled = Xla.compiles() - before
-      plans_after = Replicas.plan_compiles(running)
-      seen = Replicas.summed(Server.local_port(running), done)
-      try Server.stop(running)
-      try overlap
-      try Test.eq(try got, want)
-      m = try seen
-      try Test.eq(compiled, 0)
-      try Test.eq(plans_after, plans_before)
-      if streams == 0
-        try Test.eq(m.spec_target_steps, 0)
-      else
-        try Test.eq(m.spec_pauses, 1)
-        try Test.eq(m.spec_resumes, 1)
-        try Test.assert(m.spec_handovers >= 2, "the sequences did not move: #{m.spec_handovers}")
-      end
+    for backend in try on_xla()
+      try compiles_nothing(dir, backend)
     end
 
     ok()
@@ -67,9 +36,57 @@ end
 
 private
 
-## A server of two slots over `dir` on XLA, warmed for `warm` tokens (none: what it needs compiles on demand), drafting
-## with `d`.
-def serve_on(device: Tensor.Device, dir: String, d: Optional[Server.DraftModel], warm: Int) -> Result[Server.Running]
+## The backends to serve on: the XLA device, and with two or more the group of the first two (`--split 2`).
+def on_xla() -> Result[List[Tensor.Backend]]
+  devices = Tensor.xla_devices()
+  return ok([Tensor.Backend.Xla(Tensor.xla_device())]) if devices.size < 2
+  ok([Tensor.Backend.Xla(devices[0]), Tensor.Backend.Xla(Tensor.Device.Group(devices.take(2)))])
+end
+
+## The check of the test above on `backend`: the draft's answers are the plain replica's on the same backend.
+def compiles_nothing(dir: String, backend: Tensor.Backend) -> Result[Void]
+  plain = try serve_on(backend, "#{dir}/chat", none, 0)
+  want = try one_stream(plain.replicas[0].serving)
+  try Server.stop(plain)
+  for streams in [1, 0]
+    policy = SpecPolicy.config().with(max_streams: streams, resume_streams: [1, streams].min.unwrap!)
+    running = try serve_on(backend, "#{dir}/chat", some(Server.DraftModel(dir: "#{dir}/draft", policy: policy)), 32)
+    server = running.replicas[0].serving
+    before = Xla.compiles()
+    plans_before = Replicas.plan_compiles(running)
+    got = one_stream(server)
+    done = 2
+    overlap: Result[Void] = ok()
+    if streams > 0 and got.ok?
+      done = 5
+      overlap = overlapped(server)
+    end
+
+    compiled = Xla.compiles() - before
+    plans_after = Replicas.plan_compiles(running)
+    seen = Replicas.summed(Server.local_port(running), done)
+    try Server.stop(running)
+    try overlap
+    try Test.eq(try got, want)
+    m = try seen
+    try Test.eq(compiled, 0)
+    try Test.eq(plans_after, plans_before)
+    if streams == 0
+      try Test.eq(m.spec_target_steps, 0)
+    else
+      try Test.assert(m.spec_drafted > m.spec_accepted, "nothing was rolled back: #{m.spec_drafted} drafted")
+      try Test.eq(m.spec_pauses, 1)
+      try Test.eq(m.spec_resumes, 1)
+      try Test.assert(m.spec_handovers >= 2, "the sequences did not move: #{m.spec_handovers}")
+    end
+  end
+
+  ok()
+end
+
+## A server of three slots over `dir` on the XLA `backend`, warmed for `warm` tokens (none: what it needs compiles on
+## demand), drafting with `d`.
+def serve_on(backend: Tensor.Backend, dir: String, d: Optional[Server.DraftModel], warm: Int) -> Result[Server.Running]
   Server.start(
     dir,
     "chat-test",
@@ -77,7 +94,7 @@ def serve_on(device: Tensor.Device, dir: String, d: Optional[Server.DraftModel],
     0,
     Serving.Limits(max_active: 3, max_batch: 3),
     Server.Auth(),
-    [Tensor.Backend.Xla(device)],
+    [backend],
     warm: warm,
     compile_on_demand: some(true),
     draft: d,

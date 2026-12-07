@@ -66,6 +66,8 @@ export ReplicaRuntime.Startup
 export ReplicaRuntime.Booted
 export ReplicaRuntime.DraftModel
 export ReplicaRuntime.Drafted
+export ReplicaRuntime.draft_backend
+export ReplicaRuntime.check_draft
 export ReplicaRuntime.boot
 export ReplicaRuntime.open_replica
 export ReplicaRuntime.undo_started
@@ -135,9 +137,9 @@ end
 ## that cannot take them is a warning. With `require_precompiled` a warm-up that added a program to the local cache
 ## (it compiled one that neither cache had) fails the start, naming those programs. With `put_all` (`prepare`) every
 ## program of the local cache that the store lacks is put, and a store that cannot take them fails the start.
-## With `draft` (`--draft-model`, ml#603) each replica opens a draft model on its device too, and its scheduler drafts
-## while few streams decode (`Serving.Draft`); one device per replica, with plans compiled on demand
-## (`ReplicaRuntime.check_draft`).
+## With `draft` (`--draft-model`, ml#603) each replica opens a draft model beside it too, and its scheduler drafts
+## while few streams decode (`Serving.Draft`); the draft runs on one device, the first of a `--split` group, with plans
+## compiled on demand (`ReplicaRuntime.check_draft`).
 def start(
   dir: String,
   model_name: String,
@@ -320,7 +322,7 @@ def parser() -> OP.Parser
         name: "draft-model",
         metavar: "DIR",
         help: (
-          "a small model of the same token ids that drafts for the model while few streams decode (one device per replica, with --compile-on-demand where plans are sealed)"
+          "a small model of the same token ids that drafts for the model while few streams decode (the draft runs on one device, the first of a --split group; with --compile-on-demand where plans are sealed)"
         ),
       ),
       Opt(name: "draft-weights", help: "the weights of --draft-model, as --weights (by default those of --weights)"),

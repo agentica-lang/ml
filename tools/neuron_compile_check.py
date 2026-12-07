@@ -7,7 +7,8 @@ repository): per pin a venv with `neuronx-cc`, the plugin `libneuronpjrt.so` of 
 drives the plugin (`neuron_pjrt_compile.py`).
 
 `run` writes a reduced Qwen3-8B (`MODEL`: the real heads and head size, 2 layers, a small vocabulary, `bf16`), emits the
-StableHLO of its steps split by heads over two parts (`transformers/tools/neuron_emit.agc`, as `--split 2` does),
+StableHLO of its steps split by heads over two parts (`transformers/tools/neuron_emit.agc`, as `--split 2` does,
+the verify step, rollback and slot read of a draft round included),
 compiles every step with every pin, and audits the post-SPMD module of each (`audit`). It writes `report.json` into
 `--out` and prints a summary; it fails when a compile fails or the audit cannot read a module. The audit's verdicts
 are in the report; the tests of `neuron_compile_check_test.py` hold them to what they must be.
@@ -252,21 +253,24 @@ def head_reduce(shapes, hidden):
 
 def cache_shapes(text, parts):
     """The per-part shapes of the key and value caches of an emitted program: its rank-4 arguments that alias an
-    output (`tf.aliasing_output`), divided by `parts` on the axis their `sdy.sharding` splits."""
+    output (`tf.aliasing_output`) or lie split by heads (axis 1, as the verify step's cache of a draft round, which
+    the step does not write in place), divided by `parts` on the axis their `sdy.sharding` splits."""
     main = next((l for l in text.splitlines() if "func.func" in l and "@main" in l), "")
     out = []
     for chunk in main.split("%arg")[1:]:
         arg = re.match(r"\d+: tensor<([0-9x]+)x(\w+)>", chunk)
-        if not arg or "tf.aliasing_output" not in chunk:
+        if not arg:
             continue
         shape = [int(x) for x in arg.group(1).split("x")]
         if len(shape) != 4:
             continue
         split = re.search(r"sdy\.sharding<@\w+, \[(.*?)\]>", chunk)
-        if split:
-            for i, axis in enumerate(re.findall(r"\{([^}]*)\}", split.group(1))):
-                if axis.strip():
-                    shape[i] //= parts
+        axes = re.findall(r"\{([^}]*)\}", split.group(1)) if split else []
+        if "tf.aliasing_output" not in chunk and not (len(axes) == 4 and axes[1].strip()):
+            continue
+        for i, axis in enumerate(axes):
+            if axis.strip():
+                shape[i] //= parts
         out.append((tuple(shape), arg.group(2)))
     return sorted(set(out))
 
@@ -446,10 +450,13 @@ def check(home, out, pins):
                 spmd = work / f"{name}.{pin}.spmd.mlir"
                 spmd.write_text(module)
                 step.update(audit(phase, path.read_text(), module))
-                moved, why = compile_transposes(home, pin, spmd, flags, work / f"temps-{pin}")
-                step.update(transposed=moved, smallest_weight=smallest_weight(module))
-                if why:
-                    step["unread"].append(f"no TensorE transposes: {why}")
+                weight = smallest_weight(module)
+                step.update(transposed=None, smallest_weight=weight)
+                # a program with no weight (a growth, a rollback, a slot's fill or read) has none to transpose
+                if weight:
+                    step["transposed"], why = compile_transposes(home, pin, spmd, flags, work / f"temps-{pin}")
+                    if why:
+                        step["unread"].append(f"no TensorE transposes: {why}")
             steps[name] = step
             failed = failed or error is not None or bool(step.get("unread", ["no module"]))
             print(summary(pin, name, step), flush=True)

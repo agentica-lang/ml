@@ -25,6 +25,7 @@ import neuron_compile_check as check
 SLOW = os.environ.get("NEURON_COMPILE_CHECK") == "1"
 HOME = Path(os.environ.get("NEURON_HOME", Path.home() / ".cache/agentica-ml/neuron"))
 GATHERS = "https://github.com/agentica-lang/ml/issues/587"
+DRAFT = "https://github.com/agentica-lang/ml/issues/627"
 
 EMITTED = """module attributes {mhlo.num_partitions = 2 : i32} {
   sdy.mesh @mesh = <["m"=2]>
@@ -119,6 +120,13 @@ class Audit(unittest.TestCase):
         self.assertIn("a collective whose result type the audit cannot read",
                       check.audit("Decode", EMITTED, untyped, layers=1)["unread"])
 
+    def test_a_cache_split_by_heads_that_is_not_aliased_is_a_cache(self):
+        # the verify step of a draft round reads its cache and returns a new one (ml#603), a weight is rank 2
+        text = EMITTED.replace("tf.aliasing_output = 1 : i32, ", "")
+        self.assertEqual(check.cache_shapes(text, 2), [((2, 4, 16, 128), "bf16"), ((2, 4, 16, 128), "f32")])
+        unsplit = text.replace('[{}, {"m"}, {}, {}]', "[{}, {}, {}, {}]")
+        self.assertEqual(check.cache_shapes(unsplit, 2), [((2, 8, 16, 128), "f32")])
+
     def test_the_verdicts_of_a_decode_step(self):
         got = check.audit("Decode", EMITTED, PARTITIONED, layers=1)
         self.assertEqual(got["unread"], [])
@@ -177,6 +185,13 @@ class Compiled(unittest.TestCase):
             self.assertIn("Prompt", phases, pin)
             self.assertGreaterEqual(phases.count("Decode"), 2, f"{pin}: a one-row and a slot decode step")
 
+    def test_the_plans_of_a_draft_round_on_the_split_cache_are_compiled(self):
+        # the verify step of 3 ids, the rollback and the growth of its cache, and the read of a slot (ml#603)
+        for pin, got in self.report["pins"].items():
+            names = sorted(got["steps"])
+            for part in ("3_8_8_8_picks_Phase_Decode", "rollback_", "grow_", "slots_read_"):
+                self.assertTrue(any(n.startswith(part) for n in names), f"{pin}: no plan {part}... in {names}")
+
     def test_a_decode_step_reduces_twice_per_layer(self):
         counts = {f"{pin} {name}": step["layer_reduces"] for pin, name, step in self.steps(True)}
         self.assertEqual(set(counts.values()), {2 * check.MODEL["num_hidden_layers"]}, counts)
@@ -189,9 +204,18 @@ class Compiled(unittest.TestCase):
                   if not step["gathers_nothing"]}
         self.assertEqual(moving, {}, "all-gathers or moves in the post-SPMD module")
 
+    def widened(self, verify):
+        return {f"{pin} {name}": len(step["widened"]) for pin, name, step in self.steps()
+                if step["widened"] and verify == ("_picks_" in name)}
+
     def test_a_step_keeps_its_half_cache_half(self):
-        widened = {f"{pin} {name}": len(step["widened"]) for pin, name, step in self.steps() if step["widened"]}
-        self.assertEqual(widened, {}, "bf16 caches made f32 whole")
+        self.assertEqual(self.widened(False), {}, "bf16 caches made f32 whole")
+
+    @known_failure(DRAFT)
+    def test_the_verify_step_keeps_its_half_cache_half(self):
+        # the one-row steps read a half cache as stored (ml#587); the verify step of k + 1 ids (`picks`) still widens
+        # each layer's keys and values in our own text, a copy of the cache in F32 per step on the core
+        self.assertEqual(self.widened(True), {}, "bf16 caches of a verify step made f32 whole")
 
     def test_the_parts_of_a_split_value_are_not_folded_away(self):
         folded = {f"{pin} {name}": step["self_subtracts"] for pin, name, step in self.steps() if step["self_subtracts"]}

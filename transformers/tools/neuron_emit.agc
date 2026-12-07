@@ -1,7 +1,8 @@
 ## Writes the StableHLO of the steps of the Qwen3 in DIR with `bf16` weights, split by heads over the two host devices
 ## of our CPU plugin (`AGENTICA_ML_XLA_CPU_DEVICES=2`), into the folder OUT (ml#584): the prompt, a one-row decode,
-## the same two sampled, the decode steps of a lane, a two-row decode over slots and the step of a lane over them, the slot
-## fills and two prompts prefilled into slots together.
+## the same two sampled, the verify step of a draft round (3 ids) with the growth and the rollback of its cache, the
+## decode steps of a lane, a two-row decode over slots and the step of a lane over them, the slot fills and the read of
+## a slot into a cache of its own, and two prompts prefilled into slots together (ml#603).
 ## Each plan gets `<plan key>.mlir`, its phase in `<plan key>.phase` (`Prompt`, `Decode` or `Any`) and the flags of
 ## Neuron's compiler for that phase in `<plan key>.flags`. The text does not depend on the device, so
 ## `tools/neuron_compile_check.py` compiles it for a NeuronCore. Run from `transformers/`:
@@ -39,6 +40,7 @@ def emit(dir: String, out: String) -> Result[List[String]]
   g = try Generate.open(m)
   _ = try Generate.generate(g, [1, 2, 3], 2)
   _ = try Generate.generate(g, [1, 2, 3], 2, [], some(Sample.Sampling(temperature: 0.8, top_p: 0.9, seed: 1)))
+  try verified(g)
   slots = try Generate.open_slots(2)
   ids: List[Int] = []
   for prompt in [[1, 2], [3, 4, 5]]
@@ -46,6 +48,8 @@ def emit(dir: String, out: String) -> Result[List[String]]
     slots = try Generate.fill_slot(g, slots, Generate.free_slot(slots), first.cache)
     ids = ids.push(first.id)
   end
+
+  Generate.finish(try Generate.slot_cache(g, slots, 0))
 
   picked = try Generate.step_slots(g, slots, (0...2).map { |r| Generate.SlotRow(slot: r, id: ids[r]) })
   slots = picked.slots
@@ -67,6 +71,16 @@ def emit(dir: String, out: String) -> Result[List[String]]
   end
 
   ok(texts.keys.map { |k| file_name(k) }.sort)
+end
+
+## A draft round on the split cache of a prompt of 3 ids: the verify step of 3 ids, the rollback of the cache to the 4
+## ids that it keeps, and its growth to the next room.
+def verified(g: Generate.Generator) -> Result[Void]
+  held = try Generate.step(g, Generate.start(), [1, 2, 3])
+  checked = try Generate.step_picks(g, held.cache, [4, 5, 6])
+  rolled = try Generate.rollback(g, checked.cache, 4)
+  Generate.finish(try Generate.grown(g, rolled, 16))
+  ok()
 end
 
 ## The phase of the plan `key`: the one its key names (`... Phase.Prompt`, `... Phase.Decode`), a decode for a step of a
