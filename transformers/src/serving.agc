@@ -1392,8 +1392,9 @@ def drafted_round(a: Args, d: Draft, st: State) -> State
 end
 
 ## One round of draft-model speculation (`Speculative.drafting_step`) of the sequence at `i`, of the length its policy
-## picked (`picked`, kept within what is left), and each id the round gives goes to the consumer in turn (`settle_row`), then the end when a stop id ended it. The room of the pick (the ids left, less
-## one) keeps every id within `max_new`. A step that fails consumed both caches: the sequence fails.
+## picked (`picked`, kept within what is left), and each id the round gives goes to the consumer in turn
+## (`settle_row`), then the end when a stop id ended it. The room of the pick (the ids left, less one) keeps every id
+## within `max_new`. A step that fails consumed both caches: the sequence fails.
 def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: Stats) -> Settled
   r = active[i]
   sp = r.spec.unwrap!

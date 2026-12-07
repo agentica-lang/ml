@@ -1154,11 +1154,12 @@ def interleaved(dir: String) -> Result[Void]
   try gate.send(1, TIMEOUT_MS)
   got_a = try collect(a_ch)
   got_b = try collect(b_ch)
-  stats = try Serving.stats(server)
   try Serving.stop(server)
+  stats = try Serving.stats(server)
   Generate.close(g)
   Qwen3.close_model(m)
   try Test.eq(stats.admitted_requests, 2)
+  try Test.assert(stats.pair_runs > 0, "A and B never stepped in one batch")
   try Test.eq(got_a, want_a)
   Test.eq(got_b, want_b)
 end

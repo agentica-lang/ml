@@ -586,12 +586,19 @@ end
 ## kv_heads, rows, head_dim]` and its length, where `rows` is the padded capacity of its next token (`Padded.capacity`,
 ## at most the slots' room), as a cache stepped alone holds, so that its steps take the bucketed plans of such caches
 ## (`step`, `step_picks`). One compiled plan of `g` per room, count of slots and rows. `slots` is not consumed and the
-## slot stays live: `release_slot` frees it.
+## slot stays live: `release_slot` frees it. A slot whose position is not its length (a cache with a delta) is refused:
+## its rows would not be those of such a cache.
 def slot_cache(g: Generator, slots: Slots, slot: Int) -> Result[Cache]
   c = core(g)
   return error("slot_cache runs on XLA only, for a model without states: this #{c.stepper.backend}") if !slots?(g)
   if slot < 0 or slot >= slots.lengths.size or slots.lengths[slot] < 1 or slots.keys.empty?
     return error("slot_cache needs a slot of 0...#{slots.lengths.size} that holds a sequence, got #{slot}")
+  end
+
+  if slots.positions[slot] != slots.lengths[slot]
+    return error(
+      "slot_cache needs a slot whose position is its length, got #{slots.positions[slot]} for #{slots.lengths[slot]}",
+    )
   end
 
   index = try Tensor.from_list([Tensor.Values.Int(slot)], [1], Tensor.Dtype.I32, c.stepper.backend)
@@ -619,7 +626,7 @@ def slot_cache(g: Generator, slots: Slots, slot: Int) -> Result[Cache]
       keys: all.take(c.stepper.layers),
       values: all.drop(c.stepper.layers),
       length: slots.lengths[slot],
-      delta: slots.positions[slot] - slots.lengths[slot],
+      delta: 0,
     ),
   )
 end
