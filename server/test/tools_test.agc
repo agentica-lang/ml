@@ -326,7 +326,34 @@ def replayed(port: Int, dir: String, seen: Channel[Serving.Submit]) -> Result[Vo
   )
 
   try Test.eq(try Peer.number(marked, ["status"]), 400)
-  Test.assert((try Peer.text(marked, ["raw"])).include?("a message holds <|im_start|>"), "names it")
+  try Test.assert((try Peer.text(marked, ["raw"])).include?("a message holds <|im_start|>"), "names it")
+
+  # so is a marker that the tokenizer does not mark special, written like one
+  looks = try Peer.ask(
+    port,
+    "/v1/chat/completions",
+    "{\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"a <|x|> marker\"}]}",
+  )
+
+  try Test.eq(try Peer.number(looks, ["status"]), 400)
+  try Test.assert((try Peer.text(looks, ["raw"])).include?("a message holds <|x|>"), "names it")
+
+  # and one in the name or the arguments of a call of the history
+  for call in [
+    "\"name\":\"a<|im_start|>\",\"arguments\":\"{}\"",
+    "\"name\":\"a\",\"arguments\":\"{\\\"q\\\":\\\"<|im_end|>\\\"}\"",
+  ]
+    called = try Peer.ask(
+      port,
+      "/v1/chat/completions",
+      "{\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"x\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{#{call}}}]}]}",
+    )
+
+    try Test.eq(try Peer.number(called, ["status"]), 400)
+    try Test.assert((try Peer.text(called, ["raw"])).include?("a message holds <|im_"), "names it")
+  end
+
+  ok()
 end
 
 def refused(port: Int) -> Result[Void]

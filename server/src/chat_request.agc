@@ -6,8 +6,9 @@
 ## A message is an object with a `role` and a `content` text. An assistant message may have a `null` content when it
 ## has `tool_calls`, each `{"id", "type": "function", "function": {"name", "arguments"}}` whose `arguments` are the
 ## JSON text of an object (empty is none); a `tool` message is the answer to one. A tool is
-## `{"type": "function", "function": {"name", ...}}` and goes to the template as the client wrote it. `tool_choice` is `auto` (or absent) or `none` (no tool is
-## offered); anything that forces a call (`required`, or a named function) is refused, since nothing forces the model.
+## `{"type": "function", "function": {"name", ...}}` and goes to the template as the client wrote it. `tool_choice` is
+## `auto` (or absent) or `none` (no tool is offered); anything that forces a call (`required`, or a named function) is
+## refused, since nothing forces the model.
 
 import Inference from "inference"
 

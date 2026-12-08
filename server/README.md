@@ -381,7 +381,9 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   before it dispatches. The tools count in the 8192-character limit of the prompt, which a large set of tools can pass
   (a 400 that names the limit); there is no separate bound for them. `/v1/responses` and `/v1/messages` still refuse
   `tools`. The wire shapes follow the public OpenAI reference; the ids of the calls
-  (`call_...`) are made here.
+  (`call_...`) are made here. The text of a control token (one marked special, or written `<|...|>`) is refused in
+  every message of every route; the tags `<tool_call>`, `<tool_response>` and `<think>` are not control tokens, so on
+  `/v1/responses` and `/v1/messages` too a client may write them in its own text, which changes only its own prompt.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client

@@ -24,7 +24,7 @@ import qwen_peer as q
 
 # 256 byte tokens, then `<|im_start|>`, `<|im_end|>` and `<|endoftext|>`, all special. The tags of Qwen3's tool calls
 # and thinking are added tokens that are not special (ids 259 to 264, past the model's vocabulary: no test runs the
-# model on them), as in its `tokenizer.json`.
+# model on them), as in its `tokenizer.json`; `<|x|>` (265) is written like a marker but is not marked special.
 CONFIG = dict(q.CONFIG, vocab_size=259, max_position_embeddings=64, bos_token_id=258, eos_token_id=257,
               tie_word_embeddings=True, num_hidden_layers=1)
 DRAFT_CONFIG = dict(CONFIG, num_attention_heads=2, num_key_value_heads=1)
@@ -54,6 +54,7 @@ def write_tokenizer(folder):
     template = j["added_tokens"][0]
     j["added_tokens"] = [dict(template, id=ids, content=text, special=True) for text, ids in IDS.items()]
     j["added_tokens"] += [dict(template, id=259 + n, content=text, special=False) for n, text in enumerate(TAGS)]
+    j["added_tokens"].append(dict(template, id=265, content="<|x|>", special=False))
     (folder / "tokenizer.json").write_text(json.dumps(j))
     (folder / "tokenizer_config.json").write_text(json.dumps({"chat_template": q.CHAT_TEMPLATE,
                                                               "pad_token": "<|endoftext|>", "bos_token": None}))
