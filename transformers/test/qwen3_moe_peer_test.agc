@@ -12,6 +12,7 @@ import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
 import Feed from "../src/feed"
 import Generate from "../src/generate"
+import Placement from "../src/placement"
 import Qwen3 from "../src/qwen3"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
@@ -138,6 +139,47 @@ def test_the_packed_experts_stay_packed_and_match_their_dequantized_values() -> 
   end
 end
 
+## With `experts: Mapped` the experts of a GGUF file are not read: they are the file's own bytes, mapped, and the model
+## gives the logits of the loaded one to the bit, for the packed blocks (`weights: Q4_K`) and for an F32 file, on rows of
+## 1 and 4 tokens. The mapping is the model's: it is in the maps of the process while the model is open, and gone after
+## `close_model`.
+def test_mapped_experts_give_the_logits_of_loaded_ones_and_end_with_the_model() -> Result[Void]
+  with_packed_peer do |dir|
+    watched = File.read_text("/proc/self/maps").ok?
+    kinds = [Tensor.Dtype.Q4_K, Tensor.Dtype.F32]
+    for i in 0...2
+      file = ["packed.gguf", "mixed.gguf"][i]
+      path = "#{dir}/#{file}"
+      weights = kinds[i]
+      loaded = try Qwen3.open(path, S.GGML, weights, experts: some(Placement.Residency.Loaded))
+      mapped = try Qwen3.open(path, S.GGML, weights, experts: some(Placement.Residency.Mapped))
+      for rows in [[[1, 5, 2, 7]], [[3]]]
+        try Test.eq(try S.floats_of(try Qwen3.run(mapped, rows)), try S.floats_of(try Qwen3.run(loaded, rows)))
+      end
+
+      try Test.assert(!watched or mapped_in_maps?(path), "#{file} is not mapped")
+      Qwen3.close_model(loaded)
+      Qwen3.close_model(mapped)
+      _ = try Tensor.zeros([1], Tensor.Dtype.F32, S.GGML)
+      try Test.assert(!mapped_in_maps?(path), "#{file} stays mapped after close_model")
+    end
+
+    ok()
+  end
+end
+
+## What cannot be mapped is an error that says so, before any weight is read: a folder, a `weights` that does not keep the
+## dtype of the file, a backend that is not ggml CPU.
+def test_experts_that_cannot_be_mapped_are_refused() -> Result[Void]
+  with_packed_peer do |dir|
+    mapped = some(Placement.Residency.Mapped)
+    try S.expect_error(Qwen3.open("#{dir}/mixed", S.GGML, experts: mapped), "cannot be mapped")
+    try S.expect_error(Qwen3.open("#{dir}/packed.gguf", S.GGML, Tensor.Dtype.F32, experts: mapped), "cannot be mapped")
+    try S.expect_error(Qwen3.open("#{dir}/packed.gguf", S.REF, Tensor.Dtype.Q4_K, experts: mapped), "cannot be mapped")
+    ok()
+  end
+end
+
 ## The experts that `Qwen3.routed` reports for each token of each sparse layer are the peer's, on ggml for both models.
 def test_the_routed_experts_are_the_peers_on_ggml() -> Result[Void]
   with_peer do |dir|
@@ -160,6 +202,14 @@ def test_the_routed_experts_are_the_peers_on_the_reference_and_for_one_token() -
 end
 
 private
+
+## Whether the file `path` is mapped into this process, by `/proc/self/maps` (false where there is none).
+def mapped_in_maps?(path: String) -> Bool
+  case File.read_text("/proc/self/maps")
+    ok(text) -> text.include?(path)
+    error(_) -> false
+  end
+end
 
 ## The experts that `Qwen3.routed` gives for the first `length` ids of the rows `sources` of the peer, against the peer's.
 def routed_matches(

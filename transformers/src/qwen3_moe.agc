@@ -11,6 +11,7 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Lift from "lift"
+import Placement from "placement"
 
 ## The sizes of the experts of one layer: `count` experts of `inner` units over a hidden size of `width`, `per_token`
 ## picked for each token, their gates summing to 1 when `normalize` (`norm_topk_prob`).
@@ -31,13 +32,16 @@ end
 ## The `Moe.Moe` of the layer whose tensors are under `p` (`model.layers.N.mlp.`). The experts of each projection are read
 ## one by one and joined in one traced graph, so a backend that has no eager `stack` (ggml) joins them too; the parts
 ## are closed after the join. A GGUF file has them stacked already: each projection is read whole, and with
-## `weights: Q4_K` (or `Q8_0`) its Q4_K, Q6_K or Q8_0 blocks stay packed for `expert_matmul` (ggml).
+## `weights: Q4_K` (or `Q8_0`) its Q4_K, Q6_K or Q8_0 blocks stay packed for `expert_matmul` (ggml). With
+## `residency: Mapped` they are not read at all: each projection is the file's own bytes, mapped (`Load.mapped_weight`),
+## and the router stays a loaded tensor.
 def experts(
   c: Hub.Checkpoint,
   p: String,
   layout: Layout,
   backend: Tensor.Backend,
   weights: Tensor.Dtype = Tensor.Dtype.F32,
+  residency: Placement.Residency = Placement.Residency.Loaded,
 ) -> Result[Moe.Moe]
   width = layout.width
   inner = layout.inner
@@ -46,9 +50,9 @@ def experts(
   ok(
     Moe.Moe(
       router: Nn.Dense(w: try one(c, "#{p}gate.weight", [count, width], backend), b: none, out_in: true),
-      gate_up: try projection(c, p, "gate_proj", stacked, count, [inner, width], backend, weights),
-      up: some(try projection(c, p, "up_proj", stacked, count, [inner, width], backend, weights)),
-      down: try projection(c, p, "down_proj", stacked, count, [width, inner], backend, weights),
+      gate_up: try projection(c, p, "gate_proj", stacked, count, [inner, width], backend, weights, residency),
+      up: some(try projection(c, p, "up_proj", stacked, count, [inner, width], backend, weights, residency)),
+      down: try projection(c, p, "down_proj", stacked, count, [width, inner], backend, weights, residency),
       top_k: layout.per_token,
       activation: Nn.Activation.Silu,
       normalize: layout.normalize,
@@ -82,9 +86,20 @@ def projection(
   shape: List[Int],
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  residency: Placement.Residency,
 ) -> Result[Tensor.Tensor]
-  return one(c, "#{p}experts.#{kind}.weight", [count] + shape, backend, weights) if stacked
-  joined(c, p, kind, count, shape, backend)
+  name = "#{p}experts.#{kind}.weight"
+  case residency
+    Placement.Residency.Mapped ->
+      return error("#{name}: only the stacked experts of a GGUF file are mapped") if not stacked
+      t = try Load.mapped_weight(c, name, 3, backend, weights)
+      expected = [count] + shape
+      return error("#{name}: needs #{expected}, got #{Tensor.shape(t)}") if Tensor.shape(t) != expected
+      ok(t)
+    Placement.Residency.Loaded ->
+      return one(c, name, [count] + shape, backend, weights) if stacked
+      joined(c, p, kind, count, shape, backend)
+  end
 end
 
 ## The `kind` of the `count` experts under `p`, each read as a tensor of its own and joined.

@@ -382,6 +382,42 @@ def from_file(
   end
 end
 
+## Creation: a tensor of `shape` whose data is the range at byte `offset` of the file `path`, mapped into memory and
+## not read: the pages come from the file when a graph first touches them and the page cache may take them back, so a
+## weight larger than the free memory can be used (it is read from the disk as it is needed). The bytes of the file are
+## the tensor: `F32` for the `F32` format, or the blocks of a `Q8_0`, `Q4_K` or `Q6_K` file as a weight of that dtype
+## (the same weights `from_file` keeps), rank 2 or 3, and `offset` is a multiple of 32. The ggml CPU backend only. The
+## mapping ends when the tensor is closed (`Native.close`, or the end of its arena), and the file must not shrink before
+## that.
+def map_file(
+  path: String,
+  offset: Int,
+  shape: List[Int],
+  format: Types.FloatFormat,
+  backend: Types.Backend,
+) -> Result[Types.Tensor]
+  dtype = Types.Dtype.F32
+  case format
+    Types.FloatFormat.F32 -> nil
+    Types.FloatFormat.Q8_0 -> dtype = Types.Dtype.Q8_0
+    Types.FloatFormat.Q4_K -> dtype = Types.Dtype.Q4_K
+    Types.FloatFormat.Q6_K -> dtype = Types.Dtype.Q6_K
+    _ -> return error("map_file maps an F32, Q8_0, Q4_K or Q6_K file as it is, got #{Types.format_name(format)}")
+  end
+
+  n = try Types.volume(shape)
+  return error("map_file needs an offset of 0 or more, got #{offset}") if offset < 0
+  bytes = try Types.file_bytes(format, n)
+  if bytes > 9223372036854775807 - offset
+    return error("map_file: #{n} values at offset #{offset} reach past what an Int counts")
+  end
+
+  case backend
+    Types.Backend.Ggml(device) -> Ggml.map_file(device, path, offset, shape, format, dtype)
+    _ -> error("map_file maps for the ggml CPU backend, got #{Types.backend_name(backend)}")
+  end
+end
+
 ## Creation: an `F32` tensor of `shape` from `data`, which holds exactly its values as `format` writes them (little
 ## endian, `F32` by default): what `from_file` makes of a range, for bytes that are in memory already, such as the
 ## pixels of an image. The backend widens the bytes itself, so no value becomes a list. `FloatFormat.U8` takes one byte

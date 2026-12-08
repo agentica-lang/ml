@@ -118,6 +118,12 @@ end
 ## block, the table and the head on the device, and on any other backend, or with an `n` of the number of blocks or
 ## more, `n` changes nothing.
 ##
+## `experts` is where the routed experts of a `qwen3_moe` GGUF file live in host memory (`Placement.residency`): `Loaded`
+## reads them into the process, `Mapped` leaves them in the file for the page cache to hold (ggml CPU, with `weights`
+## that keep the dtype of the file: `Q4_K` for a Q4_K_M file), and `none` takes `Loaded` when the model and the floor
+## of `AGENTICA_ML_MEMORY_FLOOR` fit in the memory available and `Mapped` when only the shared weights do. A choice that
+## breaks the floor is an error with the code `ML-MEMORY-FLOOR`. The mapping of a layer ends when the model is closed.
+##
 ## On `Xla(Group(devices))` the model is split over the devices by heads (ml#250), Megatron-style: the query, key and
 ## value projections and the gate and up of the MLP by their output rows, the output projection and the down of the MLP
 ## by their input columns; the norms, the table and the head are whole on each device. Each device reads only its part
@@ -129,9 +135,10 @@ def open(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   layers_on_device: Optional[Int] = none,
   compute: Tensor.Dtype = Tensor.Dtype.BF16,
+  experts: Optional[Placement.Residency] = none,
 ) -> Result[Qwen3]
   found = try opened(dir)
-  load(found.checkpoint, found.config, backend, weights, layers_on_device, compute: compute)
+  load(found.checkpoint, found.config, backend, weights, layers_on_device, compute: compute, experts: experts)
 end
 
 ## The `layers_on_device` for `open` on a Vulkan device that fills the card: the most blocks whose layout, with the
@@ -356,6 +363,7 @@ def load(
   layers_on_device: Optional[Int] = none,
   root: String = "model",
   compute: Tensor.Dtype = Tensor.Dtype.BF16,
+  experts: Optional[Placement.Residency] = none,
 ) -> Result[Qwen3]
   if compute == Tensor.Dtype.F8E4M3
     return error("compute: F8E4M3 requires weights: F8E4M3") if weights != Tensor.Dtype.F8E4M3
@@ -400,9 +408,14 @@ def load(
     return error("layers_on_device is 0 or more, got #{layers_on_device.unwrap!}")
   end
 
+  residency = Placement.Residency.Loaded
+  if (0...config.num_hidden_layers).any? { |i| sparse?(config, i) }
+    residency = try Placement.residency(c, backend, weights, experts)
+  end
+
   # a weight that fails closes every tensor loaded before it, which only the model would hold
   Native.arena do
-    loaded_weights(c, config, backend, weights, layers_on_device, root, compute == Tensor.Dtype.F8E4M3)
+    loaded_weights(c, config, backend, weights, layers_on_device, root, compute == Tensor.Dtype.F8E4M3, residency)
   end
 end
 
@@ -643,6 +656,7 @@ def loaded_weights(
   layers_on_device: Optional[Int],
   root: String,
   fp8_compute: Bool,
+  residency: Placement.Residency,
 ) -> Result[Qwen3]
   width = config.hidden_size
   side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
@@ -657,7 +671,7 @@ def loaded_weights(
   blocks: List[Block] = []
   for i in 0...config.num_hidden_layers
     layer = Placement.layer_backend(backend, i, layers_on_device)
-    blocks = blocks.push(try block(c, "#{root}.layers.#{i}.", i, config, layer, weights, fp8_compute))
+    blocks = blocks.push(try block(c, "#{root}.layers.#{i}.", i, config, layer, weights, fp8_compute, residency))
   end
 
   head = try head_of(c, config, tokens, side.head, outer, table)
@@ -839,6 +853,7 @@ def block(
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
   fp8_compute: Bool,
+  residency: Placement.Residency,
 ) -> Result[Block]
   width = config.hidden_size
   q_width = config.num_attention_heads * config.head_dim
@@ -875,7 +890,7 @@ def block(
       norm1: try rms(c, "#{p}input_layernorm", eps, backend),
       attention: attention,
       norm2: try rms(c, "#{p}post_attention_layernorm", eps, backend),
-      feed: try feed_of(c, "#{p}mlp.", layer, config, backend, weights, fp8_compute),
+      feed: try feed_of(c, "#{p}mlp.", layer, config, backend, weights, fp8_compute, residency),
     ),
   )
 end
@@ -889,6 +904,7 @@ def feed_of(
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
   fp8_compute: Bool,
+  residency: Placement.Residency,
 ) -> Result[Feed.Feed]
   width = config.hidden_size
   if sparse?(config, layer)
@@ -900,7 +916,7 @@ def feed_of(
       normalize: config.norm_topk_prob,
     )
 
-    return ok(Feed.Feed.Sparse(try Qwen3Moe.experts(c, m, layout, backend, weights)))
+    return ok(Feed.Feed.Sparse(try Qwen3Moe.experts(c, m, layout, backend, weights, residency)))
   end
 
   mlp = Nn.Mlp(

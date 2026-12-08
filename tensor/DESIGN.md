@@ -236,6 +236,8 @@ Tensor.from_list(data: List[Values], shape, dtype, backend)
                                                   -> Result[Tensor]
 Tensor.from_file(path, offset, shape, format, backend, dtype)
                                                   -> Result[Tensor]   # F32/F16/BF16/Q8_0/Q5_0/Q4_K/Q6_K bytes of a file, read in C
+Tensor.map_file(path, offset, shape, format, backend)
+                                                  -> Result[Tensor]   # the same bytes mapped, not read (ggml CPU; F32/Q8_0/Q4_K/Q6_K)
 Tensor.rows_from_file(path, offset, row_bytes, format, ids, backend, rows)
                                                   -> Result[Tensor]   # selected rows pread and decoded to F32 [ids, width]
 Tensor.from_bytes(data: Bytes, shape, format, backend)

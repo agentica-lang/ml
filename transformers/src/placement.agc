@@ -27,6 +27,14 @@ enum Kv
   Host
 end
 
+## Where the routed experts of a model are in host memory: `Loaded` reads them into the process, `Mapped` leaves them in
+## their GGUF file (`Tensor.map_file`), so the page cache holds the ones the tokens use and the rest costs no memory. The
+## choice is made once, by `residency`, and passed down to the loader of the experts.
+enum Residency
+  Loaded
+  Mapped
+end
+
 ## What a model puts on the card, in bytes: each block (with its KV cache, if the caller counts it), the embedding table,
 ## and the head with the final norm. `tied` says the head is the table: `head` is then the size of the copy of the table
 ## that `layers_on_device` makes on the card (with every block there the table is the head, and `fit` counts it once).
@@ -141,6 +149,92 @@ def resident(footprint: Footprint) -> Int
 
   return total if footprint.tied
   total + footprint.head
+end
+
+## The bytes that a load holds in host memory under `weights`, as `(shared, experts)`: the tensors whose names have
+## `.experts.` (the routed experts) and all the others. Counted from the shapes and dtypes, nothing read.
+def split_bytes(c: Hub.Checkpoint, weights: Tensor.Dtype) -> Result[List[Int]]
+  shared = 0
+  experts = 0
+  for name in Hub.names(c)
+    bytes = try Load.held_bytes(c, name, weights)
+    if name.include?(".experts.")
+      experts = experts + bytes
+    else
+      shared = shared + bytes
+    end
+  end
+
+  ok([shared, experts])
+end
+
+## Whether every routed-expert tensor of `c` can be mapped on `backend` under `weights` (`Load.mappable?`), and there is one.
+def mappable?(c: Hub.Checkpoint, backend: Tensor.Backend, weights: Tensor.Dtype) -> Bool
+  names = Hub.names(c).select { |n| n.include?(".experts.") }
+  return false if names.empty? or c.gguf.none?
+  names.all? { |n: String| Load.mappable?(c, n, backend, weights) }
+end
+
+## The `Residency` of the experts of a load that holds `shared` bytes besides them and `experts` bytes of them, when
+## `available` bytes of host memory are free (`none`: not known, nothing is refused) and `floor` must stay free after it.
+## `requested` is the caller's choice or `none` for the rule: `Loaded` when everything fits above the floor, else `Mapped`
+## when the file can be mapped (`can_map`) and the shared part fits. A choice that breaks the floor, or `Mapped` where the
+## file cannot be mapped, is an error; the floor errors carry `MEMORY_FLOOR_CODE`.
+def choose(
+  requested: Optional[Residency],
+  shared: Int,
+  experts: Int,
+  can_map: Bool,
+  available: Optional[Int],
+  floor: Int,
+) -> Result[Residency]
+  free = available.unwrap_or(9223372036854775807)
+  loaded = check_floor(free, shared + experts, floor)
+  case requested
+    some(Residency.Loaded) ->
+      try loaded
+      ok(Residency.Loaded)
+    some(Residency.Mapped) ->
+      try mapping(can_map)
+      try check_floor(free, shared, floor)
+      ok(Residency.Mapped)
+    none ->
+      return ok(Residency.Loaded) if loaded.ok?
+      if not can_map
+        try loaded
+      end
+
+      try check_floor(free, shared, floor)
+      ok(Residency.Mapped)
+  end
+end
+
+## An error unless the experts can be mapped.
+def mapping(can_map: Bool) -> Result[Void]
+  return ok() if can_map
+  error(
+    "the experts cannot be mapped: they need a GGUF file, the ggml CPU backend and weights that keep the dtype of the file",
+  )
+end
+
+## `choose` for the checkpoint `c` on `backend` under `weights`, against this machine's `MemAvailable` and the floor of the
+## environment (as `ensure_floor`). A checkpoint with no routed experts is `Loaded`.
+def residency(
+  c: Hub.Checkpoint,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype,
+  requested: Optional[Residency] = none,
+) -> Result[Residency]
+  sizes = try split_bytes(c, weights)
+  return ok(Residency.Loaded) if sizes[1] == 0
+  floor = try floor_of(System.env("AGENTICA_ML_MEMORY_FLOOR").unwrap_or(""))
+  available: Optional[Int] = none
+  case File.read_text("/proc/meminfo")
+    ok(text) -> available = available_bytes(text)
+    error(_) -> nil
+  end
+
+  choose(requested, sizes[0], sizes[1], mappable?(c, backend, weights), available, floor)
 end
 
 ## `MemAvailable` of the text of `/proc/meminfo`, in bytes, `none` when it has no such line. It is what the kernel can
