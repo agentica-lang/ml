@@ -106,9 +106,9 @@ def test_count_tokens_counts_the_prompt_of_the_chat_route() -> Result[Void]
   scripted_run("hi", ->(port: Int) { counted(port) })
 end
 
-## Every refusal is a 400 in the Anthropic error shape that names the field: what this server does not do (tools,
-## thinking, images, documents, a prefill), a value out of range, a field of the wrong JSON type, a message with no
-## `role` or no `content`, and a body that is not JSON.
+## Every refusal is a 400 in the Anthropic error shape that names the field: what this server does not do (forced tool
+## calls, server tools, thinking, images, documents, a prefill), a value out of range, a field of the wrong JSON type, a
+## message with no `role` or no `content`, and a body that is not JSON.
 def test_refusals_are_400s_in_the_error_shape_that_name_the_field() -> Result[Void]
   scripted_run("hi", ->(port: Int) { refused(port) })
 end
@@ -271,8 +271,11 @@ end
 
 def refused(port: Int) -> Result[Void]
   cases = [
-    ["\"tools\":[{\"name\":\"t\",\"input_schema\":{\"type\":\"object\"}}]", "tools is not supported"],
-    ["\"tool_choice\":{\"type\":\"auto\"}", "tool_choice is not supported"],
+    ["\"tool_choice\":{\"type\":\"any\"}", "tool_choice any is not supported"],
+    ["\"tool_choice\":{\"type\":\"tool\",\"name\":\"t\"}", "tool_choice tool is not supported"],
+    ["\"tools\":[{\"type\":\"bash_20250124\",\"name\":\"bash\"}]", "only custom tools are supported"],
+    ["\"tools\":[{\"input_schema\":{}}]", "tools[0].name is required"],
+    ["\"tools\":\"t\"", "tools must be a list"],
     ["\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024}", "thinking is not supported"],
     ["\"temperature\":9", "temperature is 9.0, at most 2.0"],
     ["\"temperature\":\"hot\"", "temperature must be a number"],
@@ -311,8 +314,8 @@ def refused(port: Int) -> Result[Void]
       "holds a document block",
     ],
     [
-      "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\"}]}]}",
-      "holds a tool_result block",
+      "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"t\"}]}]}",
+      "holds a thinking block",
     ],
     [
       "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"system\",\"content\":\"hi\"}]}",
@@ -324,7 +327,7 @@ def refused(port: Int) -> Result[Void]
     ],
     [
       "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":7}]}",
-      "messages[0].content must be a text or a list of text blocks",
+      "messages[0].content must be a text or a list of blocks",
     ],
     ["{\"model\":\"m\",\"max_tokens\":8,\"system\":7,#{USER}}", "system must be a text or a list of text blocks"],
     ["{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"content\":\"hi\"}]}", "messages[0].role is required"],
@@ -345,8 +348,8 @@ def refused(port: Int) -> Result[Void]
 
   try Test.eq(over.status, 400)
 
-  counting = try Peer.ask(port, "/v1/messages/count_tokens", "{\"model\":\"m\",\"tools\":[],#{USER}}")
-  try invalid(counting, "tools is not supported")
+  counting = try Peer.ask(port, "/v1/messages/count_tokens", "{\"model\":\"m\",\"thinking\":{},#{USER}}")
+  try invalid(counting, "thinking is not supported")
   ok()
 end
 
