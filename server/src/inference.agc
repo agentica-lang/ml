@@ -6,7 +6,8 @@
 ##
 ## - Strategy only for the useful seams. `Inference` is a struct of functions for what differs per model side: the
 ##   template (`apply`), the tokenizer (`encode`, `decode`, `special_text`), the replica submission with its
-##   round-robin fallback (`submit`), and the per-replica status snapshots (`snapshots`). Everything else (validation
+##   round-robin fallback (`submit`, which carries how to draw the ids: none is greedy, and `samples` says whether the
+##   replicas take a request that draws), and the per-replica status snapshots (`snapshots`). Everything else (validation
 ##   order and messages, the SSE shapes, the relay, the metrics sum) stays direct in `api`, so the boundary adds no
 ##   task, queue, retry, scheduler API or runtime of its own.
 ## - The reply handle is an explicit owned value. `Reply` wraps one request's scheduler-event channel and nothing
@@ -20,6 +21,7 @@
 ## - Plain data travels, handles stay. `Turn` is the role and content the template reads; the store, the counters and
 ##   the warmed bound stay with the route.
 
+import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 
 ## One turn of the conversation, as the client sends it: the role and the content the template reads.
@@ -58,7 +60,10 @@ struct Inference
   encode: Fn[String, Result[List[Int]]]
   decode: Fn[List[Int], Result[String]]
   special_text: Fn[List[Turn], String]
-  submit: Fn[List[Int], Int, Reply, Result[Void]]
+  ## Whether every replica takes a request that names a `Sample.Sampling` (`Serving.sampling?`): when not, the routes
+  ## refuse such a request with a 400 before they submit it.
+  samples: Bool
+  submit: Fn[List[Int], Int, Optional[Sample.Sampling], Reply, Result[Void]]
   snapshots: Fn[Result[List[JSON.Value]]]
 end
 

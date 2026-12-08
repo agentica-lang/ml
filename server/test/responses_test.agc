@@ -58,7 +58,6 @@ end
 
 def checked(port: Int) -> Result[Void]
   refused = [
-    JSON.object({"input": JSON.from("hi"), "stream": JSON.from(false)}),
     JSON.object({"input": JSON.from(""), "stream": JSON.from(true)}),
     JSON.object({"stream": JSON.from(true)}),
     JSON.object({"input": JSON.from(3), "stream": JSON.from(true)}),

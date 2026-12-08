@@ -1,10 +1,10 @@
 # server
 
 A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health`,
-`GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`, served by Bond on a loopback
-address. It is the first step of the serving work: greedy, one model, the existing `Serving` scheduler, on the
-reference CPU backend or on XLA with a replica per device (`--backend xla`). Later steps (speculative decoding,
-sampling) are not here; `--kv-blocks` keeps every sequence in one paged KV pool, and `--reuse-prefixes` lets a
+`GET /metrics`, `POST /v1/chat/completions` and `POST /v1/responses` (an event stream with `stream: true`, else one
+JSON body), served by Bond on a loopback address. It is the first step of the serving work: one model, the existing
+`Serving` scheduler, on the reference CPU backend or on XLA with a replica per device (`--backend xla`); an answer is
+greedy unless the request names a draw (`temperature`, `top_p`, `top_k`, `seed`, ml#636). `--kv-blocks` keeps every sequence in one paged KV pool, and `--reuse-prefixes` lets a
 continued response reuse the KV of the turns before it.
 
 - `src/server.agc` — the composition root: `start` validates, opens the tokenizer, boots the replicas, then wires the
@@ -262,11 +262,32 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 
 ## The contract
 
-- `messages` (the Qwen3 chat template), `max_tokens` (1 to 512, 128 when absent) and `stream: true` are read, and
-  `stream_options.include_usage` adds the choiceless chunk with the token counts. Every other JSON field is ignored,
-  `model` included: there is one model, so a stock OpenAI body decodes. What a greedy streaming server cannot honour
-  is a 400 that names it: `temperature`, `top_p`, `seed` and `n`, `stop`, a body without `stream: true`, a budget
-  outside the range, a prompt past 8192 characters or past the model's context.
+- `messages` (the Qwen3 chat template), `max_tokens` (1 to 512, 128 when absent), `stream`, and how to draw and stop
+  (below) are read, and `stream_options.include_usage` adds the choiceless chunk with the token counts. Every other
+  JSON field is ignored, `model` included: there is one model, so a stock OpenAI body decodes. What this server cannot
+  honour is a 400 that names it: `n`, a value out of its range, a budget outside the range, a prompt past 8192
+  characters or past the model's context.
+- Without `stream: true` (absent or false) the answer is one JSON body: a `chat.completion` with the text of the
+  stream as `choices[0].message.content`, `finish_reason` `stop` or `length`, and `usage`; for `/v1/responses`, the
+  `response` object that `response.completed` (or `response.incomplete`) carries.
+- Drawing (ml#636): `temperature` (0 to 2), `top_p` (above 0, at most 1), `top_k` (0 or more, an extension that
+  OpenAI does not have) and `seed` (0 to 2147483645). A request that names none of the first three is greedy, as
+  before; `seed` alone changes nothing, since a greedy answer is the same every time. A request that names any of
+  them draws, at temperature 1 when it names none; `temperature: 0` is greedy whatever else it names. Without a `seed`
+  a draw takes a fresh one, so name one to repeat an answer: the same seed and prompt give the same text alone or
+  beside any other requests, because the scheduler steps a sampled sequence over its own cache with a generator of its
+  own and never in a shared batch (greedy sequences keep sharing graphs; a sampled one costs a graph step of its own
+  per token). A value out of its range is a 400 that names the field.
+- A run that keeps no cache per sequence cannot draw, and answers a request that names a draw with a 400 that says so,
+  never with a greedy answer: `--kv-blocks`, `--draft-model`, and on XLA the slot cache and the lane (`--max-batch` of 2
+  or more, or a lone sequence). Phase 1 of ml#636 wires the draw on the host (`Generate.step_sampled`); XLA can draw in
+  the graph (`Generate.step_draw`) and that path is not wired into the scheduler yet. `Inference.samples` and
+  `Serving.sampling?` give the rule.
+- `stop` (chat route only; the OpenAI Responses API has none, so `/v1/responses` refuses it) is a text or a list of up
+  to four non-empty texts. The answer ends where the first of them appears in the decoded text, whichever tokens it
+  spans: the stop text is not part of the answer, `finish_reason` is `stop`, the usage counts the tokens generated up to
+  the one that completed the match, and the sequence is dropped. Text that could still grow into a stop is held back
+  (as a partial character is) and goes out when the answer ends without the match.
 - The deltas concatenate to the answer, one character at a time at most: a character split between tokens is held
   back until its last byte arrives, and flushed whole at the end, so no replacement character goes out for a
   character that is still arriving.
@@ -288,12 +309,12 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   400 in both routes, so the special ids of a prompt come only from the template.
 - `POST /v1/responses` reads `input` (a text, or a list of turns with a `role` of `system`, `user` or `assistant` and
   a `content` that is a text or a list of `input_text` and `output_text` parts), `model` (when given, the served
-  name), `max_output_tokens` (as `max_tokens`), `stream: true`, `store` (true when absent) and `previous_response_id`.
+  name), `max_output_tokens` (as `max_tokens`), `stream`, `store` (true when absent) and `previous_response_id`.
   Any other part type or role is a 400, and so is each field the server cannot honour: `tools`, `tool_choice`,
-  `parallel_tool_calls`, `n`, `text`, `reasoning`, `truncation`, `metadata`, `top_logprobs`, `instructions`,
-  `temperature` and `top_p`. Other fields are ignored. It streams `response.created`, `response.output_text.delta`
-  events and `response.completed`, or `response.incomplete` when `max_output_tokens` cut the answer; a failure after
-  the head is an `error` event. The server keeps the tokens of each stored response (prompt and answer) in a store of
+  `parallel_tool_calls`, `n`, `text`, `reasoning`, `truncation`, `metadata`, `top_logprobs`, `instructions` and
+  `stop`. It reads `temperature`, `top_p`, `top_k` and `seed` as the chat route does. Other fields are ignored. With
+  `stream: true` it streams `response.created`, `response.output_text.delta` events and `response.completed`, or
+  `response.incomplete` when `max_output_tokens` cut the answer; a failure after the head is an `error` event. The server keeps the tokens of each stored response (prompt and answer) in a store of
   16 MiB that drops the oldest first, with the client scope: a hash of the `Authorization` header, empty without one.
 - A request that names `previous_response_id` continues those tokens: they, then `<|im_end|>` and the template of the
   new turns. The history is the tokens the model computed, not the text rendered again, so its blocks match in the

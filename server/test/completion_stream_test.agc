@@ -151,3 +151,56 @@ def test_held_tail_counts_only_the_trailing_run() -> Result[Void]
   try Test.eq(CompletionStream.held_tail("", REPLACEMENT), 0)
   ok()
 end
+
+## The text of the first `ids.size` characters of `"say STOP now"`: one id per character, as the byte-level tokens of a
+## text are.
+def says(ids: List[Int]) -> Result[String] = ok("say STOP now".slice(0, ids.size))
+
+## What a stream owes, token by token, until a stop string ends it: the text before the match goes out, never a
+## half of the match, and nothing after it.
+def streamed_until(stops: List[String], tokens: Int) -> Result[List[CompletionStream.Owed]]
+  sent = ""
+  out: List[CompletionStream.Owed] = []
+  for n in 1..tokens
+    owed = try CompletionStream.emit_stopping(&says, REPLACEMENT, stops, sent, (0...n).to_a, false)
+    out = out.push(owed)
+    return ok(out) if owed.stopped
+    sent = owed.sent
+  end
+
+  ok(out)
+end
+
+## A stop string spread over several tokens is never sent in part: the characters that could start it wait, and when it
+## completes the answer ends before it.
+def test_a_stop_string_across_tokens_is_never_sent_in_part() -> Result[Void]
+  owed = try streamed_until(["STOP"], 12)
+  try Test.eq(owed.map { |o| o.emit }.join(""), "say ")
+  try Test.eq(owed.last.stopped, true)
+  try Test.eq(owed.last.sent, "say ")
+  try Test.eq(owed.size, 8)
+  # `S`, `ST` and `STO` were held, so the text went out only up to the space
+  try Test.eq(owed[4].emit, "")
+  try Test.eq(owed[5].emit, "")
+  ok()
+end
+
+## The first match wins among several stops, a stop at the very start owes nothing, and one that is never completed is
+## text: the held characters go out when the answer ends.
+def test_the_earliest_stop_wins_and_an_unfinished_one_is_text() -> Result[Void]
+  early = try streamed_until(["now", "OP no"], 12)
+  try Test.eq(early.last.sent, "say ST")
+  first = try streamed_until(["s"], 3)
+  try Test.eq(first.last.sent, "")
+  try Test.eq(first.last.stopped, true)
+
+  held = try CompletionStream.emit_stopping(&says, REPLACEMENT, ["now!"], "say STOP ", (0...12).to_a, false)
+  try Test.eq(held.emit, "")
+  try Test.eq(held.stopped, false)
+  flushed = try CompletionStream.emit_stopping(&says, REPLACEMENT, ["now!"], held.sent, (0...12).to_a, true)
+  try Test.eq(flushed.emit, "now")
+  try Test.eq(flushed.sent, "say STOP now")
+  plain = try CompletionStream.emit_stopping(&says, REPLACEMENT, [], "", (0...12).to_a, false)
+  try Test.eq(plain.sent, "say STOP now")
+  ok()
+end
