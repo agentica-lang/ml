@@ -75,13 +75,25 @@ def test_a_multi_byte_stop_sequence_ends_the_message() -> Result[Void]
   scripted_run("xa。y", ->(port: Int) { multi_byte(port) })
 end
 
-## A `max_tokens` above the server's cap is cut to it, not refused (the chat route refuses it): the answer is at most the
-## cap and ends with `stop_reason` `max_tokens`, whole and streamed.
+## A `max_tokens` above the server's cap is cut to it, not refused (the chat route refuses it): the answer is at most
+## the cap and ends with `stop_reason` `max_tokens`, whole and streamed.
 def test_a_max_tokens_above_the_cap_is_cut_to_it() -> Result[Void]
   Replicas.with_chat do |dir|
     seen: Channel[Serving.Submit] = Channel.new(8)
-    serving = Scripted.scripted("say STOP", seen)
+    serving = Scripted.scripted("say STOP now, and more", seen)
     result = Scripted.with_scripted(dir, serving, ->(port: Int) { capped(port) }, none, 8)
+    try Scripted.close_scripted(serving)
+    result
+  end
+end
+
+## On a server that sealed its plans, `max_tokens` is mandatory on this route, so it is cut to the warmed room as an
+## absent one is on the chat route, not refused; the chat route still refuses an explicit budget past that room.
+def test_a_max_tokens_past_the_warmed_room_is_cut_to_it() -> Result[Void]
+  Replicas.with_chat do |dir|
+    seen: Channel[Serving.Submit] = Channel.new(8)
+    serving = Scripted.scripted("say STOP now, and then some more words", seen)
+    result = Scripted.with_scripted(dir, serving, ->(port: Int) { warmed(port) }, none, 512, 40)
     try Scripted.close_scripted(serving)
     result
   end
@@ -202,6 +214,29 @@ def capped(port: Int) -> Result[Void]
   last = (try names(streamed)).size - 2
   try Test.eq(try text(streamed, ["events", "#{last}", "data", "delta", "stop_reason"]), "max_tokens")
   Test.eq(try number(streamed, ["events", "#{last}", "data", "usage", "output_tokens"]), 8)
+end
+
+def warmed(port: Int) -> Result[Void]
+  whole = try ask(port, "/v1/messages", request(4096, ""))
+  try Test.eq(try number(whole, ["status"]), 200)
+  try Test.eq(try text(whole, ["json", "stop_reason"]), "max_tokens")
+  try Test.eq(
+    try number(whole, ["json", "usage", "input_tokens"]) + try number(whole, ["json", "usage", "output_tokens"]),
+    40,
+  )
+
+  streamed = try ask(port, "/v1/messages", request(4096, "\"stream\":true"))
+  try Test.eq(try number(streamed, ["status"]), 200)
+  last = (try names(streamed)).size - 2
+  try Test.eq(try text(streamed, ["events", "#{last}", "data", "delta", "stop_reason"]), "max_tokens")
+
+  chat = try HTTP.post_response(
+    "http://127.0.0.1:#{port}/v1/chat/completions",
+    "{\"max_tokens\":30,#{USER}}".bytes,
+    [HTTP.Header(name: "Content-Type", value: "application/json")],
+  )
+
+  Test.eq(chat.status, 503)
 end
 
 def counted(port: Int) -> Result[Void]

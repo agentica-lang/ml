@@ -1,7 +1,7 @@
 ## A scripted scheduler for the route tests of the `server` package: a `Serving.Server` that answers every request with
-## the bytes of a known text as tokens (one per token) and then `Done`, or a failure, so a test runs the real routes
-## over Bond and HTTP with no model step. `with_scripted` serves it with the tokenizer of the chat fixture of
-## `chat_peer.py`. Not a test file itself.
+## the bytes of a known text as tokens (one per token, at most the request's budget) and then `Done`, or a failure, so a
+## test runs the real routes over Bond and HTTP with no model step. `with_scripted` serves it with the tokenizer of the
+## chat fixture of `chat_peer.py`. Not a test file itself.
 
 import Qwen3Inference from "../src/qwen3_inference"
 import Api from "../src/api"
@@ -21,18 +21,20 @@ struct Script
   fail: String
 end
 
-## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against its port.
+## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against
+## its port. `cap` is the most `max_tokens` a chat request may name, `warmed` the tokens warmed (0 for none).
 def with_scripted(
   dir: String,
   serving: Serving.Server,
   check: Fn[Int, Result[Void]],
   api_key: Optional[String] = none,
   cap: Int = 512,
+  warmed: Int = 0,
 ) -> Result[Void]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
   inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", 64, 128, cap)
   server = try Bond.start(
-    Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key)),
+    Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key, warmed_tokens: warmed)),
     "127.0.0.1",
     0,
   )
@@ -43,7 +45,8 @@ def with_scripted(
   result
 end
 
-## A `Serving.Server` that answers each request with the bytes of `text` as tokens and then `Done`, and reports it on `seen`.
+## A `Serving.Server` that answers each request with the bytes of `text` as tokens and then `Done`, and reports it on
+## `seen`.
 def scripted(text: String, seen: Channel[Serving.Submit], fail: String = "") -> Serving.Server
   inbox: Channel[Serving.Command] = Channel.new(8)
   metrics: Channel[Serving.Stats] = Channel.new(1)
@@ -70,7 +73,7 @@ def script_serve(script: Script) -> Result[Void]
     case script.inbox.recv(FAKE_MS)
       ok(Serving.Command.Request(request)) ->
         _ = script.seen.send(request, FAKE_MS)
-        for id in script.text.bytes.to_a
+        for id in script.text.bytes.to_a.take(request.max_new)
           _ = request.reply.send(Serving.Event.Token(id), FAKE_MS)
         end
 

@@ -341,25 +341,28 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   says nothing of it; the id is a lookup key, not proof. Whether the pool still holds the blocks changes what is
   computed, never the answer. Only the qwen3 template continues; other models are a 400.
 - `POST /v1/messages` is the Anthropic Messages API over the same engine and the same budget, draw, stop and failure
-  rules (ml#636). It reads `model` (required; a name that is not the served one is accepted, and the answer carries the
-  served name), `max_tokens` (required, a whole number of 1 or more; unlike the chat route, a value above 512 is cut to 512 and not
-  refused, since Anthropic clients send 1024 or more as a matter of course, and an answer that reaches the cut ends with
-  `stop_reason` `max_tokens`), `messages` (`user` and
-  `assistant` turns whose content is a text or a list of `text` blocks, ending with a `user` turn), a top-level
-  `system` (a text or text blocks; the blocks of a `system` or of one message content are joined with a line break), `temperature` (0 to 2), `top_p`, `top_k`, `stop_sequences` (up to
-  four) and `stream`. There is no seed: a draw takes a fresh one. A whole answer is the `message` object, with
-  `stop_reason` `end_turn`, `max_tokens` or `stop_sequence` (and `stop_sequence` naming the stop that matched) and
-  `usage`. With `stream: true` it streams `message_start`, `content_block_start`, one `content_block_delta` per piece,
-  `content_block_stop`, `message_delta` (the stop reason and the output tokens) and `message_stop`; there are no `ping`
-  events, and a failure after the head is an `error` event. Tools, `tool_choice`, `thinking`, `mcp_servers`,
-  `output_config`, images, documents, every block that is not text, a `system` role inside `messages` and a final
-  assistant turn (prefill) are 400s that name them. `POST /v1/messages/count_tokens` reads the same body (no
-  `max_tokens`, draw, stops or `stream`) and answers `{"input_tokens": N}`: the prompt that the same template makes,
-  with the header of the assistant's turn, which is what `usage.input_tokens` of the answer counts. Errors have
-  Anthropic's shape, `{"type": "error", "error": {"type", "message"}}`, with the statuses of the chat route (400
-  `invalid_request_error`, 401 `authentication_error`, 503 `overloaded_error`, 504 `timeout_error`, 500 `api_error`).
-  `x-api-key` is accepted as the key beside a bearer token, on every route; the 401 of `/v1/messages` carries
-  `WWW-Authenticate: Bearer` as the others do. `anthropic-version` and other headers are ignored.
+  rules (ml#636). It reads `model` (required; a name that is not the served one is accepted, and the answer carries
+  the served name), `max_tokens` (required, a whole number of 1 or more; unlike the chat route, a value above 512 is
+  cut to 512 and not refused, since Anthropic clients send 1024 or more as a matter of course, and an answer that
+  reaches the cut ends with `stop_reason` `max_tokens`; on a server with `--warm-context` it is cut to the warmed room
+  the same way, as an absent budget is on the chat route, and only a prompt that does not fit that room is a 503),
+  `messages` (`user` and `assistant` turns whose content is a text or a list of `text` blocks, ending with a `user`
+  turn), a top-level `system` (a text or text blocks; the text blocks of a `system` or of one message content are
+  joined with a line break), `temperature` (0 to 2), `top_p`, `top_k`, `stop_sequences` (up to four) and `stream`.
+  There is no seed: a draw takes a fresh one. A whole answer is the `message` object, with `stop_reason` `end_turn`,
+  `max_tokens` or `stop_sequence` (and `stop_sequence` naming the stop that matched) and `usage`. With `stream: true`
+  it streams `message_start`, `content_block_start`, one `content_block_delta` per piece, `content_block_stop`,
+  `message_delta` (the stop reason and the output tokens) and `message_stop`; there are no `ping` events, and a
+  failure after the head is an `error` event. Tools, `tool_choice`, `thinking`, `mcp_servers`, `output_config`,
+  images, documents, every block that is not text, a `system` role inside `messages` and a final assistant turn
+  (prefill) are 400s that name them. `POST /v1/messages/count_tokens` reads the same body (no `max_tokens`, draw,
+  stops or `stream`) and answers `{"input_tokens": N}`: the prompt that the same template makes, with the header of
+  the assistant's turn, which is what `usage.input_tokens` of the answer counts. Errors have Anthropic's shape,
+  `{"type": "error", "error": {"type", "message"}}`, with the statuses of the chat route (400 `invalid_request_error`,
+  401 `authentication_error`, 503 `overloaded_error`, 504 `timeout_error`, 500 `api_error`); a body over the server's
+  limit is the HTTP server's own 413, with no body. `x-api-key` is accepted as the key beside a bearer token, on every
+  route; the 401 of `/v1/messages` carries `WWW-Authenticate: Bearer` as the others do. `anthropic-version` and other
+  headers are ignored.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client

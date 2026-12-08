@@ -277,12 +277,12 @@ struct Pump
   ident: Ident
   include_usage: Bool
   max_tokens: Int
+  ## The text of `Inference.not_warmed`, which `failure_status` counts as a capacity refusal.
+  not_warmed: String
   ## The strings that end the answer where they first appear.
   stop: List[String] = []
   settled: Bool = false
   responses: Optional[Cache.Store] = none
-  ## The text of `Inference.not_warmed`, which `failure_status` counts as a capacity refusal.
-  not_warmed: String = ""
 end
 
 # What the first event of an answer decides: the answer goes on with it, or the request is refused with a status (the
@@ -337,8 +337,7 @@ struct Completed
   usage: Usage
 end
 
-# Whether the prompt is taken: `Taken` holds the budget it runs with, `Refused` the status and the reason of
-# the request
+# Whether the prompt is taken: `Taken` holds the budget it runs with, `Refused` the status and the reason of a request
 # that stays out (a 400 for a prompt past the context, a 503 for one past the warmed tokens or for a scheduler with no
 # room).
 enum Admitted
@@ -346,9 +345,8 @@ enum Admitted
   Refused(Int, String)
 end
 
-# The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case) or, on every route,
-# the same
-# key in `x-api-key`; otherwise a 401 that asks for a bearer token (in Anthropic's error shape on `/v1/messages`).
+# The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case) or, on every route, the
+# same key in `x-api-key`; otherwise a 401 that asks for a bearer token (in Anthropic's error shape on `/v1/messages`).
 # The digests of the two keys are compared, in constant time, so neither the time nor the length tells the key.
 def authorized(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   header = Bond.request_header(conn, "authorization").unwrap_or("")
@@ -643,10 +641,8 @@ def tagged[T](message: String, result: Result[T]) -> Result[T]
   end
 end
 
-# `POST /v1/messages`: the request of the Anthropic API (`Anthropic.request`) through the same budget,
-# prompt, admission
-# and engine as `chat`, answered as a message or as its stream of events. Every refusal is an error in
-# Anthropic's shape.
+# `POST /v1/messages`: the request of the Anthropic API (`Anthropic.request`) through the budget, prompt, admission and
+# engine of `chat`, answered as a message or as its stream of events. Every refusal is in Anthropic's error shape.
 def messages(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   case begun(api, conn)
     ok(answered) -> ok(answered)
@@ -662,7 +658,8 @@ def begun(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   max_tokens = try Completion.capped_budget("max_tokens", request.max_tokens, policy)
   prompt = try anthropic_prompt(api, request)
   reply = Inference.open_reply(max_tokens)
-  case admitted(api, policy, request.max_tokens, prompt, max_tokens, options.sampling, reply)
+  # `max_tokens` is mandatory here, so it is never an explicit ask: past the warmed room it is cut, as an absent one is
+  case admitted(api, policy, none, prompt, max_tokens, options.sampling, reply)
     Admitted.Taken(n) -> max_tokens = n
     Admitted.Refused(400, message) -> return error(message)
     Admitted.Refused(status, message) -> return ok(anthropic_refusal(conn, status, message))
@@ -694,6 +691,8 @@ def answered(
   engine_failed(conn, whole_answer(api, conn, reply, ident, max_tokens, stop))
 end
 
+# A guard: `stream_answer` and `whole_answer` answer every engine failure themselves today, so the `error` arm does not
+# run; it keeps a future error from being read as the client's 400.
 def engine_failed(conn: Bond.Conn, result: Result[Bond.Conn]) -> Bond.Conn
   case result
     ok(answer) -> answer
