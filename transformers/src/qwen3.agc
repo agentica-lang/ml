@@ -357,10 +357,16 @@ def load(
 
   config = try with_head_dim(config)
   try check_config(config)
-  if weights != Tensor.Dtype.F32 and c.gguf.none? and (0...config.num_hidden_layers).any? { |i| sparse?(config, i) }
-    return error(
-      "routed experts of a folder are read as weights: F32 only, not #{weights}; the real model is a GGUF file",
-    )
+  if (0...config.num_hidden_layers).any? { |i| sparse?(config, i) }
+    if weights != Tensor.Dtype.F32 and c.gguf.none?
+      return error(
+        "routed experts of a folder are read as weights: F32 only, not #{weights}; the real model is a GGUF file",
+      )
+    end
+
+    if not [Tensor.Dtype.F32, Tensor.Dtype.Q8_0, Tensor.Dtype.Q4_K].include?(weights)
+      return error("routed experts are read as weights: F32, Q8_0 or Q4_K, not #{weights}")
+    end
   end
 
   if weights == Tensor.Dtype.F8E4M3

@@ -89,7 +89,8 @@ def test_the_gguf_file_gives_the_logits_and_the_greedy_ids_of_the_peer() -> Resu
 end
 
 ## The config comes from the `qwen3moe.*` keys (the layers without a router are dense), and every tensor of the file has
-## a Hugging Face name that `Gguf.gguf_name` turns back into the tensor's own.
+## a Hugging Face name that `Gguf.gguf_name` turns back into the tensor's own. Routed experts are read as `F32`, `Q8_0` or
+## `Q4_K` weights: another dtype is refused before any tensor loads.
 def test_the_gguf_config_and_names_round_trip() -> Result[Void]
   with_peer do |dir|
     h = try Gguf.open("#{dir}/mixed.gguf")
@@ -105,6 +106,8 @@ def test_the_gguf_config_and_names_round_trip() -> Result[Void]
       try Test.assert(Gguf.has_tensor?(h, try Gguf.gguf_name(name)), "#{name} has no GGUF tensor of its name")
     end
 
+    try S.expect_error(Qwen3.open("#{dir}/mixed.gguf", S.GGML, Tensor.Dtype.F16), "F32, Q8_0 or Q4_K")
+
     ok()
   end
 end
@@ -112,7 +115,7 @@ end
 ## With `weights: Q4_K` the experts of a GGUF file stay as the blocks it stores (Q4_K for gate and up, Q6_K for down), and
 ## the model gives what the same file dequantized to `F32` gives, within the rounding of the activations to Q8_K.
 def test_the_packed_experts_stay_packed_and_match_their_dequantized_values() -> Result[Void]
-  with_peer do |dir|
+  with_packed_peer do |dir|
     path = "#{dir}/packed.gguf"
     rows = [[1, 5, 2, 7]]
     packed = try Qwen3.open(path, S.GGML, Tensor.Dtype.Q4_K)
@@ -138,6 +141,11 @@ private
 
 def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
   S.with_fixtures("test/qwen3_moe_peer.py", "agentica-qwen3-moe-peer-", body)
+end
+
+## The peer with `packed.gguf` too, which costs 1.6 seconds more to write.
+def with_packed_peer(body: Fn[String, Result[Void]]) -> Result[Void]
+  S.with_fixtures("test/qwen3_moe_peer.py", "agentica-qwen3-moe-peer-", body, ["--packed"])
 end
 
 ## The first `steps` of the peer's greedy ids of the `prompts` (by index) are what `backend` generates for them, on each

@@ -9,7 +9,8 @@
 ##
 ## Skips unless `QWEN3_MOE_SLICE` is 1. The experts must stay packed (Q4_K for gate and up, Q6_K for down), and the logits
 ## of the last position of each prompt stay within `GAP` of llama.cpp's, whose rounding of the activations to Q8_K moves
-## them as much (`tools/qwen_check.agc`), with the same largest id.
+## them as much (`tools/qwen_check.agc`); so does the largest logit, and the ids of the two are printed, not compared (two
+## near logits may swap).
 
 import Qwen3 from "../src/qwen3"
 import Feed from "../src/feed"
@@ -60,7 +61,10 @@ def test_the_slice_matches_llama_cpp() -> Result[Void]
 
     puts("qwen3_moe_slice_test: #{c.ids.size} ids, largest gap of a logit #{worst}")
     try Test.assert(worst < GAP, "the largest gap #{worst} passes #{GAP}")
-    try Test.eq(argmax(got), argmax(c.last))
+    top = argmax(got)
+    top_gap = (got[top] - c.last[argmax(c.last)]).abs
+    puts("qwen3_moe_slice_test: largest id #{top} against #{argmax(c.last)}, their logits differ by #{top_gap}")
+    try Test.assert(top_gap < GAP, "the largest logit differs by #{top_gap}, passes #{GAP}")
   end
 
   Qwen3.close_model(m)

@@ -146,8 +146,9 @@ def shard(h: Header) -> Result[Shards.Shard]
   ok(Shards.Shard(path: h.path, base: h.base, entries: entries, metadata: {}))
 end
 
-## The GGUF name of the Hugging Face tensor `name` of a `qwen3` or `qwen3moe` model (`model.layers.0.self_attn.q_proj.weight` is
-## `blk.0.attn_q.weight`): the other way of `shard`. A name that has no GGUF one is an error.
+## The GGUF name of the Hugging Face tensor `name` of a `qwen3` or `qwen3moe` model
+## (`model.layers.0.self_attn.q_proj.weight` is `blk.0.attn_q.weight`): the other way of `shard`. A name that has no GGUF
+## one is an error.
 def gguf_name(name: String) -> Result[String]
   for top in TOP_NAMES.keys
     return ok(top) if TOP_NAMES[top] == name

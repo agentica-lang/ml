@@ -1,7 +1,8 @@
 ## The routed layers of Qwen3 MoE (`model_type` `qwen3_moe`, `Qwen/Qwen3-30B-A3B`): which layers are sparse, and the
 ## `Moe.Moe` of one, read from the per-expert tensors of a Hugging Face checkpoint (`mlp.gate.weight`, the router, and
-## `mlp.experts.N.{gate,up,down}_proj.weight`) or from the stacked tensors of a GGUF file (`mlp.experts.{gate,up,down}_proj.weight`,
-## whole, which `Gguf.shard` names so). `Qwen3.feed_of` puts it in a `Feed.Sparse`.
+## `mlp.experts.N.{gate,up,down}_proj.weight`) or from the stacked tensors of a GGUF file
+## (`mlp.experts.{gate,up,down}_proj.weight`, whole, which `Gguf.shard` names so). `Qwen3.feed_of` puts it in a
+## `Feed.Sparse`.
 
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
@@ -29,8 +30,8 @@ end
 
 ## The `Moe.Moe` of the layer whose tensors are under `p` (`model.layers.N.mlp.`). The experts of each projection are read
 ## one by one and joined in one traced graph, so a backend that has no eager `stack` (ggml) joins them too; the parts
-## are closed after the join. A GGUF file has them stacked already: each projection is read whole, and with `weights: Q4_K`
-## (or `Q8_0`) its Q4_K, Q6_K or Q8_0 blocks stay packed for `expert_matmul` (ggml).
+## are closed after the join. A GGUF file has them stacked already: each projection is read whole, and with
+## `weights: Q4_K` (or `Q8_0`) its Q4_K, Q6_K or Q8_0 blocks stay packed for `expert_matmul` (ggml).
 def experts(
   c: Hub.Checkpoint,
   p: String,

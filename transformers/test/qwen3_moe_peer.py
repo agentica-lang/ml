@@ -3,7 +3,7 @@ files with Hugging Face's names (one tensor per expert, as `Qwen/Qwen3-30B-A3B` 
 their forward pass and greedy generation in doubles. Standard library only; written from `modeling_qwen3_moe.py` of
 transformers 4.57.6, not from ml.
 
-Usage: python3 -I qwen3_moe_peer.py. Writes into a new temporary folder, prints its path, and leaves:
+Usage: python3 -I qwen3_moe_peer.py [--packed]. Writes into a new temporary folder, prints its path, and leaves:
 
 - `mixed/`: `bfloat16` weights (rounded as the converter rounds), `norm_topk_prob` true, 2 of 6 experts per token,
   `mlp_only_layers` [0] and `decoder_sparse_step` 2, so the layers are dense, sparse, dense, sparse; `head_dim` 8 with
@@ -12,7 +12,7 @@ Usage: python3 -I qwen3_moe_peer.py. Writes into a new temporary folder, prints 
   layers are sparse, dense, sparse, sparse;
 - `mixed.gguf`: the `mixed` model as llama.cpp's converter writes `qwen3moe` (the names of `blk.N.*`, the experts of a
   projection stacked in one tensor, `F32` values: the `bfloat16` ones are exact in it), so it answers the same logits;
-- `packed.gguf`: a model of width 256 (two sparse layers) whose experts are random Q4_K blocks (`gate`, `up`) and Q6_K
+- `packed.gguf`, only with `--packed` (it costs about 1.6 s): a model of width 256 (two sparse layers) whose experts are random Q4_K blocks (`gate`, `up`) and Q6_K
   blocks (`down`), so a loader that keeps them packed has something to keep; it has no expected values;
 - `expected.json`: per folder, the logits of every position of the rows `IDS` and the ids that greedy generation adds to
   each of `PROMPTS`.
@@ -32,6 +32,7 @@ import math
 import random
 import shutil
 import struct
+import sys
 import tempfile
 from pathlib import Path
 
@@ -342,7 +343,7 @@ def model_of(seed, dtype, cfg):
     return m, want
 
 
-def write(out):
+def write(out, packed=False):
     golden = {"ids": IDS, "prompts": PROMPTS, "new": NEW}
     for folder, seed, dtype, cfg in [("mixed", 4003, "BF16", MIXED), ("plain", 4045, "F32", PLAIN)]:
         m, want = model_of(seed, dtype, cfg)
@@ -352,15 +353,16 @@ def write(out):
         golden[folder] = want
         if folder == "mixed":
             write_gguf(out / "mixed.gguf", *gguf_of(m))
-    wide = build(5001, "F32", WIDE)
-    write_gguf(out / "packed.gguf", *gguf_of(wide, packed_experts(wide)))
+    if packed:
+        wide = build(5001, "F32", WIDE)
+        write_gguf(out / "packed.gguf", *gguf_of(wide, packed_experts(wide)))
     (out / "expected.json").write_text(json.dumps(golden))
 
 
 def main():
     out = Path(tempfile.mkdtemp(prefix="agentica-qwen3-moe-peer-"))
     try:
-        write(out)
+        write(out, "--packed" in sys.argv[1:])
     except BaseException:
         shutil.rmtree(out)
         raise
