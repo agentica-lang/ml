@@ -50,6 +50,8 @@ type Scored = KvDecoder.Scored
 
 type Pool = KvDecoder.Pool
 
+type Sampled = KvDecoder.Sampled
+
 type Table = Paged.Table
 
 ## The two rows of the compatibility wrapper `step_pair`: the id after each cache, and the cache after the step.
@@ -202,6 +204,12 @@ end
 ## (`KvDecoder.step_top`).
 def step_top(g: Generator, cache: Cache, ids: List[Int], k: Int) -> Result[Stepping.Candidates[Cache]]
   KvDecoder.step_top(core(g), cache, ids, k)
+end
+
+## `step` with the id drawn from the largest logits under `sampling` (`KvDecoder.step_sampled`): `state` is the
+## generator of the draws (`Sample.start`), and the answer carries it on.
+def step_sampled(g: Generator, cache: Cache, ids: List[Int], sampling: Sample.Sampling, state: Int) -> Result[Sampled]
+  KvDecoder.step_sampled(core(g), cache, ids, sampling, state)
 end
 
 ## A step whose id stays on the device, read later (`KvDecoder.step_held`, ml#493): the prompt `ids`, or with
