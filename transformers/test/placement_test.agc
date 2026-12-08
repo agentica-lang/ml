@@ -254,3 +254,42 @@ def test_a_negative_need_is_refused() -> Result[Void]
     error(e) -> Test.assert(e.message.include?("0 or more"), e.message)
   end
 end
+
+## The experts are loaded when everything fits above the floor, mapped when only the shared weights do, and a choice that
+## breaks the floor is refused with its code. The edges: a need that leaves exactly the floor, one byte less, an unknown
+## `MemAvailable` (nothing is refused), and a file that cannot be mapped.
+def test_the_experts_are_loaded_or_mapped_by_what_fits_above_the_floor() -> Result[Void]
+  floor = 1500 * MB
+  avail = some(6000 * MB)
+  none_asked: Optional[Placement.Residency] = none
+  loaded = Placement.Residency.Loaded
+  mapped = Placement.Residency.Mapped
+  try Test.eq(try Placement.choose(none_asked, 1000 * MB, 3500 * MB, true, avail, floor), loaded)
+  try Test.eq(try Placement.choose(none_asked, 1000 * MB, 3500 * MB + 1, true, avail, floor), mapped)
+  try Test.eq(try Placement.choose(none_asked, 1000 * MB, 18000 * MB, true, avail, floor), mapped)
+  try Test.eq(try Placement.choose(some(mapped), 1000 * MB, 100 * MB, true, avail, floor), mapped)
+  try Test.eq(try Placement.choose(some(loaded), 1000 * MB, 3500 * MB, true, avail, floor), loaded)
+  try Test.eq(try Placement.choose(none_asked, 1000 * MB, 18000 * MB, true, none, floor), loaded)
+  try Test.eq(try Placement.choose(some(mapped), 1000 * MB, 18000 * MB, true, none, floor), mapped)
+  try Test.eq(try Placement.choose(none_asked, 4500 * MB, 18000 * MB, true, avail, floor), mapped)
+  for refused in [
+    Placement.choose(some(loaded), 1000 * MB, 3500 * MB + 1, true, avail, floor),
+    Placement.choose(none_asked, 1000 * MB, 18000 * MB, false, avail, floor),
+    Placement.choose(none_asked, 4500 * MB + 1, 18000 * MB, true, avail, floor),
+    Placement.choose(some(mapped), 4500 * MB + 1, 100 * MB, true, avail, floor),
+  ]
+    case refused
+      ok(_) -> return error("a choice that breaks the floor passed")
+      error(e) -> try Test.assert(e.message.start_with?(Placement.MEMORY_FLOOR_CODE), e.message)
+    end
+  end
+
+  for unmappable in [Placement.choose(some(mapped), 1 * MB, 1 * MB, false, avail, floor)]
+    case unmappable
+      ok(_) -> return error("experts that cannot be mapped were mapped")
+      error(e) -> try Test.assert(e.message.include?("cannot be mapped"), e.message)
+    end
+  end
+
+  ok()
+end

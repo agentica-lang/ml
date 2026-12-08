@@ -131,6 +131,20 @@ def tensor(
   Tensor.from_list(values, e.shape, held(e.dtype, backend), backend)
 end
 
+## The tensor `name` of `shard` mapped, not read (`Tensor.map_file`): the bytes of the file as they are, so only an `F32` or a
+## `Q8_0`, `Q4_K` or `Q6_K` tensor, held as the dtype of its own type, and only on the ggml CPU backend.
+def mapped(shard: Shard, name: String, backend: Tensor.Backend) -> Result[Tensor.Tensor]
+  e = try shard.entries.get(name).to_result("#{shard.path}: no tensor #{name}")
+  format = Tensor.FloatFormat.F32
+  if BLOCKS.key?(e.dtype)
+    format = BLOCKS[e.dtype]
+  elsif e.dtype != "F32"
+    return error("#{shard.path}: tensor #{name} is #{e.dtype}: only F32, Q8_0, Q4_K and Q6_K tensors are mapped")
+  end
+
+  within("#{shard.path}: tensor #{name}", Tensor.map_file(shard.path, shard.base + e.start, e.shape, format, backend))
+end
+
 ## `length` bytes at `offset` of `path`.
 def read_range(path: String, offset: Int, length: Int) -> Result[Bytes]
   File.open(path) do |f|

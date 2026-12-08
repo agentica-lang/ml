@@ -336,6 +336,47 @@ def held_bytes(c: Hub.Checkpoint, name: String, weights: Tensor.Dtype) -> Result
   end
 end
 
+## Whether `mapped_weight` can map the tensor `name` of rank 3 under `weights`: the ggml CPU backend, and a file whose
+## dtype is what `weights` holds it as (an F32 file as `F32`, a Q4_K or Q6_K file as `Q4_K`, a Q8_0 one as `Q8_0`), since a
+## mapping is the bytes of the file and nothing is converted.
+def mappable?(c: Hub.Checkpoint, name: String, backend: Tensor.Backend, weights: Tensor.Dtype) -> Bool
+  case backend
+    Tensor.Backend.Ggml(Tensor.Device.Cpu) -> nil
+    _ -> return false
+  end
+
+  file = Hub.dtype(c, name)
+  held = held_dtype(c, name, 3, weights)
+  return false if !file.ok? or !held.ok?
+  case held.unwrap!
+    Tensor.Dtype.F32 -> file.unwrap! == "F32"
+    Tensor.Dtype.Q8_0 -> file.unwrap! == "Q8_0"
+    Tensor.Dtype.Q4_K -> file.unwrap! == "Q4_K"
+    Tensor.Dtype.Q6_K -> file.unwrap! == "Q6_K"
+    _ -> false
+  end
+end
+
+## The tensor `name` of `rank`, mapped from its file instead of read (`Hub.mapped`): what `weight` gives for a file that
+## `mappable?` accepts, with the memory in the page cache, not in the process. An error naming the reason when it is not.
+def mapped_weight(
+  c: Hub.Checkpoint,
+  name: String,
+  rank: Int,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype,
+) -> Result[Tensor.Tensor]
+  if !mappable?(c, name, backend, weights)
+    return error(
+      "#{name}: cannot be mapped: it needs the ggml CPU backend and a file whose dtype is what weights: #{weights} holds",
+    )
+  end
+
+  t = try Hub.mapped(c, name, backend)
+  return error("#{name}: needs rank #{rank}, got #{Tensor.shape(t)}") if Tensor.shape(t).size != rank
+  ok(t)
+end
+
 private
 
 def fp8_dense(c: Hub.Checkpoint, prefix: String, device: Tensor.Device, split: Optional[Int]) -> Result[Nn.Dense]
