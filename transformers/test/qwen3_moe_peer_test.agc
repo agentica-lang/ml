@@ -2,7 +2,8 @@
 ## Face's `modeling_qwen3_moe.py`): `mixed` has `norm_topk_prob` true, 2 of 6 experts, `mlp_only_layers` [0], step 2 and
 ## a head of 8 over a width of 16 with 4 heads; `plain` has it false, 3 of 6 experts, `mlp_only_layers` [1] and step 1.
 ## The logits of every position match the peer's, and `Generate` (the cache, then a batch of two rows) gives the peer's
-## greedy ids, on the reference and on ggml (CPU); the batch step is ggml's only. Run from `transformers/`.
+## greedy ids (2 on the reference, 14 on ggml), on the reference and on ggml (CPU); the batch step is ggml's only. Run
+## from `transformers/`.
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
@@ -16,6 +17,9 @@ REL = 0.00001
 ## ggml computes in `F32` and sums in another order. Vulkan is not tested here: the file runs on the CPU engine.
 F32_ABS = 0.0001
 F32_REL = 0.0001
+
+## The ids a batch of two rows steps, of the 14 of the peer: a batched step costs more of the step budget of a test.
+BATCH_STEPS = 8
 
 def test_the_logits_match_the_peer_across_backends() -> Result[Void]
   with_peer do |dir|
@@ -32,52 +36,68 @@ def test_the_logits_match_the_peer_across_backends() -> Result[Void]
   end
 end
 
-def test_generate_gives_the_greedy_ids_of_the_peer_across_backends() -> Result[Void]
-  with_peer do |dir|
-    prompts = try peer_prompts(dir)
-    steps = try JSON.int(try JSON.get(try peer_expected(dir), "new"))
-    for folder in ["mixed", "plain"]
-      want = try peer_greedy(dir, folder)
-      for backend in [S.REF, S.GGML]
-        m = try Qwen3.open("#{dir}/#{folder}", backend)
-        g = try Generate.open(m)
-        for i in 0...prompts.size
-          try Test.eq(try Generate.generate(g, prompts[i], steps), want[i])
-        end
-
-        Generate.close(g)
-        Qwen3.close_model(m)
-      end
-    end
-
-    ok()
-  end
+## The reference runs in the interpreter and `agentica test` gives each test a budget of steps (10 million in CI): a
+## model open and a prompt cost about 7 million of it and each new id about one more. So the reference generates 2 ids
+## of the 3-id prompt on `mixed` (the prefill pick and a decode step on the cache), and ggml all 14 of both prompts, a
+## test a model.
+def test_generate_on_the_reference_gives_the_greedy_ids_of_the_peer() -> Result[Void]
+  generates(S.REF, ["mixed"], [1], 2)
 end
 
-## One batch of the two prompts, whose caches have rows of their own, steps to the ids each one has alone.
-def test_a_batch_of_two_rows_gives_the_greedy_ids_of_the_peer() -> Result[Void]
-  with_peer do |dir|
-    prompts = try peer_prompts(dir)
-    steps = try JSON.int(try JSON.get(try peer_expected(dir), "new"))
-    for folder in ["mixed", "plain"]
-      want = try peer_greedy(dir, folder)
-      for backend in [S.GGML]
-        m = try Qwen3.open("#{dir}/#{folder}", backend)
-        g = try Generate.open(m)
-        try Test.eq(try batched_ids(g, prompts, steps), want)
-        Generate.close(g)
-        Qwen3.close_model(m)
-      end
-    end
+def test_generate_on_ggml_gives_the_greedy_ids_of_the_peer_with_norm_topk_prob() -> Result[Void]
+  generates(S.GGML, ["mixed"], [0, 1], 14)
+end
 
-    ok()
-  end
+def test_generate_on_ggml_gives_the_greedy_ids_of_the_peer_without_norm_topk_prob() -> Result[Void]
+  generates(S.GGML, ["plain"], [0, 1], 14)
+end
+
+## One batch of the two prompts, whose caches have rows of their own, steps to the ids each one has alone. One test a
+## model, for the step budget of each (10 million in CI).
+def test_a_batch_of_two_rows_gives_the_greedy_ids_of_the_peer_with_norm_topk_prob() -> Result[Void] = batches("mixed")
+
+def test_a_batch_of_two_rows_gives_the_greedy_ids_of_the_peer_without_norm_topk_prob() -> Result[Void]
+  batches("plain")
 end
 
 private
 
 def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
   S.with_fixtures("test/qwen3_moe_peer.py", "agentica-qwen3-moe-peer-", body)
+end
+
+## The first `steps` of the peer's greedy ids of the `prompts` (by index) are what `backend` generates for them, on each
+## of the `folders`.
+def generates(backend: Tensor.Backend, folders: List[String], prompts: List[Int], steps: Int) -> Result[Void]
+  with_peer do |dir|
+    all = try peer_prompts(dir)
+    for folder in folders
+      want = try peer_greedy(dir, folder)
+      m = try Qwen3.open("#{dir}/#{folder}", backend)
+      g = try Generate.open(m)
+      for i in prompts
+        try Test.eq(try Generate.generate(g, all[i], steps), want[i].take(steps))
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+def batches(folder: String) -> Result[Void]
+  with_peer do |dir|
+    prompts = try peer_prompts(dir)
+    m = try Qwen3.open("#{dir}/#{folder}", S.GGML)
+    g = try Generate.open(m)
+    want = (try peer_greedy(dir, folder)).map { |ids| ids.take(BATCH_STEPS) }
+    try Test.eq(try batched_ids(g, prompts, BATCH_STEPS), want)
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
 end
 
 def peer_expected(dir: String) -> Result[JSON.Value] = JSON.parse(try File.read_text("#{dir}/expected.json"))
