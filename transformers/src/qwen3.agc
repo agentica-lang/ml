@@ -16,6 +16,7 @@ import Tensor from "pkg/tensor/tensor"
 import Feed from "feed"
 import Lift from "lift"
 import Placement from "placement"
+import Qwen3Moe from "qwen3_moe"
 import Source from "tokenizer/source"
 
 ## The fields of `config.json` that the model reads.
@@ -39,6 +40,14 @@ struct Config
   use_sliding_window: Bool = false
   rope_scaling: Optional[Scaling]
   sliding_window: Optional[Int]
+  ## `qwen3_moe` only (`Qwen3Moe`): the routed experts of a sparse layer (`sparse?`), whose width is
+  ## `moe_intermediate_size`; the other layers are dense MLPs of `intermediate_size`. 0 experts is no sparse layer.
+  num_experts: Int = 0
+  num_experts_per_tok: Int = 0
+  moe_intermediate_size: Int = 0
+  norm_topk_prob: Bool = false
+  decoder_sparse_step: Int = 1
+  mlp_only_layers: List[Int] = []
 end
 
 ## The `image_token_id` of a `config.json`.
@@ -260,11 +269,18 @@ def with_head_dim(config: Config) -> Result[Config]
   ok(config.with(head_dim: config.hidden_size / config.num_attention_heads))
 end
 
+## Whether layer `layer` has routed experts: a `qwen3_moe` layer that `Qwen3Moe.sparse?` says so of.
+def sparse?(config: Config, layer: Int) -> Bool
+  return false if config.model_type != "qwen3_moe"
+  Qwen3Moe.sparse?(layer, config.num_experts, config.decoder_sparse_step, config.mlp_only_layers)
+end
+
 ## An error when `config` is a model this file does not run: another type, activation, attention bias, rope scaling or
-## sliding window, or head counts that do not divide.
+## sliding window, head counts that do not divide, or experts that cannot be picked from.
 def check_config(config: Config) -> Result[Void]
-  if config.model_type != "qwen3" and config.model_type != "qwen2" and config.model_type != "llama"
-    return error("model_type is #{config.model_type}, not qwen3, qwen2 or llama")
+  kinds = ["qwen3", "qwen3_moe", "qwen2", "llama"]
+  if not kinds.include?(config.model_type)
+    return error("model_type is #{config.model_type}, not qwen3, qwen3_moe, qwen2 or llama")
   end
 
   return error("hidden_act #{config.hidden_act} is not supported, only silu") if config.hidden_act != "silu"
@@ -277,6 +293,20 @@ def check_config(config: Config) -> Result[Void]
   end
 
   return error("head_dim #{config.head_dim} is not even, which rope needs") if config.head_dim % 2 != 0
+  if config.model_type == "qwen3_moe" and config.num_experts > 0
+    if config.num_experts_per_tok < 1 or config.num_experts_per_tok > config.num_experts
+      return error("num_experts_per_tok #{config.num_experts_per_tok} is not in 1 to #{config.num_experts} experts")
+    end
+
+    if config.decoder_sparse_step < 1
+      return error("decoder_sparse_step is 1 or more, got #{config.decoder_sparse_step}")
+    end
+
+    if config.moe_intermediate_size < 1
+      return error("moe_intermediate_size is 1 or more, got #{config.moe_intermediate_size}")
+    end
+  end
+
   ok()
 end
 
@@ -300,6 +330,10 @@ def load(
 
   config = try with_head_dim(config)
   try check_config(config)
+  if weights != Tensor.Dtype.F32 and (0...config.num_hidden_layers).any? { |i| sparse?(config, i) }
+    return error("routed experts are read as weights: F32 only, not #{weights}; the real model is a GGUF file")
+  end
+
   if weights == Tensor.Dtype.F8E4M3
     case backend
       Tensor.Backend.Xla(_) -> nil
@@ -528,7 +562,7 @@ def loaded_weights(
   blocks: List[Block] = []
   for i in 0...config.num_hidden_layers
     layer = Placement.layer_backend(backend, i, layers_on_device)
-    blocks = blocks.push(try block(c, "#{root}.layers.#{i}.", config, layer, weights, fp8_compute))
+    blocks = blocks.push(try block(c, "#{root}.layers.#{i}.", i, config, layer, weights, fp8_compute))
   end
 
   head = try head_of(c, config, tokens, side.head, outer, table)
@@ -545,6 +579,10 @@ end
 
 ## An error unless the heads, the key and value heads and the MLP's width of `c` split evenly over `n` devices.
 def splits_by_heads(c: Config, n: Int) -> Result[Void]
+  if (0...c.num_hidden_layers).any? { |i| sparse?(c, i) }
+    return error("the routed experts are not split over #{n} devices yet")
+  end
+
   return ok() if c.num_attention_heads % n == 0 and c.num_key_value_heads % n == 0 and c.intermediate_size % n == 0
   error(
     "the model splits by heads over #{n} devices: #{c.num_attention_heads} heads, #{c.num_key_value_heads} key " +
@@ -701,6 +739,7 @@ end
 def block(
   c: Hub.Checkpoint,
   p: String,
+  layer: Int,
   config: Config,
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
@@ -713,7 +752,7 @@ def block(
   a = "#{p}self_attn."
   query_norm: Optional[Nn.LayerNorm] = none
   key_norm: Optional[Nn.LayerNorm] = none
-  if config.model_type == "qwen3"
+  if config.model_type == "qwen3" or config.model_type == "qwen3_moe"
     query_norm = some(try rms(c, "#{a}q_norm", eps, backend))
     key_norm = some(try rms(c, "#{a}k_norm", eps, backend))
     try expect_shape("#{a}q_norm.weight", query_norm.unwrap!.gamma, [config.head_dim])
@@ -736,7 +775,39 @@ def block(
   try Load.expect_dense("#{a}k_proj.weight", attention.key, [kv_width, width])
   try Load.expect_dense("#{a}v_proj.weight", attention.value, [kv_width, width])
   try Load.expect_dense("#{a}o_proj.weight", attention.output, [width, q_width])
-  m = "#{p}mlp."
+  ok(
+    Block(
+      norm1: try rms(c, "#{p}input_layernorm", eps, backend),
+      attention: attention,
+      norm2: try rms(c, "#{p}post_attention_layernorm", eps, backend),
+      feed: try feed_of(c, "#{p}mlp.", layer, config, backend, weights, fp8_compute),
+    ),
+  )
+end
+
+## The feed-forward of layer `layer`, its tensors under `m` (`model.layers.N.mlp.`): routed experts or a dense MLP.
+def feed_of(
+  c: Hub.Checkpoint,
+  m: String,
+  layer: Int,
+  config: Config,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype,
+  fp8_compute: Bool,
+) -> Result[Feed.Feed]
+  width = config.hidden_size
+  if sparse?(config, layer)
+    layout = Qwen3Moe.Layout(
+      count: config.num_experts,
+      per_token: config.num_experts_per_tok,
+      inner: config.moe_intermediate_size,
+      width: width,
+      normalize: config.norm_topk_prob,
+    )
+
+    return ok(Feed.Feed.Sparse(try Qwen3Moe.experts(c, m, layout, backend)))
+  end
+
   mlp = Nn.Mlp(
     up: try dense(c, "#{m}up_proj", backend, weights, fp8_compute),
     down: try dense(c, "#{m}down_proj", backend, weights, fp8_compute),
@@ -747,14 +818,7 @@ def block(
   try Load.expect_dense("#{m}up_proj.weight", mlp.up, [config.intermediate_size, width])
   try Load.expect_dense("#{m}gate_proj.weight", mlp.gate.unwrap!, [config.intermediate_size, width])
   try Load.expect_dense("#{m}down_proj.weight", mlp.down, [width, config.intermediate_size])
-  ok(
-    Block(
-      norm1: try rms(c, "#{p}input_layernorm", eps, backend),
-      attention: attention,
-      norm2: try rms(c, "#{p}post_attention_layernorm", eps, backend),
-      feed: Feed.Feed.Dense(mlp),
-    ),
-  )
+  ok(Feed.Feed.Dense(mlp))
 end
 
 ## The embeddings, the causal blocks, the final norm and the head.
