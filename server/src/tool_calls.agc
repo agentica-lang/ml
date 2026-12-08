@@ -1,6 +1,6 @@
 ## The tool calls of a reply (ml#636, parse-only): the `<tool_call>{json}</tool_call>` blocks that a Qwen model writes
 ## in its text, read back as calls. Pure: text in, parts out, no Bond, JSON wire or tokenizer, and the one home of the
-## parsing for every wire (`api` spells the parts for OpenAI chat, `anthropic` for Messages).
+## parsing for every wire (a wire only spells the parts: OpenAI chat's `tool_calls`, Anthropic's `tool_use` blocks).
 ##
 ## There is no guarantee: nothing forces the model to call, or to write a call that parses. What is not a call stays
 ## text, and says so by being text:
