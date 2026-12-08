@@ -400,21 +400,6 @@ def traced(m: Qwen3) -> Qwen3
   )
 end
 
-def block_parts(b: Block) -> List[Tensor.Tensor]
-  Lift.attention_parts(b.attention) + Lift.feed_parts(b.feed) + Lift.norm_parts(b.norm1) + Lift.norm_parts(b.norm2)
-end
-
-## `b` with its weights as `Trace` constants, in the order `Lift.block` makes them: the order of the arguments of a
-## compiled step, so of its plan key.
-def lifted(b: Block) -> Block
-  b.with(
-    norm1: Lift.norm(b.norm1),
-    norm2: Lift.norm(b.norm2),
-    attention: Lift.attention(b.attention),
-    feed: Lift.feed(b.feed),
-  )
-end
-
 ## The names of the embedding tables among `weights(m)`: what `Lora.save` of `train` must not write as the adapter
 ## of a linear layer.
 def embeddings(_m: Qwen3) -> List[String] = ["model.embed_tokens.weight"]
@@ -504,6 +489,21 @@ def with_weights(m: Qwen3, weights: Map[String, Tensor.Tensor]) -> Result[Qwen3]
 end
 
 private
+
+def block_parts(b: Block) -> List[Tensor.Tensor]
+  Lift.attention_parts(b.attention) + Lift.feed_parts(b.feed) + Lift.norm_parts(b.norm1) + Lift.norm_parts(b.norm2)
+end
+
+## `b` with its weights as `Trace` constants, in the order `Lift.block` makes them: the order of the arguments of a
+## compiled step, so of its plan key.
+def lifted(b: Block) -> Block
+  b.with(
+    norm1: Lift.norm(b.norm1),
+    norm2: Lift.norm(b.norm2),
+    attention: Lift.attention(b.attention),
+    feed: Lift.feed(b.feed),
+  )
+end
 
 ## The weights of `load`, read into a model.
 def loaded_weights(

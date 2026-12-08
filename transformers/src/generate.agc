@@ -2088,8 +2088,8 @@ def stepped(m: Qwen3.Qwen3, req: KvDecoder.Request) -> Result[List[Tensor.Tensor
   ok([head] + keys + values)
 end
 
-## One block over the new tokens `h` `[1, width, d]`, as `Qwen3.through` does, the keys and values of the cache in
-## the place of the block's own.
+## One block over the new tokens `h` `[1, width, d]`, as the body of `Qwen3.through` does, the keys and values of the
+## cache in the place of the block's own.
 def layer(
   b: Qwen3.Block,
   h: Tensor.Tensor,
@@ -2436,8 +2436,8 @@ def batch_head_vector(m: Qwen3.Qwen3, h: Tensor.Tensor, pick: Tensor.Tensor, usa
   batch_pick_vector(try Tensor.reshape(try Nn.dense(m.head, last), [n, m.config.vocab_size]), usable)
 end
 
-## One block of the batch over the new rows `h` `[n, 1, d]`, as `Qwen3.through` does, the batch's cache in
-## the place of the block's own: the rows are projected per row, the keys and values of each row are written into its
+## One block of the batch over the new rows `h` `[n, 1, d]`, as the body of `Qwen3.through` does, the batch's cache
+## in the place of the block's own: the rows are projected per row, the keys and values of each row are written into its
 ## own slice of the cache (a product with the `spread` of its position, exact in F32 as `Padded.written` is), and each
 ## row's query attends over its own rows of the cache under the rows' additive `mask`.
 def batch_layer(

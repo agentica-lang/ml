@@ -28,7 +28,7 @@ def mlp(f: Feed) -> Result[Nn.Mlp]
 end
 
 ## The projections of a dense feed, for what reads the storage of the weights (`Generate.half_weights?`); a sparse
-## feed has none.
+## feed has none, so `half_weights?` does not check its expert weights (a2 must handle it).
 def denses(f: Feed) -> List[Nn.Dense]
   case f
     Feed.Dense(p) -> [p.up, p.down]

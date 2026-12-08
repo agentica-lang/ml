@@ -425,23 +425,105 @@ def test_generate_is_the_greedy_choice_of_the_forward_on_ggml() -> Result[Void]
   end
 end
 
-## The same on XLA: the steps are compiled once per shape, and the ids are the ones of the forward.
 ## A layer with routed experts (`Feed.Sparse`) runs through the cache, the prompt and the lifted graphs as the forward
 ## does, and has no MLP weights for LoRA to name.
 def test_generate_with_a_sparse_layer_is_the_greedy_choice_of_the_forward() -> Result[Void]
   with_peer do |dir|
     for backend in [S.REF] + try S.ggml_backends()
-      dense = try Qwen3.open("#{dir}/tiny", backend)
-      m = try with_sparse_layer(dense, backend)
-      try S.expect_error(Qwen3.weights(m), "routed experts")
-      ran = generating_on(m, backend)
-      Lift.close(Lift.mlp_parts(try Feed.mlp(dense.stack.blocks[1].feed)))
-      Qwen3.close_model(m)
-      try ran
+      try with_sparse(dir, backend) do |m|
+        try S.expect_error(Qwen3.weights(m), "routed experts")
+        generating_on(m, backend)
+      end
     end
 
     ok()
   end
+end
+
+## The batch paths over a sparse layer (`batch_layer` and `batch_rest` of `step_batch`; on XLA also the slot prefill,
+## `prompt_batch`, and `step_slots`) give each row the ids it gets alone. The reference has no batch step.
+def test_a_sparse_layer_gives_in_the_batch_paths_the_ids_of_each_row_alone() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.ggml_backends() + try S.xla_backends()
+      try with_sparse(dir, backend) do |m|
+        g = try Generate.open(m)
+        prompts = [[1, 5, 2], [4, 4, 9, 2, 7, 1]]
+        want: List[List[Int]] = []
+        for p in prompts
+          want = want.push(try Generate.generate(g, p, 5))
+        end
+
+        try Test.eq(try batched_ids(g, prompts, 5), want)
+        case backend
+          Tensor.Backend.Xla(_) -> try Test.eq(try slotted_ids(g, prompts, 5), want)
+          _ -> nil
+        end
+
+        Generate.close(g)
+        ok()
+      end
+    end
+
+    ok()
+  end
+end
+
+## `body` over `tiny` of `dir` with the feed of its last layer sparse; both models are closed after it.
+def with_sparse(dir: String, backend: Tensor.Backend, body: Fn[Qwen3.Qwen3, Result[Void]]) -> Result[Void]
+  dense = try Qwen3.open("#{dir}/tiny", backend)
+  m = try with_sparse_layer(dense, backend)
+  ran = body.call(m)
+  Lift.close(Lift.mlp_parts(try Feed.mlp(dense.stack.blocks[dense.stack.blocks.size - 1].feed)))
+  Qwen3.close_model(m)
+  ran
+end
+
+## The ids of `prompts` for `n` new ids each, decoded together by `step_batch`.
+def batched_ids(g: Generate.Generator, prompts: List[List[Int]], n: Int) -> Result[List[List[Int]]]
+  rows: List[Generate.BatchRow] = []
+  got: List[List[Int]] = []
+  for p in prompts
+    first = try Generate.step(g, Generate.start(), p)
+    rows = rows.push(Generate.BatchRow(cache: first.cache, id: first.id))
+    got = got.push([first.id])
+  end
+
+  for _ in 1...n
+    made = try Generate.step_batch(g, rows)
+    rows = []
+    for r in 0...made.size
+      got = got.set(r, got[r].push(made[r].id))
+      rows = rows.push(Generate.BatchRow(cache: made[r].cache, id: made[r].id))
+    end
+  end
+
+  for r in rows
+    Generate.finish(r.cache)
+  end
+
+  ok(got)
+end
+
+## The same ids with the prompts prefilled together into slots and then stepped there.
+def slotted_ids(g: Generate.Generator, prompts: List[List[Int]], n: Int) -> Result[List[List[Int]]]
+  first = try Generate.prefill_slots(
+    g,
+    try Generate.open_slots(prompts.size),
+    (0...prompts.size).map { |i| Generate.SlotPrompt(slot: i, ids: prompts[i]) },
+  )
+
+  slots = first.slots
+  got = first.ids.map { |id| [id] }
+  for _ in 1...n
+    rows = (0...prompts.size).map { |i| Generate.SlotRow(slot: i, id: got[i].last) }
+    stepped = try Generate.step_slots(g, slots, rows)
+    slots = stepped.slots
+    for i in 0...prompts.size
+      got = got.set(i, got[i].push(stepped.ids[i]))
+    end
+  end
+
+  ok(got)
 end
 
 ## `m` with the feed of its last layer replaced by 3 experts, 2 per token, of values that differ from one another.
@@ -465,6 +547,7 @@ end
 
 def wave(n: Int, seed: Int) -> List[Float] = (0...n).map { |i| ((i * 7 + seed * 13) % 17).to_f / 17.0 - 0.5 }
 
+## The same on XLA: the steps are compiled once per shape, and the ids are the ones of the forward.
 def test_generate_is_the_greedy_choice_of_the_forward_on_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
