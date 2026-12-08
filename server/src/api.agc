@@ -53,6 +53,7 @@ import Bond from "pkg/bond/bond"
 # the execution path (routes, relay, pump) runs through the inference boundary and never names it.
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
+import Sample from "pkg/transformers/sample"
 
 ## How many tokens a request gets when it names none, and the most it may name: the reply channel holds the whole
 ## answer (`Serving` never waits on it), so the cap also bounds that channel.
@@ -319,6 +320,15 @@ struct Completed
   usage: Usage
 end
 
+# Whether the prompt is taken: `Taken` holds the budget it runs with, `Refused` the status and the reason of
+# the request
+# that stays out (a 400 for a prompt past the context, a 503 for one past the warmed tokens or for a scheduler with no
+# room).
+enum Admitted
+  Taken(Int)
+  Refused(Int, String)
+end
+
 # The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case); otherwise a 401 that asks
 # for a bearer token.
 # The digests of the two keys are compared, in constant time, so neither the time nor the length tells the key.
@@ -441,35 +451,13 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     error(e) -> return Bond.bad_request(e.message)
   end
 
-  chars = 0
-  for m in body.messages
-    chars += m.content.length
-  end
-
-  if chars > MAX_PROMPT_CHARS
-    return Bond.bad_request("the messages hold #{chars} characters, at most #{MAX_PROMPT_CHARS}")
-  end
-
   turns = body.messages
-  special = api.inference.special_text.call(turns)
-  return Bond.bad_request(special) if special != ""
-
-  text = try bad_request("the messages do not fit the chat template", api.inference.apply.call(turns))
-  prompt = try bad_request("the prompt is not encodable", api.inference.encode.call(text))
-  return Bond.bad_request("the prompt encodes to no token") if prompt.empty?
-
-  case Completion.admit(policy, body.max_tokens, prompt.size, max_tokens)
-    Completion.Admission.Fit(n) -> max_tokens = n
-    Completion.Admission.PastContext(prompt_tokens, budget) ->
-      return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.inference.max_positions))
-    Completion.Admission.PastWarmed(prompt_tokens, budget) ->
-      return ok(Bond.halt(conn, 503, not_warmed(api, prompt_tokens, budget)))
-  end
-
+  try named(within_chars(turns, "the messages hold"))
+  prompt = try named(prompt_for(api, turns, "the messages do not fit the chat template"))
   reply = Inference.open_reply(max_tokens)
-  case api.inference.submit.call(prompt, max_tokens, options.sampling, reply)
-    ok(_) -> nil
-    error(e) -> return ok(Bond.halt(conn, 503, e.message))
+  case admitted(api, policy, body.max_tokens, prompt, max_tokens, options.sampling, reply)
+    Admitted.Taken(n) -> max_tokens = n
+    Admitted.Refused(status, message) -> return refusal(conn, status, message)
   end
 
   ident = Ident(id: "", created: Time.now_ms() / 1000, model: api.inference.model_name, prompt_tokens: prompt.size)
@@ -508,16 +496,8 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 
   turns = try input_turns(parsed)
-  chars = 0
-  for m in turns
-    chars += m.content.length
-  end
-
-  return Bond.bad_request("the input holds no text") if chars == 0
-
-  if chars > MAX_PROMPT_CHARS
-    return Bond.bad_request("the input holds #{chars} characters, at most #{MAX_PROMPT_CHARS}")
-  end
+  return Bond.bad_request("the input holds no text") if characters(turns) == 0
+  try named(within_chars(turns, "the input holds"))
 
   scope = scope_of(conn)
   history: List[Int] = []
@@ -539,23 +519,11 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     none -> nil
   end
 
-  special = api.inference.special_text.call(turns)
-  return Bond.bad_request(special) if special != ""
-
-  text = try bad_request("the input does not fit the chat template", api.inference.apply.call(turns))
-  prompt = history + try bad_request("the prompt is not encodable", api.inference.encode.call(closing + text))
-  case Completion.admit(policy, body.max_output_tokens, prompt.size, max_tokens)
-    Completion.Admission.Fit(n) -> max_tokens = n
-    Completion.Admission.PastContext(prompt_tokens, budget) ->
-      return Bond.bad_request(Completion.context_message(prompt_tokens, budget, api.inference.max_positions))
-    Completion.Admission.PastWarmed(prompt_tokens, budget) ->
-      return ok(Bond.halt(conn, 503, not_warmed(api, prompt_tokens, budget)))
-  end
-
+  prompt = history + try named(prompt_for(api, turns, "the input does not fit the chat template", closing))
   reply = Inference.open_reply(max_tokens)
-  case api.inference.submit.call(prompt, max_tokens, options.sampling, reply)
-    ok(_) -> nil
-    error(e) -> return ok(Bond.halt(conn, 503, e.message))
+  case admitted(api, policy, body.max_output_tokens, prompt, max_tokens, options.sampling, reply)
+    Admitted.Taken(n) -> max_tokens = n
+    Admitted.Refused(status, message) -> return refusal(conn, status, message)
   end
 
   turn = Turn(prompt: prompt, scope: scope, store: body.store.unwrap_or(true), previous: body.previous_response_id)
@@ -570,6 +538,75 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   return stream_answer(api, conn, reply, ident, max_tokens, false, []) if body.stream == some(true)
 
   whole_answer(api, conn, reply, ident, max_tokens, [])
+end
+
+# The characters of the content of `turns`.
+def characters(turns: List[Inference.Turn]) -> Int
+  chars = 0
+  for m in turns
+    chars += m.content.length
+  end
+
+  chars
+end
+
+# An error unless `turns` hold at most `MAX_PROMPT_CHARS` characters; `holds` names them in the message.
+def within_chars(turns: List[Inference.Turn], holds: String) -> Result[Void]
+  chars = characters(turns)
+  return error("#{holds} #{chars} characters, at most #{MAX_PROMPT_CHARS}") if chars > MAX_PROMPT_CHARS
+  ok()
+end
+
+# The tokens of the prompt that the chat template makes of `turns`, after `closing` (the text that ends a stored turn):
+# the boundary's own refusal of a special token, of a turn the template cannot take (`fits` names it) or of a text it
+# cannot encode, as the bad input it is. The error is plain: each route gives it its own shape.
+def prompt_for(api: Api, turns: List[Inference.Turn], fits: String, closing: String = "") -> Result[List[Int]]
+  special = api.inference.special_text.call(turns)
+  return error(special) if special != ""
+
+  text = try tagged(fits, api.inference.apply.call(turns))
+  prompt = try tagged("the prompt is not encodable", api.inference.encode.call(closing + text))
+  return error("the prompt encodes to no token") if prompt.empty?
+  ok(prompt)
+end
+
+# The admission of `prompt` under `policy` (`Completion.admit`), then its submission with `reply` to the scheduler.
+def admitted(
+  api: Api,
+  policy: Completion.Policy,
+  requested: Optional[Int],
+  prompt: List[Int],
+  max_tokens: Int,
+  sampling: Optional[Sample.Sampling],
+  reply: Inference.Reply,
+) -> Admitted
+  budget = max_tokens
+  case Completion.admit(policy, requested, prompt.size, max_tokens)
+    Completion.Admission.Fit(n) -> budget = n
+    Completion.Admission.PastContext(prompt_tokens, over) ->
+      return Admitted.Refused(400, Completion.context_message(prompt_tokens, over, api.inference.max_positions))
+    Completion.Admission.PastWarmed(prompt_tokens, over) ->
+      return Admitted.Refused(503, not_warmed(api, prompt_tokens, over))
+  end
+
+  case api.inference.submit.call(prompt, budget, sampling, reply)
+    ok(_) -> Admitted.Taken(budget)
+    error(e) -> Admitted.Refused(503, e.message)
+  end
+end
+
+# The answer of a refused request: a 400 is Bond's `bad_request`, any other status a halted plain text.
+def refusal(conn: Bond.Conn, status: Int, message: String) -> Result[Bond.Conn]
+  return Bond.bad_request(message) if status == 400
+  ok(Bond.halt(conn, status, message))
+end
+
+# A failure of `result` with its own reason after `message`, as plain text.
+def tagged[T](message: String, result: Result[T]) -> Result[T]
+  case result
+    ok(v) -> ok(v)
+    error(e) -> error("#{message}: #{e.message}")
+  end
 end
 
 # How a request draws and where it stops, checked (`Completion.options`): a 400 that names the field when a value is
@@ -678,12 +715,7 @@ def named[T](result: Result[T]) -> Result[T]
 end
 
 # The boundary's template and encode fail with their own reasons; the route reports them as the bad input they are.
-def bad_request[T](message: String, result: Result[T]) -> Result[T]
-  case result
-    ok(v) -> ok(v)
-    error(e) -> Bond.bad_request("#{message}: #{e.message}")
-  end
-end
+def bad_request[T](message: String, result: Result[T]) -> Result[T] = named(tagged(message, result))
 
 def wants_usage(body: ChatRequest) -> Bool
   case body.stream_options
