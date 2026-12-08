@@ -3,9 +3,12 @@
 import errno
 import io
 import os
+import signal
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from contextlib import redirect_stdout
@@ -113,10 +116,10 @@ class Sweep(unittest.TestCase):
             return probe.expert_sweep(Path(tmp), logical, 3, (2, 4, 256))
 
     def test_the_ms_and_fixed_lines_of_each_thread_count_are_read(self):
-        ms, fixed, why = self.sweep('echo "noise"; echo "ms=$(echo "8 / $TENSOR_THREADS" | bc -l | cut -c1-5)"; echo fixed=1.5\n')
+        ms, fixed, why = self.sweep('echo "noise"; echo "ms=$((8 / TENSOR_THREADS)).5"; echo fixed=1.5\n')
         self.assertIsNone(why)
         self.assertEqual(list(ms), [1, 2, 3, 4])
-        self.assertAlmostEqual(ms[2], 4.0)
+        self.assertEqual(ms, {1: 8.5, 2: 4.5, 3: 2.5, 4: 2.5})
         self.assertEqual(fixed[4], 1.5)
 
     def test_the_counts_that_ran_are_kept_when_a_later_one_fails(self):
@@ -125,12 +128,74 @@ class Sweep(unittest.TestCase):
         self.assertIn("3 threads", why)
         self.assertIn("boom", why)
 
+    def test_a_number_that_is_not_one_ends_the_sweep_with_what_ran(self):
+        ms, fixed, why = self.sweep('[ "$TENSOR_THREADS" = 2 ] && echo ms=fast || echo ms=2.0\n')
+        self.assertEqual(list(ms), [1])
+        self.assertIn("2 threads", why)
+
     def test_a_missing_agentica_and_an_unwritable_folder_are_told_apart(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PATH": tmp}):
             self.assertIn("agentica", probe.expert_sweep(Path(tmp), 2, 3, (2, 4, 256))[2])
             self.assertIn("not found", probe.expert_sweep(Path(tmp), 2, 3, (2, 4, 256))[2])
         ms, fixed, why = probe.expert_sweep(Path("/proc/none"), 2, 3, (2, 4, 256))
         self.assertIn("cannot write", why)
+
+
+class Report(unittest.TestCase):
+    def test_the_tables_of_a_one_core_machine_print(self):
+        disk = {(p, d, q): 1e9 for p in ("seq", "rand") for d in (False, True) for q in probe.DEPTHS}
+        mapped = {probe.fault_key(n): 1e9 for n in (1, 16)}
+        mapped.update({probe.willneed_key(n): 1.1e9 for n in (1, 16)})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            probe.report(1, disk, mapped, 20e9, {1: 1.0}, {1: 2.0}, None, True, 0.25)
+        text = out.getvalue()
+        self.assertIn("page faults, 1 thread ", text)
+        self.assertIn("At 1 thread each", text)
+        self.assertIn("serial: no overlap of read and compute (upper bound)", text)
+
+    def test_a_warm_file_prints_no_seconds_per_token(self):
+        disk = {(p, d, q): 1e9 for p in ("seq", "rand") for d in (False, True) for q in probe.DEPTHS}
+        mapped = {probe.fault_key(n): 1e9 for n in (4, 16)}
+        mapped.update({probe.willneed_key(n): 1e9 for n in (4, 16)})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            probe.report(4, disk, mapped, 20e9, {}, {}, "skipped", False, 0.25)
+        self.assertIn("WARNING", out.getvalue())
+        self.assertNotIn("serial", out.getvalue())
+
+
+class Stale(unittest.TestCase):
+    def test_files_of_dead_probes_older_than_the_run_go_and_the_rest_stay(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            old = {name: folder / name for name in ("probe-%d.bin" % dead.pid, "experts-%d.bin" % dead.pid,
+                                                    "probe-%d.bin" % os.getpid(), "probe-x.bin", "other.bin")}
+            for f in old.values():
+                f.write_bytes(b"x")
+                os.utime(f, (1, 1))
+            fresh = folder / ("probe-%d.bin" % (dead.pid + 1))
+            fresh.write_bytes(b"x")
+            probe.remove_stale(folder, time.time() - 3600)
+            self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                             sorted(["probe-%d.bin" % os.getpid(), "probe-x.bin", "other.bin", fresh.name]))
+
+
+class Term(unittest.TestCase):
+    def test_sigterm_removes_the_test_file_and_its_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, "probe")
+            run = subprocess.Popen([sys.executable, "-I", str(Path(probe.__file__)), "--dir", str(folder),
+                                    "--size-gb", "0.25", "--sample-mb", "256", "--no-sweep"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.time() + 30
+            while time.time() < deadline and not list(folder.glob("probe-*.bin")):
+                time.sleep(0.01)
+            run.send_signal(signal.SIGTERM)
+            self.assertEqual(run.wait(60), 143)
+            self.assertFalse(folder.exists())
 
 
 class Smoke(unittest.TestCase):

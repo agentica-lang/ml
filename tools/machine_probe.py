@@ -15,7 +15,9 @@ parallel 1 MiB reads beat page-fault reads (ml#633 is worth building) or plain m
 
 It changes no system setting: no `drop_caches`, no sysctl. Standard library only, Linux.
 
-    CAP=3G ~/.cache/coordinator/capped.sh python3 tools/machine_probe.py [--size-gb 2] [--dir DIR] [--no-sweep]
+    python3 tools/machine_probe.py [--size-gb 2] [--dir DIR] [--no-sweep]
+
+Run it under a memory cap (a few GB is enough) and alone: it reads and copies large buffers.
 
 The sweep needs `agentica` and the ggml engine in the environment (`eval "$(sh tensor/tools/build-engine.sh | grep
 '^export ')"`); without them it is skipped and said so.
@@ -26,6 +28,7 @@ import ctypes
 import mmap
 import os
 import random
+import signal
 import statistics
 import subprocess
 import sys
@@ -310,10 +313,37 @@ def expert_sweep(directory: Path, logical: int, iterations: int = 30, shape: tup
             found = dict(l.split("=", 1) for l in run.stdout.splitlines() if l.startswith(("ms=", "fixed=")))
             if run.returncode or "ms" not in found:
                 return ms, fixed, "expert_sweep.agc failed for %d threads: %s" % (n, (run.stderr or run.stdout)[-200:])
-            ms[n], fixed[n] = float(found["ms"]), float(found.get("fixed", 0))
+            try:
+                ms[n], fixed[n] = float(found["ms"]), float(found.get("fixed", 0))
+            except ValueError:
+                return ms, fixed, "expert_sweep.agc printed a number that is not one for %d threads: %r" % (n, found)
         return ms, fixed, None
     finally:
         file.unlink(missing_ok=True)
+
+
+def fault_key(n: int) -> str:
+    return "page faults, %d thread%s" % (n, "" if n == 1 else "s")
+
+
+def willneed_key(n: int) -> str:
+    return "MADV_WILLNEED then %d thread%s" % (n, "" if n == 1 else "s")
+
+
+def remove_stale(directory: Path, started: float):
+    """Removes the `probe-PID.bin` and `experts-PID.bin` files that an earlier probe left (killed with SIGKILL, say):
+    those older than `started` whose process is gone."""
+    for pattern in ("probe-*.bin", "experts-*.bin"):
+        for file in directory.glob(pattern):
+            try:
+                pid = int(file.stem.split("-", 1)[1])
+                if file.stat().st_mtime >= started:
+                    continue
+                os.kill(pid, 0)  # alive: a probe that is running now
+            except ProcessLookupError:
+                file.unlink(missing_ok=True)
+            except (ValueError, OSError):
+                continue
 
 
 def gbs(x):
@@ -340,37 +370,8 @@ def measure_disk(test: ProbeFile, total: int):
     return rates
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="where the test file goes (outside the repository)")
-    ap.add_argument("--size-gb", type=float, default=2.0, help="size of the test file")
-    ap.add_argument("--sample-mb", type=int, default=512, help="bytes read by each disk measurement")
-    ap.add_argument("--ram-mb", type=int, default=1024, help="bytes the RAM measurement reads in a pass")
-    ap.add_argument("--no-sweep", action="store_true", help="skip the CPU expert thread sweep")
-    ap.add_argument("--cached", type=float, default=CACHED_FRACTION, help="share of the experts the page cache holds")
-    args = ap.parse_args(argv)
-    if Path(__file__).resolve().parent.parent in args.dir.resolve().parents:
-        raise SystemExit("probe: the test file goes outside the repository")
-
-    logical = len(os.sched_getaffinity(0))
-    cores = min(physical_cores(Path("/proc/cpuinfo").read_text(), logical), logical)
-    size = int(args.size_gb * (1 << 30)) // MIB * MIB
-    total = args.sample_mb * MIB
-    print("probe: %d logical CPUs, %d physical cores; test file %d MiB in %s (removed at the end)"
-          % (logical, cores, size // MIB, args.dir))
-    print("cold = the file's own pages dropped with posix_fadvise(DONTNEED) first; direct = O_DIRECT, no page cache\n")
-
-    with ProbeFile(args.dir, size, 0 if args.no_sweep else EXPERT_FILE_BYTES) as test:
-        disk = measure_disk(test, total)
-        groups = max(total // (LAYER_SLICES * MIB), 2)
-        depths = sorted({1, cores, 16})
-        mapped = {"page faults, %d thread%s" % (n, "" if n == 1 else "s"):
-                  median_rate(lambda: mapped_rate(test, "fault", n, groups)) for n in depths}
-        for n in sorted({cores, 16}):
-            mapped["MADV_WILLNEED then %d threads" % n] = median_rate(lambda: mapped_rate(test, "willneed", n, groups))
-        ram = ram_rate(cores, args.ram_mb)
-        sweep, fixed, why = ({}, {}, "skipped by --no-sweep") if args.no_sweep else expert_sweep(args.dir, logical)
-
+def report(cores, disk, mapped, ram, sweep, fixed, why, cold, cached):
+    """Prints the tables, the thread pick and the seconds per token of what `main` measured."""
     rows = []
     for pattern, name in (("seq", "sequential"), ("rand", "random")):
         for direct, how in ((False, "buffered, cold"), (True, "O_DIRECT")):
@@ -397,7 +398,7 @@ def main(argv=None):
     else:
         print("\nexpert thread sweep: %s; the experts' time is taken at the RAM rate" % why)
 
-    if not test.cold:
+    if not cold:
         print("\nWARNING: the file stays in the page cache after its pages were dropped (a RAM-backed file system?), so "
               "the buffered and mapped rows are warm; no seconds per token are printed. Use --dir on a disk.")
         return 0
@@ -405,25 +406,70 @@ def main(argv=None):
     par = disk["rand", False, 16]  # buffered reads are never None: only O_DIRECT may be refused
     methods = []
     for n in sorted({cores, 16}):
-        methods += [("page faults, %d threads" % n, mapped["page faults, %d threads" % n]),
-                    ("MADV_WILLNEED, %d threads" % n, mapped["MADV_WILLNEED then %d threads" % n])]
+        methods += [(fault_key(n), mapped[fault_key(n)]), (willneed_key(n), mapped[willneed_key(n)])]
     methods.append(("1 MiB reads, buffered, QD 16", par))
     rows = []
     for name, rate in methods:
         cold = token_seconds(rate, ram, compute_s, 0.0)
-        warm = token_seconds(rate, ram, compute_s, args.cached)
+        warm = token_seconds(rate, ram, compute_s, cached)
         rows.append([name, gbs(rate), "%.2f" % cold["total"], "%.2f" % warm["total"], "%.2f" % (1 / warm["total"])])
     print("\nQwen3-30B-A3B Q4_K_M, one token: %.2f GB of experts and %.2f GB of shared weights"
           % (EXPERT_BYTES_PER_TOKEN / GB, SHARED_BYTES_PER_TOKEN / GB))
-    print(table(rows, ["cold experts read by", "GB/s", "s/token, none cached", "s/token, %d%% cached" % (args.cached * 100),
+    print("s/token is serial: no overlap of read and compute (upper bound)")
+    print(table(rows, ["cold experts read by", "GB/s", "s/token, none cached", "s/token, %d%% cached" % (cached * 100),
                        "tok/s"]))
     margin = "within the noise (%.0f%%)" % ((NOISE - 1) * 100)
     for n in sorted({cores, 16}):
-        pf, wn = mapped["page faults, %d threads" % n], mapped["MADV_WILLNEED then %d threads" % n]
-        print("\nAt %d threads each: MADV_WILLNEED over page faults %.2fx, %s; explicit 1 MiB reads at QD 16 over "
-              "page faults %.2fx, %s" % (n, wn / pf, "worth building" if faster(wn, pf) else margin,
+        pf, wn = mapped[fault_key(n)], mapped[willneed_key(n)]
+        print("\nAt %d thread%s each: MADV_WILLNEED over page faults %.2fx, %s; explicit 1 MiB reads at QD 16 over "
+              "page faults %.2fx, %s" % (n, "" if n == 1 else "s", wn / pf, "worth building" if faster(wn, pf) else margin,
                                          par / pf, "faster" if faster(par, pf) else margin))
 
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="where the test file goes (outside the repository)")
+    ap.add_argument("--size-gb", type=float, default=2.0, help="size of the test file")
+    ap.add_argument("--sample-mb", type=int, default=512, help="bytes read by each disk measurement")
+    ap.add_argument("--ram-mb", type=int, default=1024, help="bytes the RAM measurement reads in a pass")
+    ap.add_argument("--no-sweep", action="store_true", help="skip the CPU expert thread sweep")
+    ap.add_argument("--cached", type=float, default=CACHED_FRACTION, help="share of the experts the page cache holds")
+    args = ap.parse_args(argv)
+    if Path(__file__).resolve().parent.parent in args.dir.resolve().parents:
+        raise SystemExit("probe: the test file goes outside the repository")
+
+    started = time.time()
+    if args.dir == DEFAULT_DIR and DEFAULT_DIR.is_dir():
+        remove_stale(DEFAULT_DIR, started)  # the default folder only: never files in a folder the user named
+    old_term = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that the test file is removed
+    try:
+        return run(args)
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+
+
+def run(args):
+    logical = len(os.sched_getaffinity(0))
+    cores = min(physical_cores(Path("/proc/cpuinfo").read_text(), logical), logical)
+    size = int(args.size_gb * (1 << 30)) // MIB * MIB
+    total = args.sample_mb * MIB
+    print("probe: %d logical CPUs, %d physical cores; test file %d MiB in %s (removed at the end)"
+          % (logical, cores, size // MIB, args.dir))
+    print("cold = the file's own pages dropped with posix_fadvise(DONTNEED) first; direct = O_DIRECT, no page cache\n")
+
+    with ProbeFile(args.dir, size, 0 if args.no_sweep else EXPERT_FILE_BYTES) as test:
+        disk = measure_disk(test, total)
+        groups = max(total // (LAYER_SLICES * MIB), 2)
+        mapped = {fault_key(n): median_rate(lambda: mapped_rate(test, "fault", n, groups))
+                  for n in sorted({1, cores, 16})}
+        for n in sorted({cores, 16}):
+            mapped[willneed_key(n)] = median_rate(lambda: mapped_rate(test, "willneed", n, groups))
+        ram = ram_rate(cores, args.ram_mb)
+        sweep, fixed, why = ({}, {}, "skipped by --no-sweep") if args.no_sweep else expert_sweep(args.dir, logical)
+
+    return report(cores, disk, mapped, ram, sweep, fixed, why, test.cold, args.cached)
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -240,6 +240,7 @@ def test_ensure_floor_reads_this_machine() -> Result[Void]
     error(e) -> try Test.assert(e.message.start_with?(Placement.MEMORY_FLOOR_CODE), e.message)
   end
 
+  return ok() if !File.read_text("/proc/meminfo").ok?
   case Placement.ensure_floor(1000000000000000)
     ok(_) -> error("a start of a petabyte passed")
     error(e) -> Test.assert(e.message.start_with?(Placement.MEMORY_FLOOR_CODE), e.message)
