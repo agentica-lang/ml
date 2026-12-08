@@ -172,10 +172,11 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   - Latency: a round steps the sampled sequences one after the other before the greedy ones, so k sampled sequences add
     k graph steps per token to the greedy ones, and a cancel or a stop is heard after those steps.
   - Counters: a sampled step counts in `decode_steps`, so the batch means include single-row steps.
-  - Plans: its head is `top K`, a plan of its own. A server that sealed its plans (`--warm-context`) refuses it as
+  - Plans: its head is `top K` with K fixed (`Generate.sampled_window`: the widest window, `top_k` is applied on the
+    host), a plan of its own per room. A server that sealed its plans without warming it refuses a sampled step as
     `plan_not_warmed`, and one that warmed without sealing compiles it on the first sampled request, inside the
-    scheduler, which stalls every stream meanwhile. The server (ml#636, the PR that exposes sampling) puts the plan in
-    its warm-up.
+    scheduler, which stalls every stream meanwhile. The server's `--warm-context` compiles it (`WarmJob.DrawnPrompt`,
+    `DrawnDecode`, `Generate.precompile_prompt` and `precompile_decode` with `top`).
 
 ## Qwen3
 

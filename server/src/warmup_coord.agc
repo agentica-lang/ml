@@ -14,6 +14,7 @@ import {
   warmed_by,
   prefill_jobs,
   drafted_jobs,
+  drawn_jobs,
   read_jobs,
   read_prompt,
   drafts?,
@@ -196,6 +197,8 @@ def warm_grouped(
   precompiled(o, device, decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
   try warm_jobs(o, device, decodes, 1)
+  # the steps of a sampled sequence (`Generate.step_sampled`), which no other job runs: a sealed run serves a draw
+  try warm_jobs(o, device, drawn_jobs(rooms), at_once)
   case draft
     some(d) -> try warm_draft(o, d, limits, warm, at_once)
     none -> nil
@@ -283,6 +286,11 @@ def precompile_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       try Generate.precompile_prompt(g, tokens)
       try Generate.precompile_slot_fill(g, tokens, slots, room)
       Generate.precompile_slot_read(g, rows, slots, room)
+    WarmJob.DrawnPrompt(tokens) -> Generate.precompile_prompt(g, tokens, Generate.sampled_window(g))
+    WarmJob.DrawnDecode(length) ->
+      top = Generate.sampled_window(g)
+      try Generate.precompile_prompt(g, length, top)
+      Generate.precompile_decode(g, 1, length, top)
   end
 end
 

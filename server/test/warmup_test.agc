@@ -52,6 +52,42 @@ def test_warm_context_leaves_nothing_to_compile() -> Result[Void]
   end
 end
 
+## The same warm-up covers the steps of a sampled sequence (ml#636), which run over a cache of their own with the
+## `top K` head: sampled answers to prompts of different lengths compile nothing more, while a greedy one beside them
+## goes on.
+def test_warm_context_leaves_nothing_to_compile_for_a_sampled_request() -> Result[Void]
+  return ok() if !try xla_present()
+  with_chat do |dir|
+    limits = Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4)
+    backends = Server.xla_backends().take(1)
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends, warm: 64)
+    warmed = running.replicas.map { |r| Generate.compiles(r.generator) }
+    port = Server.local_port(running)
+    drawn = "\"temperature\":0.8,\"top_k\":40,\"seed\":3"
+    prompts = ["a", "count to five", "name a colour, then a fruit"]
+    tasks = prompts.map { |p| Task.spawn do sampled_answer(port, p, drawn) end }
+    greedy = Task.spawn do Replicas.answer_to(port, "say yes", 12) end
+    answers: List[Result[String]] = tasks.map { |t| Task.await(t) }
+    plain = Task.await(greedy)
+    after = running.replicas.map { |r| Generate.compiles(r.generator) }
+    try Server.stop(running)
+    for a in answers
+      try Test.assert((try a).size > 0, "a sampled answer is empty")
+    end
+
+    try plain
+    Test.eq(after, warmed)
+  end
+end
+
+## The text that a streamed answer of `max_tokens` 12 to `content` draws under the JSON members `extra`.
+def sampled_answer(port: Int, content: String, extra: String) -> Result[String]
+  members = "\"messages\":[{\"role\":\"user\",\"content\":#{JSON.encode(content)}}],\"max_tokens\":12,\"stream\":true"
+  out = try Replicas.stream(port, "/v1/chat/completions", "{#{members},#{extra}}")
+  return error("the answer did not end with [DONE]: #{out}") if not out.include?("data: [DONE]")
+  ok(out)
+end
+
 ## Three streams on one warmed replica of width 4 step padded to 4 rows and compile nothing more either.
 def test_warm_context_covers_padded_batches() -> Result[Void]
   return ok() if !try xla_present()

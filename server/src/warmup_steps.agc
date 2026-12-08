@@ -5,6 +5,7 @@
 ## and both modules' public names are re-exported, so `Server.*` callers keep working.
 
 import Generate from "pkg/transformers/generate"
+import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 import Speculative from "pkg/transformers/speculative"
 import SpecPolicy from "pkg/transformers/spec_policy"
@@ -28,7 +29,9 @@ end
 ## prefilled together into slots that hold caches (`SlotPrefill(count, tokens, slots, room)`, ml#587). A step of a
 ## draft round (ml#603) over a cache of its own of `room` rows: `width` tokens, with the rollback after it for more than
 ## one (`Verify(width, room)`); and the read of a sequence of `rows` rows out of `slots` slots of `room` rows into such a
-## cache, when drafting goes on after a pause (`SlotRead(rows, slots, room)`).
+## cache, when drafting goes on after a pause (`SlotRead(rows, slots, room)`). The steps of a sampled sequence
+## (ml#636), each over a cache of its own whatever the run: its prompt of `tokens` (`DrawnPrompt`), and the step of one
+## id over a prompt of `length` tokens (`DrawnDecode`), both with the `top K` head of `Generate.sampled_window`.
 enum WarmJob
   Prefill(Int)
   Grow(Int, Int)
@@ -38,6 +41,8 @@ enum WarmJob
   SlotPrefill(Int, Int, Int, Int)
   Verify(Int, Int)
   SlotRead(Int, Int, Int)
+  DrawnPrompt(Int)
+  DrawnDecode(Int)
 end
 
 ## Warms up the decode batch widths a run takes (`Serving.widths`: powers of two up to the run's batch width
@@ -199,7 +204,29 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       ok()
     WarmJob.Verify(width, room) -> verified(g, width, room)
     WarmJob.SlotRead(rows, slots, room) -> slot_read(g, rows, slots, room)
+    WarmJob.DrawnPrompt(tokens) -> drawn_decoded(g, tokens, false)
+    WarmJob.DrawnDecode(length) -> drawn_decoded(g, length, true)
   end
+end
+
+## The steps a sampled sequence takes over a cache of its own (`Generate.step_sampled`): a prompt of `tokens` zero ids,
+## and with `then_decode` one id after it.
+def drawn_decoded(g: Generate.Generator, tokens: Int, then_decode: Bool) -> Result[Void]
+  drawing = Sample.Sampling()
+  first = try Generate.step_sampled(g, Generate.start(), List.repeat(0, tokens), drawing, 1)
+  if !then_decode
+    Generate.finish(first.cache)
+    return ok()
+  end
+
+  Generate.finish((try Generate.step_sampled(g, first.cache, [0], drawing, first.state)).cache)
+  ok()
+end
+
+## The jobs of the sampled steps of a run, one prompt per room of `rooms` and the step of one id that grows a cache of
+## half a room to it, as `decodes` does for the greedy ones.
+def drawn_jobs(rooms: List[Int]) -> List[WarmJob]
+  rooms.map { |room| WarmJob.DrawnPrompt(room) } + rooms.map { |room| WarmJob.DrawnDecode([room / 2, 1].max.unwrap!) }
 end
 
 ## A sequence of `rows` rows (its prompt fills the room before it) read out of `slots` slots of `room` rows into a cache
@@ -301,6 +328,8 @@ def label(job: WarmJob) -> String
       "slot prefill count=#{count} tokens=#{tokens} slots=#{slots} room=#{room}"
     WarmJob.Verify(width, room) -> "verify width=#{width} room=#{room}"
     WarmJob.SlotRead(rows, slots, room) -> "slot read rows=#{rows} slots=#{slots} room=#{room}"
+    WarmJob.DrawnPrompt(tokens) -> "sampled prompt tokens=#{tokens}"
+    WarmJob.DrawnDecode(length) -> "sampled decode length=#{length}"
   end
 end
 
