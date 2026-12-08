@@ -87,8 +87,8 @@ def request(body: JSON.Value, counting: Bool) -> Result[Request]
   )
 end
 
-## The `message` of a whole answer: its content (the text, and a `tool_use` block for each call), why it ended
-## (`stop_reason`) and the usage.
+## The `message` of a whole answer: its content (the text, and a `tool_use` block for each call; an answer with neither
+## is one empty text block), why it ended (`stop_reason`) and the usage.
 def message(
   id: String,
   model: String,
@@ -108,6 +108,10 @@ def message(
       ToolCalls.Part.Text(text) -> blocks = with_text(blocks, text)
       ToolCalls.Part.Broken(raw) -> blocks = with_text(blocks, raw)
     end
+  end
+
+  if calls == 0 and blocks.empty?
+    blocks = with_text(blocks, "")
   end
 
   JSON.from({
@@ -193,13 +197,20 @@ def tool_use(blocks: Blocks, call: ToolCalls.ToolCall) -> Spelled
   Spelled(events: events, blocks: Blocks(next: at + 1, text_open: false))
 end
 
-## The end of a stream: the text block closed if it is open, the reason and the output tokens, and `message_stop`.
+## The end of a stream: the text block closed if it is open, the reason and the output tokens, and `message_stop`. A
+## stream that sent no block and made no call has one empty text block, as a whole message has.
 def finished(reason: String, matched: String, calls: Int, output_tokens: Int, blocks: Blocks) -> List[Bytes]
   why = stop_reason(reason, matched, calls)
   delta = {"stop_reason": JSON.from(why), "stop_sequence": stop_sequence(reason, matched, calls)}
   closing: List[Bytes] = []
   if blocks.text_open
     closing = [event("content_block_stop", {"index": JSON.from(blocks.next - 1)})]
+  elsif blocks.next == 0 and calls == 0
+    empty = {"type": JSON.from("text"), "text": JSON.from("")}
+    closing = [
+      event("content_block_start", {"index": JSON.from(0), "content_block": JSON.object(empty)}),
+      event("content_block_stop", {"index": JSON.from(0)}),
+    ]
   end
 
   (
@@ -241,7 +252,7 @@ def event(kind: String, fields: Map[String, JSON.Value]) -> Bytes
   Bond.sse_event(JSON.encode(JSON.object(fields.put("type", JSON.from(kind)))), kind)
 end
 
-# The stop string that ended the answer, null when it ended another way.
+## The stop string that ended the answer, null when it ended another way.
 def stop_sequence(reason: String, matched: String, calls: Int) -> JSON.Value
   return JSON.null() if matched.empty? or stop_reason(reason, matched, calls) != "stop_sequence"
   JSON.from(matched)
@@ -396,11 +407,15 @@ def turns_of(item: JSON.Value, index: Int) -> Result[List[Inference.Turn]]
       kind = try text_field(block, "type", false)
     end
 
-    if kind == "tool_result" and role == "user"
+    if kind == "tool_use" and role == "user"
+      return error("#{where}.content holds a tool_use block, which an assistant message holds, not a user one")
+    elsif kind == "tool_result" and role == "assistant"
+      return error("#{where}.content holds a tool_result block, which a user message holds, not an assistant one")
+    elsif kind == "tool_result"
       turns = turns + try flushed(role, texts, calls)
       texts = []
       turns = turns.push(Inference.Turn(role: "tool", content: try result_text(block, "#{where}.content")))
-    elsif kind == "tool_use" and role == "assistant"
+    elsif kind == "tool_use"
       calls = calls.push(try call_of(block, "#{where}.content"))
     else
       texts = texts.push(try block_text(block, "#{where}.content"))
@@ -416,8 +431,10 @@ def flushed(role: String, texts: List[String], calls: List[Inference.Call]) -> R
   ok([Inference.Turn(role: role, content: texts.join("\n"), calls: calls)])
 end
 
-# The answer of a tool: a text, or text blocks.
+# The answer of a tool: a text, or text blocks (an empty one is common). Its `tool_use_id` must be there; it is not
+# matched to a call, and `is_error` is not passed to the model.
 def result_text(block: JSON.Value, where: String) -> Result[String]
+  try text_field(block, "tool_use_id", true, "#{where} tool_result.")
   found = block.get("content")
   return ok("") if not found.ok? or found.unwrap!.kind == "null"
   return found.unwrap!.string if found.unwrap!.kind == "string"
@@ -427,7 +444,7 @@ def result_text(block: JSON.Value, where: String) -> Result[String]
 
   texts: List[String] = []
   for inner in try found.unwrap!.list
-    texts = texts.push(try block_text(inner, "#{where} tool_result"))
+    texts = texts.push(try block_text(inner, "#{where} tool_result", true))
   end
 
   ok(texts.join("\n"))
@@ -467,10 +484,13 @@ def tools_of(body: JSON.Value) -> Result[List[Inference.Tool]]
   return error("tools must be a list") if found.unwrap!.kind != "array"
 
   out: List[Inference.Tool] = []
+  names: List[String] = []
   for item in try found.unwrap!.list
     out = out.push(try tool_of(item, out.size))
+    names = names.push(try (try item.get("name")).string)
   end
 
+  try Inference.distinct_names(names)
   return ok([]) if none_chosen
   ok(out)
 end
@@ -500,7 +520,7 @@ def tool_of(item: JSON.Value, index: Int) -> Result[Inference.Tool]
 end
 
 # The text of a content block, or the reason this server does not take its kind of block.
-def block_text(block: JSON.Value, where: String) -> Result[String]
+def block_text(block: JSON.Value, where: String, empty_ok: Bool = false) -> Result[String]
   return error("#{where} holds a block that is not an object") if block.kind != "object"
   kind = try text_field(block, "type", true, "#{where}.")
   if kind != "text"
@@ -508,6 +528,6 @@ def block_text(block: JSON.Value, where: String) -> Result[String]
   end
 
   text = try text_field(block, "text", true, "#{where}.")
-  return error("#{where} holds a text block with no text") if text.empty?
+  return error("#{where} holds a text block with no text") if text.empty? and not empty_ok
   ok(text)
 end

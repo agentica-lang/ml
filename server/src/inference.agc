@@ -77,6 +77,20 @@ struct Inference
   snapshots: Fn[Result[List[JSON.Value]]]
 end
 
+## An error unless the `names` of the tools of a request are all there (no empty one) and all different: the model could
+## not tell two tools of one name apart, nor could the client.
+def distinct_names(names: List[String]) -> Result[Void]
+  for i in 0...names.size
+    return error("tools[#{i}] has an empty name") if names[i].empty?
+
+    for j in 0...i
+      return error("tools[#{i}] has the name #{names[i]} of tools[#{j}]") if names[j] == names[i]
+    end
+  end
+
+  ok()
+end
+
 ## The reply handle of a request for `max_tokens` new ids: room for the whole answer, since the scheduler never waits
 ## on it.
 def open_reply(max_tokens: Int) -> Reply = Reply(chan: Channel.new(max_tokens + 1))

@@ -44,6 +44,18 @@ def test_an_anthropic_stream_has_the_text_and_a_block_for_each_call() -> Result[
   served(REPLY, ->(port: Int) { message_stream(port) })
 end
 
+## An answer with no text and no call is one empty text block, as before tools, whole and streamed, and so is a reply
+## that is only a call a `tool_use` block with no empty text block before it.
+def test_an_empty_answer_is_one_empty_text_block() -> Result[Void] = served("", ->(port: Int) { empty_message(port) })
+
+def test_a_reply_that_is_only_a_call_has_no_text_block() -> Result[Void]
+  served(CALL, ->(port: Int) { only_call(port) })
+end
+
+def test_the_blocks_after_a_call_are_numbered_on() -> Result[Void]
+  served("Hi.\n#{CALL}\nBye.", ->(port: Int) { call_between_texts(port) })
+end
+
 def test_a_chat_answer_returns_the_calls_as_tool_calls() -> Result[Void]
   served(REPLY, ->(port: Int) { completion(port) })
 end
@@ -158,6 +170,68 @@ def message_stream(port: Int) -> Result[Void]
   Test.eq(names.last, "message_stop")
 end
 
+## The same empty answer with no tools offered and with tools offered.
+def empty_message(port: Int) -> Result[Void]
+  for tools in ["", ",#{ANTHROPIC_TOOLS}"]
+    whole = try Peer.ask(port, "/v1/messages", "{\"model\":\"m\",\"max_tokens\":8,#{USER}#{tools}}")
+    try Test.eq(try Peer.text(whole, ["json", "stop_reason"]), "end_turn")
+    try Test.eq((try Peer.at(whole, ["json", "content"])).list.unwrap!.size, 1)
+    try Test.eq(try Peer.text(whole, ["json", "content", "0", "type"]), "text")
+    try Test.eq(try Peer.text(whole, ["json", "content", "0", "text"]), "")
+
+    streamed = try Peer.ask(port, "/v1/messages", "{\"model\":\"m\",\"max_tokens\":8,\"stream\":true,#{USER}#{tools}}")
+    try Test.eq(
+      try Peer.names(streamed),
+      ["message_start", "content_block_start", "content_block_stop", "message_delta", "message_stop"],
+    )
+
+    try Test.eq(
+      try Peer.text((try Peer.data_of(streamed, "content_block_start"))[0], ["content_block", "type"]),
+      "text",
+    )
+  end
+
+  ok()
+end
+
+def only_call(port: Int) -> Result[Void]
+  body = "{\"model\":\"m\",\"max_tokens\":300,#{USER},#{ANTHROPIC_TOOLS}"
+  whole = try Peer.ask(port, "/v1/messages", "#{body}}")
+  try Test.eq((try Peer.at(whole, ["json", "content"])).list.unwrap!.size, 1)
+  try Test.eq(try Peer.text(whole, ["json", "content", "0", "type"]), "tool_use")
+  try Test.eq(try Peer.text(whole, ["json", "stop_reason"]), "tool_use")
+
+  streamed = try Peer.ask(port, "/v1/messages", "#{body},\"stream\":true}")
+  starts = try Peer.data_of(streamed, "content_block_start")
+  try Test.eq(starts.map do |b| Peer.text(b, ["content_block", "type"]).unwrap_or("?") end, ["tool_use"])
+  try Test.eq(try Peer.number(starts[0], ["index"]), 0)
+  Test.eq((try Peer.data_of(streamed, "content_block_stop")).size, 1)
+end
+
+## Text after a call opens a block of its own, numbered on; the reason `tool_use` has no `stop_sequence`.
+def call_between_texts(port: Int) -> Result[Void]
+  body = "{\"model\":\"m\",\"max_tokens\":300,#{USER},#{ANTHROPIC_TOOLS}"
+  whole = try Peer.ask(port, "/v1/messages", "#{body}}")
+  try Test.eq(try Peer.text(whole, ["json", "stop_reason"]), "tool_use")
+  try Test.eq((try Peer.at(whole, ["json", "stop_sequence"])).kind, "null")
+  kinds = ["0", "1", "2"].map do |n| Peer.text(whole, ["json", "content", n, "type"]).unwrap_or("?") end
+  try Test.eq(kinds, ["text", "tool_use", "text"])
+  try Test.eq(try Peer.text(whole, ["json", "content", "2", "text"]), "\nBye.")
+
+  streamed = try Peer.ask(port, "/v1/messages", "#{body},\"stream\":true}")
+  starts = try Peer.data_of(streamed, "content_block_start")
+  try Test.eq(
+    starts.map do |b| Peer.text(b, ["content_block", "type"]).unwrap_or("?") end,
+    ["text", "tool_use", "text"],
+  )
+
+  try Test.eq(starts.map do |b| Peer.number(b, ["index"]).unwrap_or(-1) end, [0, 1, 2])
+  try Test.eq(try Peer.text(streamed, ["text"]), "Hi.\nBye.")
+  ended = (try Peer.data_of(streamed, "message_delta"))[0]
+  try Test.eq(try Peer.text(ended, ["delta", "stop_reason"]), "tool_use")
+  Test.eq((try Peer.at(ended, ["delta", "stop_sequence"])).kind, "null")
+end
+
 def completion(port: Int) -> Result[Void]
   got = try Peer.ask(port, "/v1/chat/completions", "{\"max_tokens\":300,#{USER},#{OPENAI_TOOLS}}")
   try Test.eq(try Peer.number(got, ["status"]), 200)
@@ -242,6 +316,20 @@ def cut(port: Int) -> Result[Void]
   inside_message = try Peer.ask(port, "/v1/messages", "{\"model\":\"m\",\"max_tokens\":40,#{USER},#{ANTHROPIC_TOOLS}}")
   try Test.eq(try Peer.text(inside_message, ["json", "stop_reason"]), "max_tokens")
   try Test.eq(try Peer.text(inside_message, ["json", "content", "0", "text"]), cut_text(40))
+
+  cut_stream = try Peer.ask(
+    port,
+    "/v1/messages",
+    "{\"model\":\"m\",\"max_tokens\":40,\"stream\":true,#{USER},#{ANTHROPIC_TOOLS}}",
+  )
+
+  try Test.eq(try Peer.text(cut_stream, ["text"]), cut_text(40))
+  try Test.eq(
+    try Peer.text((try Peer.data_of(cut_stream, "message_delta"))[0], ["delta", "stop_reason"]),
+    "max_tokens",
+  )
+
+  try Test.eq((try Peer.data_of(cut_stream, "content_block_start")).size, 1)
 
   # a stop sequence inside the call ends the message there, whole or streamed: what is left of the call is text
   before = REPLY.slice(0, REPLY.index_of("Madrid").unwrap!)
@@ -428,6 +516,37 @@ def prompts(port: Int, dir: String, seen: Channel[Serving.Submit]) -> Result[Voi
   )
 
   try Test.eq(try message_ids(port, "{\"model\":\"m\",\"max_tokens\":1,#{blocks},#{ANTHROPIC_TOOLS}}", seen), want)
+
+  # a user turn of a text and an answer with text blocks is a user turn and a tool turn, in that order
+  asking = (
+    "{\"type\":\"text\",\"text\":\"Let me look.\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"input\":{\"city\":\"Madrid\"}}"
+  )
+
+  mixed = (
+    "\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":[#{asking}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Thanks\"},{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":[{\"type\":\"text\",\"text\":\"21\"},{\"type\":\"text\",\"text\":\"°C\"}]}]}]"
+  )
+
+  mixed_turns = (
+    called.take(2) +
+    [Chat.Message(role: "user", content: "Thanks"), Chat.Message(role: "tool", content: "21\n°C")]
+  )
+
+  try Test.eq(
+    try message_ids(port, "{\"model\":\"m\",\"max_tokens\":1,#{mixed},#{ANTHROPIC_TOOLS}}", seen),
+    try template_ids(tok, mixed_turns, [weather]),
+  )
+
+  # an empty answer is accepted
+  silent = (
+    "\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":[#{asking}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":[{\"type\":\"text\",\"text\":\"\"}]}]}]"
+  )
+
+  silent_turns = called.take(2) + [Chat.Message(role: "tool", content: "")]
+  try Test.eq(
+    try message_ids(port, "{\"model\":\"m\",\"max_tokens\":1,#{silent},#{ANTHROPIC_TOOLS}}", seen),
+    try template_ids(tok, silent_turns, [weather]),
+  )
+
   ok()
 end
 
@@ -598,6 +717,47 @@ def refused(port: Int) -> Result[Void]
     (try Peer.text(anthropic_big, ["json", "error", "message"])).include?("characters, at most 8192"),
     "names it",
   )
+
+  # the blocks of a call and of its answer belong to one role each, and an answer names its call
+  roles = [
+    [
+      "{\"role\":\"user\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"a\",\"input\":{}}]}",
+      "tool_use block, which an assistant message holds",
+    ],
+    [
+      "{\"role\":\"user\",\"content\":\"x\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"content\":\"r\"}]},{\"role\":\"user\",\"content\":\"y\"}",
+      "tool_result block, which a user message holds",
+    ],
+    ["{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"r\"}]}", "tool_use_id is required"],
+  ]
+
+  for role in roles
+    wrong = try Peer.ask(port, "/v1/messages", "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[#{role[0]}]}")
+    try Test.eq(try Peer.number(wrong, ["status"]), 400)
+    try Test.assert((try Peer.text(wrong, ["json", "error", "message"])).include?(role[1]), "names it")
+  end
+
+  # two tools of one name, or one with none, on both routes
+  for names in [["a", "a"], ["a", ""]]
+    anthropic_tools = names.map do |n| "{\"name\":\"#{n}\"}" end
+    openai_tools = names.map do |n| "{\"type\":\"function\",\"function\":{\"name\":\"#{n}\"}}" end
+    twice = try Peer.ask(
+      port,
+      "/v1/messages",
+      "{\"model\":\"m\",\"max_tokens\":8,#{USER},\"tools\":[#{anthropic_tools.join(",")}]}",
+    )
+
+    try Test.eq(try Peer.number(twice, ["status"]), 400)
+    try Test.assert((try Peer.text(twice, ["json", "error", "message"])).include?("tools[1] has"), "names it")
+    chat_twice = try Peer.ask(
+      port,
+      "/v1/chat/completions",
+      "{\"max_tokens\":8,#{USER},\"tools\":[#{openai_tools.join(",")}]}",
+    )
+
+    try Test.eq(try Peer.number(chat_twice, ["status"]), 400)
+    try Test.assert((try Peer.text(chat_twice, ["raw"])).include?("tools[1] has"), "names it")
+  end
 
   # a call of the history with an empty name, or a control token in its name or its input, is a 400 that names it
   for use in [
