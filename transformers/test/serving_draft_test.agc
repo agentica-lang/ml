@@ -11,6 +11,7 @@
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
 import S from "support"
+import Sample from "../src/sample"
 import Serving from "../src/serving"
 import SpecPolicy from "../src/spec_policy"
 import Tensor from "pkg/tensor/tensor"
@@ -300,6 +301,36 @@ def test_cancel_a_gone_client_and_stop_during_draft_rounds_on_ggml_or_reference_
       try Test.eq(stats.disconnected_requests, 1)
       try Test.eq(stats.failed_requests, 1)
       try Test.eq(stats.spec_pauses, 0)
+    end
+
+    ok()
+  end
+end
+
+## A sampled sequence (ml#636) steps apart from the drafting ones: beside a greedy sequence that drafts it draws the ids
+## it draws alone, and the greedy one keeps the target's greedy ids and still drafts.
+def test_a_sampled_sequence_steps_apart_from_a_drafting_one_on_ggml_or_reference_and_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try backends()
+      want = try standalone(dir, "tiny", [1, 5, 2], 12, backend)
+      pair = try open_pair(dir, "tiny", "tiny", backend)
+      before = Xla.buffers()
+      server = try Serving.start(pair.g, limits(), draft: some(drafting(pair.d)))
+      draw = some(Sample.Sampling(temperature: 1.5, top_k: 5, seed: 21))
+      alone: Channel[Serving.Event] = Channel.new(16)
+      try Serving.submit(server, [4, 4, 9], 5, [], alone, draw)
+      drawn = try collect(alone)
+      greedy: Channel[Serving.Event] = Channel.new(16)
+      beside: Channel[Serving.Event] = Channel.new(16)
+      try Serving.submit(server, [1, 5, 2], 12, [], greedy)
+      try Serving.submit(server, [4, 4, 9], 5, [], beside, draw)
+      try Test.eq(try collect(greedy), want)
+      try Test.eq(try collect(beside), drawn)
+      stats = try ended(server, 3)
+      try Serving.stop(server)
+      try close_pair(pair, before)
+      try Test.assert(stats.spec_drafted > 0, "the greedy sequence did not draft beside the sampled one on #{backend}")
+      try Test.eq(stats.failed_requests, 0)
     end
 
     ok()
