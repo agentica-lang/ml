@@ -5,29 +5,14 @@
 ## million interpreter steps. Run from `server/`.
 
 import Replicas from "replicas_support"
+import Scripted from "scripted_support"
 import Server from "../src/server"
 import HTTP from "std/http"
-import Api from "../src/api"
-import Qwen3Inference from "../src/qwen3_inference"
-import Bond from "pkg/bond/bond"
-import Bpe from "pkg/transformers/tokenizer/bpe"
 import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 
 ## The text a scripted scheduler sends, one byte per token.
 TEXT = "say STOP now"
-
-## How long one scripted scheduler send or receive may take.
-FAKE_MS = 10_000
-
-## A scripted scheduler: its inbox, the text it answers every request with, and where it reports each request it got.
-struct Script
-  inbox: Channel[Serving.Command]
-  text: String
-  seen: Channel[Serving.Submit]
-  ## What to fail the sequence with after its tokens, instead of ending it.
-  fail: String
-end
 
 ## What a request of the cases below posts, and where its answer goes.
 struct Job
@@ -125,9 +110,9 @@ end
 def test_a_stop_string_ends_the_answer_across_token_boundaries() -> Result[Void]
   Replicas.with_chat do |dir|
     seen: Channel[Serving.Submit] = Channel.new(8)
-    serving = scripted(TEXT, seen)
-    result = with_scripted(dir, serving, ->(port: Int) { stops(port) })
-    try close_scripted(serving)
+    serving = Scripted.scripted(TEXT, seen)
+    result = Scripted.with_scripted(dir, serving, ->(port: Int) { stops(port) })
+    try Scripted.close_scripted(serving)
     result
   end
 end
@@ -138,9 +123,9 @@ end
 def test_a_multi_byte_stop_string_ends_the_answer_across_token_boundaries() -> Result[Void]
   Replicas.with_chat do |dir|
     seen: Channel[Serving.Submit] = Channel.new(8)
-    serving = scripted("xa。y", seen)
-    result = with_scripted(dir, serving, ->(port: Int) { multi_byte_stop(port) })
-    try close_scripted(serving)
+    serving = Scripted.scripted("xa。y", seen)
+    result = Scripted.with_scripted(dir, serving, ->(port: Int) { multi_byte_stop(port) })
+    try Scripted.close_scripted(serving)
     result
   end
 end
@@ -151,9 +136,9 @@ def test_a_whole_answer_that_the_scheduler_fails_midway_has_the_status_of_the_fa
   for failure in [["serving: queue wait expired", "503"], ["serving: broke", "500"]]
     try Replicas.with_chat do |dir|
       seen: Channel[Serving.Submit] = Channel.new(8)
-      serving = scripted("hi", seen, failure[0])
-      result = with_scripted(dir, serving, ->(port: Int) { failed_midway(port, failure[1]) })
-      try close_scripted(serving)
+      serving = Scripted.scripted("hi", seen, failure[0])
+      result = Scripted.with_scripted(dir, serving, ->(port: Int) { failed_midway(port, failure[1]) })
+      try Scripted.close_scripted(serving)
       result
     end
   end
@@ -167,9 +152,9 @@ end
 def test_the_draw_of_a_request_reaches_the_scheduler() -> Result[Void]
   Replicas.with_chat do |dir|
     seen: Channel[Serving.Submit] = Channel.new(8)
-    serving = scripted("hi", seen)
-    result = with_scripted(dir, serving, ->(port: Int) { forwarded(port, seen) })
-    try close_scripted(serving)
+    serving = Scripted.scripted("hi", seen)
+    result = Scripted.with_scripted(dir, serving, ->(port: Int) { forwarded(port, seen) })
+    try Scripted.close_scripted(serving)
     result
   end
 end
@@ -372,61 +357,4 @@ end
 ## The finish reason of the first choice of a chat answer.
 def finish_of(answer: JSON.Value) -> Result[String]
   (try (try (try answer.get("choices")).at(0)).get("finish_reason")).string
-end
-
-## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against its port.
-def with_scripted(dir: String, serving: Serving.Server, check: Fn[Int, Result[Void]]) -> Result[Void]
-  tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", 64, 128, 512)
-  server = try Bond.start(Api.app(Api.Api(inference: inference, counters: ATS.new())), "127.0.0.1", 0)
-  result = check.call(Bond.local_port(server))
-  Bond.stop(server)
-  _ = Bond.wait(server)
-  result
-end
-
-## A `Serving.Server` that answers each request with the bytes of `text` as tokens and then `Done`, and reports it on `seen`.
-def scripted(text: String, seen: Channel[Serving.Submit], fail: String = "") -> Serving.Server
-  inbox: Channel[Serving.Command] = Channel.new(8)
-  metrics: Channel[Serving.Stats] = Channel.new(1)
-  _ = metrics.send(Serving.Stats(), FAKE_MS)
-  rejected: Channel[Int] = Channel.new(1)
-  _ = rejected.send(0, FAKE_MS)
-  Serving.Server(
-    inbox: inbox,
-    task: Task.spawn(&script_serve, Script(inbox: inbox, text: text, seen: seen, fail: fail)),
-    limits: Serving.Limits(),
-    metrics: metrics,
-    inbox_rejected: rejected,
-    prepared: Channel.new(1),
-  )
-end
-
-def close_scripted(serving: Serving.Server) -> Result[Void]
-  serving.inbox.close
-  Task.await(serving.task)
-end
-
-def script_serve(script: Script) -> Result[Void]
-  while true
-    case script.inbox.recv(FAKE_MS)
-      ok(Serving.Command.Request(request)) ->
-        _ = script.seen.send(request, FAKE_MS)
-        for id in script.text.bytes.to_a
-          _ = request.reply.send(Serving.Event.Token(id), FAKE_MS)
-        end
-
-        if script.fail.empty?
-          _ = request.reply.send(Serving.Event.Done, FAKE_MS)
-        else
-          _ = request.reply.send(Serving.Event.Failed(script.fail), FAKE_MS)
-        end
-
-      ok(Serving.Command.Stop) -> return ok()
-      ok(Serving.Command.Cancel(_)) -> nil
-      error(_) -> return ok()
-    end
-  end
-
-  ok()
 end
