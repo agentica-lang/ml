@@ -2,7 +2,7 @@
 ## Face's `modeling_qwen3_moe.py`): `mixed` has `norm_topk_prob` true, 2 of 6 experts, `mlp_only_layers` [0], step 2 and
 ## a head of 8 over a width of 16 with 4 heads; `plain` has it false, 3 of 6 experts, `mlp_only_layers` [1] and step 1.
 ## The logits of every position match the peer's, and `Generate` (the cache, then a batch of two rows) gives the peer's
-## greedy ids, on the reference and on ggml (CPU). Run from `transformers/`.
+## greedy ids, on the reference and on ggml (CPU); the batch step is ggml's only. Run from `transformers/`.
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
@@ -13,9 +13,9 @@ import Tensor from "pkg/tensor/tensor"
 ABS = 0.00001
 REL = 0.00001
 
-## ggml computes in `F32`, sums in another order and keeps its cache in `F16`.
-F32_ABS = 0.001
-F32_REL = 0.001
+## ggml computes in `F32` and sums in another order. Vulkan is not tested here: the file runs on the CPU engine.
+F32_ABS = 0.0001
+F32_REL = 0.0001
 
 def test_the_logits_match_the_peer_across_backends() -> Result[Void]
   with_peer do |dir|
