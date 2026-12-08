@@ -158,6 +158,24 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   slot (`Serving.slotted?`: `max_active` at most the width, no pool), the decode steps run over a slot cache instead
   (`Generate.step_slots`, ml#557): a prompt is written into the lowest free slot, every decode-ready row steps in
   one graph, a sequence that ends frees its slot (`reclaim`), and a step that fails loses the slots as a pool is lost.
+- A request may name a `Sample.Sampling` (`Serving.submit(..., sampling)`, ml#636). Such a sequence never shares a graph:
+  the batch, slot, lane, pool and draft steps pick the id in the graph, and a draw needs the largest logits of one
+  sequence. `round` splits the live sequences: the ones that draw (`sampled?`, a temperature above 0; a temperature of 0
+  is the greedy pick of the graph, shared as any greedy row) step first through `sampled_round`, each alone over a cache
+  of its own with `Generate.step_sampled` (`step_top` and `Sample.pick_top`, the host draw of `Stepping.generate`)
+  from its own generator state (`Sample.start` of its seed), and the others take the round they would take without
+  them. So a seeded request gives the same ids alone or beside any other rows (those of `Generate.generate` off XLA; on
+  XLA `generate` draws in the graph, so they are the ids of the request alone through serving), and costs one graph
+  step per token. A sampled sequence holds no pool block (`needed`), no slot and no lane, and has no draft.
+  - Memory: it holds a contiguous cache of its own, outside `kv_blocks` and outside the free-memory check of a server's
+    warm-up; the worst case is `max_active` sampled sequences at once.
+  - Latency: a round steps the sampled sequences one after the other before the greedy ones, so k sampled sequences add
+    k graph steps per token to the greedy ones, and a cancel or a stop is heard after those steps.
+  - Counters: a sampled step counts in `decode_steps`, so the batch means include single-row steps.
+  - Plans: its head is `top K`, a plan of its own. A server that sealed its plans (`--warm-context`) refuses it as
+    `plan_not_warmed`, and one that warmed without sealing compiles it on the first sampled request, inside the
+    scheduler, which stalls every stream meanwhile. The server (ml#636, the PR that exposes sampling) puts the plan in
+    its warm-up.
 
 ## Qwen3
 
@@ -1071,7 +1089,8 @@ the last draft round. A round (`spec_round`) decides for every sequence at once:
   `settle_row`); a failed round has consumed both, and fails its sequence alone. The scheduler is one task, so a
   command is heard between rounds, never inside one.
 
-Greedy only, as the server is: it refuses sampling. The draft model runs on one device, and the target may be a group
+The rounds that draft are greedy (they verify greedy picks); a sampled sequence steps apart from them (`round`).
+The draft model runs on one device, and the target may be a group
 (`--split`): its verify steps, rollbacks and slot moves keep the cache split by heads, and the draft's ids reach it as
 host values, so no tensor crosses from the draft's device to the group (the server puts the draft on the group's first
 device, `draft_backend`). A pool (`kv_blocks`) is refused. A drafting sequence steps alone on its own cache, outside the
