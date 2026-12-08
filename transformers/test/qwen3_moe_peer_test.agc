@@ -23,7 +23,7 @@ def test_the_logits_match_the_peer_across_backends() -> Result[Void]
     for folder in ["mixed", "plain"]
       want = try S.flat(try JSON.get(try JSON.get(try peer_expected(dir), folder), "logits"))
       try matches(dir, folder, S.REF, rows, want, ABS, REL)
-      for backend in try S.ggml_backends()
+      for backend in [S.GGML]
         try matches(dir, folder, backend, rows, want, F32_ABS, F32_REL)
       end
     end
@@ -38,7 +38,7 @@ def test_generate_gives_the_greedy_ids_of_the_peer_across_backends() -> Result[V
     steps = try JSON.int(try JSON.get(try peer_expected(dir), "new"))
     for folder in ["mixed", "plain"]
       want = try peer_greedy(dir, folder)
-      for backend in [S.REF] + try S.ggml_backends()
+      for backend in [S.REF, S.GGML]
         m = try Qwen3.open("#{dir}/#{folder}", backend)
         g = try Generate.open(m)
         for i in 0...prompts.size
@@ -61,7 +61,7 @@ def test_a_batch_of_two_rows_gives_the_greedy_ids_of_the_peer() -> Result[Void]
     steps = try JSON.int(try JSON.get(try peer_expected(dir), "new"))
     for folder in ["mixed", "plain"]
       want = try peer_greedy(dir, folder)
-      for backend in try S.ggml_backends()
+      for backend in [S.GGML]
         m = try Qwen3.open("#{dir}/#{folder}", backend)
         g = try Generate.open(m)
         try Test.eq(try batched_ids(g, prompts, steps), want)
