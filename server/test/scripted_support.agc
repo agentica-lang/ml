@@ -22,10 +22,20 @@ struct Script
 end
 
 ## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against its port.
-def with_scripted(dir: String, serving: Serving.Server, check: Fn[Int, Result[Void]]) -> Result[Void]
+def with_scripted(
+  dir: String,
+  serving: Serving.Server,
+  check: Fn[Int, Result[Void]],
+  api_key: Optional[String] = none,
+) -> Result[Void]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
   inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", 64, 128, 512)
-  server = try Bond.start(Api.app(Api.Api(inference: inference, counters: ATS.new())), "127.0.0.1", 0)
+  server = try Bond.start(
+    Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key)),
+    "127.0.0.1",
+    0,
+  )
+
   result = check.call(Bond.local_port(server))
   Bond.stop(server)
   _ = Bond.wait(server)

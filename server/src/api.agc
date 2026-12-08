@@ -1,6 +1,8 @@
 ## The OpenAI-shaped chat API of the `server` package (ml#90): `GET /health` and `POST /v1/chat/completions` over the
 ## inference boundary (`Inference`, built by the Qwen3 adapter over the transformers scheduler, the Qwen3 chat template
-## and the byte-level BPE tokenizer), and `POST /v1/responses` (ml#422) that keeps each response's tokens. Both answer
+## and the byte-level BPE tokenizer), `POST /v1/responses` (ml#422) that keeps each response's tokens, and the Anthropic
+## routes `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636, `Anthropic`), a second adapter over the same
+## engine events: one `Wire` names the spelling of an answer. All answer
 ## one JSON body, or an event stream with `stream: true`. A request names how to draw (`temperature`, `top_p`, `top_k`,
 ## `seed`) and, on the chat route, `stop` strings (ml#636); with none of them the answer is greedy. A value out of its
 ## range, or a field this server cannot honour, is a bounded 400 that names it, and a queue with no room is a 503,
@@ -44,6 +46,7 @@
 ##   sends `Done` alone (`Serving` never turns a stop id into a token); the relay settles the stream there: the role
 ##   chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`, with no wait for an event that never comes.
 
+import Anthropic from "anthropic"
 import Completion from "completion"
 import CompletionStream from "completion_stream"
 import Inference from "inference"
@@ -130,8 +133,9 @@ end
 ## execution path reads them off the inference boundary). The adapter owns the invariant.
 def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int] = Qwen3Inference.stop_ids(tok)
 
-## The routes: `GET /health`, `GET /metrics`, and `POST /v1/chat/completions` and `POST /v1/responses` (an event
-## stream with `stream: true`, else one JSON body); with `api_key`, each behind the check of `authorized`.
+## The routes: `GET /health`, `GET /metrics`, and `POST /v1/chat/completions`, `POST /v1/responses` and
+## `POST /v1/messages` (an event stream with `stream: true`, else one JSON body), and `POST /v1/messages/count_tokens`;
+## with `api_key`, each behind the check of `authorized` (a bearer token, or `x-api-key`).
 def app(api: Api) -> Bond.App
   routes = Bond.app()
   if api.api_key.some?
@@ -143,6 +147,8 @@ def app(api: Api) -> Bond.App
     |> Bond.get("/metrics", ->(conn) { metrics(api, conn) })
     |> Bond.post("/v1/chat/completions", ->(conn) { chat(api, conn) })
     |> Bond.post("/v1/responses", ->(conn) { responses(api, conn) })
+    |> Bond.post("/v1/messages", ->(conn) { messages(api, conn) })
+    |> Bond.post("/v1/messages/count_tokens", ->(conn) { count_tokens(api, conn) })
 end
 
 ## The text the decoded `generated` adds after `sent`: a narrow compatibility delegate for callers that already
@@ -239,6 +245,13 @@ struct Chunk
   usage: JSON.Field[Usage] = JSON.Field.Absent
 end
 
+# The wire an answer is spelled in: a chat completion, a response, or an Anthropic message.
+enum Wire
+  Chat
+  Responses
+  Anthropic
+end
+
 # What names an answer: its id (a chat answer has none until its first event is in, see `identified`), when it was made
 # and by which model, how many tokens its prompt holds, and, for a Responses answer, its `Turn`. The events and the
 # JSON body of an answer are made from it alone.
@@ -248,6 +261,7 @@ struct Ident
   model: String
   prompt_tokens: Int
   turn: Optional[Turn] = none
+  wire: Wire = Wire.Chat
 end
 
 # What the task that turns inference events into SSE needs; it cannot take the `Conn`. It holds no scheduler
@@ -282,6 +296,8 @@ struct Collected
   text: String
   generated: List[Int]
   reason: String
+  ## The stop string that matched, empty when none did.
+  matched: String = ""
 end
 
 # How the events of a whole answer ended: it is whole, the scheduler failed the sequence with a message, or it stopped
@@ -339,9 +355,24 @@ def authorized(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     given = header.slice(7, header.length - 7)
   end
 
+  # Anthropic's clients send the key in `x-api-key`
+  if given.empty?
+    given = Bond.request_header(conn, "x-api-key").unwrap_or("")
+  end
+
   want = api.api_key.unwrap_or("")
   same = OpenSSL.HMAC.secure_compare(OpenSSL.Digest.sha256(given.bytes), OpenSSL.Digest.sha256(want.bytes))
   return ok(conn) if same and not given.empty?
+
+  if conn.path.start_with?("/v1/messages")
+    return ok(
+      Bond.halt_json(
+        Bond.header(conn, "WWW-Authenticate", "Bearer"),
+        401,
+        Anthropic.error_body("authentication_error", "a valid API key is needed: x-api-key, or Authorization: Bearer"),
+      ),
+    )
+  end
 
   failure = JSON.from({
     "error": {
@@ -533,6 +564,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     model: api.inference.model_name,
     prompt_tokens: prompt.size,
     turn: some(turn),
+    wire: Wire.Responses,
   )
 
   return stream_answer(api, conn, reply, ident, max_tokens, false, []) if body.stream == some(true)
@@ -609,9 +641,95 @@ def tagged[T](message: String, result: Result[T]) -> Result[T]
   end
 end
 
+# `POST /v1/messages`: the request of the Anthropic API (`Anthropic.request`) through the same budget,
+# prompt, admission
+# and engine as `chat`, answered as a message or as its stream of events. Every refusal is an error in
+# Anthropic's shape.
+def messages(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  case begun(api, conn)
+    ok(answered) -> ok(answered)
+    error(e) -> ok(anthropic_refusal(conn, 400, e.message))
+  end
+end
+
+# `messages` with the 400s as plain errors, which it gives their shape.
+def begun(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  request = try anthropic_request(conn, false)
+  options = try draw_options(request.temperature, request.top_p, request.top_k, none, request.stop)
+  policy = policy_of(api)
+  max_tokens = try Completion.budget("max_tokens", request.max_tokens, policy)
+  prompt = try anthropic_prompt(api, request)
+  reply = Inference.open_reply(max_tokens)
+  case admitted(api, policy, request.max_tokens, prompt, max_tokens, options.sampling, reply)
+    Admitted.Taken(n) -> max_tokens = n
+    Admitted.Refused(400, message) -> return error(message)
+    Admitted.Refused(status, message) -> return ok(anthropic_refusal(conn, status, message))
+  end
+
+  ident = Ident(
+    id: "msg_#{OpenSSL.Random.hex(12)}",
+    created: Time.now_ms() / 1000,
+    model: api.inference.model_name,
+    prompt_tokens: prompt.size,
+    wire: Wire.Anthropic,
+  )
+
+  return stream_answer(api, conn, reply, ident, max_tokens, false, options.stop) if request.stream
+
+  whole_answer(api, conn, reply, ident, max_tokens, options.stop)
+end
+
+# `POST /v1/messages/count_tokens`: the tokens of the prompt that the same template makes of the body, the one that
+# `messages` would run (the header of the assistant's turn included).
+def count_tokens(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  counted = anthropic_request(conn, true)
+  prompt = case counted
+    ok(request) -> anthropic_prompt(api, request)
+    error(e) -> error(e.message)
+  end
+
+  case prompt
+    ok(tokens) -> ok(Bond.json(conn, 200, JSON.from({"input_tokens": tokens.size})))
+    error(e) -> ok(anthropic_refusal(conn, 400, e.message))
+  end
+end
+
+# The body of `conn` read as an Anthropic request: a refusal names what is wrong with it.
+def anthropic_request(conn: Bond.Conn, counting: Bool) -> Result[Anthropic.Request]
+  read = Bond.body_text(conn)
+  return error("the body is not UTF-8 text") if not read.ok?
+
+  parsed = JSON.parse(read.unwrap!)
+  return error("the body is not JSON") if not parsed.ok?
+
+  Anthropic.request(parsed.unwrap!, counting)
+end
+
+# The prompt of an Anthropic request, within the characters and the template the chat route has.
+def anthropic_prompt(api: Api, request: Anthropic.Request) -> Result[List[Int]]
+  try within_chars(request.turns, "the messages hold")
+  prompt_for(api, request.turns, "the messages do not fit the chat template")
+end
+
+# The error of a refused Anthropic request, in the API's shape.
+def anthropic_refusal(conn: Bond.Conn, status: Int, message: String) -> Bond.Conn
+  halted(conn, Wire.Anthropic, status, message)
+end
+
 # How a request draws and where it stops, checked (`Completion.options`): a 400 that names the field when a value is
 # out of its range. `seed` is fresh when absent and a draw is named (the random bytes are read only then).
 def generation(
+  temperature: Optional[Float],
+  top_p: Optional[Float],
+  top_k: Optional[Int],
+  seed: Optional[Int],
+  stop: List[String],
+) -> Result[Completion.Options]
+  named(draw_options(temperature, top_p, top_k, seed, stop))
+end
+
+# `generation` with a plain error, for a route that gives its own shape to a refusal.
+def draw_options(
   temperature: Optional[Float],
   top_p: Optional[Float],
   top_k: Optional[Int],
@@ -623,7 +741,7 @@ def generation(
     fresh = Completion.seed_from(OpenSSL.Random.random_bytes(4))
   end
 
-  named(Completion.options(temperature, top_p, top_k, seed, stop, fresh))
+  Completion.options(temperature, top_p, top_k, seed, stop, fresh)
 end
 
 # `stop` of the parsed body: a text or a list of texts, none when absent or null.
@@ -741,19 +859,27 @@ end
 
 # Waits for the first event: a `Failed` is a `failure_status`, a scheduler that does not answer a 504. The reply is
 # closed when the request is refused.
-def head_of(api: Api, conn: Bond.Conn, reply: Inference.Reply) -> Head
+def head_of(api: Api, conn: Bond.Conn, reply: Inference.Reply, wire: Wire) -> Head
   case Inference.recv(reply, api.answer_timeout_ms)
     ok(first) ->
       case first
         Inference.Event.Failed(message) ->
           Inference.close(reply)
-          Head.Refused(Bond.halt(conn, failure_status(api, message), message))
+          Head.Refused(halted(conn, wire, failure_status(api, message), message))
         _ -> Head.Taken(first)
       end
 
     error(_) ->
       Inference.close(reply)
-      Head.Refused(Bond.halt(conn, 504, STALLED))
+      Head.Refused(halted(conn, wire, 504, STALLED))
+  end
+end
+
+# A failure answered with `status`: plain text, or the error body of the Anthropic wire.
+def halted(conn: Bond.Conn, wire: Wire, status: Int, message: String) -> Bond.Conn
+  case wire
+    Wire.Anthropic -> Bond.halt_json(conn, status, Anthropic.error_body(Anthropic.error_type(status), message))
+    _ -> Bond.halt(conn, status, message)
   end
 end
 
@@ -768,7 +894,7 @@ def stream_answer(
   include_usage: Bool,
   stop: List[String],
 ) -> Result[Bond.Conn]
-  case head_of(api, conn, reply)
+  case head_of(api, conn, reply, ident.wire)
     Head.Refused(refusal) -> ok(refusal)
     Head.Taken(first) ->
       events: Channel[Bytes] = Channel.new(16)
@@ -801,7 +927,7 @@ def whole_answer(
   max_tokens: Int,
   stop: List[String],
 ) -> Result[Bond.Conn]
-  case head_of(api, conn, reply)
+  case head_of(api, conn, reply, ident.wire)
     Head.Refused(refusal) -> ok(refusal)
     Head.Taken(first) ->
       answer = collect(api.inference.decode, reply, first, max_tokens, stop)
@@ -809,15 +935,17 @@ def whole_answer(
       ident = identified(api, ident)
       case answer
         ok(Collection.Whole(done)) ->
-          if ident.turn.some?
-            kept(api.responses, ident, done.generated)
-            return ok(Bond.json(conn, 200, whole_response(ident, done)))
+          case ident.wire
+            Wire.Responses ->
+              kept(api.responses, ident, done.generated)
+              ok(Bond.json(conn, 200, whole_response(ident, done)))
+            Wire.Anthropic -> ok(Bond.json(conn, 200, whole_message(ident, done)))
+            Wire.Chat -> ok(Bond.json(conn, 200, whole_completion(ident, done)))
           end
 
-          ok(Bond.json(conn, 200, whole_completion(ident, done)))
-        ok(Collection.Refused(message)) -> ok(Bond.halt(conn, failure_status(api, message), message))
-        ok(Collection.Stalled) -> ok(Bond.halt(conn, 504, STALLED))
-        error(e) -> ok(Bond.halt(conn, 500, e.message))
+        ok(Collection.Refused(message)) -> ok(halted(conn, ident.wire, failure_status(api, message), message))
+        ok(Collection.Stalled) -> ok(halted(conn, ident.wire, 504, STALLED))
+        error(e) -> ok(halted(conn, ident.wire, 500, e.message))
       end
   end
 end
@@ -842,7 +970,11 @@ def collect(
           owed = try CompletionStream.emit_stopping(decode, REPLACEMENT, stop, stream.sent, stream.generated, false)
           stream = CompletionStream.advanced(stream, owed)
           if owed.stopped
-            return ok(Collection.Whole(Collected(text: owed.sent, generated: stream.generated, reason: "stop")))
+            return ok(
+              Collection.Whole(
+                Collected(text: owed.sent, generated: stream.generated, reason: "stop", matched: owed.matched),
+              ),
+            )
           end
         end
 
@@ -853,7 +985,11 @@ def collect(
           why = "stop"
         end
 
-        return ok(Collection.Whole(Collected(text: owed.sent, generated: stream.generated, reason: why)))
+        return ok(
+          Collection.Whole(
+            Collected(text: owed.sent, generated: stream.generated, reason: why, matched: owed.matched),
+          ),
+        )
       Inference.Event.Failed(message) -> return ok(Collection.Refused(message))
     end
 
@@ -950,7 +1086,7 @@ def piece(pump: Pump, stream: CompletionStream.Stream, decode: Fn[List[Int], Res
       return Piece.Ended if not owed.emit.empty? and not send_text(pump, owed.emit)
 
       if owed.stopped
-        finish(pump, stream.generated, owed.sent, "stop")
+        finish(pump, stream.generated, owed.sent, "stop", owed.matched)
         return Piece.Ended
       end
 
@@ -969,7 +1105,7 @@ def settle(pump: Pump, stream: CompletionStream.Stream, decode: Fn[List[Int], Re
       return if not owed.emit.empty? and not send_text(pump, owed.emit)
 
       done = CompletionStream.advanced(stream, owed)
-      finish(pump, done.generated, done.sent, reason(pump, owed))
+      finish(pump, done.generated, done.sent, reason(pump, owed), owed.matched)
     error(e) -> send_error(pump, e.message)
   end
 end
@@ -983,14 +1119,17 @@ def reason(pump: Pump, owed: CompletionStream.Owed) -> String
   CompletionStream.finish_text(CompletionStream.reason(pump.max_tokens, owed.count))
 end
 
-def finish(pump: Pump, generated: List[Int], text: String, reason: String) -> Void
+def finish(pump: Pump, generated: List[Int], text: String, reason: String, matched: String) -> Void
   completion_tokens = generated.size
-  case pump.ident.turn
-    some(_) ->
+  case pump.ident.wire
+    Wire.Responses ->
       kept(pump.responses, pump.ident, generated)
       _ = send_response(pump, text, completion_tokens, reason)
       return
-    none -> nil
+    Wire.Anthropic ->
+      _ = send_all(pump, Anthropic.finished(reason, matched, completion_tokens))
+      return
+    Wire.Chat -> nil
   end
 
   return if not send_chunk(pump, Delta(), JSON.Field.Value(reason))
@@ -1034,10 +1173,20 @@ def send_usage(pump: Pump, completion_tokens: Int) -> Bool
 end
 
 def send_error(pump: Pump, message: String) -> Void
-  if pump.ident.turn.some?
-    failure = JSON.from({"type": "error", "code": "server_error", "message": message})
-    _ = pump.events.send(Bond.sse_event(JSON.encode(failure), "error"), EVENT_SEND_TIMEOUT_MS)
-    return
+  case pump.ident.wire
+    Wire.Responses ->
+      failure = JSON.from({"type": "error", "code": "server_error", "message": message})
+      _ = pump.events.send(Bond.sse_event(JSON.encode(failure), "error"), EVENT_SEND_TIMEOUT_MS)
+      return
+    Wire.Anthropic ->
+      kind = "api_error"
+      if message == STALLED
+        kind = "timeout_error"
+      end
+
+      _ = pump.events.send(Anthropic.error_event(kind, message), EVENT_SEND_TIMEOUT_MS)
+      return
+    Wire.Chat -> nil
   end
 
   failure = JSON.from({"error": {"message": message, "type": "server_error"}})
@@ -1046,8 +1195,12 @@ end
 
 # The first event: the role chunk of a chat answer, or `response.created`.
 def opened(pump: Pump) -> Bool
-  if pump.ident.turn.some?
-    return send_event(pump, "response.created", {"response": response(pump.ident, "in_progress", [], none)})
+  case pump.ident.wire
+    Wire.Responses ->
+      return send_event(pump, "response.created", {"response": response(pump.ident, "in_progress", [], none)})
+    Wire.Anthropic ->
+      return send_all(pump, Anthropic.started(pump.ident.id, pump.ident.model, pump.ident.prompt_tokens))
+    Wire.Chat -> nil
   end
 
   send_chunk(pump, Delta(role: JSON.Field.Value("assistant"), content: JSON.Field.Value("")), JSON.Field.Null)
@@ -1055,6 +1208,8 @@ end
 
 # One piece of the answer's text.
 def send_text(pump: Pump, text: String) -> Bool
+  return pump.events.send(Anthropic.text_delta(text), EVENT_SEND_TIMEOUT_MS).ok? if pump.ident.wire == Wire.Anthropic
+
   if pump.ident.turn.some?
     piece = {
       "item_id": JSON.from(item_id(pump.ident)),
@@ -1158,6 +1313,28 @@ def whole_completion(ident: Ident, done: Collected) -> JSON.Value
         total_tokens: ident.prompt_tokens + done.generated.size,
       ),
     ),
+  )
+end
+
+# Each of `events`, in order; false as soon as one cannot be sent (the client left).
+def send_all(pump: Pump, events: List[Bytes]) -> Bool
+  for e in events
+    return false if not pump.events.send(e, EVENT_SEND_TIMEOUT_MS).ok?
+  end
+
+  true
+end
+
+# The `message` of a whole Anthropic answer.
+def whole_message(ident: Ident, done: Collected) -> JSON.Value
+  Anthropic.message(
+    ident.id,
+    ident.model,
+    done.text,
+    done.reason,
+    done.matched,
+    ident.prompt_tokens,
+    done.generated.size,
   )
 end
 
