@@ -39,9 +39,12 @@ struct Reply
   content: String
 end
 
-## The prompt of `messages` for the model family of `model_type` (`qwen2`, `qwen3`, `qwen3_5`, `qwen4_moe`, `lfm3`,
-## `idefics3` or `llama`, the `model_type` of its `config.json`). With `add_generation_prompt` it ends with the opening
-## of the assistant's turn.
+## The prompt of `messages` for the model family of `model_type` (`qwen2`, `qwen3`, `qwen3_moe` (`qwen3`'s template),
+## `qwen3_5`, `qwen4_moe`, `lfm3`, `idefics3` or `llama`, the `model_type` of its `config.json`). With
+## `add_generation_prompt` it ends with the opening of the assistant's turn.
+## `qwen3_moe` is an alias of `qwen3`: it holds for the template of the original `Qwen/Qwen3-30B-A3B` (revision
+## `ad44e777bcd18fa416d9da3bd8f70d33ebb85d39`, equal to that of `Qwen/Qwen3-0.6B` at `c1899de289a0`); the `-2507`
+## checkpoints may have another one.
 ## `enable_thinking` (Qwen3, Qwen3.5 and Qwen4 MoE) decides whether that turn opens with `<think>` (`some(true)`) or with
 ## an empty think block, so the model answers without thinking (`some(false)`). Left at `none` it is what Hugging Face's
 ## template does when it is not told: thinking for `qwen3` and `qwen4_moe`, no thinking for `qwen3_5` (whose template
@@ -103,9 +106,14 @@ def apply(
   preserve_thinking: Bool = false,
   reasoning_effort: Optional[String] = none,
 ) -> Result[String]
+  if model_type == "qwen3_moe"
+    return apply("qwen3", messages, add_generation_prompt, enable_thinking, tools, preserve_thinking, reasoning_effort)
+  end
+
   if not ["qwen2", "qwen3", "qwen3_5", "qwen4_moe", "lfm3", "idefics3", "llama"].include?(model_type)
     return error(
-      "no chat template for model_type #{model_type}, only qwen2, qwen3, qwen3_5, qwen4_moe, lfm3, idefics3 and llama",
+      "no chat template for model_type #{model_type}, only qwen2, qwen3, qwen3_moe, qwen3_5, qwen4_moe, lfm3, " +
+      "idefics3 and llama",
     )
   end
 

@@ -213,7 +213,24 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   with a sparse layer (the experts of a real model are the GGUF's, `expert_matmul` takes `F32` or quantized weights on
   ggml) and a split over a group of XLA devices (the experts are not split). `Generate.half_weights?` counts the router
   and the expert weights. `check_config` refuses a negative `num_experts`, a `num_experts_per_tok` outside `1..num_experts`,
-  and a `decoder_sparse_step` or `moe_intermediate_size` below 1.
+  and a `decoder_sparse_step` or `moe_intermediate_size` below 1. `test/qwen3_moe_peer.py` is the independent peer
+  (standard library, from `modeling_qwen3_moe.py`): two tiny models, one per `norm_topk_prob`, `mlp_only_layers` and
+  step, whose logits the reference and ggml CPU match, as do the greedy ids (`Generate`: 14 on ggml CPU, 2 on the
+  reference, which the step budget of a test limits), and `step_batch` (ggml CPU only) gives the same ids for two
+  rows; Vulkan and XLA are not tested there. `test/qwen3_moe_golden.py` (manual) checks the peer against
+  `Qwen3MoeForCausalLM` of transformers 4.57.6. The peer refuses a seed with a near tie in a router choice or in a
+  greedy step, as the Granite golden does. `Chat.apply("qwen3_moe", ...)` is the `qwen3` template of the original
+  `Qwen/Qwen3-30B-A3B` (it carries the same `chat_template` as `Qwen/Qwen3-0.6B`; the -2507 checkpoints may differ).
+  The GGUF of the real model (`general.architecture` `qwen3moe`) goes through `Hub.open` like a dense one: `Gguf.shard`
+  names `ffn_gate_inp` `mlp.gate.weight` (the router) and the stacked `ffn_{gate,up,down}_exps` `mlp.experts.{gate,up,down}_proj.weight`,
+  which `Qwen3Moe.experts` reads whole (no per-expert join) with `Load.weight`, so `weights: Q4_K` keeps their Q4_K and
+  Q6_K blocks packed for `expert_matmul`. `Qwen3.gguf_config` takes the key prefix from the architecture, reads
+  `expert_count`, `expert_used_count` and `expert_feed_forward_length`, sets `norm_topk_prob` true (the file has none;
+  llama.cpp's converter assumes it for `qwen3moe`, so a finetune with it false is read wrongly) and calls a layer dense
+  when it has no `ffn_gate_inp`. `tools/qwen3_moe_slice.py` writes a sparse 2-layer slice of the official file by Range
+  requests (about 1.2 GB) for the manual check against llama.cpp (`tools/llama_golden.c`, `tools/qwen_check.agc`); the
+  tests use `mixed.gguf` and `packed.gguf` of the peer (an F32 file that answers the peer's logits, and one with random
+  Q4_K and Q6_K experts that must stay packed and match their dequantized values).
 - Blocks are `Nn.EncoderBlock`s with `norm_first: true` under a causal mask
   (`Nn.encoder_stack(..., causal: true)`): `input_layernorm` and
   `post_attention_layernorm` are `LayerNorm.rms` (the `beta` is zeros and
