@@ -346,8 +346,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   cut to 512 and not refused, since Anthropic clients send 1024 or more as a matter of course, and an answer that
   reaches the cut ends with `stop_reason` `max_tokens`; on a server with `--warm-context` it is cut to the warmed room
   the same way, as an absent budget is on the chat route, and only a prompt that does not fit that room is a 503),
-  `messages` (`user` and `assistant` turns whose content is a text or a list of `text` blocks, ending with a `user`
-  turn), a top-level `system` (a text or text blocks; the text blocks of a `system` or of one message content are
+  `messages` (`user` and `assistant` turns whose content is a text or a list of `text`, `tool_use` or `tool_result`
+  blocks, ending with a `user` turn), a top-level `system` (a text or text blocks; the text blocks of a `system` or of one message content are
   joined with a line break), `temperature` (0 to 2), `top_p`, `top_k`, `stop_sequences` (up to four) and `stream`.
   There is no seed: a draw takes a fresh one. A whole answer is the `message` object, with `stop_reason` `end_turn`,
   `max_tokens` or `stop_sequence` (and `stop_sequence` naming the stop that matched) and `usage`. With `stream: true`

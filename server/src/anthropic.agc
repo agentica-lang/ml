@@ -350,9 +350,8 @@ def system_text(body: JSON.Value) -> Result[String]
   ok(texts.join("\n"))
 end
 
-# The turns of `messages`: `user` and `assistant` messages of a text or blocks, the last one a `user` message.
-# A message
-# may make several turns (the answers of tools, then the text of a user), so the turns are the template's, not the
+# The turns of `messages`: `user` and `assistant` messages of a text or blocks, the last one a user one. A message may
+# make several turns (the answers of tools, then the text of a user), so the turns are the template's, not the
 # messages'.
 def messages(body: JSON.Value) -> Result[List[Inference.Turn]]
   found = body.get("messages")
@@ -418,7 +417,10 @@ def turns_of(item: JSON.Value, index: Int) -> Result[List[Inference.Turn]]
     elsif kind == "tool_use"
       calls = calls.push(try call_of(block, "#{where}.content"))
     else
-      texts = texts.push(try block_text(block, "#{where}.content"))
+      text = try block_text(block, "#{where}.content", role == "assistant")
+      if not text.empty?
+        texts = texts.push(text)
+      end
     end
   end
 
@@ -452,6 +454,7 @@ end
 
 # A `tool_use` block of an assistant message: a call, whose `input` is an object.
 def call_of(block: JSON.Value, where: String) -> Result[Inference.Call]
+  try text_field(block, "id", true, "#{where} tool_use.")
   name = try text_field(block, "name", true, "#{where} tool_use.")
   return error("#{where} tool_use.name must not be empty") if name.empty?
   input = block.get("input")

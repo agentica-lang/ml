@@ -48,6 +48,25 @@ end
 ## that is only a call a `tool_use` block with no empty text block before it.
 def test_an_empty_answer_is_one_empty_text_block() -> Result[Void] = served("", ->(port: Int) { empty_message(port) })
 
+## A stop sequence at the first byte ends the answer with nothing sent: the one empty text block is there too.
+def test_a_stop_sequence_at_the_first_byte_leaves_one_empty_text_block() -> Result[Void]
+  served("STOP now", ->(port: Int) { stopped_first(port) })
+end
+
+## What the route answers goes back as the assistant turn of the next request, and is accepted: the prompt is the
+## template's of the same history.
+def test_every_answer_of_the_route_can_be_sent_back() -> Result[Void]
+  expected = [Chat.Message(role: "user", content: "Weather?"), Chat.Message(role: "user", content: "Again")]
+  call = Chat.ToolCall(name: "get_weather", arguments: {"city": JSON.from("Madrid")})
+  try round_trip("", expected)
+  try round_trip("Hi there.", [expected[0], Chat.Message(role: "assistant", content: "Hi there."), expected[1]])
+  try round_trip(CALL, [expected[0], Chat.Message(role: "assistant", content: "", tool_calls: [call]), expected[1]])
+  round_trip(
+    "Hi.\n#{CALL}\nBye.",
+    [expected[0], Chat.Message(role: "assistant", content: "Hi.\n\nBye.", tool_calls: [call]), expected[1]],
+  )
+end
+
 def test_a_reply_that_is_only_a_call_has_no_text_block() -> Result[Void]
   served(CALL, ->(port: Int) { only_call(port) })
 end
@@ -192,6 +211,51 @@ def empty_message(port: Int) -> Result[Void]
   end
 
   ok()
+end
+
+def stopped_first(port: Int) -> Result[Void]
+  body = "{\"model\":\"m\",\"max_tokens\":8,\"stream\":true,\"stop_sequences\":[\"S\"],#{USER},#{ANTHROPIC_TOOLS}}"
+  streamed = try Peer.ask(port, "/v1/messages", body)
+  try Test.eq(
+    try Peer.names(streamed),
+    ["message_start", "content_block_start", "content_block_stop", "message_delta", "message_stop"],
+  )
+
+  ended = (try Peer.data_of(streamed, "message_delta"))[0]
+  Test.eq(try Peer.text(ended, ["delta", "stop_reason"]), "stop_sequence")
+end
+
+## The answer of the route to `says`, sent back in a request of one token, and the ids the scheduler gets for it.
+def round_trip(says: String, turns: List[Chat.Message]) -> Result[Void]
+  Replicas.with_chat do |dir|
+    seen: Channel[Serving.Submit] = Channel.new(8)
+    serving = Scripted.scripted(says, seen)
+    result = Scripted.with_scripted(
+      dir,
+      serving,
+      ->(port: Int) { sent_back(port, dir, seen, turns) },
+      none,
+      512,
+      0,
+      2048,
+    )
+
+    try Scripted.close_scripted(serving)
+    result
+  end
+end
+
+def sent_back(port: Int, dir: String, seen: Channel[Serving.Submit], turns: List[Chat.Message]) -> Result[Void]
+  tok = try Bpe.open("#{dir}/chat/tokenizer.json")
+  answer = try Peer.ask(port, "/v1/messages", "{\"model\":\"m\",\"max_tokens\":300,#{USER},#{ANTHROPIC_TOOLS}}")
+  _ = try seen.recv(10_000)
+  content = JSON.encode(try Peer.at(answer, ["json", "content"]))
+  history = (
+    "\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":#{content}},{\"role\":\"user\",\"content\":\"Again\"}]"
+  )
+
+  ids = try message_ids(port, "{\"model\":\"m\",\"max_tokens\":1,#{history},#{ANTHROPIC_TOOLS}}", seen)
+  Test.eq(ids, try template_ids(tok, turns, [try weather_tool()]))
 end
 
 def only_call(port: Int) -> Result[Void]
@@ -729,6 +793,10 @@ def refused(port: Int) -> Result[Void]
       "tool_result block, which a user message holds",
     ],
     ["{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"r\"}]}", "tool_use_id is required"],
+    [
+      "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"a\",\"input\":{}}]},{\"role\":\"user\",\"content\":\"y\"}",
+      "tool_use.id is required",
+    ],
   ]
 
   for role in roles
