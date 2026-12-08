@@ -1,6 +1,6 @@
 ## The chat template of the Qwen2.5, Qwen3, Qwen3.5 and Qwen4 MoE instruct models and of LFM3 (ChatML), as text:
-## what Hugging Face's `apply_chat_template` makes of the same messages (`test/chat_golden.py`; with tools for LFM3
-## only). The text goes through the tokenizer, which knows `<|im_start|>` and `<|im_end|>`.
+## what Hugging Face's `apply_chat_template` makes of the same messages (`test/chat_golden.py`; with tools for Qwen3
+## and LFM3 only). The text goes through the tokenizer, which knows `<|im_start|>` and `<|im_end|>`.
 
 import Unicode from "tokenizer/unicode"
 import Pyjson from "pyjson"
@@ -15,15 +15,16 @@ IMAGE = "<|vision_start|><|image_pad|><|vision_end|>"
 ## tokenizer makes one id of it (`<image>`), and `SmolVlmPrompt.expand` gives the tokens of the image's tiles.
 SMOLVLM_IMAGE = "<image>"
 
-## One turn: `role` is `system`, `user` or `assistant` (and `tool` for LFM3, which also reads the other fields).
+## One turn: `role` is `system`, `user` or `assistant` (and `tool` for Qwen3 and LFM3; LFM3 also reads the `thinking`).
 struct Message
   role: String
   content: String
   ## The reasoning of an assistant message, as the template's `thinking` (LFM3).
   thinking: Optional[String] = none
-  ## The calls of an assistant message (LFM3).
+  ## The calls of an assistant message (Qwen3 and LFM3).
   tool_calls: List[ToolCall] = []
-  ## The id of the call a `tool` message answers: consecutive answers with one id are one `<tool_response>` (LFM3).
+  ## The id of the call a `tool` message answers: consecutive answers with one id are one `<tool_response>` (LFM3;
+  ## Qwen3 does not read it).
   tool_call_id: String = ""
 end
 
@@ -83,8 +84,8 @@ end
 ## `{"name": ..., "description": ..., "parameters": ...}`, or that under a `function` key) into the system turn, writes
 ## the calls of an assistant message and the answers of `tool` messages, and thinks unless `enable_thinking` is
 ## `some(false)`. An assistant message keeps its reasoning (`thinking`, or an empty think block) after the last user
-## message, or in every message with `preserve_thinking`; before it the text up to a `</think>` is dropped. Any role is
-## written as it is, as the template does.
+## message, or in every message with `preserve_thinking`; before it the text up to a `</think>` is dropped.
+## `lfm3` writes any role as it is, as its template does.
 ##
 ## `idefics3` (SmolVLM) starts with `<|im_start|>` once, writes each message as its role with a capital (`User`,
 ## `Assistant`, `System`), a colon, the content and `<end_of_utterance>` with a newline, and ends the prompt with
@@ -99,10 +100,10 @@ end
 ##
 ## Formats plain text matching Hugging Face `apply_chat_template` without stripping control tokens from `content`.
 ##
-## Errors: no messages, a role other than the three, a `tool` role (except for `lfm3`), `enable_thinking:
+## Errors: no messages, a role other than the three, a `tool` role (except for `qwen3` and `lfm3`), `enable_thinking:
 ## some(false)` for `qwen2`, `idefics3` and `llama`, `reasoning_effort` for a template other than `qwen4_moe` or with
-## an unknown or conflicting value, tools, `preserve_thinking`, reasoning, calls or a `tool_call_id` for a template
-## other than `lfm3`'s.
+## an unknown or conflicting value, tools, calls or a `tool_call_id` for a template other than `qwen3`'s and `lfm3`'s,
+## and `preserve_thinking` or reasoning for a template other than `lfm3`'s.
 def apply(
   model_type: String,
   messages: List[Message],

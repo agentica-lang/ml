@@ -72,13 +72,24 @@ def test_what_is_not_a_call_stays_text() -> Result[Void]
   )
 
   try Test.eq(
+    shown(ToolCalls.parts("<tool_call>{\"name\": \"\"}</tool_call>")),
+    ["B:<tool_call>{\"name\": \"\"}</tool_call>"],
+  )
+
+  try Test.eq(
     shown(ToolCalls.parts("<tool_call>[1]</tool_call>#{CALL}")),
     ["B:<tool_call>[1]</tool_call>", "C:get_weather {\"city\":\"Madrid\"}"],
   )
 
-  Test.eq(
+  try Test.eq(
     shown(ToolCalls.parts("<tool_call>{\"name\": \"f\", \"arguments\": \"{\\\"a\\\": 1}\"}</tool_call>")),
     ["C:f {\"a\":1}"],
+  )
+
+  closing = "<tool_call>{\"name\": \"f\", \"arguments\": {\"s\": \"a</tool_call>b\"}}</tool_call>"
+  Test.eq(
+    shown(ToolCalls.parts(closing)),
+    ["B:<tool_call>{\"name\": \"f\", \"arguments\": {\"s\": \"a</tool_call>", "T:b\"}}</tool_call>"],
   )
 end
 

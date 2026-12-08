@@ -5,8 +5,8 @@
 ## There is no guarantee: nothing forces the model to call, or to write a call that parses. What is not a call stays
 ## text, and says so by being text:
 ##
-## - A block whose JSON does not parse, or is not an object with a `name` (and `arguments` that are an object, or
-##   absent), is a `Part.Broken` with its raw text, tags included, and the whitespace before it.
+## - A block whose JSON does not parse, or is not an object with a `name` (a text that is not empty) and `arguments`
+##   that are an object or absent, is a `Part.Broken` with its raw text, tags included, and the whitespace before it.
 ## - A call that the answer ends inside (the budget ran out, or a stop string cut it) is `Broken` too: the text from its
 ##   `<tool_call>` to the end.
 ## - The text before a call is a `Text`; whitespace that only separates text from a call or a call from the next is
@@ -71,7 +71,7 @@ def parse(body: String) -> Optional[ToolCall]
   return none if not parsed.ok? or parsed.unwrap!.kind != "object"
   value = parsed.unwrap!
   name = value.get("name")
-  return none if not name.ok? or name.unwrap!.kind != "string"
+  return none if not name.ok? or name.unwrap!.kind != "string" or name.unwrap!.string.unwrap!.empty?
 
   arguments = value.get("arguments")
   return some(ToolCall(name: name.unwrap!.string.unwrap!, arguments: JSON.object({}))) if not arguments.ok?

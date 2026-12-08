@@ -431,9 +431,10 @@ checks of `max_new` and the positions). `open(m, usable = 0)`, `step`, `step_log
 enable_thinking)` is the ChatML text of `apply_chat_template` for the three
 families, with the system turn of Qwen2.5 by default, the empty think block of
 Qwen3 (`enable_thinking: false`, and before an assistant message that ends the
-conversation), the `</think>` split of an assistant message (Qwen3) and no
-tools (a `tool` role is an error). The golden is
-Hugging Face's own output (`test/chat_golden.py`). `lfm3` is the template of
+conversation), the `</think>` split of an assistant message (Qwen3) and, for
+Qwen3 only, tools, the calls of an assistant message and `tool` messages (a
+`tool` role is an error for the other two). The golden is Hugging Face's own
+output (`test/chat_golden.py`; the tools are `test/chat_tools_golden.py`). `lfm3` is the template of
 `LiquidAI/LFM3-1.7B` with tools (`test/chat_lfm3_golden.py`, 49 conversations of the
 official `chat_template.jinja`); see LFM3 below. `idefics3` is the template of SmolVLM
 (`test/chat_smolvlm_golden.py`): `<|im_start|>` once, each message as `Role: content<end_of_utterance>\n` with the role

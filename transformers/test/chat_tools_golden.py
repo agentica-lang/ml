@@ -131,6 +131,8 @@ CONVERSATIONS = [
     ([m("user", "x"), m("tool", "<tool_response>\nraw\n</tool_response>")], None, True, None),
     ([m("user", "<tool_response>\nraw\n</tool_response>"), m("assistant", "ok")], None, False, None),
     ([m("user", "Hi 東京"), m("assistant", "ok"), m("tool", "orphan")], None, True, None),
+    ([m("tool", "first")], [WEATHER], True, None),
+    ([m("user", "Hi"), m("system", "Late."), m("assistant", "ok")], [WEATHER], False, None),
 ]
 
 with open(sys.argv[1], "rb") as f:

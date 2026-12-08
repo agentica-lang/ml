@@ -162,7 +162,7 @@ end
 def test_the_text_is_that_of_the_template_of_qwen3_with_tools() -> Result[Void]
   golden = try JSON.parse(try File.read_text("test/fixtures/chat_tools_golden.json"))
   cases = try JSON.list(try JSON.get(golden, "cases"))
-  try Test.eq(cases.size, 19)
+  try Test.eq(cases.size, 21)
   for c in cases
     messages = try messages_of(try JSON.list(try JSON.get(c, "messages")))
     tools: List[Map[String, JSON.Value]] = []
@@ -230,7 +230,7 @@ def test_what_the_templates_do_not_cover_is_an_error() -> Result[Void]
   Test.error?(Chat.apply("qwen3", hi + [Chat.Message(role: "narrator", content: "42")]))
 end
 
-def test_what_only_lfm3_reads_is_an_error_for_the_others() -> Result[Void]
+def test_what_a_template_does_not_read_is_an_error() -> Result[Void]
   hi = [Chat.Message(role: "user", content: "Hi")]
   try Test.error?(Chat.apply("qwen2", hi, true, none, [{"name": JSON.from("f")}]))
   try Test.error?(
@@ -239,6 +239,8 @@ def test_what_only_lfm3_reads_is_an_error_for_the_others() -> Result[Void]
 
   try Test.error?(Chat.apply("qwen3", hi, true, none, [], true))
   try Test.error?(Chat.apply("qwen3_5", [Chat.Message(role: "user", content: "Hi", thinking: some("t"))]))
+  try Test.error?(Chat.apply("qwen3_5", hi, true, none, [{"name": JSON.from("f")}]))
+  try Test.error?(Chat.apply("qwen3_5", hi + [Chat.Message(role: "tool", content: "42")]))
   try Test.error?(Chat.apply("lfm3", []))
   Test.error?(Chat.apply("lfm3", hi, true, none, [{"name": JSON.from("f"), "defer_loading": JSON.from("yes")}]))
 end
