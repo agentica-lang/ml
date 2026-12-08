@@ -249,14 +249,7 @@ end
 private
 
 def names_of(config: Qwen3.Config) -> Placement.Names
-  Placement.Names(
-    layers: "model.layers.",
-    blocks: config.num_hidden_layers,
-    table: "model.embed_tokens.weight",
-    head: "lm_head.weight",
-    norm: "model.norm.weight",
-    tied_head: some(config.tie_word_embeddings),
-  )
+  Placement.names("model", config.num_hidden_layers, config.tie_word_embeddings)
 end
 
 ## Whether the file `path` is mapped into this process, by `/proc/self/maps` (false where there is none).

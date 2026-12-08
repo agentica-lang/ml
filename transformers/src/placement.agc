@@ -238,11 +238,25 @@ def mapping(can_map: Bool) -> Result[Void]
   )
 end
 
-## What the host holds of a load of `names` on `backend` under `weights`, as `[shared, experts]` bytes, or `none` when this
-## code cannot count it: on the ggml CPU backend every weight (`resident`), the experts apart; on a Vulkan device what
+## The `Names` of a model whose tensors are under `root` (`model.layers.N.`, `model.embed_tokens.weight`, `model.norm.weight`)
+## with a head `lm_head.weight` (the table when `tied_head`), `blocks` blocks.
+def names(root: String, blocks: Int, tied_head: Bool) -> Names
+  Names(
+    layers: "#{root}.layers.",
+    blocks: blocks,
+    table: "#{root}.embed_tokens.weight",
+    head: "lm_head.weight",
+    norm: "#{root}.norm.weight",
+    tied_head: some(tied_head),
+  )
+end
+
+## What the host holds of a load of `names` on `backend` under `weights`, as `[shared, experts]` bytes, or `none` when it is
+## not counted. Counted: on the ggml CPU backend every weight (`resident`), the experts apart; on a ggml Vulkan device what
 ## `layers_on_device` leaves on the CPU (the blocks from the `n`th on, the table and the head where `placement` puts them
-## there) plus the largest tensor, which the host holds while it is copied over; on XLA, Torch and the reference the
-## weights are on a device or in a runtime that is not counted, so no floor applies.
+## there) plus the largest tensor, which the host holds while it is copied over. Not counted yet (ml#657): any other ggml
+## device, and XLA, Torch and the reference, so no floor applies to them; the weights of the CPU ones are in host memory
+## too, but an unmeasured count could refuse a load that works.
 def host_bytes(
   c: Hub.Checkpoint,
   backend: Tensor.Backend,
@@ -252,33 +266,10 @@ def host_bytes(
 ) -> Result[Optional[List[Int]]]
   case backend
     Tensor.Backend.Ggml(Tensor.Device.Cpu) ->
-      fp = try footprint(
-        c,
-        names.layers,
-        names.blocks,
-        names.table,
-        names.head,
-        names.norm,
-        weights,
-        0,
-        names.tied_head,
-      )
-
       experts = try expert_bytes(c, names, weights)
-      ok(some([resident(fp) - experts, experts]))
-    Tensor.Backend.Ggml(_) ->
-      fp = try footprint(
-        c,
-        names.layers,
-        names.blocks,
-        names.table,
-        names.head,
-        names.norm,
-        weights,
-        0,
-        names.tied_head,
-      )
-
+      ok(some([resident(try footprint_of(c, names, weights)) - experts, experts]))
+    Tensor.Backend.Ggml(Tensor.Device.Vulkan(_)) ->
+      fp = try footprint_of(c, names, weights)
       side = placement(backend, names.blocks, layers_on_device)
       held = try largest(c, names, weights)
       first = names.blocks
@@ -304,9 +295,14 @@ def host_bytes(
   end
 end
 
+## The `Footprint` of the tensors that `names` says a load reads, with no KV cache.
+def footprint_of(c: Hub.Checkpoint, names: Names, weights: Tensor.Dtype) -> Result[Footprint]
+  footprint(c, names.layers, names.blocks, names.table, names.head, names.norm, weights, 0, names.tied_head)
+end
+
 ## `choose` for the checkpoint `c` on `backend` under `weights`, against this machine's `MemAvailable` and the floor of the
-## environment (as `ensure_floor`), for the weights the host holds (`host_bytes`): a backend that is not the ggml CPU or a
-## Vulkan device is `Loaded` with no check (`Mapped` there is an error), and so is a checkpoint with no routed experts.
+## environment (as `ensure_floor`), for the weights `host_bytes` counts: a backend it does not count (ml#657) is `Loaded` with
+## no check (`Mapped` there is an error), and so is a checkpoint with no routed experts.
 ## `layers_on_device` is what `Qwen3.open` was given.
 def residency(
   c: Hub.Checkpoint,

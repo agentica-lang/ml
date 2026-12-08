@@ -410,15 +410,7 @@ def load(
 
   residency = Placement.Residency.Loaded
   if (0...config.num_hidden_layers).any? { |i| sparse?(config, i) }
-    names = Placement.Names(
-      layers: "#{root}.layers.",
-      blocks: config.num_hidden_layers,
-      table: "#{root}.embed_tokens.weight",
-      head: "lm_head.weight",
-      norm: "#{root}.norm.weight",
-      tied_head: some(config.tie_word_embeddings),
-    )
-
+    names = Placement.names(root, config.num_hidden_layers, config.tie_word_embeddings)
     residency = try Placement.residency(c, backend, weights, names, experts, layers_on_device)
   end
 

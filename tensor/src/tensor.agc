@@ -386,7 +386,7 @@ end
 ## not read: the pages come from the file when a graph first touches them and the page cache may take them back, so a
 ## weight larger than the free memory can be used (it is read from the disk as it is needed). The bytes of the file are
 ## the tensor: `F32` for the `F32` format, or the blocks of a `Q8_0`, `Q4_K` or `Q6_K` file as a weight of that dtype
-## (the same weights `from_file` keeps), rank 2 or 3, and `offset` is a multiple of 32. The ggml CPU backend only. The
+## (the same weights `from_file` keeps), of rank 4 at most with whole blocks in each row, and `offset` is a multiple of 32. The ggml CPU backend only. The
 ## mapping ends when the tensor is closed (`Native.close`, or the end of its arena), and the file must not shrink before
 ## that.
 def map_file(
