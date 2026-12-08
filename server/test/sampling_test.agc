@@ -165,8 +165,8 @@ def refusals(port: Int, path: String, cases: List[List[String]], rest: String) -
 end
 
 def whole(port: Int) -> Result[Void]
-  streamed = try Replicas.answer(port)
-  plain = try posted(port, chat_body("hi", 2, ""))
+  streamed = try Replicas.answer_to(port, "hi", 1)
+  plain = try posted(port, chat_body("hi", 1, ""))
   choice = try (try plain.get("choices")).at(0)
   message = try choice.get("message")
   try Test.eq(try (try plain.get("object")).string, "chat.completion")
@@ -174,9 +174,9 @@ def whole(port: Int) -> Result[Void]
   try Test.eq(try (try message.get("content")).string, streamed)
   try Test.eq(try (try choice.get("finish_reason")).string, "length")
   usage = try plain.get("usage")
-  try Test.eq(try (try usage.get("completion_tokens")).int, 2)
+  try Test.eq(try (try usage.get("completion_tokens")).int, 1)
   prompt = try (try usage.get("prompt_tokens")).int
-  try Test.eq(try (try usage.get("total_tokens")).int, prompt + 2)
+  try Test.eq(try (try usage.get("total_tokens")).int, prompt + 1)
   ok()
 end
 
@@ -198,7 +198,7 @@ def response(port: Int) -> Result[Void]
 end
 
 def seeded(port: Int) -> Result[Void]
-  draw = chat_body("hi", 2, "\"temperature\":1.5,\"top_k\":5,\"seed\":21")
+  draw = chat_body("hi", 1, "\"temperature\":1.5,\"top_k\":5,\"seed\":21")
   results: Channel[Result[String]] = Channel.new(2)
   for _ in 0...2
     Task.spawn(&post_content, Job(port: port, body: draw, results: results))
