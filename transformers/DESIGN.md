@@ -194,7 +194,11 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   with a sparse layer (the experts of a real model are the GGUF's, `expert_matmul` takes `F32` or quantized weights on
   ggml) and a split over a group of XLA devices (the experts are not split). `Generate.half_weights?` counts the router
   and the expert weights. `check_config` refuses a negative `num_experts`, a `num_experts_per_tok` outside `1..num_experts`,
-  and a `decoder_sparse_step` or `moe_intermediate_size` below 1.
+  and a `decoder_sparse_step` or `moe_intermediate_size` below 1. `test/qwen3_moe_peer.py` is the independent peer
+  (standard library, from `modeling_qwen3_moe.py`): two tiny models, one per `norm_topk_prob`, `mlp_only_layers` and
+  step, whose logits and greedy ids (`Generate`, then `step_batch`) the reference and ggml match. The peer refuses a seed
+  with a near tie in a router choice or in a greedy step, as the Granite golden does. `Chat.apply("qwen3_moe", ...)` is
+  the `qwen3` template (`Qwen/Qwen3-30B-A3B` and `Qwen/Qwen3-0.6B` carry the same `chat_template`).
 - Blocks are `Nn.EncoderBlock`s with `norm_first: true` under a causal mask
   (`Nn.encoder_stack(..., causal: true)`): `input_layernorm` and
   `post_attention_layernorm` are `LayerNorm.rms` (the `beta` is zeros and
