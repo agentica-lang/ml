@@ -21,6 +21,13 @@ struct Moe
   up: Optional[Tensor.Tensor] = none
 end
 
+## What the router decided for `tokens` rows: the `ids` `I32 [tokens, top_k]` of their experts (in no order) and the
+## `gates` `[tokens, top_k]` of the same places.
+struct Routing
+  ids: Tensor.Tensor
+  gates: Tensor.Tensor
+end
+
 ## The block over `x` `[..., width]` (any number of leading axes, as `Nn.dense` takes them), the same shape back.
 def moe(p: Moe, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   try check(p)
@@ -42,14 +49,21 @@ def moe(p: Moe, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   Tensor.reshape(weighted, shape)
 end
 
-private
+## The `Routing` that `moe` makes of `x` `[..., width]`, rows in order, for a diagnostic that reads which experts are
+## picked (`Qwen3.routed`). `moe` does not call it: the normal path pays nothing for it.
+def routed(p: Moe, x: Tensor.Tensor) -> Result[Routing]
+  try check(p)
+  shape = Tensor.shape(x)
+  return error("routed needs rank >= 2, got #{shape}") if shape.size < 2
+  width = shape[shape.size - 1]
+  if width != Tensor.shape(p.gate_up)[2]
+    return error("routed needs a width of #{Tensor.shape(p.gate_up)[2]}, got #{width}")
+  end
 
-## What the router decided for `tokens` rows: the `ids` `I32 [tokens, top_k]` of their experts (in no order) and the
-## `gates` `[tokens, top_k]` of the same places.
-struct Routing
-  ids: Tensor.Tensor
-  gates: Tensor.Tensor
+  route(p, try Tensor.reshape(x, [shape.reduce(1) do |acc, d| acc * d end / width, width]))
 end
+
+private
 
 def project_experts(p: Moe, x: Tensor.Tensor, ids: Tensor.Tensor, rows: Int, inner: Int) -> Result[List[Tensor.Tensor]]
   case p.up

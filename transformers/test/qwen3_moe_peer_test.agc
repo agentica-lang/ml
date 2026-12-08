@@ -3,8 +3,9 @@
 ## a head of 8 over a width of 16 with 4 heads; `plain` has it false, 3 of 6 experts, `mlp_only_layers` [1] and step 1.
 ## The logits of every position match the peer's, and `Generate` (the cache, then a batch of two rows) gives the peer's
 ## greedy ids (2 on the reference, 14 on ggml), on the reference and on ggml (CPU); the batch step is ggml's only. The
-## `mixed` model is also a GGUF file (`mixed.gguf`, the names and the stacked experts of llama.cpp's `qwen3moe`) that gives
-## the same logits and ids, and `packed.gguf` has random Q4_K and Q6_K experts that `weights: Q4_K` keeps packed. Run
+## `mixed` model is also a GGUF file (`mixed.gguf`, the names and the stacked experts of llama.cpp's `qwen3moe`) that
+## gives the same logits and ids, and `packed.gguf` has random Q4_K and Q6_K experts that `weights: Q4_K` keeps packed.
+## `Qwen3.routed` gives the experts each token picks in each sparse layer, which are those of the peer's `routed`. Run
 ## from `transformers/`.
 
 import Gguf from "pkg/hub/gguf"
@@ -137,7 +138,60 @@ def test_the_packed_experts_stay_packed_and_match_their_dequantized_values() -> 
   end
 end
 
+## The experts that `Qwen3.routed` reports for each token of each sparse layer are the peer's, on ggml for both models.
+def test_the_routed_experts_are_the_peers_on_ggml() -> Result[Void]
+  with_peer do |dir|
+    for folder in ["mixed", "plain"]
+      try routed_matches(dir, folder, S.GGML, [0, 1], 6)
+    end
+
+    ok()
+  end
+end
+
+## The same on the reference, for the first 3 tokens of a row (a causal model routes a token by the ones before it); and
+## a batch of one token on ggml.
+def test_the_routed_experts_are_the_peers_on_the_reference_and_for_one_token() -> Result[Void]
+  with_peer do |dir|
+    try routed_matches(dir, "mixed", S.REF, [1], 3)
+    try routed_matches(dir, "plain", S.GGML, [0], 1)
+    ok()
+  end
+end
+
 private
+
+## The experts that `Qwen3.routed` gives for the first `length` ids of the rows `sources` of the peer, against the peer's.
+def routed_matches(
+  dir: String,
+  folder: String,
+  backend: Tensor.Backend,
+  sources: List[Int],
+  length: Int,
+) -> Result[Void]
+  want = try JSON.decode(
+    try JSON.get(try JSON.get(try peer_expected(dir), folder), "routed"),
+    List[List[List[List[Int]]]],
+  )
+
+  every = try peer_rows(dir)
+  m = try Qwen3.open("#{dir}/#{folder}", backend)
+  values = sources.flat_map { |r| every[r].take(length).map { |id: Int| Tensor.Values.Int(id) } }
+  ids = try Tensor.from_list(values, [sources.size, length], Tensor.Dtype.I32, backend)
+  found = try Qwen3.routed(m, ids)
+  try Test.eq(found.map { |r| r.layer }, (0...m.stack.blocks.size).to_a.select { |i| Qwen3.sparse?(m.config, i) })
+  for li in 0...found.size
+    try Test.eq(found[li].ids.size, sources.size * length)
+    for r in 0...sources.size
+      for t in 0...length
+        try Test.eq(found[li].ids[r * length + t].sort, want[sources[r]][li][t])
+      end
+    end
+  end
+
+  Qwen3.close_model(m)
+  ok()
+end
 
 def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
   S.with_fixtures("test/qwen3_moe_peer.py", "agentica-qwen3-moe-peer-", body)
