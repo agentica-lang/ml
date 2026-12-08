@@ -126,8 +126,8 @@ The test fixtures drop the `model.` part of the prefix
 ## GGUF
 
 `gguf.agc` reads version 3 files and `Hub.open` maps tensor names for the
-`qwen3` architecture only (another one in `Gguf.shard` is an error that names
-it; `Hub.gguf_checkpoint(h)` builds a `Hub.Checkpoint` keeping raw GGUF tensor
+`qwen3` and `qwen3moe` architectures only (another one in `Gguf.shard` is an
+error that names it; `Hub.gguf_checkpoint(h)` builds a `Hub.Checkpoint` keeping raw GGUF tensor
 names as stored for model-specific loaders such as `LlamaGguf` and `Qwen4Gguf`).
 Little-endian files only, which is every file in use. `Hub.open` takes a file
 for GGUF by its `.gguf` extension, not by its magic. It is the same design as
@@ -143,8 +143,9 @@ safetensors:
   strings costs a length read each, and is read only when asked for.
 - **One reader for both formats.** A GGUF becomes a `Shards.Shard` (`shard.agc`,
   which safetensors fills too), with the names of Hugging Face's checkpoint for
-  `qwen3` (`blk.N.attn_q.weight` is `model.layers.N.self_attn.q_proj.weight`; the
-  table is `BLOCK_NAMES` and `TOP_NAMES`) or raw GGUF names via
+  `qwen3` and `qwen3moe` (`blk.N.attn_q.weight` is `model.layers.N.self_attn.q_proj.weight`; the
+  table is `BLOCK_NAMES` and `TOP_NAMES`; the stacked experts of `qwen3moe` are
+  `mlp.experts.{gate,up,down}_proj.weight` without an expert number) or raw GGUF names via
   `Hub.gguf_checkpoint`, and the shape the other way round
   (GGUF lists the first dimension last). So `Hub.tensor`, `Load.*` and the
   half path (`weights: F16`) work on it unchanged: an F32, F16 or BF16 tensor

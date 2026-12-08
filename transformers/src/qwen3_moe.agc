@@ -1,6 +1,7 @@
 ## The routed layers of Qwen3 MoE (`model_type` `qwen3_moe`, `Qwen/Qwen3-30B-A3B`): which layers are sparse, and the
 ## `Moe.Moe` of one, read from the per-expert tensors of a Hugging Face checkpoint (`mlp.gate.weight`, the router, and
-## `mlp.experts.N.{gate,up,down}_proj.weight`). `Qwen3.feed_of` puts it in a `Feed.Sparse`.
+## `mlp.experts.N.{gate,up,down}_proj.weight`) or from the stacked tensors of a GGUF file (`mlp.experts.{gate,up,down}_proj.weight`,
+## whole, which `Gguf.shard` names so). `Qwen3.feed_of` puts it in a `Feed.Sparse`.
 
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
@@ -28,16 +29,25 @@ end
 
 ## The `Moe.Moe` of the layer whose tensors are under `p` (`model.layers.N.mlp.`). The experts of each projection are read
 ## one by one and joined in one traced graph, so a backend that has no eager `stack` (ggml) joins them too; the parts
-## are closed after the join.
-def experts(c: Hub.Checkpoint, p: String, layout: Layout, backend: Tensor.Backend) -> Result[Moe.Moe]
+## are closed after the join. A GGUF file has them stacked already: each projection is read whole, and with `weights: Q4_K`
+## (or `Q8_0`) its Q4_K, Q6_K or Q8_0 blocks stay packed for `expert_matmul` (ggml).
+def experts(
+  c: Hub.Checkpoint,
+  p: String,
+  layout: Layout,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
+) -> Result[Moe.Moe]
   width = layout.width
   inner = layout.inner
+  count = layout.count
+  stacked = Hub.has?(c, "#{p}experts.gate_proj.weight")
   ok(
     Moe.Moe(
-      router: Nn.Dense(w: try one(c, "#{p}gate.weight", [layout.count, width], backend), b: none, out_in: true),
-      gate_up: try joined(c, p, "gate_proj", layout.count, [inner, width], backend),
-      up: some(try joined(c, p, "up_proj", layout.count, [inner, width], backend)),
-      down: try joined(c, p, "down_proj", layout.count, [width, inner], backend),
+      router: Nn.Dense(w: try one(c, "#{p}gate.weight", [count, width], backend), b: none, out_in: true),
+      gate_up: try projection(c, p, "gate_proj", stacked, count, [inner, width], backend, weights),
+      up: some(try projection(c, p, "up_proj", stacked, count, [inner, width], backend, weights)),
+      down: try projection(c, p, "down_proj", stacked, count, [width, inner], backend, weights),
       top_k: layout.per_token,
       activation: Nn.Activation.Silu,
       normalize: layout.normalize,
@@ -47,14 +57,36 @@ end
 
 private
 
-def one(c: Hub.Checkpoint, name: String, shape: List[Int], backend: Tensor.Backend) -> Result[Tensor.Tensor]
-  t = try Load.weight(c, name, shape.size, backend)
+def one(
+  c: Hub.Checkpoint,
+  name: String,
+  shape: List[Int],
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
+) -> Result[Tensor.Tensor]
+  t = try Load.weight(c, name, shape.size, backend, weights)
   return error("#{name}: needs #{shape}, got #{Tensor.shape(t)}") if Tensor.shape(t) != shape
 
   ok(t)
 end
 
-## The `kind` (`gate_proj`, `up_proj` or `down_proj`) of the `count` experts under `p`, stacked `[count, ...shape]`.
+## The `kind` (`gate_proj`, `up_proj` or `down_proj`) of the `count` experts under `p`, `[count, ...shape]`: the stacked
+## tensor of a GGUF file, or the per-expert ones joined.
+def projection(
+  c: Hub.Checkpoint,
+  p: String,
+  kind: String,
+  stacked: Bool,
+  count: Int,
+  shape: List[Int],
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype,
+) -> Result[Tensor.Tensor]
+  return one(c, "#{p}experts.#{kind}.weight", [count] + shape, backend, weights) if stacked
+  joined(c, p, kind, count, shape, backend)
+end
+
+## The `kind` of the `count` experts under `p`, each read as a tensor of its own and joined.
 def joined(
   c: Hub.Checkpoint,
   p: String,

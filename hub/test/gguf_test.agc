@@ -322,13 +322,13 @@ def test_a_rank_3_quantized_tensor_reads_as_the_gguf_package_dequantizes_it() ->
   c = try Hub.open("test/fixtures/exps_quant.gguf")
   want = try JSON.parse(try File.read_text("test/fixtures/exps_quant.json"))
   names = {
-    "blk.0.ffn_gate_exps.weight": "Q4_K",
-    "blk.0.ffn_down_exps.weight": "Q6_K",
-    "blk.0.ffn_up_exps.weight": "Q8_0",
+    "model.layers.0.mlp.experts.gate_proj.weight": "Q4_K",
+    "model.layers.0.mlp.experts.down_proj.weight": "Q6_K",
+    "model.layers.0.mlp.experts.up_proj.weight": "Q8_0",
   }
 
   for name in names.keys
-    peer = try JSON.get(want, name)
+    peer = try JSON.get(want, try Gguf.gguf_name(name))
     expected = (try JSON.decode(try JSON.get(peer, "bits"), List[Int])).map { |b: Int|
       Float32.from_bits(b.to_uint32!).to_f
     }
@@ -354,9 +354,9 @@ end
 ## or refuses as for rank-2 weights.
 def test_weights_option_keeps_rank_3_quantized_blocks_and_counts_held_bytes() -> Result[Void]
   c = try Hub.open("test/fixtures/exps_quant.gguf")
-  gate = "blk.0.ffn_gate_exps.weight"
-  down = "blk.0.ffn_down_exps.weight"
-  up = "blk.0.ffn_up_exps.weight"
+  gate = "model.layers.0.mlp.experts.gate_proj.weight"
+  down = "model.layers.0.mlp.experts.down_proj.weight"
+  up = "model.layers.0.mlp.experts.up_proj.weight"
   f32_bytes = 4 * 2 * 256 * 4
   q8_bytes = ((4 * 2 * 256) / 32) * 34
   try Test.eq(try Load.held_bytes(c, gate, Tensor.Dtype.Q4_K), 8 * 144)

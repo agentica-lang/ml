@@ -2,9 +2,14 @@
 ## Face's `modeling_qwen3_moe.py`): `mixed` has `norm_topk_prob` true, 2 of 6 experts, `mlp_only_layers` [0], step 2 and
 ## a head of 8 over a width of 16 with 4 heads; `plain` has it false, 3 of 6 experts, `mlp_only_layers` [1] and step 1.
 ## The logits of every position match the peer's, and `Generate` (the cache, then a batch of two rows) gives the peer's
-## greedy ids (2 on the reference, 14 on ggml), on the reference and on ggml (CPU); the batch step is ggml's only. Run
+## greedy ids (2 on the reference, 14 on ggml), on the reference and on ggml (CPU); the batch step is ggml's only. The
+## `mixed` model is also a GGUF file (`mixed.gguf`, the names and the stacked experts of llama.cpp's `qwen3moe`) that gives
+## the same logits and ids, and `packed.gguf` has random Q4_K and Q6_K experts that `weights: Q4_K` keeps packed. Run
 ## from `transformers/`.
 
+import Gguf from "pkg/hub/gguf"
+import Hub from "pkg/hub/hub"
+import Feed from "../src/feed"
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
 import S from "support"
@@ -17,6 +22,10 @@ REL = 0.00001
 ## ggml computes in `F32` and sums in another order. Vulkan is not tested here: the file runs on the CPU engine.
 F32_ABS = 0.0001
 F32_REL = 0.0001
+
+## The gap that the rounding of the activations to Q8_K opens between a packed product and a dequantized one.
+QUANT_ABS = 0.03
+QUANT_REL = 0.03
 
 ## The ids a batch of two rows steps, of the 14 of the peer: a batched step costs more of the step budget of a test.
 BATCH_STEPS = 8
@@ -58,6 +67,71 @@ def test_a_batch_of_two_rows_gives_the_greedy_ids_of_the_peer_with_norm_topk_pro
 
 def test_a_batch_of_two_rows_gives_the_greedy_ids_of_the_peer_without_norm_topk_prob() -> Result[Void]
   batches("plain")
+end
+
+## The GGUF file of `mixed` answers the logits of the peer on the reference and on ggml, and its first prompt's greedy ids
+## on ggml.
+def test_the_gguf_file_gives_the_logits_and_the_greedy_ids_of_the_peer() -> Result[Void]
+  with_peer do |dir|
+    rows = try peer_rows(dir)
+    expected = try JSON.get(try peer_expected(dir), "mixed")
+    want = try S.flat(try JSON.get(expected, "logits"))
+    try matches(dir, "mixed.gguf", S.REF, rows, want, ABS, REL)
+    try matches(dir, "mixed.gguf", S.GGML, rows, want, F32_ABS, F32_REL)
+    m = try Qwen3.open("#{dir}/mixed.gguf", S.GGML)
+    g = try Generate.open(m)
+    ids = (try peer_prompts(dir))[0]
+    try Test.eq(try Generate.generate(g, ids, 14), (try peer_greedy(dir, "mixed"))[0])
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
+## The config comes from the `qwen3moe.*` keys (the layers without a router are dense), and every tensor of the file has
+## a Hugging Face name that `Gguf.gguf_name` turns back into the tensor's own.
+def test_the_gguf_config_and_names_round_trip() -> Result[Void]
+  with_peer do |dir|
+    h = try Gguf.open("#{dir}/mixed.gguf")
+    c = try Hub.open("#{dir}/mixed.gguf")
+    config = try Qwen3.gguf_config(c)
+    try Test.eq(config.model_type, "qwen3_moe")
+    try Test.eq([config.num_experts, config.num_experts_per_tok, config.moe_intermediate_size], [6, 2, 8])
+    try Test.assert(config.norm_topk_prob, "norm_topk_prob is true for qwen3moe")
+    try Test.eq(config.mlp_only_layers, [0, 2])
+    names = Hub.names(c)
+    try Test.eq(names.size, h.tensors.size)
+    for name in names
+      try Test.assert(Gguf.has_tensor?(h, try Gguf.gguf_name(name)), "#{name} has no GGUF tensor of its name")
+    end
+
+    ok()
+  end
+end
+
+## With `weights: Q4_K` the experts of a GGUF file stay as the blocks it stores (Q4_K for gate and up, Q6_K for down), and
+## the model gives what the same file dequantized to `F32` gives, within the rounding of the activations to Q8_K.
+def test_the_packed_experts_stay_packed_and_match_their_dequantized_values() -> Result[Void]
+  with_peer do |dir|
+    path = "#{dir}/packed.gguf"
+    rows = [[1, 5, 2, 7]]
+    packed = try Qwen3.open(path, S.GGML, Tensor.Dtype.Q4_K)
+    case packed.stack.blocks[1].feed
+      Feed.Feed.Sparse(moe) ->
+        try Test.eq([Tensor.dtype(moe.gate_up), Tensor.dtype(moe.down)], [Tensor.Dtype.Q4_K, Tensor.Dtype.Q6_K])
+        try Test.eq(Tensor.dtype(moe.up.unwrap!), Tensor.Dtype.Q4_K)
+        try Test.eq(Tensor.shape(moe.down), [4, 256, 256])
+      Feed.Feed.Dense(_) -> return error("layer 1 is sparse")
+    end
+
+    dequantized = try Qwen3.open(path, S.GGML)
+    got = try S.floats_of(try Qwen3.run(packed, rows))
+    want = try S.floats_of(try Qwen3.run(dequantized, rows))
+    try S.expect_close(got, want, QUANT_ABS, QUANT_REL, "packed vs dequantized")
+    Qwen3.close_model(packed)
+    Qwen3.close_model(dequantized)
+    ok()
+  end
 end
 
 private
