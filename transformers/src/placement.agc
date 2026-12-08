@@ -173,8 +173,9 @@ def floor_of(text: String) -> Result[Int]
   end
 end
 
-## An error with `MEMORY_FLOOR_CODE` when taking `need` bytes of the `available` ones would leave less than `floor`.
+## An error with `MEMORY_FLOOR_CODE` when `need` is negative, or when taking `need` bytes of the `available` ones would leave less than `floor`.
 def check_floor(available: Int, need: Int, floor: Int) -> Result[Void]
+  return error("#{MEMORY_FLOOR_CODE}: the bytes a start takes are 0 or more, got #{need}") if need < 0
   return ok() if available - need >= floor
   error(
     "#{MEMORY_FLOOR_CODE}: starting takes #{need} bytes of host memory, #{available} are available and #{floor} must " +

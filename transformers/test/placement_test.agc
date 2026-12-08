@@ -232,11 +232,24 @@ def test_the_floor_of_the_environment_is_a_number_of_bytes() -> Result[Void]
   ok()
 end
 
-## Against this machine: a start that needs nothing passes, one that needs more than all memory is refused.
+## Against this machine, whatever it has: a start that needs nothing passes or is refused with the code of the floor (a
+## machine with less than the floor available), and one that needs more than all memory is refused with it.
 def test_ensure_floor_reads_this_machine() -> Result[Void]
-  try Test.eq(Placement.ensure_floor(0), ok())
+  case Placement.ensure_floor(0)
+    ok(_) -> nil
+    error(e) -> try Test.assert(e.message.start_with?(Placement.MEMORY_FLOOR_CODE), e.message)
+  end
+
   case Placement.ensure_floor(1000000000000000)
     ok(_) -> error("a start of a petabyte passed")
     error(e) -> Test.assert(e.message.start_with?(Placement.MEMORY_FLOOR_CODE), e.message)
+  end
+end
+
+## A negative number of bytes is a caller's mistake, refused as such.
+def test_a_negative_need_is_refused() -> Result[Void]
+  case Placement.check_floor(6000 * MB, -1, 0)
+    ok(_) -> error("a start of -1 bytes passed")
+    error(e) -> Test.assert(e.message.include?("0 or more"), e.message)
   end
 end

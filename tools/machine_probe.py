@@ -52,6 +52,8 @@ EXPERT_BYTES_PER_TOKEN = LAYERS * EXPERTS_PER_TOKEN * (2 * EXPERT_Q4_K_BYTES + E
 SHARED_BYTES_PER_TOKEN = 750_000_000
 # The share of the experts that the page cache keeps on a 12 GB machine (4 to 5 of 17.5 GB), the ml#628 plan's figure.
 CACHED_FRACTION = 0.25
+# A file is cold when the page cache holds less than this share of it right after its pages were dropped.
+COLD_MAX_RESIDENT = 0.05
 # A method of reading beats another when it is this much faster (the noise of cold disk reads).
 NOISE = 1.2
 
@@ -93,29 +95,35 @@ def median_rate(run, repeats: int = REPEATS) -> float:
     return statistics.median(run() for _ in range(repeats))
 
 
-class TestFile:
+class ProbeFile:
     """The file the disk reads use: random bytes, written and synced, outside the repository, removed at the end."""
 
     def __init__(self, directory: Path, size: int, extra: int = 0):
         self.directory, self.size, self.extra = directory, size, extra
         self.path = directory / ("probe-%d.bin" % os.getpid())
         self.made_directory = False
+        self.cold = False
 
     def __enter__(self):
-        if not self.directory.exists():
-            self.directory.mkdir(parents=True)
-            self.made_directory = True
-        free = os.statvfs(self.directory)
-        need = int((self.size + self.extra) * 1.1)
-        if free.f_bavail * free.f_frsize < need:
-            raise SystemExit("probe: %s has less than %d MiB free" % (self.directory, need // MIB))
-        block = os.urandom(MIB)
-        with open(self.path, "wb") as f:
-            for i in range(self.size // MIB):
-                f.write(block[i % 251:] + block[: i % 251])
-            f.flush()
-            os.fsync(f.fileno())
-        self.drop()
+        try:
+            if not self.directory.exists():
+                self.directory.mkdir(parents=True)
+                self.made_directory = True
+            free = os.statvfs(self.directory)
+            need = int((self.size + self.extra) * 1.1)
+            if free.f_bavail * free.f_frsize < need:
+                raise SystemExit("probe: %s has less than %d MiB free" % (self.directory, need // MIB))
+            block = os.urandom(MIB)
+            with open(self.path, "wb") as f:
+                for i in range(self.size // MIB):
+                    f.write(block[i % 251:] + block[: i % 251])
+                f.flush()
+                os.fsync(f.fileno())
+            self.drop()
+            self.cold = self.resident_fraction() < COLD_MAX_RESIDENT
+        except BaseException:  # Ctrl-C, no space, a failing drop: no file and no folder of the probe stay
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_):
@@ -125,6 +133,24 @@ class TestFile:
                 self.directory.rmdir()
             except OSError:
                 pass
+
+    def resident_fraction(self) -> float:
+        """The share of this file's pages that the page cache holds, by `mincore` on a mapping of it."""
+        fd = os.open(self.path, os.O_RDONLY)
+        mm = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+        base = ctypes.c_char.from_buffer(mm)
+        try:
+            pages = (self.size + mmap.PAGESIZE - 1) // mmap.PAGESIZE
+            vec = ctypes.create_string_buffer(pages)
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+            if libc.mincore(ctypes.addressof(base), self.size, vec) != 0:
+                return 1.0  # cannot tell: not trusted as cold
+            return sum(b & 1 for b in vec.raw) / pages
+        finally:
+            del base
+            mm.close()
+            os.close(fd)
 
     def drop(self):
         """Drops this file's pages from the page cache (its own pages only)."""
@@ -144,7 +170,7 @@ def offsets_of(pattern: str, size: int, total: int, rng: random.Random) -> list:
     return [i * MIB for i in rng.sample(range(size // MIB), count)]
 
 
-def read_rate(test: TestFile, pattern: str, direct: bool, depth: int, total: int) -> float:
+def read_rate(test: ProbeFile, pattern: str, direct: bool, depth: int, total: int) -> float:
     """Bytes per second of `depth` threads reading 1 MiB at a time (a queue depth of `depth`), from a cold file."""
     offsets = offsets_of(pattern, test.size, total, random.Random(7))
     if not direct:
@@ -174,7 +200,7 @@ def read_rate(test: TestFile, pattern: str, direct: bool, depth: int, total: int
         os.close(fd)
 
 
-def mapped_rate(test: TestFile, mode: str, threads: int, groups: int) -> float:
+def mapped_rate(test: ProbeFile, mode: str, threads: int, groups: int) -> float:
     """Bytes per second of reading `groups` layers of `LAYER_SLICES` random 1 MiB slices of a mapped cold file: each
     thread copies a slice, which faults its pages in (`mode` `fault`), or all the slices of the layer are first named
     to the kernel with `MADV_WILLNEED` and then copied (`willneed`)."""
@@ -247,20 +273,20 @@ def ram_rate(threads: int, megabytes: int, passes: int = 4) -> float:
     return statistics.median(rates)
 
 
-EXPERT_FILE_BYTES = 128 * 768 * 2048 // 256 * 144
+EXPERT_SHAPE = (128, 768, 2048)
+EXPERT_FILE_BYTES = EXPERT_SHAPE[0] * EXPERT_SHAPE[1] * EXPERT_SHAPE[2] // 256 * 144
 
 
-def write_expert_file(path: Path, experts: int = 128, rows: int = 768, inner: int = 2048):
+def write_expert_file(path: Path, shape: tuple = EXPERT_SHAPE):
     """Random Q4_K blocks with valid scales (a gate or up projection of one layer), for the sweep."""
-    blocks = experts * rows * inner // 256
+    blocks = shape[0] * shape[1] * shape[2] // 256
     data = bytearray(os.urandom(blocks * 144))
     for at, byte in enumerate([0x66, 0x1C, 0x66, 0x1C]):  # d and dmin: fp16 0x1C66, about 0.0043
         data[at::144] = bytes([byte]) * blocks
     path.write_bytes(data)
-    return experts, rows, inner
 
 
-def expert_sweep(directory: Path, logical: int, iterations: int = 30):
+def expert_sweep(directory: Path, logical: int, iterations: int = 30, shape: tuple = EXPERT_SHAPE):
     """Milliseconds per expert product (8 of 128 experts, Q4_K, one token) and per graph's own cost for each thread
     count that ran, and why the others did not (`None` when all did)."""
     root = Path(__file__).resolve().parent.parent / "tensor"
@@ -268,18 +294,24 @@ def expert_sweep(directory: Path, logical: int, iterations: int = 30):
     file = directory / ("experts-%d.bin" % os.getpid())
     ms, fixed = {}, {}
     try:
-        shape = write_expert_file(file)
+        try:
+            write_expert_file(file, shape)
+        except OSError as e:
+            return ms, fixed, "cannot write the expert file %s: %s" % (file, e)
         for n in range(1, logical + 1):
-            env = dict(os.environ, TENSOR_THREADS=str(n), TENSOR_REQUIRE_GGML="1")
-            run = subprocess.run(["agentica", str(script), str(file), *map(str, shape), str(iterations)],
-                                 cwd=root, env=env, capture_output=True, text=True, timeout=300)
+            env = dict(os.environ, TENSOR_THREADS=str(n))
+            try:
+                run = subprocess.run(["agentica", str(script), str(file), *map(str, shape), str(iterations)],
+                                     cwd=root, env=env, capture_output=True, text=True, timeout=300)
+            except FileNotFoundError:
+                return ms, fixed, "agentica not found on PATH"
+            except subprocess.SubprocessError as e:
+                return ms, fixed, "agentica failed for %d threads: %s" % (n, e)
             found = dict(l.split("=", 1) for l in run.stdout.splitlines() if l.startswith(("ms=", "fixed=")))
             if run.returncode or "ms" not in found:
                 return ms, fixed, "expert_sweep.agc failed for %d threads: %s" % (n, (run.stderr or run.stdout)[-200:])
             ms[n], fixed[n] = float(found["ms"]), float(found.get("fixed", 0))
         return ms, fixed, None
-    except (OSError, subprocess.SubprocessError) as e:
-        return ms, fixed, "cannot run agentica: %s" % e
     finally:
         file.unlink(missing_ok=True)
 
@@ -294,7 +326,7 @@ def table(rows, header):
     return "\n".join([line(header), line(["-" * w for w in widths])] + [line(r) for r in rows])
 
 
-def measure_disk(test: TestFile, total: int):
+def measure_disk(test: ProbeFile, total: int):
     rates = {}
     for pattern in ("seq", "rand"):
         for direct in (False, True):
@@ -328,14 +360,14 @@ def main(argv=None):
           % (logical, cores, size // MIB, args.dir))
     print("cold = the file's own pages dropped with posix_fadvise(DONTNEED) first; direct = O_DIRECT, no page cache\n")
 
-    with TestFile(args.dir, size, 0 if args.no_sweep else EXPERT_FILE_BYTES) as test:
+    with ProbeFile(args.dir, size, 0 if args.no_sweep else EXPERT_FILE_BYTES) as test:
         disk = measure_disk(test, total)
         groups = max(total // (LAYER_SLICES * MIB), 2)
-        mapped = {
-            "page faults, 1 thread": median_rate(lambda: mapped_rate(test, "fault", 1, groups)),
-            "page faults, %d threads" % cores: median_rate(lambda: mapped_rate(test, "fault", cores, groups)),
-            "MADV_WILLNEED then %d threads" % cores: median_rate(lambda: mapped_rate(test, "willneed", cores, groups)),
-        }
+        depths = sorted({1, cores, 16})
+        mapped = {"page faults, %d thread%s" % (n, "" if n == 1 else "s"):
+                  median_rate(lambda: mapped_rate(test, "fault", n, groups)) for n in depths}
+        for n in sorted({cores, 16}):
+            mapped["MADV_WILLNEED then %d threads" % n] = median_rate(lambda: mapped_rate(test, "willneed", n, groups))
         ram = ram_rate(cores, args.ram_mb)
         sweep, fixed, why = ({}, {}, "skipped by --no-sweep") if args.no_sweep else expert_sweep(args.dir, logical)
 
@@ -365,11 +397,17 @@ def main(argv=None):
     else:
         print("\nexpert thread sweep: %s; the experts' time is taken at the RAM rate" % why)
 
-    pf = mapped["page faults, %d threads" % cores]
-    wn = mapped["MADV_WILLNEED then %d threads" % cores]
+    if not test.cold:
+        print("\nWARNING: the file stays in the page cache after its pages were dropped (a RAM-backed file system?), so "
+              "the buffered and mapped rows are warm; no seconds per token are printed. Use --dir on a disk.")
+        return 0
+
     par = disk["rand", False, 16]  # buffered reads are never None: only O_DIRECT may be refused
-    methods = [("page faults, %d threads" % cores, pf), ("MADV_WILLNEED, %d threads" % cores, wn),
-               ("1 MiB reads, buffered, QD 16", par)]
+    methods = []
+    for n in sorted({cores, 16}):
+        methods += [("page faults, %d threads" % n, mapped["page faults, %d threads" % n]),
+                    ("MADV_WILLNEED, %d threads" % n, mapped["MADV_WILLNEED then %d threads" % n])]
+    methods.append(("1 MiB reads, buffered, QD 16", par))
     rows = []
     for name, rate in methods:
         cold = token_seconds(rate, ram, compute_s, 0.0)
@@ -379,10 +417,12 @@ def main(argv=None):
           % (EXPERT_BYTES_PER_TOKEN / GB, SHARED_BYTES_PER_TOKEN / GB))
     print(table(rows, ["cold experts read by", "GB/s", "s/token, none cached", "s/token, %d%% cached" % (args.cached * 100),
                        "tok/s"]))
-    print("\nRead-ahead of the experts of a layer (ml#633, MADV_WILLNEED) over page faults: %.2fx, %s"
-          % (wn / pf, "worth building" if faster(wn, pf) else "within the noise (%.0f%%): plain mmap is enough" % ((NOISE - 1) * 100)))
-    print("Explicit 1 MiB reads at QD 16 over page faults: %.2fx, %s"
-          % (par / pf, "faster" if faster(par, pf) else "within the noise"))
+    margin = "within the noise (%.0f%%)" % ((NOISE - 1) * 100)
+    for n in sorted({cores, 16}):
+        pf, wn = mapped["page faults, %d threads" % n], mapped["MADV_WILLNEED then %d threads" % n]
+        print("\nAt %d threads each: MADV_WILLNEED over page faults %.2fx, %s; explicit 1 MiB reads at QD 16 over "
+              "page faults %.2fx, %s" % (n, wn / pf, "worth building" if faster(wn, pf) else margin,
+                                         par / pf, "faster" if faster(par, pf) else margin))
 
 
 if __name__ == "__main__":

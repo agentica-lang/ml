@@ -1,9 +1,13 @@
 """The derivations of tools/machine_probe.py on fixed inputs, and one tiny run of the probe (no rate is asserted)."""
 
+import errno
 import io
+import os
+import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -71,6 +75,64 @@ class Offsets(unittest.TestCase):
         self.assertEqual(len(set(offsets)), 64)
 
 
+class Cleanup(unittest.TestCase):
+    def test_a_failed_write_leaves_no_file_and_no_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for existing in (False, True):
+                folder = Path(tmp, "probe")
+                if existing:
+                    folder.mkdir()
+                with mock.patch("os.fsync", side_effect=OSError(errno.ENOSPC, "no space")):
+                    with self.assertRaises(OSError):
+                        with probe.ProbeFile(folder, 4 * probe.MIB):
+                            self.fail("the file was written")
+                self.assertEqual(list(folder.iterdir()) if folder.exists() else [], [])
+                self.assertEqual(folder.exists(), existing, "a folder the probe did not make stays")
+
+    def test_a_folder_too_small_for_the_file_is_left_as_it_was(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, "probe")
+            with mock.patch("os.statvfs", return_value=mock.Mock(f_bavail=1, f_frsize=4096)):
+                with self.assertRaises(SystemExit):
+                    probe.ProbeFile(folder, 4 * probe.MIB).__enter__()
+            self.assertFalse(folder.exists())
+
+
+class Sweep(unittest.TestCase):
+    def fake_agentica(self, body):
+        folder = tempfile.mkdtemp()
+        script = Path(folder, "agentica")
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        return folder
+
+    def sweep(self, body, logical=4):
+        folder = self.fake_agentica(body)
+        self.addCleanup(lambda: (Path(folder, "agentica").unlink(), os.rmdir(folder)))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PATH": folder + ":" + os.environ["PATH"]}):
+            return probe.expert_sweep(Path(tmp), logical, 3, (2, 4, 256))
+
+    def test_the_ms_and_fixed_lines_of_each_thread_count_are_read(self):
+        ms, fixed, why = self.sweep('echo "noise"; echo "ms=$(echo "8 / $TENSOR_THREADS" | bc -l | cut -c1-5)"; echo fixed=1.5\n')
+        self.assertIsNone(why)
+        self.assertEqual(list(ms), [1, 2, 3, 4])
+        self.assertAlmostEqual(ms[2], 4.0)
+        self.assertEqual(fixed[4], 1.5)
+
+    def test_the_counts_that_ran_are_kept_when_a_later_one_fails(self):
+        ms, fixed, why = self.sweep('[ "$TENSOR_THREADS" = 3 ] && { echo "boom" >&2; exit 1; }; echo ms=2.0; echo fixed=1.0\n')
+        self.assertEqual(list(ms), [1, 2])
+        self.assertIn("3 threads", why)
+        self.assertIn("boom", why)
+
+    def test_a_missing_agentica_and_an_unwritable_folder_are_told_apart(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PATH": tmp}):
+            self.assertIn("agentica", probe.expert_sweep(Path(tmp), 2, 3, (2, 4, 256))[2])
+            self.assertIn("not found", probe.expert_sweep(Path(tmp), 2, 3, (2, 4, 256))[2])
+        ms, fixed, why = probe.expert_sweep(Path("/proc/none"), 2, 3, (2, 4, 256))
+        self.assertIn("cannot write", why)
+
+
 class Smoke(unittest.TestCase):
     def test_a_tiny_run_prints_the_tables_and_removes_its_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -81,7 +143,7 @@ class Smoke(unittest.TestCase):
             text = out.getvalue()
             self.assertIn("random", text)
             self.assertIn("MADV_WILLNEED", text)
-            self.assertIn("s/token", text)
+            self.assertTrue("s/token" in text or "page cache" in text, text)  # a RAM-backed folder is not cold
             self.assertFalse(Path(tmp, "probe").exists(), "the probe's folder and file are removed")
 
 
