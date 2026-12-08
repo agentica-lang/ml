@@ -170,6 +170,13 @@ an_term ggml_upload(an_env *env, int64_t device, ggml_list_Int shape, ggml_list_
    a time. */
 an_term ggml_load(an_env *env, int64_t device, ng_str path, int64_t offset, ggml_list_Int shape, int64_t format, int64_t held);
 
+/* A CPU tensor of the row-major `shape` whose data is the range at byte `offset` of the file `path`, mapped
+   read-only (`mmap`) and not read: the pages come from the file when a graph touches them, and the page cache may
+   take them back. `held` is F32 with the F32 `format`, or Q8_0, Q4_K or Q6_K with the format of the same name, so the
+   bytes of the file are the tensor; `offset` is a multiple of 32 bytes. The mapping ends with the handle. The file
+   must not shrink while the tensor lives. `device` must be the CPU (-1). */
+an_term ggml_map(an_env *env, int64_t device, ng_str path, int64_t offset, ggml_list_Int shape, int64_t format, int64_t held);
+
 /* The same from `data`, the bytes of the range that Agentica read
    (`TENSOR_LOAD=agentica`): the call reads them in place and widens them into
    the buffer. `data` must be exactly the range, or the call is an error. */
@@ -564,6 +571,26 @@ static an_term ggml_native_load(an_env *env, int argc, const an_term *argv) {
   return ggml_load(env, a0, a1, a2, a3, a4, a5);
 }
 
+static an_term ggml_native_map(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_fail fail;
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  ng_str a1;
+  if (!an_get_string(env, argv[1], &a1.data, &a1.len)) return an_badarg(env, 1);
+  int64_t a2;
+  if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
+  ggml_list_Int a3;
+  if (!ggml_native_open_list_Int(env, argv[3], &a3, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 3);
+  a3.argument = 4;
+  int64_t a4;
+  if (!an_get_int(env, argv[4], &a4)) return an_badarg(env, 4);
+  int64_t a5;
+  if (!an_get_int(env, argv[5], &a5)) return an_badarg(env, 5);
+  return ggml_map(env, a0, a1, a2, a3, a4, a5);
+}
+
 static an_term ggml_native_from_bytes(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_fail fail;
@@ -864,6 +891,7 @@ static const an_function ggml_native_functions[] = {
   {"device_memory", "(Int) -> Result[List[Int]]", ggml_native_device_memory, AN_DIRTY},
   {"upload", "(Int, List[Int], List[Float], Bool) -> Result[TensorHandle]", ggml_native_upload, AN_DIRTY},
   {"load", "(Int, String, Int, List[Int], Int, Int) -> Result[TensorHandle]", ggml_native_load, AN_DIRTY},
+  {"map", "(Int, String, Int, List[Int], Int, Int) -> Result[TensorHandle]", ggml_native_map, AN_DIRTY},
   {"from_bytes", "(Int, Bytes, List[Int], Int, Int) -> Result[TensorHandle]", ggml_native_from_bytes, AN_DIRTY},
   {"load_rows", "(Int, String, Int, Int, Int, List[Int], Bool, Int) -> Result[TensorHandle]", ggml_native_load_rows, AN_DIRTY},
   {"filled", "(Int, List[Int], Float, Bool) -> Result[TensorHandle]", ggml_native_filled, AN_DIRTY},
@@ -902,5 +930,5 @@ static const an_function ggml_native_functions[] = {
     {"Lease", sizeof(struct ggml_Lease_state), GGML_Lease_FREE}, \
     {"Pin", sizeof(struct ggml_Pin_state), GGML_Pin_FREE}, \
   }; \
-  AN_MODULE_TABLES("ggml", ggml_native_functions, 32, NULL, 0, ggml_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("ggml", ggml_native_functions, 33, NULL, 0, ggml_native_resources, 3, LOAD)
 #endif

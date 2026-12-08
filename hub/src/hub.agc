@@ -96,6 +96,12 @@ def tensor(
   Shards.tensor(c.shards[file], name, backend, dtype, split)
 end
 
+## The tensor `name` mapped from its file, not read (`Shards.mapped`).
+def mapped(c: Checkpoint, name: String, backend: Tensor.Backend) -> Result[Tensor.Tensor]
+  file = try c.weight_map.get(name).to_result("no tensor #{name} in the checkpoint")
+  Shards.mapped(c.shards[file], name, backend)
+end
+
 ## Every tensor of the checkpoint on `backend`, by name, read as `tensor` reads one.
 def tensors(c: Checkpoint, backend: Tensor.Backend) -> Result[Map[String, Tensor.Tensor]]
   out: Map[String, Tensor.Tensor] = {}

@@ -52,6 +52,19 @@ extern module "ggml"
     format: Int,
     held: Int,
   ) -> Result[TensorHandle]
+  ## A CPU tensor of the row-major `shape` whose data is the range at byte `offset` of the file `path`, mapped
+  ## read-only (`mmap`) and not read: the pages come from the file when a graph touches them, and the page cache may
+  ## take them back. `held` is F32 with the F32 `format`, or Q8_0, Q4_K or Q6_K with the format of the same name, so the
+  ## bytes of the file are the tensor; `offset` is a multiple of 32 bytes. The mapping ends with the handle. The file
+  ## must not shrink while the tensor lives. `device` must be the CPU (-1).
+  compute def map(
+    device: Int,
+    path: String,
+    offset: Int,
+    shape: List[Int],
+    format: Int,
+    held: Int,
+  ) -> Result[TensorHandle]
   ## The same from `data`, the bytes of the range that Agentica read
   ## (`TENSOR_LOAD=agentica`): the call reads them in place and widens them into
   ## the buffer. `data` must be exactly the range, or the call is an error.

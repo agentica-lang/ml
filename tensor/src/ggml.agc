@@ -121,6 +121,27 @@ def from_file(
   made("from_file", device, shape, dtype) do GgmlRaw.load(code, path, offset, shape, Types.file_code(format), held) end
 end
 
+## Creation: a tensor of `shape` whose data is the range at byte `offset` of the file `path`, mapped and not read
+## (`GgmlRaw.map`): the CPU only, `F32` with the `F32` format or a quantized `dtype` with the format of the same name.
+def map_file(
+  device: Types.Device,
+  path: String,
+  offset: Int,
+  shape: List[Int],
+  format: Types.FloatFormat,
+  dtype: Types.Dtype,
+) -> Result[Types.Tensor]
+  case device
+    Types.Device.Cpu -> nil
+    _ -> return error("map_file: a mapped tensor is for the ggml CPU backend, not #{Types.device_name(device)}")
+  end
+
+  code = try ready(device, shape, Types.Dtype.F32, "map_file")
+  made("map_file", device, shape, dtype) do
+    GgmlRaw.map(code, path, offset, shape, Types.file_code(format), Types.held_code(dtype))
+  end
+end
+
 ## Creation: an `F32` tensor of `shape` from `bytes`, which hold exactly its values as `format` writes them; C widens
 ## them into the buffer.
 def from_bytes(device: Types.Device, bytes: Bytes, shape: List[Int], format: Types.FloatFormat) -> Result[Types.Tensor]

@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 pthread_mutex_t tg_device_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -149,6 +150,7 @@ static void free_storage(void *arg) {
     }
   }
   if (s->ctx != NULL) ggml_free(s->ctx);
+  if (s->map != NULL) munmap(s->map, s->map_len);
   free(s->mirror);
   free(s);
 }
@@ -462,13 +464,14 @@ bool tg_new_tensor(an_env *env, int64_t device, const int64_t ne[4], enum ggml_t
   return true;
 }
 
-/* A new tensor of the row-major `shape`, as `tg_new_tensor`. */
-static bool make_tensor(an_env *env, int64_t device, ggml_list_Int *shape, enum ggml_type type,
-                        struct ggml_TensorHandle_state *state, an_term *failure) {
-  int64_t dims[GGML_MAX_DIMS], ne[GGML_MAX_DIMS] = {1, 1, 1, 1};
+/* The ggml dimensions `ne` of the row-major `shape` of a tensor of `type`. */
+static bool shape_ne(an_env *env, ggml_list_Int *shape, enum ggml_type type, int64_t ne[GGML_MAX_DIMS],
+                     an_term *failure) {
+  int64_t dims[GGML_MAX_DIMS];
   int64_t dim, count = 1;
   int rank = 0, code, i;
 
+  for (i = 0; i < GGML_MAX_DIMS; i++) ne[i] = 1;
   while ((code = ggml_list_Int_next(env, shape, &dim)) == 1) {
     if (dim < 0) return failed(env, failure, "a shape holds no negative dimension");
     if (rank == GGML_MAX_DIMS) return failed(env, failure, "the ggml backend holds tensors of rank 4 at most");
@@ -485,6 +488,15 @@ static bool make_tensor(an_env *env, int64_t device, ggml_list_Int *shape, enum 
              (long long)ggml_blck_size(type));
     return failed(env, failure, why);
   }
+  return true;
+}
+
+/* A new tensor of the row-major `shape`, as `tg_new_tensor`. */
+static bool make_tensor(an_env *env, int64_t device, ggml_list_Int *shape, enum ggml_type type,
+                        struct ggml_TensorHandle_state *state, an_term *failure) {
+  int64_t ne[GGML_MAX_DIMS];
+
+  if (!shape_ne(env, shape, type, ne, failure)) return false;
   return tg_new_tensor(env, device, ne, type, state, failure);
 }
 
@@ -728,6 +740,70 @@ an_term ggml_load(an_env *env, int64_t device, ng_str path, int64_t offset, ggml
   struct load_source src = {path.data, path.len, offset, NULL, 0};
 
   return load_from(env, device, shape, &src, format, held);
+}
+
+/* A CPU tensor whose data is the bytes of a range of a file, mapped read-only and shared with the page cache: nothing
+   is read until a graph touches a page, and the memory is the kernel's to take back. The mapping starts at the page
+   before the range and belongs to the tensor's storage, which unmaps it with the handle (`free_storage`), the last
+   thing it frees; a failure after the mapping is made is cleaned by the same hook. The file must not shrink while the
+   tensor lives (a page past its end is a SIGBUS), as with llama.cpp's mmap. */
+an_term ggml_map(an_env *env, int64_t device, ng_str path, int64_t offset, ggml_list_Int shape, int64_t format,
+                 int64_t held) {
+  an_term term, failure;
+  struct ggml_TensorHandle_state *state = ggml_TensorHandle_new(env, &term);
+  char why[FF_PATH_MAX + 160];
+  int64_t ne[GGML_MAX_DIMS];
+  enum ggml_type type = held_type(held);
+  struct ggml_init_params params;
+  int64_t page, delta, bytes;
+  size_t align;
+  void *base;
+  int fd;
+
+  if (device != -1) return tg_error(env, "a mapped tensor lives in host memory: it is for the CPU backend");
+  if (held != HELD_F32 && held != HELD_Q8_0 && held != HELD_Q4_K && held != HELD_Q6_K) {
+    return tg_error(env, "a mapped tensor is F32 or the blocks of a Q8_0, Q4_K or Q6_K file, as the file holds them");
+  }
+  if ((held == HELD_F32 && format != FF_F32) || (held != HELD_F32 && format != held_format(held))) {
+    return tg_error(env, "a mapped tensor is the bytes of the file: its format is the one of its type");
+  }
+  if (!shape_ne(env, &shape, type, ne, &failure)) return failure;
+  page = sysconf(_SC_PAGESIZE);
+  align = ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type());
+  if (page <= 0 || offset < 0 || (size_t)(offset % page) % align != 0) {
+    return tg_error(env, "a mapped range starts on an alignment of 32 bytes");
+  }
+  state->store = (struct tg_storage *)calloc(1, sizeof *state->store);
+  if (state->store == NULL) return tg_error(env, "out of memory");
+  state->store->refs = 1;
+  state->store->device = -1;
+  params.mem_size = ggml_tensor_overhead();
+  params.mem_buffer = NULL;
+  params.no_alloc = true;
+  state->ctx = ggml_init(params);
+  state->store->ctx = state->ctx;
+  if (state->ctx == NULL) return tg_error(env, "out of memory");
+  state->t = ggml_new_tensor_4d(state->ctx, type, ne[0], ne[1], ne[2], ne[3]);
+  bytes = (int64_t)ggml_nbytes(state->t);
+  if (bytes == 0) return tg_error(env, "a mapped tensor holds at least one element");
+  fd = ff_open_range(path.data, path.len, offset, bytes, 1, why, sizeof why);
+  if (fd < 0) return tg_error(env, why);
+  delta = offset % page;
+  state->store->map_len = (size_t)(delta + bytes);
+  base = mmap(NULL, state->store->map_len, PROT_READ, MAP_PRIVATE, fd, (off_t)(offset - delta));
+  close(fd);
+  if (base == MAP_FAILED) return tg_error(env, "the file could not be mapped");
+  state->store->map = base;
+  state->store->read_only = true;
+  state->vulkan = false;
+  state->buffer = ggml_backend_cpu_buffer_from_ptr(base, state->store->map_len);
+  if (state->buffer == NULL) return tg_error(env, "out of memory");
+  state->store->buffer = state->buffer;
+  ggml_backend_buffer_set_usage(state->buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  if (ggml_backend_tensor_alloc(state->buffer, state->t, (char *)base + delta) != GGML_STATUS_SUCCESS) {
+    return tg_error(env, "the CPU could not place the tensor in its mapping");
+  }
+  return ggml_result_TensorHandle_ok(env, term);
 }
 
 an_term ggml_from_bytes(an_env *env, int64_t device, ng_buf data, ggml_list_Int shape, int64_t format, int64_t held) {
