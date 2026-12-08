@@ -43,9 +43,13 @@ def tools(body: JSON.Value) -> Result[List[Inference.Tool]]
   return error("tools must be a list") if found.unwrap!.kind != "array"
 
   out: List[Inference.Tool] = []
+  names: List[String] = []
   for item in try found.unwrap!.list
     out = out.push(try tool_of(item, out.size))
+    names = names.push(try (try (try item.get("function")).get("name")).string)
   end
+
+  try Inference.distinct_names(names)
 
   return ok([]) if choice.ok? and choice.unwrap!.kind == "string" and choice.unwrap!.string.unwrap! == "none"
   ok(out)

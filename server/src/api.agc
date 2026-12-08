@@ -6,9 +6,9 @@
 ## range, or a field this server cannot honour, is a bounded 400 that names it, and a queue with no room is a 503,
 ## never a wait. `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636) are a second adapter over the same
 ## engine events, in the Anthropic wire (`Anthropic`); `Wire` names the spelling of an answer.
-## The chat route takes `tools` and reads the `<tool_call>` blocks of a reply as calls (`ToolCalls`, parse-only, no
-## guarantee): the hold-back of the tag is that of a stop string (`ToolCalls.advance` over what the stream core owes).
-## The Anthropic route refuses `tools` until its own wire reads them.
+## The chat and Anthropic routes take `tools` and read the `<tool_call>` blocks of a reply as calls (`ToolCalls`,
+## parse-only, no guarantee): the hold-back of the tag is that of a stop string (`ToolCalls.advance` over what the
+## stream core owes).
 ##
 ## The shape of the code keeps the contract:
 ##
@@ -259,10 +259,12 @@ struct Chunk
   usage: JSON.Field[Usage] = JSON.Field.Absent
 end
 
-# Where the relay of one answer is: the stream core's accumulation and the reading of tool calls (none without tools).
+# Where the relay of one answer is: the stream core's accumulation, the reading of tool calls (none without tools), and
+# the content blocks of an Anthropic stream.
 struct Progress
   stream: CompletionStream.Stream
   walk: Optional[ToolCalls.Walk]
+  blocks: Anthropic.Blocks
 end
 
 # The wire an answer is spelled in: a chat completion, a response, or an Anthropic message.
@@ -720,6 +722,7 @@ def begun(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     model: api.inference.model_name,
     prompt_tokens: prompt.size,
     wire: Wire.Anthropic,
+    walk: reading_from(request.tools),
   )
 
   ok(answered(api, conn, reply, ident, max_tokens, options.stop, request.stream))
@@ -777,8 +780,8 @@ end
 
 # The prompt of an Anthropic request, within the characters and the template the chat route has.
 def anthropic_prompt(api: Api, request: Anthropic.Request) -> Result[List[Int]]
-  try within_chars(request.turns, "the messages hold")
-  prompt_for(api, request.turns, "the messages do not fit the chat template")
+  try within_chars(request.turns, "the messages hold", request.tools)
+  prompt_for(api, request.turns, "the messages do not fit the chat template", "", request.tools)
 end
 
 # The error of a refused Anthropic request, in the API's shape.
@@ -1108,7 +1111,11 @@ def relay(pump: Pump) -> Void
   # The accumulation lives in the shared stream core: the route seeded it with the consumed first event, each token
   # is pushed once, and the sent text advances only through what the core owes. The pump still owns only its two
   # handles (the per-request reply and the events), never scheduler handles.
-  now = Progress(stream: CompletionStream.seed(pump.generated, pump.sent, pump.max_tokens), walk: pump.ident.walk)
+  now = Progress(
+    stream: CompletionStream.seed(pump.generated, pump.sent, pump.max_tokens),
+    walk: pump.ident.walk,
+    blocks: Anthropic.Blocks(),
+  )
 
   decode = pump.decode
   if not now.stream.generated.empty?
@@ -1212,8 +1219,12 @@ def delivered(pump: Pump, progress: Progress, owed: CompletionStream.Owed, final
       end
   end
 
+  blocks = progress.blocks
   for part in found
-    return none if not sent_part(pump, part, index)
+    case sent_part(pump, part, index, blocks)
+      some(next) -> blocks = next
+      none -> return none
+    end
 
     case part
       ToolCalls.Part.Call(_) -> index += 1
@@ -1221,15 +1232,17 @@ def delivered(pump: Pump, progress: Progress, owed: CompletionStream.Owed, final
     end
   end
 
-  some(progress.with(walk: walk))
+  some(progress.with(walk: walk, blocks: blocks))
 end
 
-# Sends one part: a text (a call that is not one, too) as a delta, a call as a `tool_calls` delta.
-def sent_part(pump: Pump, part: ToolCalls.Part, index: Int) -> Bool
+# Sends one part: a text (a call that is not one, too) as a delta, a call as the call of the wire.
+def sent_part(pump: Pump, part: ToolCalls.Part, index: Int, blocks: Anthropic.Blocks) -> Optional[Anthropic.Blocks]
   case part
-    ToolCalls.Part.Text(text) -> send_text(pump, text)
-    ToolCalls.Part.Broken(raw) -> send_text(pump, raw)
+    ToolCalls.Part.Text(text) -> sent_text(pump, text, blocks)
+    ToolCalls.Part.Broken(raw) -> sent_text(pump, raw, blocks)
     ToolCalls.Part.Call(call) ->
+      return sent_events(pump, Anthropic.tool_use(blocks, call)) if pump.ident.wire == Wire.Anthropic
+
       out = CallOut(
         index: JSON.Field.Value(index),
         id: "call_#{OpenSSL.Random.hex(12)}",
@@ -1237,8 +1250,21 @@ def sent_part(pump: Pump, part: ToolCalls.Part, index: Int) -> Bool
         function: FunctionOut(name: call.name, arguments: JSON.encode(call.arguments)),
       )
 
-      send_chunk(pump, Delta(tool_calls: JSON.Field.Value([out])), JSON.Field.Null)
+      return some(blocks) if send_chunk(pump, Delta(tool_calls: JSON.Field.Value([out])), JSON.Field.Null)
+
+      none
   end
+end
+
+def sent_text(pump: Pump, text: String, blocks: Anthropic.Blocks) -> Optional[Anthropic.Blocks]
+  return sent_events(pump, Anthropic.text_delta(blocks, text)) if pump.ident.wire == Wire.Anthropic
+  return some(blocks) if send_text(pump, text)
+  none
+end
+
+def sent_events(pump: Pump, spelled: Anthropic.Spelled) -> Optional[Anthropic.Blocks]
+  return some(spelled.blocks) if send_all(pump, spelled.events)
+  none
 end
 
 # Why the answer ended: a stop string matched, the stop id cut it, or the budget ran out (`Done` carries no reason, but
@@ -1265,7 +1291,7 @@ def finish(pump: Pump, progress: Progress, text: String, reason: String, matched
       _ = send_response(pump, text, completion_tokens, reason)
       return
     Wire.Anthropic ->
-      _ = send_all(pump, Anthropic.finished(reason, matched, completion_tokens))
+      _ = send_all(pump, Anthropic.finished(reason, matched, calls, completion_tokens, progress.blocks))
       return
     Wire.Chat -> nil
   end
@@ -1348,8 +1374,6 @@ end
 
 # One piece of the answer's text.
 def send_text(pump: Pump, text: String) -> Bool
-  return pump.events.send(Anthropic.text_delta(text), EVENT_SEND_TIMEOUT_MS).ok? if pump.ident.wire == Wire.Anthropic
-
   if pump.ident.turn.some?
     piece = {
       "item_id": JSON.from(item_id(pump.ident)),
@@ -1508,7 +1532,7 @@ def whole_message(ident: Ident, done: Collected) -> JSON.Value
   Anthropic.message(
     ident.id,
     ident.model,
-    done.text,
+    reading(ident, done),
     done.reason,
     done.matched,
     ident.prompt_tokens,

@@ -346,16 +346,17 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   cut to 512 and not refused, since Anthropic clients send 1024 or more as a matter of course, and an answer that
   reaches the cut ends with `stop_reason` `max_tokens`; on a server with `--warm-context` it is cut to the warmed room
   the same way, as an absent budget is on the chat route, and only a prompt that does not fit that room is a 503),
-  `messages` (`user` and `assistant` turns whose content is a text or a list of `text` blocks, ending with a `user`
-  turn), a top-level `system` (a text or text blocks; the text blocks of a `system` or of one message content are
+  `messages` (`user` and `assistant` turns whose content is a text or a list of `text`, `tool_use` or `tool_result`
+  blocks, ending with a `user` turn), a top-level `system` (a text or text blocks; the text blocks of a `system` or of one message content are
   joined with a line break), `temperature` (0 to 2), `top_p`, `top_k`, `stop_sequences` (up to four) and `stream`.
   There is no seed: a draw takes a fresh one. A whole answer is the `message` object, with `stop_reason` `end_turn`,
   `max_tokens` or `stop_sequence` (and `stop_sequence` naming the stop that matched) and `usage`. With `stream: true`
   it streams `message_start`, `content_block_start`, one `content_block_delta` per piece, `content_block_stop`,
   `message_delta` (the stop reason and the output tokens) and `message_stop`; there are no `ping` events, and a
-  failure after the head is an `error` event. Tools, `tool_choice`, `thinking`, `mcp_servers`, `output_config`,
-  images, documents, every block that is not text, a `system` role inside `messages` and a final assistant turn
-  (prefill) are 400s that name them. `POST /v1/messages/count_tokens` reads the same body (no `max_tokens`, draw,
+  failure after the head is an `error` event. `thinking`, `mcp_servers`, `output_config`, `tool_choice` `any` or
+  `tool`, images, documents, every block that is not text or a tool block, a `system` role inside `messages` and a
+  final assistant turn (prefill) are 400s that name them.
+  `POST /v1/messages/count_tokens` reads the same body (no `max_tokens`, draw,
   stops or `stream`) and answers `{"input_tokens": N}`: the prompt that the same template makes, with the header of
   the assistant's turn, which is what `usage.input_tokens` of the answer counts. Errors have Anthropic's shape,
   `{"type": "error", "error": {"type", "message"}}`, with the statuses of the chat route (400 `invalid_request_error`,
@@ -363,27 +364,36 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   limit is the HTTP server's own 413, with no body. `x-api-key` is accepted as the key beside a bearer token, on every
   route; the 401 of `/v1/messages` carries `WWW-Authenticate: Bearer` as the others do. `anthropic-version` and other
   headers are ignored.
-- Tool calls (ml#636) are parse-only, with no guarantee. `/v1/chat/completions` takes `tools` (OpenAI's
-  `{"type": "function", "function": {...}}`) and a `tool_choice` of `auto` or `none` (`none` offers no tool);
-  `required` and a named function are 400s, since nothing forces the model to call. The tools, the calls of earlier
-  assistant turns (`tool_calls`, whose `arguments` are the JSON text of an object) and their answers (`tool` messages)
-  go to the prompt through the chat template of the model (`Chat.apply`, Qwen's `<tools>` block), never through a
-  template of this server. A reply that holds `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` blocks comes
-  back as `tool_calls` with `finish_reason` `tool_calls`; the text before a call stays content, and whitespace between
-  text and calls is dropped. There is no guarantee: the model may not call, or may write a call that does not parse,
-  and nothing in the sampler holds it to the schema of a tool. What is not a call stays text: a block whose JSON does
-  not parse or has no `name`, a call that the budget (`length`) or a stop string ends inside, and every `<tool_call>`
-  when the request offers no tool. A call that was whole when the budget ran out is a call, and the answer says
-  `length`. A stream never sends the tag as text, however its characters are split across tokens (the hold-back is that
-  of a stop string); it sends a call when it closes, as one `delta.tool_calls` with the `index`, the name and the whole
-  arguments text. A block that turns out not to be a call is sent as text when it closes. The `name` of a call is the
-  one the model wrote: it is not checked against the offered tools (OpenAI's API does not either), so a client checks it
-  before it dispatches. The tools count in the 8192-character limit of the prompt, which a large set of tools can pass
-  (a 400 that names the limit); there is no separate bound for them. `/v1/responses` and `/v1/messages` still refuse
-  `tools`. The wire shapes follow the public OpenAI reference; the ids of the calls
-  (`call_...`) are made here. The text of a control token (one marked special, or written `<|...|>`) is refused in
-  every message of every route; the tags `<tool_call>`, `<tool_response>` and `<think>` are not control tokens, so on
-  `/v1/responses` and `/v1/messages` too a client may write them in its own text, which changes only its own prompt.
+- Tool calls (ml#636) are parse-only, with no guarantee. `/v1/chat/completions` and `/v1/messages` take `tools`
+  (OpenAI's `{"type": "function", "function": {...}}`, or Anthropic's custom `{name, description, input_schema}`) and a
+  `tool_choice` of `auto` or `none` (`none` offers no tool); `required`, a named function or Anthropic's `any` and
+  `tool` are 400s, since nothing forces the model to call; `disable_parallel_tool_use` is not honoured: every call the
+  model wrote is returned. A tool with an empty name, or two tools with one name, is a 400. The tools, the calls of
+  earlier assistant turns (`tool_calls`, whose `arguments` are the JSON text of an object, or `tool_use` blocks) and
+  their answers (`tool` messages, or `tool_result` blocks, whose `tool_use_id` is required and, like `tool_call_id` on
+  the chat route, not matched to a call; `is_error` is not passed to the model) go to the prompt through the chat
+  template of the model (`Chat.apply`, Qwen's `<tools>` block), never through a template of this server. In an assistant
+  turn the text blocks are joined and the calls come after them, as the template writes them; a `tool_use` block in a
+  user turn, or a `tool_result` in an assistant turn, is a 400 that says so. A reply that holds `<tool_call>{"name":
+  ..., "arguments": {...}}</tool_call>` blocks comes back as `tool_calls` with `finish_reason` `tool_calls` (chat) or as
+  `tool_use` blocks with `stop_reason` `tool_use` (Anthropic); the text before a call stays content, and whitespace
+  between text and calls is dropped. There is no guarantee: the model may not call, or may write a call that does not
+  parse, and nothing in the sampler holds it to the schema of a tool. What is not a call stays text: a block whose JSON
+  does not parse or has no `name`, a call that the budget (`length`, `max_tokens`) or a stop string ends inside, and
+  every `<tool_call>` when the request offers no tool. A call that was whole when the budget ran out is a call, and the
+  answer says `length` / `max_tokens`. A stream never sends the tag as text, however its characters are split across
+  tokens (the hold-back is that of a stop string); it sends a call when it closes, as one delta with the whole arguments
+  (chat: `delta.tool_calls` with the `index`, the name and the arguments text; Anthropic: a `tool_use` block with its
+  `input` as one `input_json_delta`, and the text blocks around it; a text block opens with the first text, so one is
+  absent only when a call comes first, and an answer with no text and no call is one empty text block, whole or
+  streamed). A block that turns out not to be a call is sent as text when it closes. The `name` of a call is the one the
+  model wrote: it is not checked against the offered tools, in a `tool_calls` item or a `tool_use` block (OpenAI's and
+  Anthropic's APIs do not either), so a client checks it before it dispatches. The tools count in the 8192-character
+  limit of the prompt, which a large set of tools can pass (a 400 that names the limit); there is no separate bound for
+  them. `/v1/responses` still refuses `tools`. The wire shapes follow the public OpenAI and Anthropic references; the
+  ids of the calls (`call_...`, `toolu_...`) are made here. The text of a control token (one marked special, or written
+  `<|...|>`) is refused in every message of every route; the tags `<tool_call>`, `<tool_response>` and `<think>` are not
+  control tokens, so on `/v1/responses` too a client may write them in its own text, which changes only its own prompt.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client
