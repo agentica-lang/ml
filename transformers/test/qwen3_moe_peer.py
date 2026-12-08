@@ -3,13 +3,17 @@ files with Hugging Face's names (one tensor per expert, as `Qwen/Qwen3-30B-A3B` 
 their forward pass and greedy generation in doubles. Standard library only; written from `modeling_qwen3_moe.py` of
 transformers 4.57.6, not from ml.
 
-Usage: python3 -I qwen3_moe_peer.py. Writes into a new temporary folder, prints its path, and leaves:
+Usage: python3 -I qwen3_moe_peer.py [--packed]. Writes into a new temporary folder, prints its path, and leaves:
 
 - `mixed/`: `bfloat16` weights (rounded as the converter rounds), `norm_topk_prob` true, 2 of 6 experts per token,
   `mlp_only_layers` [0] and `decoder_sparse_step` 2, so the layers are dense, sparse, dense, sparse; `head_dim` 8 with
   hidden 16 and 4 query heads, so the query is 32 wide and not the width of the model;
 - `plain/`: `float32` weights, `norm_topk_prob` false, 3 of 6 experts per token, `mlp_only_layers` [1] and step 1, so the
   layers are sparse, dense, sparse, sparse;
+- `mixed.gguf`: the `mixed` model as llama.cpp's converter writes `qwen3moe` (the names of `blk.N.*`, the experts of a
+  projection stacked in one tensor, `F32` values: the `bfloat16` ones are exact in it), so it answers the same logits;
+- `packed.gguf`, only with `--packed` (it costs about 1.6 s): a model of width 256 (two sparse layers) whose experts are random Q4_K blocks (`gate`, `up`) and Q6_K
+  blocks (`down`), so a loader that keeps them packed has something to keep; it has no expected values;
 - `expected.json`: per folder, the logits of every position of the rows `IDS` and the ids that greedy generation adds to
   each of `PROMPTS`.
 
@@ -28,6 +32,7 @@ import math
 import random
 import shutil
 import struct
+import sys
 import tempfile
 from pathlib import Path
 
@@ -40,6 +45,8 @@ MIXED = {
     "tie_word_embeddings": False, "attention_bias": False, "use_sliding_window": False, "sliding_window": None,
     "output_router_logits": False, "router_aux_loss_coef": 0.001,
 }
+WIDE = dict(MIXED, hidden_size=256, head_dim=64, num_hidden_layers=2, intermediate_size=256, moe_intermediate_size=256,
+            num_experts=4, mlp_only_layers=[], decoder_sparse_step=1)
 PLAIN = dict(MIXED, norm_topk_prob=False, num_experts_per_tok=3, mlp_only_layers=[1], decoder_sparse_step=1)
 IDS = [[1, 5, 2, 7, 3, 12], [4, 4, 9, 0, 6, 11]]
 # A prompt of 7 ids, and one of 3, that grow their caches (8, 16 and 32 rows) by 14 ids.
@@ -224,6 +231,99 @@ def build(seed, dtype, cfg):
     return m
 
 
+GGUF_NAMES = {
+    "input_layernorm": "attn_norm", "self_attn.q_proj": "attn_q", "self_attn.k_proj": "attn_k",
+    "self_attn.v_proj": "attn_v", "self_attn.o_proj": "attn_output", "self_attn.q_norm": "attn_q_norm",
+    "self_attn.k_norm": "attn_k_norm", "post_attention_layernorm": "ffn_norm", "mlp.gate_proj": "ffn_gate",
+    "mlp.up_proj": "ffn_up", "mlp.down_proj": "ffn_down", "mlp.gate": "ffn_gate_inp",
+}
+GGUF_TOP = {"model.embed_tokens": "token_embd", "model.norm": "output_norm", "lm_head": "output"}
+F32, Q4_K, Q6_K = 0, 12, 14
+
+
+def gguf_string(text):
+    return struct.pack("<Q", len(text.encode())) + text.encode()
+
+
+def write_gguf(path, kvs, tensors):
+    """GGUF version 3: `kvs` are (key, kind, value), kind 4 a u32, 6 an f32, 8 a string; `tensors` are (name, shape
+    as row-major, ggml type, raw bytes), written with the dimensions reversed as GGUF has them."""
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kvs))
+    for key, kind, value in kvs:
+        head += gguf_string(key) + struct.pack("<I", kind)
+        head += gguf_string(value) if kind == 8 else struct.pack("<I" if kind == 4 else "<f", value)
+    data = b""
+    for name, shape, ggml_type, raw in tensors:
+        head += gguf_string(name) + struct.pack("<I", len(shape)) + struct.pack("<%dQ" % len(shape), *shape[::-1])
+        head += struct.pack("<IQ", ggml_type, len(data))
+        data += raw + b"\0" * (-len(raw) % 32)
+    head += b"\0" * (-len(head) % 32)
+    path.write_bytes(head + data)
+
+
+def gguf_of(m, experts=None):
+    """The GGUF of `m`: its config keys and its tensors under llama.cpp's names. `experts` maps the name of a stacked
+    projection (`blk.1.ffn_up_exps.weight`) to `(type, raw bytes)` where the experts are not `F32` values."""
+    c = m.cfg
+    keys = [("general.architecture", 8, "qwen3moe")]
+    for key, kind, value in [
+        ("block_count", 4, c["num_hidden_layers"]), ("context_length", 4, c["max_position_embeddings"]),
+        ("embedding_length", 4, c["hidden_size"]), ("feed_forward_length", 4, c["intermediate_size"]),
+        ("attention.head_count", 4, c["num_attention_heads"]), ("attention.head_count_kv", 4, c["num_key_value_heads"]),
+        ("attention.key_length", 4, c["head_dim"]), ("attention.value_length", 4, c["head_dim"]),
+        ("attention.layer_norm_rms_epsilon", 6, c["rms_norm_eps"]), ("rope.freq_base", 6, c["rope_theta"]),
+        ("expert_count", 4, c["num_experts"]), ("expert_used_count", 4, c["num_experts_per_tok"]),
+        ("expert_feed_forward_length", 4, c["moe_intermediate_size"]),
+    ]:
+        keys.append(("qwen3moe." + key, kind, value))
+    tensors = []
+
+    def add(name, shape, values):
+        tensors.append((name, shape, F32, struct.pack("<%df" % len(values), *values)))
+
+    for hf, gg in GGUF_TOP.items():
+        add(gg + ".weight", m.shapes[hf + ".weight"], m.values[hf + ".weight"])
+    for i in range(c["num_hidden_layers"]):
+        p = "model.layers.%d." % i
+        for hf, gg in GGUF_NAMES.items():
+            if p + hf + ".weight" in m.shapes:
+                add("blk.%d.%s.weight" % (i, gg), m.shapes[p + hf + ".weight"], m.values[p + hf + ".weight"])
+        if m.sparse(i):
+            for hf, gg in [("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")]:
+                name = "blk.%d.ffn_%s_exps.weight" % (i, gg)
+                names = ["%smlp.experts.%d.%s.weight" % (p, e, hf) for e in range(c["num_experts"])]
+                shape = [c["num_experts"]] + m.shapes[names[0]]
+                if experts and name in experts:
+                    tensors.append((name, shape, experts[name][0], experts[name][1]))
+                else:
+                    add(name, shape, [v for n in names for v in m.values[n]])
+    return keys, tensors
+
+
+def random_blocks(rng, kind, count):
+    """`count` blocks of a K quant with small scales and valid fp16 factors: random bits in the rest."""
+    half = lambda x: struct.pack("<e", x)
+    out = b""
+    for _ in range(count):
+        if kind == Q4_K:
+            out += half(0.0004) + half(0.0002) + bytes(rng.randrange(256) for _ in range(140))
+        else:
+            out += (bytes(rng.randrange(256) for _ in range(192)) + bytes(rng.randrange(-20, 21) & 255 for _ in range(16))
+                    + half(0.0003))
+    return out
+
+
+def packed_experts(m):
+    """Random Q4_K blocks for the gate and up experts of every sparse layer of `m`, Q6_K for the down ones."""
+    c, rng, out = m.cfg, random.Random(77), {}
+    for i in range(c["num_hidden_layers"]):
+        for gg, kind in [("gate", Q4_K), ("up", Q4_K), ("down", Q6_K)]:
+            rows = c["num_experts"] * (c["moe_intermediate_size"] if gg != "down" else c["hidden_size"])
+            cols = c["hidden_size"] if gg != "down" else c["moe_intermediate_size"]
+            out["blk.%d.ffn_%s_exps.weight" % (i, gg)] = (kind, random_blocks(rng, kind, rows * cols // 256))
+    return out
+
+
 def expected(m):
     return {"logits": [m.logits(r) for r in IDS], "greedy": [m.greedy(p, NEW) for p in PROMPTS]}
 
@@ -243,7 +343,7 @@ def model_of(seed, dtype, cfg):
     return m, want
 
 
-def write(out):
+def write(out, packed=False):
     golden = {"ids": IDS, "prompts": PROMPTS, "new": NEW}
     for folder, seed, dtype, cfg in [("mixed", 4003, "BF16", MIXED), ("plain", 4045, "F32", PLAIN)]:
         m, want = model_of(seed, dtype, cfg)
@@ -251,13 +351,18 @@ def write(out):
         m.save(out / folder / "model.safetensors")
         (out / folder / "config.json").write_text(json.dumps(cfg))
         golden[folder] = want
+        if folder == "mixed":
+            write_gguf(out / "mixed.gguf", *gguf_of(m))
+    if packed:
+        wide = build(5001, "F32", WIDE)
+        write_gguf(out / "packed.gguf", *gguf_of(wide, packed_experts(wide)))
     (out / "expected.json").write_text(json.dumps(golden))
 
 
 def main():
     out = Path(tempfile.mkdtemp(prefix="agentica-qwen3-moe-peer-"))
     try:
-        write(out)
+        write(out, "--packed" in sys.argv[1:])
     except BaseException:
         shutil.rmtree(out)
         raise
