@@ -293,6 +293,10 @@ def check_config(config: Config) -> Result[Void]
   end
 
   return error("head_dim #{config.head_dim} is not even, which rope needs") if config.head_dim % 2 != 0
+  if config.model_type == "qwen3_moe" and config.num_experts < 0
+    return error("num_experts is 0 or more, got #{config.num_experts}")
+  end
+
   if config.model_type == "qwen3_moe" and config.num_experts > 0
     if config.num_experts_per_tok < 1 or config.num_experts_per_tok > config.num_experts
       return error("num_experts_per_tok #{config.num_experts_per_tok} is not in 1 to #{config.num_experts} experts")

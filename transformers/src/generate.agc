@@ -1365,7 +1365,8 @@ def generate_drafted(
   Speculative.generate_drafted(core(g), core(d), ids, max_new, stop, policy, streams)
 end
 
-## Whether a projection, an expert weight or the head uses BF16 or FP8 storage and the XLA cache can use BF16.
+## Whether a weight that a step reads (a projection, the router or an expert tensor, the head) is held in BF16 or FP8,
+## which lets the XLA cache be BF16.
 def half_weights?(m: Qwen3.Qwen3) -> Bool
   held = [m.head.w]
   for b in m.stack.blocks

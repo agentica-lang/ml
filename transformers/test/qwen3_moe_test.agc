@@ -16,7 +16,7 @@ import Tensor from "pkg/tensor/tensor"
 WIDTH = 8
 HEADS = 2
 KV_HEADS = 1
-HEAD_DIM = 4
+HEAD_DIM = 6
 VOCAB = 11
 LAYERS = 4
 EXPERTS = 4
@@ -48,7 +48,7 @@ end
 
 ## `config.json` of the tiny model. Layer 0 is dense by `mlp_only_layers`, 2 by `decoder_sparse_step` (`(layer + 1) % 2`);
 ## 1 and 3 are sparse.
-def config(per_token: Int) -> String
+def config(per_token: Int = PER_TOKEN, experts: Int = EXPERTS, step: Int = 2, inner: Int = INNER) -> String
   JSON.encode(
     Doc(
       model_type: "qwen3_moe",
@@ -58,11 +58,11 @@ def config(per_token: Int) -> String
       num_key_value_heads: KV_HEADS,
       head_dim: HEAD_DIM,
       intermediate_size: DENSE_WIDTH,
-      moe_intermediate_size: INNER,
-      num_experts: EXPERTS,
+      moe_intermediate_size: inner,
+      num_experts: experts,
       num_experts_per_tok: per_token,
       norm_topk_prob: true,
-      decoder_sparse_step: 2,
+      decoder_sparse_step: step,
       mlp_only_layers: [0],
       vocab_size: VOCAB,
       max_position_embeddings: 32,
@@ -75,7 +75,7 @@ def config(per_token: Int) -> String
 end
 
 def test_each_layer_gets_the_feed_of_the_rule_and_runs_a_forward() -> Result[Void]
-  with_model(config(PER_TOKEN), "") do |dir|
+  with_model(config(), "") do |dir|
     rows = [[1, 5, 2, 9], [3, 3, 0, 7]]
     m = try Qwen3.open(dir, S.REF)
     try Test.eq(m.stack.blocks.map { |b| sparse?(b.feed) }, [false, true, false, true])
@@ -96,7 +96,7 @@ end
 
 ## The experts are the per-expert tensors in order, and the router gives the gates of `norm_topk_prob`.
 def test_the_experts_are_the_stacked_tensors_in_order() -> Result[Void]
-  with_model(config(PER_TOKEN), "") do |dir|
+  with_model(config(), "") do |dir|
     m = try Qwen3.open(dir, S.REF)
     want = Moe.Moe(
       router: Nn.Dense(
@@ -131,7 +131,7 @@ end
 ## `half_weights?` reads `Feed.weights`: the router and the three stacked expert tensors of a sparse feed, the two projections
 ## of a dense one.
 def test_a_feed_names_the_weights_that_fix_the_storage() -> Result[Void]
-  with_model(config(PER_TOKEN), "") do |dir|
+  with_model(config(), "") do |dir|
     m = try Qwen3.open(dir, S.REF)
     try Test.eq(
       Feed.weights(m.stack.blocks[0].feed).map { |t| Tensor.shape(t) },
@@ -145,22 +145,53 @@ def test_a_feed_names_the_weights_that_fix_the_storage() -> Result[Void]
   end
 end
 
-def test_the_refusals_that_would_run_wrongly() -> Result[Void]
-  try with_model(config(PER_TOKEN), "") do |dir|
-    S.expect_error(Qwen3.open(dir, S.REF, Tensor.Dtype.F16), "weights: F32 only")
-  end
+## `Generate` of the shared Qwen3 decoder, with its cache, picks the argmax of the full forward at each step.
+def test_generate_is_the_greedy_choice_of_the_forward() -> Result[Void]
+  with_model(config(), "") do |dir|
+    for backend in [S.REF] + try S.ggml_backends()
+      m = try Qwen3.open(dir, backend)
+      prompt = [1, 5, 2]
+      want = prompt
+      for _ in 0...4
+        want = want.push(try argmax(try S.floats_of(try Qwen3.run(m, [want], true))))
+      end
 
-  try with_model(config(5), "") do |dir|
-    S.expect_error(Qwen3.open(dir, S.REF), "num_experts_per_tok 5 is not in 1 to 4 experts")
-  end
+      g = try Generate.open(m)
+      try Test.eq(try Generate.generate(g, prompt, 4), want.drop(prompt.size))
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
 
-  down = "model.layers.3.mlp.experts.2.down_proj.weight"
-  with_model(config(PER_TOKEN), down) do |dir|
-    S.expect_error(Qwen3.open(dir, S.REF), "#{down}: needs [8, 4], got [4, 8]")
+    ok()
   end
 end
 
+def test_the_refusals_that_would_run_wrongly() -> Result[Void]
+  try opens_with(config(), Tensor.Dtype.F16, "weights: F32 only")
+  try opens_with(config(per_token: 5), Tensor.Dtype.F32, "num_experts_per_tok 5 is not in 1 to 4 experts")
+  try opens_with(config(step: 0), Tensor.Dtype.F32, "decoder_sparse_step is 1 or more, got 0")
+  try opens_with(config(inner: 0), Tensor.Dtype.F32, "moe_intermediate_size is 1 or more, got 0")
+  try opens_with(config(experts: -1), Tensor.Dtype.F32, "num_experts is 0 or more, got -1")
+  down = "model.layers.3.mlp.experts.2.down_proj.weight"
+  with_model(config(), down) do |dir| S.expect_error(Qwen3.open(dir, S.REF), "#{down}: needs [8, 4], got [4, 8]") end
+end
+
 private
+
+def opens_with(config: String, weights: Tensor.Dtype, phrase: String) -> Result[Void]
+  with_model(config, "") do |dir| S.expect_error(Qwen3.open(dir, S.REF, weights), phrase) end
+end
+
+def argmax(xs: List[Float]) -> Result[Int]
+  best = 0
+  for i in 1...xs.size
+    if xs[i] > xs[best]
+      best = i
+    end
+  end
+
+  ok(best)
+end
 
 def sparse?(f: Feed.Feed) -> Bool
   case f

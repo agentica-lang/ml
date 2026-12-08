@@ -1,6 +1,6 @@
 ## The routed layers of Qwen3 MoE (`model_type` `qwen3_moe`, `Qwen/Qwen3-30B-A3B`): which layers are sparse, and the
 ## `Moe.Moe` of one, read from the per-expert tensors of a Hugging Face checkpoint (`mlp.gate.weight`, the router, and
-## `mlp.experts.N.{gate,up,down}_proj.weight`). `Qwen3.block` puts it in a `Feed.Sparse`.
+## `mlp.experts.N.{gate,up,down}_proj.weight`). `Qwen3.feed_of` puts it in a `Feed.Sparse`.
 
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
@@ -26,7 +26,7 @@ def sparse?(layer: Int, experts: Int, step: Int, mlp_only: List[Int]) -> Bool
   experts > 0 and not mlp_only.include?(layer) and (layer + 1) % step == 0
 end
 
-## The block of the layer whose tensors are under `p` (`model.layers.N.mlp.`). The experts of each projection are read
+## The `Moe.Moe` of the layer whose tensors are under `p` (`model.layers.N.mlp.`). The experts of each projection are read
 ## one by one and joined in one traced graph, so a backend that has no eager `stack` (ggml) joins them too; the parts
 ## are closed after the join.
 def experts(c: Hub.Checkpoint, p: String, layout: Layout, backend: Tensor.Backend) -> Result[Moe.Moe]

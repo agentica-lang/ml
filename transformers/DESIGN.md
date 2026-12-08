@@ -193,7 +193,8 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   (ggml has no eager stack), closing the parts; `Moe.normalize` is `norm_topk_prob`. Refused: `weights` other than `F32`
   with a sparse layer (the experts of a real model are the GGUF's, `expert_matmul` takes `F32` or quantized weights on
   ggml) and a split over a group of XLA devices (the experts are not split). `Generate.half_weights?` counts the router
-  and the expert weights.
+  and the expert weights. `check_config` refuses a negative `num_experts`, a `num_experts_per_tok` outside `1..num_experts`,
+  and a `decoder_sparse_step` or `moe_intermediate_size` below 1.
 - Blocks are `Nn.EncoderBlock`s with `norm_first: true` under a causal mask
   (`Nn.encoder_stack(..., causal: true)`): `input_layernorm` and
   `post_attention_layernorm` are `LayerNorm.rms` (the `beta` is zeros and
