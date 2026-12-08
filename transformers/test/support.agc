@@ -122,9 +122,14 @@ def ggml_backends_for_delta(width: Int) -> Result[List[Tensor.Backend]]
 end
 
 ## Runs `body` with the folder that `script` (run from `transformers/`)
-## writes, named `prefix...`, and removes the folder after.
-def with_fixtures(script: String, prefix: String, body: Fn[String, Result[Void]]) -> Result[Void]
-  p = try Process.spawn_captured("python3", ["-I", script])
+## writes, named `prefix...` (with `args` after the script), and removes the folder after.
+def with_fixtures(
+  script: String,
+  prefix: String,
+  body: Fn[String, Result[Void]],
+  args: List[String] = [],
+) -> Result[Void]
+  p = try Process.spawn_captured("python3", ["-I", script] + args)
   out = try Process.output(p, 30000)
   code = try Process.wait(p, 30000)
   return error("#{script} exited with #{code}: #{out.stderr}") if code != 0

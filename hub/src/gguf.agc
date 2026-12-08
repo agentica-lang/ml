@@ -3,7 +3,7 @@
 ##
 ## `open` reads the header and nothing else, and checks it whole: every length against the file, every tensor inside
 ## the data and clear of the others. A float tensor (F32, F16, BF16) is read from its byte range by the backend, as
-## for safetensors (`shard.agc`). Only version 3 of the format and the `qwen3` architecture are read.
+## for safetensors (`shard.agc`). Only version 3 of the format and the `qwen3` and `qwen3moe` architectures are read.
 
 import Binary from "std/binary"
 import Shards from "shard"
@@ -51,7 +51,9 @@ WIDTHS = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 ## The item types that `ints` reads.
 INT_KINDS = [0, 1, 2, 3, 4, 5, 10, 11]
 
-## The GGUF names of one `qwen3` block and of the rest, to the names of Hugging Face's checkpoint.
+## The GGUF names of one `qwen3` or `qwen3moe` block and of the rest, to the names of Hugging Face's checkpoint. The
+## experts of a `qwen3moe` block are stacked in one tensor per projection, which has no Hugging Face name (they store
+## one tensor per expert): `mlp.experts.gate_proj.weight` is the stack of all of them.
 BLOCK_NAMES = {
   "attn_norm.weight": "input_layernorm.weight",
   "attn_q.weight": "self_attn.q_proj.weight",
@@ -64,6 +66,10 @@ BLOCK_NAMES = {
   "ffn_gate.weight": "mlp.gate_proj.weight",
   "ffn_up.weight": "mlp.up_proj.weight",
   "ffn_down.weight": "mlp.down_proj.weight",
+  "ffn_gate_inp.weight": "mlp.gate.weight",
+  "ffn_gate_exps.weight": "mlp.experts.gate_proj.weight",
+  "ffn_up_exps.weight": "mlp.experts.up_proj.weight",
+  "ffn_down_exps.weight": "mlp.experts.down_proj.weight",
 }
 TOP_NAMES = {
   "token_embd.weight": "model.embed_tokens.weight",
@@ -119,12 +125,14 @@ def open(path: String) -> Result[Header]
   error("#{path}: unreachable")
 end
 
-## The file as a `Shard` that `Hub` reads tensors from, under Hugging Face's tensor names (`qwen3` only; another
-## architecture is an error that names it). Other GGUF architectures build a `Hub.Checkpoint` directly via
+## The file as a `Shard` that `Hub` reads tensors from, under Hugging Face's tensor names (`qwen3` and `qwen3moe`;
+## another architecture is an error that names it). Other GGUF architectures build a `Hub.Checkpoint` directly via
 ## `Hub.gguf_checkpoint(h)`.
 def shard(h: Header) -> Result[Shards.Shard]
   arch = try string(h, "general.architecture")
-  return error("#{h.path}: the architecture #{arch} has no tensor names here (only qwen3)") if arch != "qwen3"
+  if arch != "qwen3" and arch != "qwen3moe"
+    return error("#{h.path}: the architecture #{arch} has no tensor names here (only qwen3 and qwen3moe)")
+  end
 
   entries: Map[String, Shards.Entry] = {}
   origin: Map[String, String] = {}
@@ -138,8 +146,9 @@ def shard(h: Header) -> Result[Shards.Shard]
   ok(Shards.Shard(path: h.path, base: h.base, entries: entries, metadata: {}))
 end
 
-## The GGUF name of the Hugging Face tensor `name` of a `qwen3` model (`model.layers.0.self_attn.q_proj.weight` is
-## `blk.0.attn_q.weight`): the other way of `shard`. A name that has no GGUF one is an error.
+## The GGUF name of the Hugging Face tensor `name` of a `qwen3` or `qwen3moe` model
+## (`model.layers.0.self_attn.q_proj.weight` is `blk.0.attn_q.weight`): the other way of `shard`. A name that has no GGUF
+## one is an error.
 def gguf_name(name: String) -> Result[String]
   for top in TOP_NAMES.keys
     return ok(top) if TOP_NAMES[top] == name
@@ -162,7 +171,7 @@ def gguf_name(name: String) -> Result[String]
     end
   end
 
-  error("the tensor #{name} has no GGUF name here (only qwen3)")
+  error("the tensor #{name} has no GGUF name here (only qwen3 and qwen3moe)")
 end
 
 ## The string, boolean, integer or float under `key`. A key that is missing, or of another type, is an error naming it.

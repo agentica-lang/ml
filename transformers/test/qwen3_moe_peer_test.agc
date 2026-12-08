@@ -1,0 +1,250 @@
+## Two tiny random `qwen3_moe` models from `qwen3_moe_peer.py` (an independent forward in doubles, written from Hugging
+## Face's `modeling_qwen3_moe.py`): `mixed` has `norm_topk_prob` true, 2 of 6 experts, `mlp_only_layers` [0], step 2 and
+## a head of 8 over a width of 16 with 4 heads; `plain` has it false, 3 of 6 experts, `mlp_only_layers` [1] and step 1.
+## The logits of every position match the peer's, and `Generate` (the cache, then a batch of two rows) gives the peer's
+## greedy ids (2 on the reference, 14 on ggml), on the reference and on ggml (CPU); the batch step is ggml's only. The
+## `mixed` model is also a GGUF file (`mixed.gguf`, the names and the stacked experts of llama.cpp's `qwen3moe`) that gives
+## the same logits and ids, and `packed.gguf` has random Q4_K and Q6_K experts that `weights: Q4_K` keeps packed. Run
+## from `transformers/`.
+
+import Gguf from "pkg/hub/gguf"
+import Hub from "pkg/hub/hub"
+import Feed from "../src/feed"
+import Generate from "../src/generate"
+import Qwen3 from "../src/qwen3"
+import S from "support"
+import Tensor from "pkg/tensor/tensor"
+
+## The peer is in doubles and so is the reference.
+ABS = 0.00001
+REL = 0.00001
+
+## ggml computes in `F32` and sums in another order. Vulkan is not tested here: the file runs on the CPU engine.
+F32_ABS = 0.0001
+F32_REL = 0.0001
+
+## The gap that the rounding of the activations to Q8_K opens between a packed product and a dequantized one.
+QUANT_ABS = 0.03
+QUANT_REL = 0.03
+
+## The ids a batch of two rows steps, of the 14 of the peer: a batched step costs more of the step budget of a test.
+BATCH_STEPS = 8
+
+def test_the_logits_match_the_peer_across_backends() -> Result[Void]
+  with_peer do |dir|
+    rows = try peer_rows(dir)
+    for folder in ["mixed", "plain"]
+      want = try S.flat(try JSON.get(try JSON.get(try peer_expected(dir), folder), "logits"))
+      try matches(dir, folder, S.REF, rows, want, ABS, REL)
+      for backend in [S.GGML]
+        try matches(dir, folder, backend, rows, want, F32_ABS, F32_REL)
+      end
+    end
+
+    ok()
+  end
+end
+
+## The reference runs in the interpreter and `agentica test` gives each test a budget of steps (10 million in CI): a
+## model open and a prompt cost about 7 million of it and each new id about one more. So the reference generates 2 ids
+## of the 3-id prompt on `mixed` (the prefill pick and a decode step on the cache), and ggml all 14 of both prompts, a
+## test a model.
+def test_generate_on_the_reference_gives_the_greedy_ids_of_the_peer() -> Result[Void]
+  generates(S.REF, ["mixed"], [1], 2)
+end
+
+def test_generate_on_ggml_gives_the_greedy_ids_of_the_peer_with_norm_topk_prob() -> Result[Void]
+  generates(S.GGML, ["mixed"], [0, 1], 14)
+end
+
+def test_generate_on_ggml_gives_the_greedy_ids_of_the_peer_without_norm_topk_prob() -> Result[Void]
+  generates(S.GGML, ["plain"], [0, 1], 14)
+end
+
+## One batch of the two prompts, whose caches have rows of their own, steps to the ids each one has alone. One test a
+## model, for the step budget of each (10 million in CI).
+def test_a_batch_of_two_rows_gives_the_greedy_ids_of_the_peer_with_norm_topk_prob() -> Result[Void] = batches("mixed")
+
+def test_a_batch_of_two_rows_gives_the_greedy_ids_of_the_peer_without_norm_topk_prob() -> Result[Void]
+  batches("plain")
+end
+
+## The GGUF file of `mixed` answers the logits of the peer on the reference and on ggml, and its first prompt's greedy ids
+## on ggml.
+def test_the_gguf_file_gives_the_logits_and_the_greedy_ids_of_the_peer() -> Result[Void]
+  with_peer do |dir|
+    rows = try peer_rows(dir)
+    expected = try JSON.get(try peer_expected(dir), "mixed")
+    want = try S.flat(try JSON.get(expected, "logits"))
+    try matches(dir, "mixed.gguf", S.REF, rows, want, ABS, REL)
+    try matches(dir, "mixed.gguf", S.GGML, rows, want, F32_ABS, F32_REL)
+    m = try Qwen3.open("#{dir}/mixed.gguf", S.GGML)
+    g = try Generate.open(m)
+    ids = (try peer_prompts(dir))[0]
+    try Test.eq(try Generate.generate(g, ids, 14), (try peer_greedy(dir, "mixed"))[0])
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
+## The config comes from the `qwen3moe.*` keys (the layers without a router are dense), and every tensor of the file has
+## a Hugging Face name that `Gguf.gguf_name` turns back into the tensor's own. Routed experts are read as `F32`, `Q8_0` or
+## `Q4_K` weights: another dtype is refused before any tensor loads.
+def test_the_gguf_config_and_names_round_trip() -> Result[Void]
+  with_peer do |dir|
+    h = try Gguf.open("#{dir}/mixed.gguf")
+    c = try Hub.open("#{dir}/mixed.gguf")
+    config = try Qwen3.gguf_config(c)
+    try Test.eq(config.model_type, "qwen3_moe")
+    try Test.eq([config.num_experts, config.num_experts_per_tok, config.moe_intermediate_size], [6, 2, 8])
+    try Test.assert(config.norm_topk_prob, "norm_topk_prob is true for qwen3moe")
+    try Test.eq(config.mlp_only_layers, [0, 2])
+    names = Hub.names(c)
+    try Test.eq(names.size, h.tensors.size)
+    for name in names
+      try Test.assert(Gguf.has_tensor?(h, try Gguf.gguf_name(name)), "#{name} has no GGUF tensor of its name")
+    end
+
+    try S.expect_error(Qwen3.open("#{dir}/mixed.gguf", S.GGML, Tensor.Dtype.F16), "F32, Q8_0 or Q4_K")
+
+    ok()
+  end
+end
+
+## With `weights: Q4_K` the experts of a GGUF file stay as the blocks it stores (Q4_K for gate and up, Q6_K for down), and
+## the model gives what the same file dequantized to `F32` gives, within the rounding of the activations to Q8_K.
+def test_the_packed_experts_stay_packed_and_match_their_dequantized_values() -> Result[Void]
+  with_packed_peer do |dir|
+    path = "#{dir}/packed.gguf"
+    rows = [[1, 5, 2, 7]]
+    packed = try Qwen3.open(path, S.GGML, Tensor.Dtype.Q4_K)
+    case packed.stack.blocks[1].feed
+      Feed.Feed.Sparse(moe) ->
+        try Test.eq([Tensor.dtype(moe.gate_up), Tensor.dtype(moe.down)], [Tensor.Dtype.Q4_K, Tensor.Dtype.Q6_K])
+        try Test.eq(Tensor.dtype(moe.up.unwrap!), Tensor.Dtype.Q4_K)
+        try Test.eq(Tensor.shape(moe.down), [4, 256, 256])
+      Feed.Feed.Dense(_) -> return error("layer 1 is sparse")
+    end
+
+    dequantized = try Qwen3.open(path, S.GGML)
+    got = try S.floats_of(try Qwen3.run(packed, rows))
+    want = try S.floats_of(try Qwen3.run(dequantized, rows))
+    try S.expect_close(got, want, QUANT_ABS, QUANT_REL, "packed vs dequantized")
+    Qwen3.close_model(packed)
+    Qwen3.close_model(dequantized)
+    ok()
+  end
+end
+
+private
+
+def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
+  S.with_fixtures("test/qwen3_moe_peer.py", "agentica-qwen3-moe-peer-", body)
+end
+
+## The peer with `packed.gguf` too, which costs 1.6 seconds more to write.
+def with_packed_peer(body: Fn[String, Result[Void]]) -> Result[Void]
+  S.with_fixtures("test/qwen3_moe_peer.py", "agentica-qwen3-moe-peer-", body, ["--packed"])
+end
+
+## The first `steps` of the peer's greedy ids of the `prompts` (by index) are what `backend` generates for them, on each
+## of the `folders`.
+def generates(backend: Tensor.Backend, folders: List[String], prompts: List[Int], steps: Int) -> Result[Void]
+  with_peer do |dir|
+    all = try peer_prompts(dir)
+    for folder in folders
+      want = try peer_greedy(dir, folder)
+      m = try Qwen3.open("#{dir}/#{folder}", backend)
+      g = try Generate.open(m)
+      for i in prompts
+        try Test.eq(try Generate.generate(g, all[i], steps), want[i].take(steps))
+      end
+
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+def batches(folder: String) -> Result[Void]
+  with_peer do |dir|
+    prompts = try peer_prompts(dir)
+    m = try Qwen3.open("#{dir}/#{folder}", S.GGML)
+    g = try Generate.open(m)
+    want = (try peer_greedy(dir, folder)).map { |ids| ids.take(BATCH_STEPS) }
+    try Test.eq(try batched_ids(g, prompts, BATCH_STEPS), want)
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
+def peer_expected(dir: String) -> Result[JSON.Value] = JSON.parse(try File.read_text("#{dir}/expected.json"))
+
+def int_lists(v: JSON.Value) -> Result[List[List[Int]]]
+  out: List[List[Int]] = []
+  for row in try JSON.list(v)
+    ids: List[Int] = []
+    for item in try JSON.list(row)
+      ids = ids.push(try JSON.int(item))
+    end
+
+    out = out.push(ids)
+  end
+
+  ok(out)
+end
+
+def peer_rows(dir: String) -> Result[List[List[Int]]] = int_lists(try JSON.get(try peer_expected(dir), "ids"))
+
+def peer_prompts(dir: String) -> Result[List[List[Int]]] = int_lists(try JSON.get(try peer_expected(dir), "prompts"))
+
+def peer_greedy(dir: String, folder: String) -> Result[List[List[Int]]]
+  int_lists(try JSON.get(try JSON.get(try peer_expected(dir), folder), "greedy"))
+end
+
+def matches(
+  dir: String,
+  folder: String,
+  backend: Tensor.Backend,
+  rows: List[List[Int]],
+  want: List[Float],
+  abs: Float,
+  rel: Float,
+) -> Result[Void]
+  m = try Qwen3.open("#{dir}/#{folder}", backend)
+  out = try Qwen3.run(m, rows)
+  try Test.eq(Tensor.shape(out), [rows.size, rows[0].size, 17])
+  try S.expect_close(try S.floats_of(out), want, abs, rel, "#{folder} #{backend}")
+  Qwen3.close_model(m)
+  ok()
+end
+
+## The ids of `prompts` for `n` new ids each, decoded together by `step_batch`.
+def batched_ids(g: Generate.Generator, prompts: List[List[Int]], n: Int) -> Result[List[List[Int]]]
+  rows: List[Generate.BatchRow] = []
+  got: List[List[Int]] = []
+  for p in prompts
+    first = try Generate.step(g, Generate.start(), p)
+    rows = rows.push(Generate.BatchRow(cache: first.cache, id: first.id))
+    got = got.push([first.id])
+  end
+
+  for _ in 1...n
+    made = try Generate.step_batch(g, rows)
+    rows = []
+    for r in 0...made.size
+      got = got.set(r, got[r].push(made[r].id))
+      rows = rows.push(Generate.BatchRow(cache: made[r].cache, id: made[r].id))
+    end
+  end
+
+  for r in rows
+    Generate.finish(r.cache)
+  end
+
+  ok(got)
+end

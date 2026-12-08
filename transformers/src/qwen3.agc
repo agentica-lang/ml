@@ -223,38 +223,61 @@ def checkpoint(dir: String) -> Result[Hub.Checkpoint]
   Hub.open(file)
 end
 
-## The config of a `qwen3` GGUF, from the key-values that llama.cpp's converter writes. The output head is the file's
-## `output.weight` when there is one (llama.cpp writes it even for a tied model), else the embedding table.
+## The config of a `qwen3` or `qwen3moe` GGUF, from the key-values that llama.cpp's converter writes. The output head is
+## the file's `output.weight` when there is one (llama.cpp writes it even for a tied model), else the embedding table.
+## A `qwen3moe` file has no `norm_topk_prob`: llama.cpp's converter assumes true for the architecture, and so does this.
+## Its sparse layers are those with a router (`ffn_gate_inp`); the others are dense MLPs.
 def gguf_config(c: Hub.Checkpoint) -> Result[Config]
   h = try c.gguf.to_result("the checkpoint is not a GGUF file")
   arch = try Gguf.string(h, "general.architecture")
-  keys = try Gguf.int(h, "qwen3.attention.key_length")
-  if keys != try Gguf.int(h, "qwen3.attention.value_length")
+  return error("the GGUF architecture is #{arch}, not qwen3 or qwen3moe") if arch != "qwen3" and arch != "qwen3moe"
+
+  keys = try Gguf.int(h, "#{arch}.attention.key_length")
+  if keys != try Gguf.int(h, "#{arch}.attention.value_length")
     return error("the key length #{keys} and the value length differ")
   end
 
   scaling: Optional[Scaling] = none
-  if Gguf.has?(h, "qwen3.rope.scaling.type")
+  if Gguf.has?(h, "#{arch}.rope.scaling.type")
     scaling = some(Scaling(rope_type: some("in the GGUF")))
+  end
+
+  layers = try Gguf.int(h, "#{arch}.block_count")
+  model_type = arch
+  experts = 0
+  per_token = 0
+  inner = 0
+  dense_layers: List[Int] = []
+  if arch == "qwen3moe"
+    model_type = "qwen3_moe"
+    experts = try Gguf.int(h, "qwen3moe.expert_count")
+    per_token = try Gguf.int(h, "qwen3moe.expert_used_count")
+    inner = try Gguf.int(h, "qwen3moe.expert_feed_forward_length")
+    dense_layers = (0...layers).select { |i| not Hub.has?(c, "model.layers.#{i}.mlp.gate.weight") }
   end
 
   ok(
     Config(
-      model_type: arch,
-      hidden_size: try Gguf.int(h, "qwen3.embedding_length"),
-      num_hidden_layers: try Gguf.int(h, "qwen3.block_count"),
-      num_attention_heads: try Gguf.int(h, "qwen3.attention.head_count"),
-      num_key_value_heads: try Gguf.int(h, "qwen3.attention.head_count_kv"),
+      model_type: model_type,
+      hidden_size: try Gguf.int(h, "#{arch}.embedding_length"),
+      num_hidden_layers: layers,
+      num_attention_heads: try Gguf.int(h, "#{arch}.attention.head_count"),
+      num_key_value_heads: try Gguf.int(h, "#{arch}.attention.head_count_kv"),
       head_dim: keys,
-      intermediate_size: try Gguf.int(h, "qwen3.feed_forward_length"),
+      intermediate_size: try Gguf.int(h, "#{arch}.feed_forward_length"),
       vocab_size: (try Hub.shape(c, "model.embed_tokens.weight"))[0],
-      max_position_embeddings: try Gguf.int(h, "qwen3.context_length"),
-      rms_norm_eps: try Gguf.float(h, "qwen3.attention.layer_norm_rms_epsilon"),
-      rope_theta: try Gguf.float(h, "qwen3.rope.freq_base"),
+      max_position_embeddings: try Gguf.int(h, "#{arch}.context_length"),
+      rms_norm_eps: try Gguf.float(h, "#{arch}.attention.layer_norm_rms_epsilon"),
+      rope_theta: try Gguf.float(h, "#{arch}.rope.freq_base"),
       hidden_act: "silu",
       tie_word_embeddings: not Hub.has?(c, "lm_head.weight"),
       rope_scaling: scaling,
       sliding_window: none,
+      num_experts: experts,
+      num_experts_per_tok: per_token,
+      moe_intermediate_size: inner,
+      norm_topk_prob: experts > 0,
+      mlp_only_layers: dense_layers,
     ),
   )
 end
@@ -334,8 +357,16 @@ def load(
 
   config = try with_head_dim(config)
   try check_config(config)
-  if weights != Tensor.Dtype.F32 and (0...config.num_hidden_layers).any? { |i| sparse?(config, i) }
-    return error("routed experts are read as weights: F32 only, not #{weights}; the real model is a GGUF file")
+  if (0...config.num_hidden_layers).any? { |i| sparse?(config, i) }
+    if weights != Tensor.Dtype.F32 and c.gguf.none?
+      return error(
+        "routed experts of a folder are read as weights: F32 only, not #{weights}; the real model is a GGUF file",
+      )
+    end
+
+    if not [Tensor.Dtype.F32, Tensor.Dtype.Q8_0, Tensor.Dtype.Q4_K].include?(weights)
+      return error("routed experts are read as weights: F32, Q8_0 or Q4_K, not #{weights}")
+    end
   end
 
   if weights == Tensor.Dtype.F8E4M3
@@ -809,7 +840,7 @@ def feed_of(
       normalize: config.norm_topk_prob,
     )
 
-    return ok(Feed.Feed.Sparse(try Qwen3Moe.experts(c, m, layout, backend)))
+    return ok(Feed.Feed.Sparse(try Qwen3Moe.experts(c, m, layout, backend, weights)))
   end
 
   mlp = Nn.Mlp(

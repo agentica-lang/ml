@@ -1,7 +1,7 @@
 ## A tiny `qwen3_moe` checkpoint that this file writes with the names of `Qwen/Qwen3-30B-A3B` (a safetensors file and its
 ## `config.json`): `Qwen3.open` gives each layer the feed the config's rule says (`mlp_only_layers`,
 ## `decoder_sparse_step`), the experts of a sparse layer are the per-expert tensors stacked in order, and the model runs a
-## forward on the reference. The numbers against a peer are `qwen3_moe_peer.py`'s, in the next phase. Run from
+## forward on the reference. The numbers against a peer are those of `qwen3_moe_peer_test.agc`. Run from
 ## `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
