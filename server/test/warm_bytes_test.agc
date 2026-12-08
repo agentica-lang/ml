@@ -191,6 +191,11 @@ def test_shape_only_plans_match_execution_for_draft_rounds() -> Result[Void]
   end
 end
 
+## The steps of a sampled sequence (ml#636): a prompt and the step of one id of each room, with the `top K` head.
+def test_shape_only_plans_match_execution_for_sampled_steps() -> Result[Void]
+  agree do |model, room| matches(Server.drawn_jobs([room / 2, room]), model, true) end
+end
+
 def test_shape_only_plans_match_split_execution() -> Result[Void]
   return ok() if !try Replicas.xla_present(Tensor.xla_device())
   devices = Tensor.xla_devices()

@@ -14,6 +14,8 @@ import {
   warmed_by,
   prefill_jobs,
   drafted_jobs,
+  drawn_prompts,
+  drawn_decodes,
   read_jobs,
   read_prompt,
   drafts?,
@@ -135,7 +137,8 @@ end
 ## together (`meet`), so the compiles of a group
 ## run at once. With `at_once` above 1 each group first compiles in up to `at_once` tasks (`precompiled`, ml#547). A
 ## plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished. With `draft` the plans
-## of the draft rounds come last (`warm_draft`).
+## of the draft rounds come last (`warm_draft`). The prompts of the sampled steps (`drawn_prompts`) are in the prompts
+## group, and their decode steps (`drawn_decodes`) come after the decode group.
 def warm_grouped(
   o: Opened,
   limits: Serving.Limits,
@@ -169,7 +172,8 @@ def warm_grouped(
     decodes = widths.map { |w2| WarmJob.SlotDecode(w2, slots, limits.slot_room) }
   end
 
-  prompts = warm_jobs(o, device, lengths.map { |n| WarmJob.Prefill(n) }, at_once)
+  # the prompts of the sampled steps are prompt plans too: they go with the prompts, in the group of their flags
+  prompts = warm_jobs(o, device, lengths.map { |n| WarmJob.Prefill(n) } + drawn_prompts(rooms), at_once)
   meet(meeting, i)
   grows: Result[Void] = ok()
   if prompts.ok?
@@ -196,6 +200,9 @@ def warm_grouped(
   precompiled(o, device, decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
   try warm_jobs(o, device, decodes, 1)
+  # the decode steps of a sampled sequence (`Generate.step_sampled`), which no other job runs: a sealed run serves
+  # a draw
+  try warm_jobs(o, device, drawn_decodes(rooms), at_once)
   case draft
     some(d) -> try warm_draft(o, d, limits, warm, at_once)
     none -> nil
@@ -283,6 +290,11 @@ def precompile_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       try Generate.precompile_prompt(g, tokens)
       try Generate.precompile_slot_fill(g, tokens, slots, room)
       Generate.precompile_slot_read(g, rows, slots, room)
+    WarmJob.DrawnPrompt(tokens) -> Generate.precompile_prompt(g, tokens, Generate.sampled_window(g))
+    WarmJob.DrawnDecode(length) ->
+      top = Generate.sampled_window(g)
+      try Generate.precompile_prompt(g, length, top)
+      Generate.precompile_decode(g, 1, length, top)
   end
 end
 

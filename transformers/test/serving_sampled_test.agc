@@ -43,6 +43,18 @@ def test_a_seeded_sampled_sequence_draws_the_ids_of_generate() -> Result[Void]
   end
 end
 
+## A `top_k` past the window of the step (`Generate.sampled_window`: 256 ids, or the usable ones, 13 in this model)
+## draws the ids of `generate` too: the scheduler asks for the whole window and cuts at `top_k` on the host. Over 256
+## ids the two differ by the cut to 256, which this vocabulary is too small to show.
+def test_a_top_k_past_the_window_draws_the_ids_of_generate() -> Result[Void]
+  with_model do |g|
+    drawing = Sample.Sampling(temperature: 1.5, top_k: 300, seed: 21)
+    row = Row(prompt: [1, 5, 2], max_new: 2, sampling: some(drawing))
+    served = try run(g, Serving.Limits(), [row])
+    Test.eq(served.ids, [try ids(g, row)])
+  end
+end
+
 ## The same draw beside two greedy rows that share a graph is the same ids, and the greedy rows still match their own
 ## ids: the sampled sequence never joins the batch, so the others do not change its logits.
 def test_a_sampled_sequence_beside_a_batch_draws_the_same_ids() -> Result[Void]

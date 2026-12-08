@@ -212,6 +212,10 @@ def step_sampled(g: Generator, cache: Cache, ids: List[Int], sampling: Sample.Sa
   KvDecoder.step_sampled(core(g), cache, ids, sampling, state)
 end
 
+## How many of the largest logits `step_sampled` asks the graph for, whatever the sampling (`KvDecoder.sampled_window`):
+## the `top K` plans of a warm-up (`precompile_prompt`, `precompile_decode` with `top`) use it.
+def sampled_window(g: Generator) -> Int = KvDecoder.sampled_window(core(g))
+
 ## A step whose id stays on the device, read later (`KvDecoder.step_held`, ml#493): the prompt `ids`, or with
 ## `token` the head of the step before; `mode` is `Head.Pick` or `Head.Draw(k)` with its `draw` inputs.
 def step_held(
@@ -373,8 +377,9 @@ def precompile_slot_read(g: Generator, rows: Int, capacity: Int, room: Int) -> R
   ok()
 end
 
-## The prompt of `tokens` of a cache that starts empty (`step`).
-def precompile_prompt(g: Generator, tokens: Int) -> Result[Void]
+## The prompt of `tokens` of a cache that starts empty (`step`), or with `top` above 0 its step of the `top` largest
+## logits (`step_top`).
+def precompile_prompt(g: Generator, tokens: Int, top: Int = 0) -> Result[Void]
   c = core(g)
   s = c.stepper
   room = Padded.capacity(tokens, s.limit)
@@ -384,8 +389,14 @@ def precompile_prompt(g: Generator, tokens: Int) -> Result[Void]
     fed_spec(s, [1, room], Tensor.Dtype.F32),
   ]
 
-  _ = try KvDecoder.shaped_step(c, inputs, 0, room, room, false, Trace.Phase.Prompt)
+  _ = try KvDecoder.shaped_step(c, inputs, 0, room, room, false, Trace.Phase.Prompt, headed(top))
   ok()
+end
+
+## The head of a step that asks for the `top` largest logits, or the greedy pick for 0.
+def headed(top: Int) -> Stepping.Head
+  return Stepping.Head.Pick if top == 0
+  Stepping.Head.Top(top)
 end
 
 ## The growth of a cache of `from` rows to `room` (`grown`).
@@ -406,8 +417,9 @@ def precompile_growth(g: Generator, from: Int, room: Int) -> Result[Void]
 end
 
 ## The decode step of `width` caches of prompts of `length` tokens, in a batch of `width` (alone for one), with the
-## growth of its cache and the lane steps that follow it.
-def precompile_decode(g: Generator, width: Int, length: Int) -> Result[Void]
+## growth of its cache and the lane steps that follow it. With `top` above 0 it is the step of one cache that asks for
+## the `top` largest logits (`step_top`), which has no lane.
+def precompile_decode(g: Generator, width: Int, length: Int, top: Int = 0) -> Result[Void]
   c = core(g)
   s = c.stepper
   room = Padded.capacity(length + 1, s.limit)
@@ -421,8 +433,8 @@ def precompile_decode(g: Generator, width: Int, length: Int) -> Result[Void]
     return ok()
   end
 
-  _ = try KvDecoder.shaped_step(c, row, room, 1, room, true, Trace.Phase.Decode)
-  return ok() if !KvDecoder.lanes?(c)
+  _ = try KvDecoder.shaped_step(c, row, room, 1, room, true, Trace.Phase.Decode, headed(top))
+  return ok() if top > 0 or !KvDecoder.lanes?(c)
   for position in (length + 1)...[length + 4, s.limit].min.unwrap!
     next_room = Padded.capacity(position + 1, s.limit)
     try precompile_growth(g, position, next_room)
