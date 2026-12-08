@@ -1,7 +1,7 @@
-"""An independent client of the Anthropic routes of the server tests: plain `http.client` and `json`, nothing of the
+"""An independent client of the routes of the server tests: plain `http.client` and `json`, nothing of the
 server's own code. It posts one body and prints one line of JSON that the test reads:
 
-    python3 -I test/anthropic_peer.py PORT PATH 'JSON BODY' [Name:Value ...]
+    python3 -I test/route_peer.py PORT PATH 'JSON BODY' [Name:Value ...]
 
 `PATH` is `/v1/messages` or `/v1/messages/count_tokens`, and each `Name:Value` is a request header. The line holds
 `status`, `content_type`, `www_authenticate` (empty when absent), and then `json` (the parsed body) for a JSON answer,
