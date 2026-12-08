@@ -451,7 +451,9 @@ end
 ## The `Routed` of every sparse layer for the token ids `ids` (`I32`, `[batch, seq]`), one forward over the whole
 ## sequence, as `logits` runs it but without the head, and with the ids of each router read back to the host. A
 ## diagnostic (`tools/routing_skew.agc`): nothing in `logits` or `Generate` calls it, so a run that does not ask pays
-## nothing. It works on every backend that runs the model.
+## nothing. It works on every backend that runs the model. An expert that ties with the `top_k`th in score may be
+## recorded differently from the one the model picked in `logits` (`Tensor.top_ids` does not order ties), and the graph
+## repeats the block loop of `through`: each must track the other.
 def routed(m: Qwen3, ids: Tensor.Tensor) -> Result[List[Routed]]
   shape = Tensor.shape(ids)
   return error("routed needs ids of [batch, seq], got #{shape}") if shape.size != 2
@@ -468,6 +470,13 @@ def routed(m: Qwen3, ids: Tensor.Tensor) -> Result[List[Routed]]
     ->(p: Qwen3, xs: List[Tensor.Tensor]) { routing_graph(p, xs[0]) },
   )
 
+  found = read_routed(layers, outs)
+  Lift.close(outs)
+  found
+end
+
+## The `Routed` of `layers` from the id tensors `outs`, one for each, read back to the host.
+def read_routed(layers: List[Int], outs: List[Tensor.Tensor]) -> Result[List[Routed]]
   found: List[Routed] = []
   for i in 0...layers.size
     values = try Tensor.to_list(outs[i])
@@ -488,7 +497,6 @@ def routed(m: Qwen3, ids: Tensor.Tensor) -> Result[List[Routed]]
     found = found.push(Routed(layer: layers[i], ids: rows))
   end
 
-  Lift.close(outs)
   ok(found)
 end
 
@@ -945,7 +953,7 @@ def routing_graph(m: Qwen3, ids: Tensor.Tensor) -> Result[List[Tensor.Tensor]]
 end
 
 ## `x` through the blocks under a causal mask, then the final norm: `Nn.encoder_stack` with a `Feed` in the place of
-## the MLP.
+## the MLP. `routing_graph` repeats the block loop: each must track the other.
 def through(s: Stack, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   h = x
   for b in s.blocks

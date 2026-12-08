@@ -4,6 +4,11 @@
 
 import RoutingSkew from "../src/routing_skew"
 
+def domain(name: String, uses: List[List[Int]], top_k: Int, tokens: Int) -> RoutingSkew.Domain
+  c = counts(uses, top_k, tokens)
+  RoutingSkew.Domain(name: name, counts: c, first: c, second: RoutingSkew.empty(c.layers, c.experts, c.top_k))
+end
+
 def counts(uses: List[List[Int]], top_k: Int, tokens: Int) -> RoutingSkew.Counts
   RoutingSkew.Counts(layers: (0...uses.size).to_a, experts: uses[0].size, top_k: top_k, tokens: tokens, uses: uses)
 end
@@ -117,20 +122,63 @@ end
 ## The summary names the layers measured out of the model's, gives the observed and the random share, a hit rate for each
 ## domain from the others, and the overlap of a pair; with one domain there is no held-out rate and no overlap.
 def test_the_summary_of_two_domains_and_of_one() -> Result[Void]
-  a = RoutingSkew.Domain(name: "prose", counts: counts([[40, 30, 10, 10, 5, 3, 1, 1]], 2, 50))
-  b = RoutingSkew.Domain(name: "code", counts: counts([[1, 1, 3, 5, 10, 10, 30, 40]], 2, 50))
+  a = domain("prose", [[40, 30, 10, 10, 5, 3, 1, 1]], 2, 50)
+  b = domain("code", [[1, 1, 3, 5, 10, 10, 30, 40]], 2, 50)
   text = try RoutingSkew.summary([a, b], 48)
   try Test.assert(text.include?("layers measured: 1 of 48"), text)
   try Test.assert(text.include?("tokens: 100 (prose 50, code 50)"), text)
   try Test.assert(text.include?("prose and code: 0.0%"), text)
   # code's top expert, 7, has 1 of prose's 100 lookups; prose's top 3 have 5 of code's 100
-  try Test.assert(text.include?("prose 1.0% (40.0%)"), text)
-  try Test.assert(text.include?("code 5.0% (80.0%)"), text)
+  try Test.assert(text.include?("prose 1.0% other, n/a own half (40.0%)"), text)
+  try Test.assert(text.include?("code 5.0% other, n/a own half (80.0%)"), text)
   alone = try RoutingSkew.summary([a], 48)
-  try Test.assert(alone.include?("prose n/a (40.0%)"), alone)
+  try Test.assert(alone.include?("prose n/a other, n/a own half (40.0%)"), alone)
   try Test.assert(!alone.include?("overlap"), alone)
   case RoutingSkew.summary([], 48)
     ok(_) -> error("a summary of no domain was made")
     error(_) -> ok()
   end
+end
+
+## A domain is the sum of its prompts, split into halves by the parity of the prompt; one prompt leaves the second half
+## empty, and none is an error.
+def test_a_domain_splits_its_prompts_into_two_halves() -> Result[Void]
+  prompts = [
+    counts([[1, 0, 0]], 1, 1),
+    counts([[0, 2, 0]], 1, 2),
+    counts([[0, 0, 4]], 1, 4),
+    counts([[8, 0, 0]], 1, 8),
+  ]
+
+  d = try RoutingSkew.domain_of("x", prompts)
+  try Test.eq(d.first.uses, [[1, 0, 4]])
+  try Test.eq(d.second.uses, [[8, 2, 0]])
+  try Test.eq(d.counts.uses, [[9, 2, 4]])
+  try Test.eq([d.first.tokens, d.second.tokens, d.counts.tokens], [5, 10, 15])
+  one = try RoutingSkew.domain_of("y", [counts([[3, 1]], 1, 4)])
+  try Test.eq(one.second.tokens, 0)
+  try Test.eq(one.counts.uses, [[3, 1]])
+  case RoutingSkew.domain_of("z", [])
+    ok(_) -> error("a domain of no prompt was made")
+    error(_) -> ok()
+  end
+end
+
+## Three domains pool: each hot set is chosen on the sum of the other two, the control uses a domain's own halves, and
+## the overlap is given for every pair.
+def test_the_summary_of_three_domains_pools_the_others_and_has_a_control() -> Result[Void]
+  a = try RoutingSkew.domain_of("a", [counts([[10, 0, 0, 0]], 1, 10), counts([[0, 0, 0, 10]], 1, 10)])
+  b = try RoutingSkew.domain_of("b", [counts([[0, 10, 0, 0]], 1, 10), counts([[0, 10, 0, 0]], 1, 10)])
+  c = try RoutingSkew.domain_of("c", [counts([[0, 0, 10, 0]], 1, 10), counts([[0, 0, 10, 0]], 1, 10)])
+  text = try RoutingSkew.summary([a, b, c], 48)
+  try Test.assert(text.include?("tokens: 60 (a 20, b 20, c 20)"), text)
+  # a cache of 26% of 4 experts holds 2: the hot set of `a` from b and c is experts 1 and 2, which `a` never uses; from
+  # one of its own halves (expert 0, ties by number: 0 and 1) it hits the other half (expert 3) never, and from the
+  # other half (3 and 0) it hits the first half always: 50%
+  try Test.assert(text.include?("cache 26% = 2 experts"), text)
+  try Test.assert(text.include?("a 0.0% other, 50.0% own half (100.0%)"), text)
+  try Test.assert(text.include?("b 0.0% other, 100.0% own half (100.0%)"), text)
+  try Test.assert(text.include?("a and b: 0.0%"), text)
+  try Test.assert(text.include?("b and c: 0.0%"), text)
+  ok()
 end

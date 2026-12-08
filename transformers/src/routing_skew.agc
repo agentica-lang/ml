@@ -7,7 +7,8 @@
 ## 100)` of them, and random routing is not `X` percent in a sample: the most used experts of a finite random sample
 ## already take more than their share, so the baseline is that of random routing with the same number of tokens and
 ## experts, not the ratio `k / E`. And a hot set chosen on the counts it is judged on is an upper bound; the hit rate
-## that counts is that of a hot set chosen on the other prompts.
+## that counts is that of a hot set chosen on the other domains, next to the control of one domain's two halves, which
+## shows how much of a low rate is noise of a small profile.
 
 ## The percentages of experts that the summary asks about: the share of lookups the top of them take, and the cache that
 ## holds them.
@@ -28,10 +29,13 @@ struct Counts
   uses: List[List[Int]]
 end
 
-## A named set of prompts and what they routed.
+## A named set of prompts and what they routed: all of it in `counts`, and the same split by prompt into two halves
+## (`first` and `second`, whose sum is `counts`) for the control that judges a hot set on the half it was not chosen on.
 struct Domain
   name: String
   counts: Counts
+  first: Counts
+  second: Counts
 end
 
 ## No uses of `experts` experts in each of `layers`.
@@ -143,6 +147,23 @@ def random_shares(experts: Int, top_k: Int, tokens: Int, ks: List[Int]) -> List[
   totals.map { |t: Float| t / TRIALS.to_f }
 end
 
+## The `Domain` of `name` from the counts of each of its prompts (at least one, the same layers and experts): the prompts
+## 0, 2, 4... are the first half and 1, 3, 5... the second, so each half has prompts of the whole range of the file.
+def domain_of(name: String, prompts: List[Counts]) -> Result[Domain]
+  return error("domain #{name} has no prompt") if prompts.empty?
+  first = prompts[0]
+  second = empty(first.layers, first.experts, first.top_k)
+  for i in 1...prompts.size
+    if i % 2 == 0
+      first = try merge(first, prompts[i])
+    else
+      second = try merge(second, prompts[i])
+    end
+  end
+
+  ok(Domain(name: name, counts: try merge(first, second), first: first, second: second))
+end
+
 ## The text of the summary of `domains` (at least one, over the same layers and experts, `layers_total` layers in the
 ## model).
 def summary(domains: List[Domain], layers_total: Int) -> Result[String]
@@ -168,8 +189,10 @@ def summary(domains: List[Domain], layers_total: Int) -> Result[String]
 
   lines = lines.push(shares_row("all layers", ks.map { |k: Int| overall_share(all, k) }, flat))
   lines = lines.push("")
+  lines = lines.push("hit rate of a cache holding X% of the experts of a layer (in-sample best in brackets):")
+  lines = lines.push("  other: the hot set is chosen on the other domains")
   lines = lines.push(
-    "hit rate of a cache holding X% of the experts of a layer, hot set chosen on the other prompts (in-sample best in brackets)",
+    "  own half: the control, a hot set from one half of the domain's prompts judged on the other half",
   )
 
   lines = lines.concat(cache_lines(domains, all))
@@ -213,7 +236,12 @@ def cache_lines(domains: List[Domain], all: Counts) -> List[String]
         held = pct(pooled_hit(rest.unwrap!, mine, k))
       end
 
-      cells = cells.push("#{d.name} #{held} (#{pct(pooled_hit(mine, mine, k))})")
+      own = "n/a"
+      if d.first.tokens > 0 and d.second.tokens > 0
+        own = pct((pooled_hit(d.first, d.second, k) + pooled_hit(d.second, d.first, k)) / 2.0)
+      end
+
+      cells = cells.push("#{d.name} #{held} other, #{own} own half (#{pct(pooled_hit(mine, mine, k))})")
     end
 
     lines = lines.push("cache #{p}% = #{k} experts, uniform #{pct(k.to_f / all.experts.to_f)}: #{cells.join("; ")}")

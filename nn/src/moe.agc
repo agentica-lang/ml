@@ -30,16 +30,10 @@ end
 
 ## The block over `x` `[..., width]` (any number of leading axes, as `Nn.dense` takes them), the same shape back.
 def moe(p: Moe, x: Tensor.Tensor) -> Result[Tensor.Tensor]
-  try check(p)
   shape = Tensor.shape(x)
-  return error("moe needs rank >= 2, got #{shape}") if shape.size < 2
-  width = shape[shape.size - 1]
-  if width != Tensor.shape(p.gate_up)[2]
-    return error("moe needs a width of #{Tensor.shape(p.gate_up)[2]}, got #{width}")
-  end
-
-  rows = shape.reduce(1) do |acc, d| acc * d end / width
-  flat = try Tensor.reshape(x, [rows, width])
+  flat = try rows_of(p, x, "moe")
+  rows = Tensor.shape(flat)[0]
+  width = Tensor.shape(flat)[1]
   routing = try route(p, flat)
   inner = Tensor.shape(p.down)[2]
   pair = try project_experts(p, try Tensor.reshape(flat, [rows, 1, width]), routing.ids, rows, inner)
@@ -51,19 +45,23 @@ end
 
 ## The `Routing` that `moe` makes of `x` `[..., width]`, rows in order, for a diagnostic that reads which experts are
 ## picked (`Qwen3.routed`). `moe` does not call it: the normal path pays nothing for it.
-def routed(p: Moe, x: Tensor.Tensor) -> Result[Routing]
-  try check(p)
-  shape = Tensor.shape(x)
-  return error("routed needs rank >= 2, got #{shape}") if shape.size < 2
-  width = shape[shape.size - 1]
-  if width != Tensor.shape(p.gate_up)[2]
-    return error("routed needs a width of #{Tensor.shape(p.gate_up)[2]}, got #{width}")
-  end
-
-  route(p, try Tensor.reshape(x, [shape.reduce(1) do |acc, d| acc * d end / width, width]))
-end
+def routed(p: Moe, x: Tensor.Tensor) -> Result[Routing] = route(p, try rows_of(p, x, "routed"))
 
 private
+
+## `x` `[..., width]` as `[rows, width]`, or an error (`who` says whose) when the block is not about one set of experts,
+## `x` has a rank below 2 or its width is not the block's.
+def rows_of(p: Moe, x: Tensor.Tensor, who: String) -> Result[Tensor.Tensor]
+  try check(p)
+  shape = Tensor.shape(x)
+  return error("#{who} needs rank >= 2, got #{shape}") if shape.size < 2
+  width = shape[shape.size - 1]
+  if width != Tensor.shape(p.gate_up)[2]
+    return error("#{who} needs a width of #{Tensor.shape(p.gate_up)[2]}, got #{width}")
+  end
+
+  Tensor.reshape(x, [shape.reduce(1) do |acc, d| acc * d end / width, width])
+end
 
 def project_experts(p: Moe, x: Tensor.Tensor, ids: Tensor.Tensor, rows: Int, inner: Int) -> Result[List[Tensor.Tensor]]
   case p.up

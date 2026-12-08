@@ -4,7 +4,7 @@
 ## the hit rate of a cache of 10%, 26% and 50% of them against routing at random, and the overlap between the prompt
 ## domains. It reads only the layers the file holds: a slice of 2 layers prints "2 of 48".
 ##
-## PROMPTS has one prompt per line, `domain`, a tab, the text; `tools/routing_prompts.txt` is a small set (prose, code and
+## PROMPTS has one prompt per line, `domain`, a tab, the text (`\n` in the text is a newline); `tools/routing_prompts.txt` is a small set (prose, code and
 ## Spanish). MODEL is a GGUF file (`weights: Q4_K` through `WEIGHTS=q4_k`, ggml only) or a model folder.
 ##
 ##   eval "$(sh tools/build-engine.sh | grep '^export ')"
@@ -23,8 +23,8 @@ import Source from "../src/tokenizer/source"
 
 def main() -> Void
   args = System.args
-  if args.size < 2 or args.size > 3
-    puts("usage: routing_skew.agc MODEL PROMPTS [cpu|vulkan]")
+  if args.size < 2 or args.size > 3 or (args.size == 3 and args[2] != "cpu" and args[2] != "vulkan")
+    IO.warn("usage: routing_skew.agc MODEL PROMPTS [cpu|vulkan]")
     System.exit(2)
   end
 
@@ -53,12 +53,12 @@ end
 def summarized(m: Qwen3.Qwen3, model: String, prompts: String) -> Result[String]
   tok = try tokenizer(model)
   names: List[String] = []
-  counts: Map[String, RoutingSkew.Counts] = {}
+  per_prompt: Map[String, List[RoutingSkew.Counts]] = {}
   for line in (try Source.read_text(prompts)).split("\n")
     next if line.strip.empty?
     parts = line.split("\t")
     return error("a prompt line is `domain`, a tab and the text: #{line}") if parts.size != 2
-    words = try Bpe.encode(tok, parts[1])
+    words = try Bpe.encode(tok, parts[1].replace("\\n", "\n"))
     ids = try Tensor.from_list(
       words.map { |id: Int| Tensor.Values.Int(id) },
       [1, words.size],
@@ -70,20 +70,25 @@ def summarized(m: Qwen3.Qwen3, model: String, prompts: String) -> Result[String]
     Lift.close([ids])
     found = try routed
     return error("the model has no sparse layer") if found.empty?
-    c = (
-      counts.get(parts[0])
-        .unwrap_or(RoutingSkew.empty(found.map { |r| r.layer }, m.config.num_experts, m.config.num_experts_per_tok))
+    c = try RoutingSkew.add(
+      RoutingSkew.empty(found.map { |r| r.layer }, m.config.num_experts, m.config.num_experts_per_tok),
+      found.map { |r| r.ids },
     )
 
-    if !counts.key?(parts[0])
+    if !per_prompt.key?(parts[0])
       names = names.push(parts[0])
     end
 
-    counts = counts.put(parts[0], try RoutingSkew.add(c, found.map { |r| r.ids }))
+    per_prompt = per_prompt.put(parts[0], per_prompt.get(parts[0]).unwrap_or([]).push(c))
+  end
+
+  domains: List[RoutingSkew.Domain] = []
+  for n in names
+    domains = domains.push(try RoutingSkew.domain_of(n, per_prompt[n]))
   end
 
   total = System.env("MODEL_LAYERS").unwrap_or("").to_i.unwrap_or(m.config.num_hidden_layers)
-  RoutingSkew.summary(names.map { |n| RoutingSkew.Domain(name: n, counts: counts[n]) }, total)
+  RoutingSkew.summary(domains, total)
 end
 
 def tokenizer(model: String) -> Result[Bpe.ByteLevelBpe]
