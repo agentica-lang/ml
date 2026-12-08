@@ -11,6 +11,7 @@
 import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
+import Moe from "pkg/nn/moe"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Feed from "feed"
@@ -91,6 +92,13 @@ struct Qwen3
   ## The backend the model was opened on: where the token ids and the first blocks are, whatever side the table is on
   ## (`layers_on_device`).
   device: Tensor.Backend
+end
+
+## The experts that the router of a sparse layer picks for each token: `ids[t]` are the `top_k` experts of token `t`
+## (the rows of the batch in order, in no order within a token).
+struct Routed
+  layer: Int
+  ids: List[List[Int]]
 end
 
 ## An open checkpoint and its config, as `open` reads them.
@@ -438,6 +446,58 @@ def logits(m: Qwen3, ids: Tensor.Tensor, last: Bool = false) -> Result[Tensor.Te
   )
 
   ok(out[0])
+end
+
+## The `Routed` of every sparse layer for the token ids `ids` (`I32`, `[batch, seq]`), one forward over the whole
+## sequence, as `logits` runs it but without the head, and with the ids of each router read back to the host. A
+## diagnostic (`tools/routing_skew.agc`): nothing in `logits` or `Generate` calls it, so a run that does not ask pays
+## nothing. It works on every backend that runs the model. An expert that ties with the `top_k`th in score may be
+## recorded differently from the one the model picked in `logits` (`Tensor.top_ids` does not order ties), and the graph
+## repeats the block loop of `through`: each must track the other.
+def routed(m: Qwen3, ids: Tensor.Tensor) -> Result[List[Routed]]
+  shape = Tensor.shape(ids)
+  return error("routed needs ids of [batch, seq], got #{shape}") if shape.size != 2
+  if shape[1] > m.config.max_position_embeddings
+    return error("#{shape[1]} tokens pass max_position_embeddings #{m.config.max_position_embeddings}")
+  end
+
+  layers = (0...m.stack.blocks.size).select { |i| sparse?(m.config, i) }
+  return ok([]) if layers.empty?
+  outs = try Lift.staged(
+    m,
+    ->(p: Qwen3) { traced(p) },
+    [ids],
+    ->(p: Qwen3, xs: List[Tensor.Tensor]) { routing_graph(p, xs[0]) },
+  )
+
+  found = read_routed(layers, outs)
+  Lift.close(outs)
+  found
+end
+
+## The `Routed` of `layers` from the id tensors `outs`, one for each, read back to the host.
+def read_routed(layers: List[Int], outs: List[Tensor.Tensor]) -> Result[List[Routed]]
+  found: List[Routed] = []
+  for i in 0...layers.size
+    values = try Tensor.to_list(outs[i])
+    top_k = Tensor.shape(outs[i])[1]
+    rows: List[List[Int]] = []
+    for t in 0...Tensor.shape(outs[i])[0]
+      row: List[Int] = []
+      for k in 0...top_k
+        case values[t * top_k + k]
+          Tensor.Values.Int(id) -> row = row.push(id)
+          _ -> return error("the routed ids of layer #{layers[i]} are not integers")
+        end
+      end
+
+      rows = rows.push(row)
+    end
+
+    found = found.push(Routed(layer: layers[i], ids: rows))
+  end
+
+  ok(found)
 end
 
 ## Closes the weights of `m` now. Nothing may use `m` afterwards: a call that
@@ -871,8 +931,29 @@ def graph(m: Qwen3, ids: Tensor.Tensor, last: Bool) -> Result[Tensor.Tensor]
   Nn.dense(m.head, h)
 end
 
+## The ids `[tokens, top_k]` that the router of each sparse block picks, in the order of the blocks, for a forward over
+## `ids` that stops after the last block.
+def routing_graph(m: Qwen3, ids: Tensor.Tensor) -> Result[List[Tensor.Tensor]]
+  shape = Tensor.shape(ids)
+  words = try Nn.embedding(m.tokens, try Tensor.reshape(ids, [shape[0] * shape[1]]))
+  h = try Tensor.reshape(words, [shape[0], shape[1], m.config.hidden_size])
+  picked: List[Tensor.Tensor] = []
+  for b in m.stack.blocks
+    mid = try Tensor.add(h, try Nn.self_attention(b.attention, try Nn.layer_norm(b.norm1, h), none, true))
+    normed = try Nn.layer_norm(b.norm2, mid)
+    case b.feed
+      Feed.Feed.Sparse(moe) -> picked = picked.push((try Moe.routed(moe, normed)).ids)
+      Feed.Feed.Dense(_) -> nil
+    end
+
+    h = try Tensor.add(mid, try Feed.feed(b.feed, normed))
+  end
+
+  ok(picked)
+end
+
 ## `x` through the blocks under a causal mask, then the final norm: `Nn.encoder_stack` with a `Feed` in the place of
-## the MLP.
+## the MLP. `routing_graph` repeats the block loop: each must track the other.
 def through(s: Stack, x: Tensor.Tensor) -> Result[Tensor.Tensor]
   h = x
   for b in s.blocks

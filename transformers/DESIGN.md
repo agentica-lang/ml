@@ -231,6 +231,14 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   requests (about 1.2 GB) for the manual check against llama.cpp (`tools/llama_golden.c`, `tools/qwen_check.agc`); the
   tests use `mixed.gguf` and `packed.gguf` of the peer (an F32 file that answers the peer's logits, and one with random
   Q4_K and Q6_K experts that must stay packed and match their dequantized values).
+  `Qwen3.routed(m, ids)` is the routing diagnostic of ml#631: one forward over `ids` that stops after the last block and
+  returns, for each sparse layer, the `top_k` experts of each token (read from `Moe.routed`, the router of the layer on
+  its normalized input), on any backend that runs the model; `Generate` and `logits` never call it, so a run that does not
+  ask pays nothing. `RoutingSkew` (`routing_skew.agc`, pure) counts the uses and summarizes them, and
+  `tools/routing_skew.agc` reads a prompt file (`domain`, a tab, the text) and prints the summary. The baseline is random
+  routing of the same number of tokens, not `k / E`: a finite sample of flat routing already puts more than `k / E` of
+  the lookups on its most used experts. The hit rate that counts is that of a hot set chosen on the other domains. The
+  peer records the experts it picks (`routed` of `expected.json`) and the tests compare them.
 - Blocks are `Nn.EncoderBlock`s with `norm_first: true` under a causal mask
   (`Nn.encoder_stack(..., causal: true)`): `input_layernorm` and
   `post_attention_layernorm` are `LayerNorm.rms` (the `beta` is zeros and

@@ -14,7 +14,8 @@ Usage: python3 -I qwen3_moe_peer.py [--packed]. Writes into a new temporary fold
   projection stacked in one tensor, `F32` values: the `bfloat16` ones are exact in it), so it answers the same logits;
 - `packed.gguf`, only with `--packed` (it costs about 1.6 s): a model of width 256 (two sparse layers) whose experts are random Q4_K blocks (`gate`, `up`) and Q6_K
   blocks (`down`), so a loader that keeps them packed has something to keep; it has no expected values;
-- `expected.json`: per folder, the logits of every position of the rows `IDS` and the ids that greedy generation adds to
+- `expected.json`: per folder, the logits of every position of the rows `IDS`, the experts each token picks in each sparse
+  layer (`routed`, sorted) and the ids that greedy generation adds to
   each of `PROMPTS`.
 
 The sparse block is `Qwen3MoeSparseMoeBlock`: softmax of the router over all the experts, the `top_k` largest, divided
@@ -74,6 +75,7 @@ class Model:
         self.round = bf16 if dtype == "BF16" else f32
         self.shapes, self.values, self.cached = {}, {}, {}
         self.gaps = []
+        self.log = None
 
     def add(self, name, shape, center=0.0, spread=0.5):
         self.shapes[name] = shape
@@ -158,6 +160,8 @@ class Model:
     def moe(self, p, x):
         k = self.cfg["num_experts_per_tok"]
         out = []
+        if self.log is not None:
+            self.log.append([])
         for row in x:
             logits = self.linear(p + "gate.weight", [row])[0]
             top = max(logits)
@@ -174,6 +178,8 @@ class Model:
                 y = self.mlp("%sexperts.%d." % (p, i), [row])[0]
                 mixed = [m + gate * v for m, v in zip(mixed, y)]
             out.append(mixed)
+            if self.log is not None:
+                self.log[-1].append(sorted(picked))
         return out
 
     def logits(self, ids):
@@ -325,7 +331,13 @@ def packed_experts(m):
 
 
 def expected(m):
-    return {"logits": [m.logits(r) for r in IDS], "greedy": [m.greedy(p, NEW) for p in PROMPTS]}
+    logits, routed = [], []
+    for r in IDS:
+        m.log = []
+        logits.append(m.logits(r))
+        routed.append(m.log)  # per sparse layer, per token: the experts picked, sorted
+        m.log = None
+    return {"logits": logits, "routed": routed, "greedy": [m.greedy(p, NEW) for p in PROMPTS]}
 
 
 def model_of(seed, dtype, cfg):

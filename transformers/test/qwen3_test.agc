@@ -83,6 +83,22 @@ def test_the_last_position_alone_is_the_last_row_of_the_logits() -> Result[Void]
   end
 end
 
+## A model with no sparse layer routes nothing, and `routed` wants ids of `[batch, seq]`.
+def test_routed_of_a_dense_model_is_empty_and_ids_of_the_wrong_rank_are_an_error() -> Result[Void]
+  with_peer do |dir|
+    m = try Qwen3.open("#{dir}/tiny", S.REF)
+    values = [Tensor.Values.Int(1), Tensor.Values.Int(2), Tensor.Values.Int(3)]
+    flat = try Tensor.from_list(values, [3], Tensor.Dtype.I32, S.REF)
+    case Qwen3.routed(m, flat)
+      ok(_) -> return error("ids of rank 1 were accepted")
+      error(_) -> nil
+    end
+
+    try Test.eq(try Qwen3.routed(m, try Tensor.from_list(values, [1, 3], Tensor.Dtype.I32, S.REF)), [])
+    ok()
+  end
+end
+
 ## `weights: F16` is an error off ggml and XLA, and on them a model whose matrices are all under `Load.HALF_MIN_ELEMENTS` is the
 ## same model (a tiny one: the half path itself is `hub/test/load_test.agc` and the checkpoints of `tools/`).
 def test_f16_weights_need_ggml_or_xla_and_leave_a_tiny_model_alone() -> Result[Void]
