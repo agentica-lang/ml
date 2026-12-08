@@ -71,6 +71,9 @@ EVENT_SEND_TIMEOUT_MS = 10_000
 ## The replacement character `Bpe.decode` writes for bytes that are not complete UTF-8 yet: held back, never edited.
 REPLACEMENT = String.from_code(65533)
 
+# What a scheduler that stopped answering is called: a 504 before the head, the same after it in a whole answer.
+STALLED = "the scheduler did not answer"
+
 ## The bytes the store of responses may hold, keys and tokens counted as `Cache.memory` counts them.
 RESPONSES_BYTES = 16 * 1024 * 1024
 
@@ -125,8 +128,8 @@ end
 ## execution path reads them off the inference boundary). The adapter owns the invariant.
 def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int] = Qwen3Inference.stop_ids(tok)
 
-## The routes: `GET /health`, `GET /metrics`, and streaming-only `POST /v1/chat/completions` and `POST /v1/responses`;
-## with `api_key`, each behind the check of `authorized`.
+## The routes: `GET /health`, `GET /metrics`, and `POST /v1/chat/completions` and `POST /v1/responses` (an event
+## stream with `stream: true`, else one JSON body); with `api_key`, each behind the check of `authorized`.
 def app(api: Api) -> Bond.App
   routes = Bond.app()
   if api.api_key.some?
@@ -279,9 +282,8 @@ struct Collected
   reason: String
 end
 
-# What the text of a new token leaves to the relay: go on with the stream that sent it, or stop there because
-# the client
-# left, an error went out, or a stop string matched and the answer was finished.
+# What the text of a new token leaves to the relay: go on with the stream that sent it, or stop there because the
+# client left, an error went out, or a stop string matched and the answer was finished.
 enum Piece
   More(CompletionStream.Stream)
   Ended
@@ -561,7 +563,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 # How a request draws and where it stops, checked (`Completion.options`): a 400 that names the field when a value is
-# out of its range. `seed` is fresh when absent.
+# out of its range. `seed` is fresh when absent and a draw is named (the random bytes are read only then).
 def generation(
   temperature: Optional[Float],
   top_p: Optional[Float],
@@ -569,7 +571,11 @@ def generation(
   seed: Optional[Int],
   stop: List[String],
 ) -> Result[Completion.Options]
-  fresh = Completion.seed_from(OpenSSL.Random.random_bytes(4))
+  fresh = 0
+  if temperature.some? or top_p.some? or top_k.some?
+    fresh = Completion.seed_from(OpenSSL.Random.random_bytes(4))
+  end
+
   named(Completion.options(temperature, top_p, top_k, seed, stop, fresh))
 end
 
@@ -700,7 +706,7 @@ def head_of(api: Api, conn: Bond.Conn, reply: Inference.Reply) -> Head
 
     error(_) ->
       Inference.close(reply)
-      Head.Refused(Bond.halt(conn, 504, "the scheduler did not answer"))
+      Head.Refused(Bond.halt(conn, 504, STALLED))
   end
 end
 
@@ -762,7 +768,13 @@ def whole_answer(
           end
 
           ok(Bond.json(conn, 200, whole_completion(ident, done)))
-        error(e) -> ok(Bond.halt(conn, 500, e.message))
+        error(e) ->
+          status = 500
+          if e.message == STALLED
+            status = 504
+          end
+
+          ok(Bond.halt(conn, status, e.message))
       end
   end
 end
@@ -799,7 +811,7 @@ def collect(
 
     case Inference.recv(reply, PIECE_WAIT_MS)
       ok(next) -> event = next
-      error(_) -> return error("the scheduler did not answer")
+      error(_) -> return error(STALLED)
     end
   end
 
@@ -876,7 +888,7 @@ def relay(pump: Pump) -> Void
 
       error(_) ->
         # The scheduler stalled: say so, since the head already went out as a 200.
-        send_error(pump, "the scheduler did not answer")
+        send_error(pump, STALLED)
         return
     end
   end

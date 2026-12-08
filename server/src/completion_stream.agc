@@ -162,7 +162,10 @@ def emit_stopping(
 
   visible = full
   if not final
-    visible = full.slice(0, full.length - stop_prefix(full, stops))
+    # the run of replacement characters at the end is a character still arriving: the stop it may complete starts
+    # before it, so the text before the run is what can hold the start of a stop
+    settled = full.slice(0, full.length - held_tail(full, replacement))
+    visible = settled.slice(0, settled.length - stop_prefix(settled, stops))
   end
 
   owed_after(visible, replacement, sent, generated.size, final)

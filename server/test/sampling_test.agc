@@ -1,8 +1,8 @@
 ## How a request draws and where it stops (ml#636), through real Bond and HTTP over the chat fixture of `chat_peer.py`:
-## the values out of range and the runs that cannot draw are 400s that name why, a whole answer is one JSON body (chat
-## and Responses) that matches the stream, a seeded draw gives the same answer alone or beside other requests, and a stop
-## string ends the answer across token boundaries. The answers are short on purpose: a reference step of the fixture
-## costs about two million interpreter steps. Run from `server/`.
+## the values out of range are 400s that name the field, a whole answer is one JSON body (chat and Responses) that
+## matches the stream, a seeded draw gives the same answer alone or beside other requests, and a stop string ends the
+## answer across token boundaries. The answers are short on purpose: a reference step of the fixture costs about two
+## million interpreter steps. Run from `server/`.
 
 import Replicas from "replicas_support"
 import Server from "../src/server"
@@ -34,8 +34,8 @@ struct Job
   results: Channel[Result[String]]
 end
 
-## A chat request that names a bad value, or a draw this server cannot take, is a 400 that names the field; the Responses
-## route reads the same fields, and refuses `stop`, which the OpenAI Responses API does not have.
+## A chat request that names a bad value is a 400 that names the field; the Responses route reads the same fields, and
+## refuses `stop`, which the OpenAI Responses API does not have.
 def test_values_out_of_range_are_400s_that_name_the_field() -> Result[Void]
   Replicas.with_chat do |dir|
     running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
@@ -113,8 +113,22 @@ def test_a_stop_string_ends_the_answer_across_token_boundaries() -> Result[Void]
   end
 end
 
+## A stop string that ends in a multi-byte character (the bytes of `。` arrive in three tokens, the text before it
+## scrubbed to replacement characters meanwhile) ends the answer before the stop: the whole answer and the stream both
+## answer `x`, and the stream does not fail halfway.
+def test_a_multi_byte_stop_string_ends_the_answer_across_token_boundaries() -> Result[Void]
+  Replicas.with_chat do |dir|
+    seen: Channel[Serving.Submit] = Channel.new(8)
+    serving = scripted("xa。y", seen)
+    result = with_scripted(dir, serving, ->(port: Int) { multi_byte_stop(port) })
+    try close_scripted(serving)
+    result
+  end
+end
+
 ## The draw a request names reaches the scheduler as `Sample.Sampling`: the fields as sent, a missing seed filled in,
-## and none at all for a request that names nothing or a temperature of 0.
+## and none at all for a request that names nothing, a temperature of 0, or fields that are `null` (what stock OpenAI
+## clients send for an unset one; `stream: null` answers a whole body).
 def test_the_draw_of_a_request_reaches_the_scheduler() -> Result[Void]
   Replicas.with_chat do |dir|
     seen: Channel[Serving.Submit] = Channel.new(8)
@@ -222,6 +236,16 @@ def stops(port: Int) -> Result[Void]
   ok()
 end
 
+def multi_byte_stop(port: Int) -> Result[Void]
+  whole = try posted(port, chat_body("hi", 40, "\"stop\":\"a。\""))
+  try Test.eq(try content_of(whole), "x")
+  try Test.eq(try finish_of(whole), "stop")
+  raw = try Replicas.stream(port, "/v1/chat/completions", chat_stream_body("hi", 40, "\"stop\":\"a。\""))
+  try Test.eq(try streamed_text(raw), "x")
+  try Test.assert(raw.include?("data: [DONE]"), "the stream did not end with [DONE]: #{raw}")
+  ok()
+end
+
 def forwarded(port: Int, seen: Channel[Serving.Submit]) -> Result[Void]
   _ = try posted(port, chat_body("hi", 2, "\"temperature\":0.7,\"top_p\":0.9,\"top_k\":5,\"seed\":11"))
   sent = try seen.recv(Replicas.WAIT_MS)
@@ -233,7 +257,8 @@ def forwarded(port: Int, seen: Channel[Serving.Submit]) -> Result[Void]
   try Test.eq(drawn.temperature, 1.0)
   try Test.eq(drawn.top_p, 0.5)
 
-  for extra in ["", "\"seed\":4", "\"temperature\":0,\"top_k\":3"]
+  nulls = "\"temperature\":null,\"top_p\":null,\"top_k\":null,\"seed\":null,\"stop\":null,\"stream\":null"
+  for extra in ["", "\"seed\":4", "\"temperature\":0,\"top_k\":3", nulls]
     _ = try posted(port, chat_body("hi", 2, extra))
     try Test.eq((try seen.recv(Replicas.WAIT_MS)).sampling, none)
   end

@@ -204,3 +204,56 @@ def test_the_earliest_stop_wins_and_an_unfinished_one_is_text() -> Result[Void]
   try Test.eq(plain.sent, "say STOP now")
   ok()
 end
+
+## A decode whose text after `n` tokens is `stages[n - 1]`: the bytes of an answer arriving one token at a time, a
+## character that is not whole yet scrubbed to replacement characters.
+def staged(stages: List[String]) -> Fn[List[Int], Result[String]] = ->(ids: List[Int]) { ok(stages[ids.size - 1]) }
+
+## What a stream owes over `stages` under `stops`, token by token: the text it sent, and whether a stop ended it.
+## Any error of the core (a stop that starts inside the text already sent) is the error of the test.
+def walked(stops: List[String], stages: List[String]) -> Result[CompletionStream.Owed]
+  sent = ""
+  out = ""
+  for n in 1..stages.size
+    owed = try CompletionStream.emit_stopping(staged(stages), REPLACEMENT, stops, sent, (0...n).to_a, false)
+    out = out + owed.emit
+    return ok(owed.with(emit: out)) if owed.stopped
+    sent = owed.sent
+  end
+
+  last = try CompletionStream.emit_stopping(staged(stages), REPLACEMENT, stops, sent, (0...stages.size).to_a, true)
+  ok(last.with(emit: out + last.emit))
+end
+
+## A stop that ends in a character whose bytes arrive over several tokens (CJK, an emoji) is found once the character
+## completes, and the text before it, `a` included, was never sent: the replacement run at the end hides nothing of it.
+def test_a_stop_ending_in_a_multi_byte_character_is_never_sent_in_part() -> Result[Void]
+  r = REPLACEMENT
+  cjk = try walked(["a。"], ["x", "xa", "xa#{r}", "xa#{r}", "xa。", "xa。y"])
+  try Test.eq(cjk.stopped, true)
+  try Test.eq(cjk.emit, "x")
+  emoji = try walked(["a😀"], ["x", "xa", "xa#{r}", "xa#{r}#{r}", "xa#{r}#{r}#{r}", "xa😀", "xa😀y"])
+  try Test.eq(emoji.stopped, true)
+  try Test.eq(emoji.emit, "x")
+  ok()
+end
+
+## A stop that is only multi-byte also ends the answer before its character.
+def test_a_stop_of_only_multi_byte_characters_ends_the_answer() -> Result[Void]
+  r = REPLACEMENT
+  owed = try walked(["。"], ["x", "x#{r}", "x#{r}", "x。", "x。y"])
+  try Test.eq(owed.stopped, true)
+  try Test.eq(owed.emit, "x")
+  ok()
+end
+
+## When the run of replacement characters resolves to a character that does not complete the stop, the held text
+## goes out, and the answer goes on.
+def test_a_replacement_run_that_resolves_off_the_stop_sends_the_held_text() -> Result[Void]
+  r = REPLACEMENT
+  owed = try walked(["a。"], ["x", "xa", "xa#{r}", "xa#{r}", "xaあ", "xaあy"])
+  try Test.eq(owed.stopped, false)
+  try Test.eq(owed.emit, "xaあy")
+  try Test.eq(owed.sent, "xaあy")
+  ok()
+end

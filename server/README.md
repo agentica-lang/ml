@@ -4,8 +4,8 @@ A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transform
 `GET /metrics`, `POST /v1/chat/completions` and `POST /v1/responses` (an event stream with `stream: true`, else one
 JSON body), served by Bond on a loopback address. It is the first step of the serving work: one model, the existing
 `Serving` scheduler, on the reference CPU backend or on XLA with a replica per device (`--backend xla`); an answer is
-greedy unless the request names a draw (`temperature`, `top_p`, `top_k`, `seed`, ml#636). `--kv-blocks` keeps every sequence in one paged KV pool, and `--reuse-prefixes` lets a
-continued response reuse the KV of the turns before it.
+greedy unless the request names a draw (`temperature`, `top_p`, `top_k`, `seed`, ml#636). `--kv-blocks` keeps every
+sequence in one paged KV pool, and `--reuse-prefixes` lets a continued response reuse the KV of the turns before it.
 
 - `src/server.agc` — the composition root: `start` validates, opens the tokenizer, boots the replicas, then wires the
   inference adapter and starts the HTTP server; `stop` ends the server, then each scheduler, then its generator and
@@ -277,7 +277,11 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   a draw takes a fresh one, so name one to repeat an answer: the same seed and prompt give the same text alone or
   beside any other requests, because the scheduler steps a sampled sequence over its own cache with a generator of its
   own and never in a shared batch (greedy sequences keep sharing graphs; a sampled one costs a graph step of its own
-  per token). A value out of its range is a 400 that names the field.
+  per token). A value out of its range is a 400 that names the field. The draw is made among the 256 most likely ids
+  at most: a `top_k` above 256, or none, draws from those 256 (their mass after a real temperature leaves the rest
+  negligible), and a `top_p` is measured against the mass of those.
+- A whole answer (no `stream: true`) is written when the sequence ends, so a client that leaves meanwhile is noticed
+  only then: the sequence runs to its budget or its stop, as a stream does not (a stream drops it at its next write).
 - Every run takes a draw (the plain one, `--kv-blocks`, `--draft-model`, the XLA slots and lanes): the scheduler keeps a
   sampled sequence apart from the shared graphs, the pool blocks, the slots, the lanes and the draft (see
   `transformers/DESIGN.md`). It costs one graph step per sampled token, and each round steps the sampled
@@ -318,8 +322,9 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `parallel_tool_calls`, `n`, `text`, `reasoning`, `truncation`, `metadata`, `top_logprobs`, `instructions` and
   `stop`. It reads `temperature`, `top_p`, `top_k` and `seed` as the chat route does. Other fields are ignored. With
   `stream: true` it streams `response.created`, `response.output_text.delta` events and `response.completed`, or
-  `response.incomplete` when `max_output_tokens` cut the answer; a failure after the head is an `error` event. The server keeps the tokens of each stored response (prompt and answer) in a store of
-  16 MiB that drops the oldest first, with the client scope: a hash of the `Authorization` header, empty without one.
+  `response.incomplete` when `max_output_tokens` cut the answer; a failure after the head is an `error` event.
+  The server keeps the tokens of each stored response (prompt and answer) in a store of 16 MiB that drops the oldest
+  first, with the client scope: a hash of the `Authorization` header, empty without one.
 - A request that names `previous_response_id` continues those tokens: they, then `<|im_end|>` and the template of the
   new turns. The history is the tokens the model computed, not the text rendered again, so its blocks match in the
   pool. An id of another scope, an unknown one, one stored with `store: false` or one the store dropped is a 404 that
