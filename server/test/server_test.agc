@@ -87,7 +87,7 @@ def test_health_answers_ok() -> Result[Void]
   end
 end
 
-## Bad requests are bounded 400s naming the problem: no messages, no stream, a sampling knob, a budget outside
+## Bad requests are bounded 400s naming the problem: no messages, `n`, a budget outside
 ## 1..512, a prompt past the character cap or the context, or a body that is not JSON.
 def test_validation_rejects_bad_requests() -> Result[Void]
   with_running(Serving.Limits(max_active: 1, max_batch: 1)) do |live, _serving|
@@ -827,30 +827,9 @@ end
 def cases() -> List[Case]
   [
     Case(body: "{\"messages\":[]}", part: "messages must not be empty"),
-    Case(body: "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", part: "stream must be true"),
-    Case(
-      body: "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":false}",
-      part: "stream must be true",
-    ),
-    Case(
-      body: "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"temperature\":0.7}",
-      part: "temperature is not supported",
-    ),
-    Case(
-      body: "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"top_p\":0.9}",
-      part: "top_p is not supported",
-    ),
-    Case(
-      body: "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"seed\":7}",
-      part: "seed is not supported",
-    ),
     Case(
       body: "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"n\":2}",
       part: "n is not supported",
-    ),
-    Case(
-      body: "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stop\":[\"x\"]}",
-      part: "stop is not supported",
     ),
     Case(
       body: "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"max_tokens\":0}",

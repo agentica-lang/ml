@@ -9,6 +9,7 @@
 ## of the text. Absent tokens are absent stops.
 
 import Inference from "inference"
+import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 import Stepping from "pkg/transformers/stepping"
 import Chat from "pkg/transformers/chat"
@@ -57,8 +58,8 @@ def from_servers(
     encode: ->(text: String) { Bpe.encode(tok, text) },
     decode: ->(ids: List[Int]) { Bpe.decode(tok, ids) },
     special_text: ->(turns: List[Inference.Turn]) { special_text(tok, turns) },
-    submit: ->(prompt: List[Int], max_tokens: Int, reply: Inference.Reply) {
-      submit(servers, placed, ends, prompt, max_tokens, reply)
+    submit: ->(prompt: List[Int], max_tokens: Int, sampling: Optional[Sample.Sampling], reply: Inference.Reply) {
+      submit(servers, placed, ends, prompt, max_tokens, sampling, reply)
     },
     snapshots: -> { snapshots(servers) },
   )
@@ -86,13 +87,14 @@ def submit(
   stop: List[Int],
   prompt: List[Int],
   max_tokens: Int,
+  sampling: Optional[Sample.Sampling],
   reply: Inference.Reply,
 ) -> Result[Void]
   n = servers.size
   first = placed.add("placed", 1)
   last: Result[Void] = error("serving: no replica")
   for k in 0...n
-    last = Serving.submit(servers[(first + k) % n], prompt, max_tokens, stop, reply.chan)
+    last = Serving.submit(servers[(first + k) % n], prompt, max_tokens, stop, reply.chan, sampling)
     return last if last.ok?
   end
 

@@ -18,6 +18,10 @@
 ## - Completion count and typed stop. `count` is the generated ids so far; `reason` names why the answer ended
 ##   (`Length` when the budget ran out, `Stop` otherwise: a stop id never becomes a token, so an answer shorter than
 ##   the budget stopped), and `finish_text` spells it for the wire (`length` or `stop`).
+## - Stop strings. `emit_stopping` ends the answer at the first stop string to complete in the decoded text, whichever
+##   tokens it spans: the text before the match goes out, the match and the rest never do (`Owed.stopped`), and the
+##   trailing characters that could still grow into a stop string are held back like a partial character, so a stop
+##   split between tokens is never half sent.
 
 ## What the next delta owes the stream: the text to emit now, the text sent so far (holding back the trailing run of
 ## replacement characters that the next tokens may still complete), and how many tokens the answer holds.
@@ -25,6 +29,8 @@ struct Owed
   emit: String
   sent: String
   count: Int
+  ## A stop string matched: `sent` is the whole answer, and nothing more is owed.
+  stopped: Bool = false
 end
 
 ## The accumulation of one streamed answer: the generated ids, the decoded text sent so far, and the budget of new
@@ -97,7 +103,11 @@ def emit_with(
   generated: List[Int],
   final: Bool,
 ) -> Result[Owed]
-  full = try decode.call(generated)
+  owed_after(try decode.call(generated), replacement, sent, generated.size, final)
+end
+
+## The text of the decoded answer `full` that adds to `sent` (see `emit_with`), over `count` ids.
+def owed_after(full: String, replacement: String, sent: String, count: Int, final: Bool) -> Result[Owed]
   # `sent` is the decoded prefix the stream already owes, minus a held-back tail at most: the bytes before the
   # trailing partial character scrub the same however the character completes, so the new text always extends it.
   # Anything else is a bug in the relay, never bad input: the caller ends the stream loudly.
@@ -114,10 +124,82 @@ def emit_with(
 
   if keep < rest.length
     held = rest.slice(0, keep)
-    return ok(Owed(emit: held, sent: sent + held, count: generated.size))
+    return ok(Owed(emit: held, sent: sent + held, count: count))
   end
 
-  ok(Owed(emit: rest, sent: full, count: generated.size))
+  ok(Owed(emit: rest, sent: full, count: count))
+end
+
+## `emit_with` for an answer that ends before the first of `stops` (none of them empty). A match ends the answer at its
+## start, whatever tokens it spans (`Owed.stopped`); without one, the trailing text that is the start of a stop string
+## is held back until the next tokens settle it (`final` flushes it: a stop string that did not complete is text).
+def emit_stopping(
+  decode: Fn[List[Int], Result[String]],
+  replacement: String,
+  stops: List[String],
+  sent: String,
+  generated: List[Int],
+  final: Bool,
+) -> Result[Owed]
+  return emit_with(decode, replacement, sent, generated, final) if stops.empty?
+  full = try decode.call(generated)
+  case stop_start(full, stops)
+    some(at) ->
+      if at < sent.length or not full.start_with?(sent)
+        return error("a stop string starts inside the text already sent")
+      end
+
+      return ok(
+        Owed(
+          emit: full.slice(sent.length, at - sent.length),
+          sent: full.slice(0, at),
+          count: generated.size,
+          stopped: true,
+        ),
+      )
+    none -> nil
+  end
+
+  visible = full
+  if not final
+    # the run of replacement characters at the end is a character still arriving: the stop it may complete starts
+    # before it, so the text before the run is what can hold the start of a stop
+    settled = full.slice(0, full.length - held_tail(full, replacement))
+    visible = settled.slice(0, settled.length - stop_prefix(settled, stops))
+  end
+
+  owed_after(visible, replacement, sent, generated.size, final)
+end
+
+## Where the first stop string of `stops` starts in `text`, none when no one occurs.
+def stop_start(text: String, stops: List[String]) -> Optional[Int]
+  first: Optional[Int] = none
+  for stop in stops
+    case text.index_of(stop)
+      some(at) -> first = some([at, first.unwrap_or(at)].min.unwrap!)
+      none -> nil
+    end
+  end
+
+  first
+end
+
+## How many trailing characters of `text` are the start of a stop string that is longer than them (the most of any).
+def stop_prefix(text: String, stops: List[String]) -> Int
+  most = 0
+  for stop in stops
+    k = [stop.length - 1, text.length].min.unwrap!
+    while k > most
+      if text.end_with?(stop.slice(0, k))
+        most = k
+        break
+      end
+
+      k -= 1
+    end
+  end
+
+  most
 end
 
 ## `stream` after `owed` went out: the sent text advances, the ids stand. The only way the sent text grows.

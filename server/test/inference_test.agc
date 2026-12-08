@@ -62,7 +62,7 @@ def test_an_empty_pool_refuses_and_snapshots_empty() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
     inference = Qwen3Inference.from_servers([], tok, "chat-test", "qwen3", 64, 128, 512)
-    refused = inference.submit.call([104], 1, Inference.open_reply(1))
+    refused = inference.submit.call([104], 1, none, Inference.open_reply(1))
     try Test.eq(refused.message, "serving: no replica")
     try Test.eq(try inference.snapshots.call(), [])
     ok()
@@ -88,7 +88,7 @@ def test_a_closed_queue_falls_over_to_the_next_replica() -> Result[Void]
 
     for _ in 0...2
       reply = Inference.open_reply(2)
-      try inference.submit.call([104], 2, reply)
+      try inference.submit.call([104], 2, none, reply)
       first = try Inference.recv(reply, FAKE_MS)
       second = try Inference.recv(reply, FAKE_MS)
       last = try Inference.recv(reply, FAKE_MS)
@@ -112,7 +112,7 @@ def test_events_translate_one_for_one() -> Result[Void]
     inference = Qwen3Inference.from_servers([failing], tok, "chat-test", "qwen3", 64, 128, 512)
 
     reply = Inference.open_reply(2)
-    try inference.submit.call([104], 2, reply)
+    try inference.submit.call([104], 2, none, reply)
     try Test.eq(try Inference.recv(reply, FAKE_MS), Inference.Event.Token(104))
     failure = try Inference.recv(reply, FAKE_MS)
     try Test.eq(failure, Inference.Event.Failed("qwen3: the step failed"))
@@ -136,7 +136,7 @@ def test_a_failure_after_a_take_never_retries() -> Result[Void]
     failed = 0
     for _ in 0...2
       reply = Inference.open_reply(2)
-      try inference.submit.call([104], 2, reply)
+      try inference.submit.call([104], 2, none, reply)
       first = try Inference.recv(reply, FAKE_MS)
       second = try Inference.recv(reply, FAKE_MS)
       try Test.eq(first, Inference.Event.Token(104))

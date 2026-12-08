@@ -1,5 +1,6 @@
 ## The loopback chat server of the `server` package (ml#90): one loaded Qwen3 generator per backend (a replica per
-## device, ml#477), each behind its own `Serving` scheduler, served by the `Api` routes on Bond. Greedy only, streaming only; loopback by default, an API key optional (ml#457).
+## device, ml#477), each behind its own `Serving` scheduler, served by the `Api` routes on Bond. An answer is greedy
+## unless the request names a draw, and is streamed or one JSON body; loopback by default, an API key optional (ml#457).
 ##
 ## The owner chain, which the shape of the code keeps: `start` opens the tokenizer, then `replica_runtime` opens per
 ## replica the model and the generator (in that order, undoing what it opened when the next step fails) and lends
@@ -44,6 +45,7 @@ export WarmupSteps.label
 export WarmupSteps.warmed_by
 export WarmupSteps.prefill_jobs
 export WarmupSteps.drafted_jobs
+export WarmupSteps.drawn_jobs
 export WarmupSteps.read_jobs
 export WarmupSteps.drafts?
 export WarmupSteps.verify_widths
@@ -289,7 +291,7 @@ def parser() -> OP.Parser
   defaults = Serving.Limits()
   OP.new(
     "src/server.agc",
-    "An OpenAI-shaped chat server over a Qwen3 model (greedy, streaming only)",
+    "An OpenAI-shaped chat server over a Qwen3 model (chat and Responses routes, streamed or whole, with sampling and stop strings)",
     [],
     [
       Opt(

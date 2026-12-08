@@ -4,6 +4,7 @@
 ## out. Run from `server/`.
 
 import Completion from "../src/completion"
+import Sample from "pkg/transformers/sample"
 
 ## A policy of the shape the routes carry: a default of 128 within 512, 64 positions, 32 tokens warmed.
 def policy() -> Completion.Policy
@@ -131,4 +132,41 @@ def test_refusal_messages_match_the_routes() -> Result[Void]
   )
 
   ok()
+end
+
+## A request that names no draw stays greedy, `seed` alone included; `temperature` 0 is greedy whatever else is named; any
+## other draw has the OpenAI defaults (temperature 1) and the fresh seed when it names none.
+def test_options_are_greedy_unless_a_draw_is_named() -> Result[Void]
+  try Test.eq((try Completion.options(none, none, none, none, [], 5)).sampling, none)
+  try Test.eq((try Completion.options(none, none, none, some(9), [], 5)).sampling, none)
+  try Test.eq((try Completion.options(some(0.0), some(0.5), some(3), some(9), ["x"], 5)).sampling, none)
+  try Test.eq(
+    (try Completion.options(none, some(0.5), none, none, [], 5)).sampling,
+    some(Sample.Sampling(top_p: 0.5, seed: 5)),
+  )
+
+  drawn = try Completion.options(some(0.7), some(0.9), some(4), some(9), ["a", "b"], 5)
+  try Test.eq(drawn.sampling, some(Sample.Sampling(temperature: 0.7, top_k: 4, top_p: 0.9, seed: 9)))
+  try Test.eq(drawn.stop, ["a", "b"])
+  try Test.eq(Completion.seed_from(String.from_code(1).bytes + String.from_code(1).bytes + "\n\n".bytes), 16845322)
+  ok()
+end
+
+## Every value out of its range is an error that names its field; so does a stop that is empty or past four.
+def test_options_name_the_field_that_is_out_of_range() -> Result[Void]
+  try names("temperature", Completion.options(some(2.5), none, none, none, [], 1))
+  try names("temperature", Completion.options(some(-1.0), none, none, none, [], 1))
+  try names("top_p", Completion.options(none, some(0.0), none, none, [], 1))
+  try names("top_p", Completion.options(none, some(1.5), none, none, [], 1))
+  try names("top_k", Completion.options(none, none, some(-1), none, [], 1))
+  try names("seed", Completion.options(none, none, none, some(-1), [], 1))
+  try names("stop", Completion.options(none, none, none, none, ["a", "b", "c", "d", "e"], 1))
+  names("stop", Completion.options(none, none, none, none, [""], 1))
+end
+
+def names(field: String, result: Result[Completion.Options]) -> Result[Void]
+  case result
+    ok(_) -> error("a value out of range was admitted: #{field}")
+    error(e) -> Test.assert(e.message.start_with?(field), "#{e.message} does not name #{field}")
+  end
 end
