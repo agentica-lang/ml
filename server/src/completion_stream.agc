@@ -31,6 +31,8 @@ struct Owed
   count: Int
   ## A stop string matched: `sent` is the whole answer, and nothing more is owed.
   stopped: Bool = false
+  ## The stop string that matched (empty until `stopped`).
+  matched: String = ""
 end
 
 ## The accumulation of one streamed answer: the generated ids, the decoded text sent so far, and the budget of new
@@ -46,6 +48,12 @@ end
 enum Finish
   Stop
   Length
+end
+
+## A stop string and where it starts in the text.
+struct Found
+  at: Int
+  stop: String
 end
 
 ## An empty accumulation with a budget of `max_tokens` new tokens.
@@ -144,7 +152,8 @@ def emit_stopping(
   return emit_with(decode, replacement, sent, generated, final) if stops.empty?
   full = try decode.call(generated)
   case stop_start(full, stops)
-    some(at) ->
+    some(found) ->
+      at = found.at
       if at < sent.length or not full.start_with?(sent)
         return error("a stop string starts inside the text already sent")
       end
@@ -155,6 +164,7 @@ def emit_stopping(
           sent: full.slice(0, at),
           count: generated.size,
           stopped: true,
+          matched: found.stop,
         ),
       )
     none -> nil
@@ -171,12 +181,17 @@ def emit_stopping(
   owed_after(visible, replacement, sent, generated.size, final)
 end
 
-## Where the first stop string of `stops` starts in `text`, none when no one occurs.
-def stop_start(text: String, stops: List[String]) -> Optional[Int]
-  first: Optional[Int] = none
+## The first stop string of `stops` to start in `text` (the earliest start, the first listed on a tie), none when no one
+## occurs.
+def stop_start(text: String, stops: List[String]) -> Optional[Found]
+  first: Optional[Found] = none
   for stop in stops
     case text.index_of(stop)
-      some(at) -> first = some([at, first.unwrap_or(at)].min.unwrap!)
+      some(at) ->
+        if first.none? or at < first.unwrap!.at
+          first = some(Found(at: at, stop: stop))
+        end
+
       none -> nil
     end
   end

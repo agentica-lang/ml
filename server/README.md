@@ -1,11 +1,12 @@
 # server
 
-A local OpenAI-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler: `GET /health`,
-`GET /metrics`, `POST /v1/chat/completions` and `POST /v1/responses` (an event stream with `stream: true`, else one
-JSON body), served by Bond on a loopback address. It is the first step of the serving work: one model, the existing
-`Serving` scheduler, on the reference CPU backend or on XLA with a replica per device (`--backend xla`); an answer is
-greedy unless the request names a draw (`temperature`, `top_p`, `top_k`, `seed`, ml#636). `--kv-blocks` keeps every
-sequence in one paged KV pool, and `--reuse-prefixes` lets a continued response reuse the KV of the turns before it.
+A local OpenAI- and Anthropic-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler:
+`GET /health`, `GET /metrics`, `POST /v1/chat/completions`, `POST /v1/responses` and `POST /v1/messages` (an event
+stream with `stream: true`, else one JSON body), and `POST /v1/messages/count_tokens`, served by Bond on a loopback
+address. It is the first step of the serving work: one model, the existing `Serving` scheduler, on the reference CPU
+backend or on XLA with a replica per device (`--backend xla`); an answer is greedy unless the request names a draw
+(`temperature`, `top_p`, `top_k`, `seed`, ml#636). `--kv-blocks` keeps every sequence in one paged KV pool, and
+`--reuse-prefixes` lets a continued response reuse the KV of the turns before it.
 
 - `src/server.agc` — the composition root: `start` validates, opens the tokenizer, boots the replicas, then wires the
   inference adapter and starts the HTTP server; `stop` ends the server, then each scheduler, then its generator and
@@ -24,7 +25,8 @@ sequence in one paged KV pool, and `--reuse-prefixes` lets a continued response 
   with the slot fill/decode/lane, non-slot decode/lane and paged-width steps, and the cache cleanup. A structural
   move from `src/server.agc` with no behavior change.
 - `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
-  `chat.completion.chunk` events.
+  `chat.completion.chunk` events (or, on the Anthropic routes, the events of a message); `src/anthropic.agc` — the
+  Anthropic wire: the request read as turns and a draw, and the message, the stream events and the errors.
 - `src/inference.agc` — the narrow outbound inference boundary the routes run through (turns, events, the reply
   handle and the strategy), and `src/qwen3_inference.agc` — that boundary over the Qwen3 template, the byte-level
   BPE tokenizer and the transformers scheduler replicas.
@@ -116,8 +118,9 @@ Auth is off by default, for a server behind a proxy or an app that does it. Ther
 - Reached directly, with a key: `ML_API_KEY=... agentica src/server.agc --model DIR --host 0.0.0.0 --api-key-env
   ML_API_KEY`. The key comes from the environment variable that `--api-key-env` names, never from the command line;
   a variable that is not set, or an empty key, stops the start. Every route, `/health` and `/metrics` included, then
-  needs `Authorization: Bearer <key>` (the scheme in any case); anything else is a 401 with `WWW-Authenticate: Bearer`
-  and an OpenAI-shaped error whose `code` is `invalid_api_key`. The digests of the keys are compared in constant time.
+  needs `Authorization: Bearer <key>` (the scheme in any case) or the same key in `x-api-key`; anything else is a 401
+  with `WWW-Authenticate: Bearer` and an OpenAI-shaped error whose `code` is `invalid_api_key` (an Anthropic-shaped
+  `authentication_error` on `/v1/messages`). The digests of the keys are compared in constant time.
 - Behind a proxy, with no key: on loopback (the default) nothing more is needed; on another host `--no-auth` says
   that the network in front of the server is trusted. Without a key or `--no-auth` such a host is refused before
   anything loads, and `--no-auth` with a key is refused too.
@@ -337,6 +340,29 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   pool. An id of another scope, an unknown one, one stored with `store: false` or one the store dropped is a 404 that
   says nothing of it; the id is a lookup key, not proof. Whether the pool still holds the blocks changes what is
   computed, never the answer. Only the qwen3 template continues; other models are a 400.
+- `POST /v1/messages` is the Anthropic Messages API over the same engine and the same budget, draw, stop and failure
+  rules (ml#636). It reads `model` (required; a name that is not the served one is accepted, and the answer carries
+  the served name), `max_tokens` (required, a whole number of 1 or more; unlike the chat route, a value above 512 is
+  cut to 512 and not refused, since Anthropic clients send 1024 or more as a matter of course, and an answer that
+  reaches the cut ends with `stop_reason` `max_tokens`; on a server with `--warm-context` it is cut to the warmed room
+  the same way, as an absent budget is on the chat route, and only a prompt that does not fit that room is a 503),
+  `messages` (`user` and `assistant` turns whose content is a text or a list of `text` blocks, ending with a `user`
+  turn), a top-level `system` (a text or text blocks; the text blocks of a `system` or of one message content are
+  joined with a line break), `temperature` (0 to 2), `top_p`, `top_k`, `stop_sequences` (up to four) and `stream`.
+  There is no seed: a draw takes a fresh one. A whole answer is the `message` object, with `stop_reason` `end_turn`,
+  `max_tokens` or `stop_sequence` (and `stop_sequence` naming the stop that matched) and `usage`. With `stream: true`
+  it streams `message_start`, `content_block_start`, one `content_block_delta` per piece, `content_block_stop`,
+  `message_delta` (the stop reason and the output tokens) and `message_stop`; there are no `ping` events, and a
+  failure after the head is an `error` event. Tools, `tool_choice`, `thinking`, `mcp_servers`, `output_config`,
+  images, documents, every block that is not text, a `system` role inside `messages` and a final assistant turn
+  (prefill) are 400s that name them. `POST /v1/messages/count_tokens` reads the same body (no `max_tokens`, draw,
+  stops or `stream`) and answers `{"input_tokens": N}`: the prompt that the same template makes, with the header of
+  the assistant's turn, which is what `usage.input_tokens` of the answer counts. Errors have Anthropic's shape,
+  `{"type": "error", "error": {"type", "message"}}`, with the statuses of the chat route (400 `invalid_request_error`,
+  401 `authentication_error`, 503 `overloaded_error`, 504 `timeout_error`, 500 `api_error`); a body over the server's
+  limit is the HTTP server's own 413, with no body. `x-api-key` is accepted as the key beside a bearer token, on every
+  route; the 401 of `/v1/messages` carries `WWW-Authenticate: Bearer` as the others do. `anthropic-version` and other
+  headers are ignored.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client
