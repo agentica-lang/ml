@@ -372,17 +372,21 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `<tools>` block), never through a template of this server. A reply that holds
   `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` blocks comes back as `tool_calls` with `finish_reason`
   `tool_calls` (chat) or as `tool_use` blocks with `stop_reason` `tool_use` (Anthropic); the text before a call stays
-  content, and whitespace between text and calls is dropped. There is no guarantee: the model may not call, or may
-  write a call that does not parse, and nothing in the sampler holds it to the schema of a tool. What is not a call
-  stays text: a block whose JSON does not parse or has no `name`, a call that the budget (`length`, `max_tokens`) or a
-  stop string ends inside, and every `<tool_call>` when the request offers no tool. A call that was whole when the
-  budget ran out is a call, and the answer says `length` / `max_tokens`. A stream never sends the tag as text, however
-  its characters are split across tokens (the hold-back is that of a stop string); it sends a call when it closes, as
-  one delta with the whole arguments (chat: `delta.tool_calls` with the `index`, the name and the arguments text;
-  Anthropic: a `tool_use` block with its `input` as one `input_json_delta`, and the text blocks around it). A block
-  that turns out not to be a call is sent as text when it closes. `/v1/responses` still refuses `tools`. The wire
+  content, and whitespace between text and calls is dropped. There is no guarantee: the model may not call, or may write a call that does not parse,
+  and nothing in the sampler holds it to the schema of a tool. What is not a call stays text: a block whose JSON does
+  not parse or has no `name`, a call that the budget (`length`, `max_tokens`) or a stop string ends inside, and every `<tool_call>`
+  when the request offers no tool. A call that was whole when the budget ran out is a call, and the answer says
+  `length` / `max_tokens`. A stream never sends the tag as text, however its characters are split across tokens (the
+  hold-back is that of a stop string); it sends a call when it closes, as one delta with the whole arguments (chat:
+  `delta.tool_calls` with the `index`, the name and the arguments text; Anthropic: a `tool_use` block with its `input`
+  as one `input_json_delta`, and the text blocks around it). A block that turns out not to be a call is sent as text when it closes. The `name` of a call is the
+  one the model wrote: it is not checked against the offered tools (OpenAI's API does not either), so a client checks it
+  before it dispatches. The tools count in the 8192-character limit of the prompt, which a large set of tools can pass
+  (a 400 that names the limit); there is no separate bound for them. `/v1/responses` still refuses `tools`. The wire
   shapes follow the public OpenAI and Anthropic references; the ids of the calls (`call_...`, `toolu_...`) are made
-  here.
+  here. The text of a control token (one marked special, or written `<|...|>`) is refused in
+  every message of every route; the tags `<tool_call>`, `<tool_response>` and `<think>` are not control tokens, so on
+  `/v1/responses` too a client may write them in its own text, which changes only its own prompt.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client
