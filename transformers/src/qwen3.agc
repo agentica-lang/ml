@@ -13,6 +13,7 @@ import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
+import Feed from "feed"
 import Lift from "lift"
 import Placement from "placement"
 import Source from "tokenizer/source"
@@ -56,11 +57,25 @@ struct Scaling
   rope_type: Optional[String]
 end
 
+## A pre-norm decoder block: `h = x + attention(norm1(x))`, then `h + feed(norm2(h))`.
+struct Block
+  norm1: Nn.LayerNorm
+  attention: Nn.Attention
+  norm2: Nn.LayerNorm
+  feed: Feed.Feed
+end
+
+## Blocks applied in order, then the final RMS norm.
+struct Stack
+  blocks: List[Block]
+  final_norm: Optional[Nn.LayerNorm] = none
+end
+
 struct Qwen3
   config: Config
   tokens: Nn.Embedding
   ## The blocks and the final RMS norm.
-  stack: Nn.EncoderStack
+  stack: Stack
   ## `[vocab_size, hidden_size]` (`out_in`): the embedding table itself when tied, or a copy of it when the head is on
   ## another backend than the table (`layers_on_device`).
   head: Nn.Dense
@@ -362,7 +377,7 @@ end
 def close_model(m: Qwen3) -> Void
   tensors = [m.tokens.table] + Lift.dense_parts(m.head)
   for b in m.stack.blocks
-    tensors = tensors + Lift.block_parts(b)
+    tensors = tensors + block_parts(b)
   end
 
   case m.stack.final_norm
@@ -377,11 +392,26 @@ end
 def traced(m: Qwen3) -> Qwen3
   m.with(
     tokens: Lift.embedding(m.tokens),
-    stack: Nn.EncoderStack(
-      blocks: m.stack.blocks.map { |b| Lift.block(b) },
+    stack: Stack(
+      blocks: m.stack.blocks.map { |b| lifted(b) },
       final_norm: m.stack.final_norm.map { |n| Lift.norm(n) },
     ),
     head: Lift.dense(m.head),
+  )
+end
+
+def block_parts(b: Block) -> List[Tensor.Tensor]
+  Lift.attention_parts(b.attention) + Lift.feed_parts(b.feed) + Lift.norm_parts(b.norm1) + Lift.norm_parts(b.norm2)
+end
+
+## `b` with its weights as `Trace` constants, in the order `Lift.block` makes them: the order of the arguments of a
+## compiled step, so of its plan key.
+def lifted(b: Block) -> Block
+  b.with(
+    norm1: Lift.norm(b.norm1),
+    norm2: Lift.norm(b.norm2),
+    attention: Lift.attention(b.attention),
+    feed: Lift.feed(b.feed),
   )
 end
 
@@ -409,9 +439,10 @@ def weights(m: Qwen3) -> Result[Map[String, Tensor.Tensor]]
     out = norm_weights(out, "#{p}self_attn.k_norm", b.attention.key_norm)
     out = norm_weights(out, "#{p}input_layernorm", some(b.norm1))
     out = norm_weights(out, "#{p}post_attention_layernorm", some(b.norm2))
-    out = try dense_weights(out, "#{p}mlp.up_proj", b.mlp.up)
-    out = try dense_weights(out, "#{p}mlp.down_proj", b.mlp.down)
-    case b.mlp.gate
+    mlp = try Feed.mlp(b.feed)
+    out = try dense_weights(out, "#{p}mlp.up_proj", mlp.up)
+    out = try dense_weights(out, "#{p}mlp.down_proj", mlp.down)
+    case mlp.gate
       some(g) -> out = try dense_weights(out, "#{p}mlp.gate_proj", g)
       none -> nil
     end
@@ -432,12 +463,13 @@ def with_weights(m: Qwen3, weights: Map[String, Tensor.Tensor]) -> Result[Qwen3]
     head = try with_dense(weights, "lm_head", m.head)
   end
 
-  blocks: List[Nn.EncoderBlock] = []
+  blocks: List[Block] = []
   for i in 0...m.stack.blocks.size
     b = m.stack.blocks[i]
     p = "model.layers.#{i}."
+    old = try Feed.mlp(b.feed)
     gate: Optional[Nn.Dense] = none
-    case b.mlp.gate
+    case old.gate
       some(g) -> gate = some(try with_dense(weights, "#{p}mlp.gate_proj", g))
       none -> nil
     end
@@ -451,9 +483,9 @@ def with_weights(m: Qwen3, weights: Map[String, Tensor.Tensor]) -> Result[Qwen3]
       key_norm: try with_norm(weights, "#{p}self_attn.k_norm", b.attention.key_norm),
     )
 
-    mlp = b.mlp.with(
-      up: try with_dense(weights, "#{p}mlp.up_proj", b.mlp.up),
-      down: try with_dense(weights, "#{p}mlp.down_proj", b.mlp.down),
+    mlp = old.with(
+      up: try with_dense(weights, "#{p}mlp.up_proj", old.up),
+      down: try with_dense(weights, "#{p}mlp.down_proj", old.down),
       gate: gate,
     )
 
@@ -462,13 +494,13 @@ def with_weights(m: Qwen3, weights: Map[String, Tensor.Tensor]) -> Result[Qwen3]
         norm1: (try with_norm(weights, "#{p}input_layernorm", some(b.norm1))).unwrap!,
         attention: attention,
         norm2: (try with_norm(weights, "#{p}post_attention_layernorm", some(b.norm2))).unwrap!,
-        mlp: mlp,
+        feed: Feed.Feed.Dense(mlp),
       ),
     )
   end
 
   final_norm = try with_norm(weights, "model.norm", m.stack.final_norm)
-  ok(m.with(tokens: tokens, stack: Nn.EncoderStack(blocks: blocks, final_norm: final_norm), head: head))
+  ok(m.with(tokens: tokens, stack: Stack(blocks: blocks, final_norm: final_norm), head: head))
 end
 
 private
@@ -493,7 +525,7 @@ def loaded_weights(
 
   tokens = try Load.embedding(c, table, side.table, outer)
   try expect_shape(table, tokens.table, [config.vocab_size, width])
-  blocks: List[Nn.EncoderBlock] = []
+  blocks: List[Block] = []
   for i in 0...config.num_hidden_layers
     layer = Placement.layer_backend(backend, i, layers_on_device)
     blocks = blocks.push(try block(c, "#{root}.layers.#{i}.", config, layer, weights, fp8_compute))
@@ -503,10 +535,7 @@ def loaded_weights(
   m = Qwen3(
     config: config,
     tokens: tokens,
-    stack: Nn.EncoderStack(
-      blocks: blocks,
-      final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head)),
-    ),
+    stack: Stack(blocks: blocks, final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head))),
     head: head,
     device: backend,
   )
@@ -676,7 +705,7 @@ def block(
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
   fp8_compute: Bool,
-) -> Result[Nn.EncoderBlock]
+) -> Result[Block]
   width = config.hidden_size
   q_width = config.num_attention_heads * config.head_dim
   kv_width = config.num_key_value_heads * config.head_dim
@@ -719,11 +748,11 @@ def block(
   try Load.expect_dense("#{m}gate_proj.weight", mlp.gate.unwrap!, [config.intermediate_size, width])
   try Load.expect_dense("#{m}down_proj.weight", mlp.down, [width, config.intermediate_size])
   ok(
-    Nn.EncoderBlock(
+    Block(
       norm1: try rms(c, "#{p}input_layernorm", eps, backend),
       attention: attention,
       norm2: try rms(c, "#{p}post_attention_layernorm", eps, backend),
-      mlp: mlp,
+      feed: Feed.Feed.Dense(mlp),
     ),
   )
 end
@@ -735,10 +764,25 @@ def graph(m: Qwen3, ids: Tensor.Tensor, last: Bool) -> Result[Tensor.Tensor]
   seq = shape[1]
   width = m.config.hidden_size
   words = try Nn.embedding(m.tokens, try Tensor.reshape(ids, [batch * seq]))
-  h = try Nn.encoder_stack(m.stack, try Tensor.reshape(words, [batch, seq, width]), none, true)
+  h = try through(m.stack, try Tensor.reshape(words, [batch, seq, width]))
   if last
     h = try Tensor.slice(h, [0, seq - 1, 0], [batch, seq, width])
   end
 
   Nn.dense(m.head, h)
+end
+
+## `x` through the blocks under a causal mask, then the final norm: `Nn.encoder_stack` with a `Feed` in the place of
+## the MLP.
+def through(s: Stack, x: Tensor.Tensor) -> Result[Tensor.Tensor]
+  h = x
+  for b in s.blocks
+    mid = try Tensor.add(h, try Nn.self_attention(b.attention, try Nn.layer_norm(b.norm1, h), none, true))
+    h = try Tensor.add(mid, try Feed.feed(b.feed, try Nn.layer_norm(b.norm2, mid)))
+  end
+
+  case s.final_norm
+    some(n) -> Nn.layer_norm(n, h)
+    none -> ok(h)
+  end
 end

@@ -166,6 +166,10 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
 `Qwen3.run(m, rows, last)` over rows of ids and `Qwen3.logits(m, ids, last)`
 over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
 
+- A block is `Qwen3.Block` (`norm1`, `attention`, `norm2`, `feed`), and `feed` is a `Feed.Feed` (`feed.agc`): `Dense` is the
+  gated MLP of every model today and `Sparse` holds routed experts (`Moe.Moe`). `Generate` and `Qwen3.through` call
+  `Feed.feed`, so the attention, the cache and the generators do not know which one a layer has. A sparse feed has no
+  LoRA weights: `Qwen3.weights` and `with_weights` answer an error for it.
 - `layers_on_device: n` (ml#310) loads the blocks from the `n`th on with the backend `Ggml(Cpu)` when the model is on a
   Vulkan device (`layer_backend` of `placement.agc`, which also has `placement`: the sides of the table and the head);
   nothing else changes in the model. The traced step reads those weights as constants on the CPU, the graph is mixed (`tensor/DESIGN.md` §7) and the keys and values that a CPU block makes are `Ggml(Cpu)`

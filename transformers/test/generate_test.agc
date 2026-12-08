@@ -5,6 +5,7 @@
 ## paired step of two rows gives the ids each row decodes alone, with the single
 ## path in the middle. Run from `transformers/`.
 
+import Feed from "../src/feed"
 import Generate from "../src/generate"
 import Stepping from "../src/stepping"
 import Load from "pkg/hub/load"
@@ -12,6 +13,8 @@ import Ggml from "pkg/tensor/ggml"
 import GgmlRaw from "pkg/tensor/ggml_native"
 import KvDecoder from "../src/kv_decoder"
 import Lift from "../src/lift"
+import Moe from "pkg/nn/moe"
+import Nn from "pkg/nn/nn"
 import Padded from "pkg/nn/kv"
 import Placement from "../src/placement"
 import Qwen3 from "../src/qwen3"
@@ -423,6 +426,45 @@ def test_generate_is_the_greedy_choice_of_the_forward_on_ggml() -> Result[Void]
 end
 
 ## The same on XLA: the steps are compiled once per shape, and the ids are the ones of the forward.
+## A layer with routed experts (`Feed.Sparse`) runs through the cache, the prompt and the lifted graphs as the forward
+## does, and has no MLP weights for LoRA to name.
+def test_generate_with_a_sparse_layer_is_the_greedy_choice_of_the_forward() -> Result[Void]
+  with_peer do |dir|
+    for backend in [S.REF] + try S.ggml_backends()
+      dense = try Qwen3.open("#{dir}/tiny", backend)
+      m = try with_sparse_layer(dense, backend)
+      try S.expect_error(Qwen3.weights(m), "routed experts")
+      ran = generating_on(m, backend)
+      Lift.close(Lift.mlp_parts(try Feed.mlp(dense.stack.blocks[1].feed)))
+      Qwen3.close_model(m)
+      try ran
+    end
+
+    ok()
+  end
+end
+
+## `m` with the feed of its last layer replaced by 3 experts, 2 per token, of values that differ from one another.
+def with_sparse_layer(m: Qwen3.Qwen3, backend: Tensor.Backend) -> Result[Qwen3.Qwen3]
+  width = m.config.hidden_size
+  experts = 3
+  inner = 4
+  moe = Moe.Moe(
+    router: Nn.Dense(w: try S.f32(wave(experts * width, 1), [experts, width], backend), b: none, out_in: true),
+    gate_up: try S.f32(wave(experts * inner * width, 2), [experts, inner, width], backend),
+    up: some(try S.f32(wave(experts * inner * width, 3), [experts, inner, width], backend)),
+    down: try S.f32(wave(experts * width * inner, 4), [experts, width, inner], backend),
+    top_k: 2,
+    activation: Nn.Activation.Silu,
+  )
+
+  last = m.stack.blocks.size - 1
+  blocks = m.stack.blocks.take(last).push(m.stack.blocks[last].with(feed: Feed.Feed.Sparse(moe)))
+  ok(m.with(stack: Qwen3.Stack(blocks: blocks, final_norm: m.stack.final_norm)))
+end
+
+def wave(n: Int, seed: Int) -> List[Float] = (0...n).map { |i| ((i * 7 + seed * 13) % 17).to_f / 17.0 - 0.5 }
+
 def test_generate_is_the_greedy_choice_of_the_forward_on_xla() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
@@ -1567,7 +1609,8 @@ def test_xla_bf16_weights_are_held_in_out_and_not_given_by_name() -> Result[Void
     for backend in try S.xla_backends()
       m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
       b = m.stack.blocks[0]
-      try Test.assert(!b.mlp.up.out_in and Tensor.dtype(b.mlp.up.w) == Tensor.Dtype.BF16, "up is held [in, out]")
+      up = (try Feed.mlp(b.feed)).up
+      try Test.assert(!up.out_in and Tensor.dtype(up.w) == Tensor.Dtype.BF16, "up is held [in, out]")
       try Test.assert(b.attention.query.out_in, "an F32 query keeps [out, in]")
       try S.expect_error(Qwen3.weights(m), "[in, out]")
       try S.expect_error(Qwen3.with_weights(m, {}), "[in, out]")

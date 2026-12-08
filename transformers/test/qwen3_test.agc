@@ -6,6 +6,7 @@
 import Qwen3 from "../src/qwen3"
 import Qwen3Gguf from "../src/qwen3_gguf"
 import Bpe from "../src/tokenizer/bpe"
+import Feed from "../src/feed"
 import Generate from "../src/generate"
 import Lift from "../src/lift"
 import Ggml from "pkg/tensor/ggml"
@@ -219,7 +220,7 @@ def test_f16_weights_keep_the_big_matrices_half_and_the_logits_close() -> Result
       block = half.stack.blocks[0]
       try Test.eq(Tensor.dtype(half.tokens.table), Tensor.Dtype.F16)
       try Test.eq(Tensor.dtype(half.head.w), Tensor.Dtype.F16)
-      try Test.eq(Tensor.dtype(block.mlp.up.w), Tensor.Dtype.F16)
+      try Test.eq(Tensor.dtype((try Feed.mlp(block.feed)).up.w), Tensor.Dtype.F16)
       try Test.eq(Tensor.dtype(block.attention.query.w), Tensor.Dtype.F32)
       try Test.eq(Tensor.dtype(whole.tokens.table), Tensor.Dtype.F32)
       out = try Qwen3.run(half, rows)
@@ -249,7 +250,7 @@ def test_bf16_weights_keep_the_file_values() -> Result[Void]
       held = bf16_held(backend)
       try Test.eq(Tensor.dtype(half.tokens.table), held)
       try Test.eq(Tensor.dtype(half.head.w), held)
-      try Test.eq(Tensor.dtype(block.mlp.up.w), held)
+      try Test.eq(Tensor.dtype((try Feed.mlp(block.feed)).up.w), held)
       try Test.eq(Tensor.dtype(block.attention.query.w), Tensor.Dtype.F32)
       got = try S.floats_of(try Qwen3.run(half, rows))
       want = try S.floats_of(try Qwen3.run(whole, rows))
@@ -275,7 +276,7 @@ def test_bf16_weights_match_f16_and_f32_greedy_ids() -> Result[Void]
       held = bf16_held(backend)
       try Test.eq(Tensor.dtype(bf16_m.tokens.table), held)
       try Test.eq(Tensor.dtype(bf16_m.head.w), held)
-      try Test.eq(Tensor.dtype(bf16_m.stack.blocks[0].mlp.up.w), held)
+      try Test.eq(Tensor.dtype((try Feed.mlp(bf16_m.stack.blocks[0].feed)).up.w), held)
       bf16_g = try Generate.open(bf16_m)
       bf16_ids = try Generate.generate(bf16_g, prompt, 5)
       Generate.close(bf16_g)
@@ -319,7 +320,7 @@ def test_an_f16_gguf_keeps_half_weights() -> Result[Void]
       half = try Qwen3.open("#{dir}/half.gguf", backend, Tensor.Dtype.F16)
       whole = try Qwen3.open("#{dir}/half.gguf", backend)
       try Test.eq(Tensor.dtype(half.tokens.table), Tensor.Dtype.F16)
-      try Test.eq(Tensor.dtype(half.stack.blocks[0].mlp.up.w), Tensor.Dtype.F16)
+      try Test.eq(Tensor.dtype((try Feed.mlp(half.stack.blocks[0].feed)).up.w), Tensor.Dtype.F16)
       try Test.eq(Tensor.dtype(whole.tokens.table), Tensor.Dtype.F32)
       try S.expect_close(
         try S.floats_of(try Qwen3.run(half, rows)),
@@ -357,7 +358,7 @@ def test_q8_0_weights_keep_the_blocks_and_the_logits_close() -> Result[Void]
       try Test.eq(Tensor.dtype(m.tokens.table), Tensor.Dtype.Q8_0)
       try Test.eq(Tensor.dtype(m.head.w), Tensor.Dtype.Q8_0)
       try Test.eq(Tensor.dtype(block.attention.query.w), Tensor.Dtype.Q8_0)
-      try Test.eq(Tensor.dtype(block.mlp.down.w), Tensor.Dtype.Q8_0)
+      try Test.eq(Tensor.dtype((try Feed.mlp(block.feed)).down.w), Tensor.Dtype.Q8_0)
       try matches_q8(dir, backend, Tensor.Dtype.Q8_0, Q8_ABS, Q8_REL)
     end
 

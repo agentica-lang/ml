@@ -13,6 +13,7 @@ import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
 import DecodeLane from "decode_lane"
+import Feed from "feed"
 import KvDecoder from "kv_decoder"
 import Lift from "lift"
 import Placement from "placement"
@@ -1780,7 +1781,7 @@ def prompt_batch(
     values = values.push(value)
     seen = try Nn.attend(b.attention, heads.query, heads.key, heads.value, causal: true)
     mid = try Tensor.add(h, seen)
-    h = try Tensor.add(mid, try Nn.mlp(b.mlp, try Nn.layer_norm(b.norm2, mid)))
+    h = try Tensor.add(mid, try Feed.feed(b.feed, try Nn.layer_norm(b.norm2, mid)))
   end
 
   heads = try batch_head(m, h, xs[1], usable)
@@ -2019,7 +2020,7 @@ def half_weights?(m: Qwen3.Qwen3) -> Bool
   dense = [m.head]
   for b in m.stack.blocks
     a = b.attention
-    dense = dense + [a.query, a.key, a.value, a.output, b.mlp.up, b.mlp.down]
+    dense = dense + [a.query, a.key, a.value, a.output] + Feed.denses(b.feed)
   end
 
   dense.any? { |d| [Tensor.Dtype.BF16, Tensor.Dtype.F8E4M3].include?(Tensor.dtype(d.w)) }
@@ -2087,10 +2088,10 @@ def stepped(m: Qwen3.Qwen3, req: KvDecoder.Request) -> Result[List[Tensor.Tensor
   ok([head] + keys + values)
 end
 
-## One block over the new tokens `h` `[1, width, d]`, as `Nn.encoder_block` with
-## `norm_first`, the keys and values of the cache in the place of the block's own.
+## One block over the new tokens `h` `[1, width, d]`, as `Qwen3.through` does, the keys and values of the cache in
+## the place of the block's own.
 def layer(
-  b: Nn.EncoderBlock,
+  b: Qwen3.Block,
   h: Tensor.Tensor,
   reading: KvDecoder.Reading,
   old: Optional[KvDecoder.Kv],
@@ -2099,7 +2100,7 @@ def layer(
   x = try Nn.layer_norm(b.norm1, h)
   kept = try KvDecoder.attend_cached(b.attention, x, old, reading, req)
   mid = try Tensor.add(h, kept.answer)
-  out = try Tensor.add(mid, try Nn.mlp(b.mlp, try Nn.layer_norm(b.norm2, mid)))
+  out = try Tensor.add(mid, try Feed.feed(b.feed, try Nn.layer_norm(b.norm2, mid)))
   ok(KvDecoder.Layer(hidden: out, key: kept.key, value: kept.value))
 end
 
@@ -2435,12 +2436,12 @@ def batch_head_vector(m: Qwen3.Qwen3, h: Tensor.Tensor, pick: Tensor.Tensor, usa
   batch_pick_vector(try Tensor.reshape(try Nn.dense(m.head, last), [n, m.config.vocab_size]), usable)
 end
 
-## One block of the batch over the new rows `h` `[n, 1, d]`, as `Nn.encoder_block` with `norm_first`, the batch's cache in
+## One block of the batch over the new rows `h` `[n, 1, d]`, as `Qwen3.through` does, the batch's cache in
 ## the place of the block's own: the rows are projected per row, the keys and values of each row are written into its
 ## own slice of the cache (a product with the `spread` of its position, exact in F32 as `Padded.written` is), and each
 ## row's query attends over its own rows of the cache under the rows' additive `mask`.
 def batch_layer(
-  b: Nn.EncoderBlock,
+  b: Qwen3.Block,
   h: Tensor.Tensor,
   old_keys: Tensor.Tensor,
   old_values: Tensor.Tensor,
@@ -2474,9 +2475,9 @@ def batch_heads(a: Nn.Attention, x: Tensor.Tensor, positions: Tensor.Tensor) -> 
 end
 
 ## The rest of a block after its cache is written: the query attends over `key` and `value` under `mask`, then the
-## residual and the MLP.
+## residual and the feed-forward.
 def batch_rest(
-  b: Nn.EncoderBlock,
+  b: Qwen3.Block,
   h: Tensor.Tensor,
   query: Tensor.Tensor,
   key: Tensor.Tensor,
@@ -2485,7 +2486,7 @@ def batch_rest(
 ) -> Result[Tensor.Tensor]
   seen = try Nn.attend(b.attention, query, key, value, some(mask))
   mid = try Tensor.add(h, seen)
-  Tensor.add(mid, try Nn.mlp(b.mlp, try Nn.layer_norm(b.norm2, mid)))
+  Tensor.add(mid, try Feed.feed(b.feed, try Nn.layer_norm(b.norm2, mid)))
 end
 
 ## `[batch, 1, heads * head_width]` to `[batch, heads, 1, head_width]`: the heads split by head, each head normed

@@ -7,6 +7,7 @@
 ## model.
 
 import Delta from "pkg/nn/delta"
+import Feed from "feed"
 import Moe from "pkg/nn/moe"
 import Nn from "pkg/nn/nn"
 import ShortConv from "pkg/nn/short_conv"
@@ -124,6 +125,13 @@ def moe(p: Moe.Moe) -> Moe.Moe
   )
 end
 
+def feed(f: Feed.Feed) -> Feed.Feed
+  case f
+    Feed.Feed.Dense(p) -> Feed.Feed.Dense(mlp(p))
+    Feed.Feed.Sparse(p) -> Feed.Feed.Sparse(moe(p))
+  end
+end
+
 def block(b: Nn.EncoderBlock) -> Nn.EncoderBlock
   b.with(norm1: norm(b.norm1), norm2: norm(b.norm2), attention: attention(b.attention), mlp: mlp(b.mlp))
 end
@@ -204,6 +212,13 @@ def moe_parts(p: Moe.Moe) -> List[Tensor.Tensor]
   case p.up
     some(u) -> out.push(u)
     none -> out
+  end
+end
+
+def feed_parts(f: Feed.Feed) -> List[Tensor.Tensor]
+  case f
+    Feed.Feed.Dense(p) -> mlp_parts(p)
+    Feed.Feed.Sparse(p) -> moe_parts(p)
   end
 end
 
