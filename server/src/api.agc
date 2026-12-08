@@ -37,9 +37,9 @@
 ##   those tokens, then `<|im_end|>\n` and the template of the new turns: the history is the tokens the model computed,
 ##   not a new rendering of the text, so with `Limits.reuse_prefixes` its full blocks are found in the pool by their
 ##   tokens. Whether the pool still holds them only changes how much is computed, never the answer.
-## - Stop strings end the answer where they first appear in the decoded text, whichever tokens they span: the stop text
-##   is never sent, the finish reason is `stop`, and the sequence is dropped by closing its reply. A text that could
-##   still grow into a stop string is held back like a partial character (`CompletionStream.emit_stopping`).
+## - Stop strings end the answer at the first one to complete in the decoded text, whichever tokens they span: the
+##   stop text is never sent, the finish reason is `stop`, and the sequence is dropped by closing its reply. A text that
+##   could still grow into a stop string is held back like a partial character (`CompletionStream.emit_stopping`).
 ## - An answer that ends before its first token still ends honestly. When the first pick is a stop id, the scheduler
 ##   sends `Done` alone (`Serving` never turns a stop id into a token); the relay settles the stream there: the role
 ##   chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`, with no wait for an event that never comes.

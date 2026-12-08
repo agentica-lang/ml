@@ -137,7 +137,8 @@ end
 ## together (`meet`), so the compiles of a group
 ## run at once. With `at_once` above 1 each group first compiles in up to `at_once` tasks (`precompiled`, ml#547). A
 ## plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished. With `draft` the plans
-## of the draft rounds come last (`warm_draft`).
+## of the draft rounds come last (`warm_draft`). The prompts of the sampled steps (`drawn_prompts`) are in the prompts
+## group, and their decode steps (`drawn_decodes`) come after the decode group.
 def warm_grouped(
   o: Opened,
   limits: Serving.Limits,

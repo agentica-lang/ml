@@ -191,7 +191,9 @@ Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` dec
 from the compile cache.
 A request that draws (ml#636) runs its own plans, so `--warm-context` also compiles one prompt plan and one one-id
 plan per room for them (`2k` more plans for `k` rooms, one `top K` head each): on the example above about 10 more
-plans on 26, so roughly a third more compile time. A run over `--kv-blocks` has no `--warm-context`.
+plans on 26, so roughly a third more compile time. These plans (`top 256`) were checked on the XLA CPU plugin only and
+are untested on Neuron: a compile that fails there stops the start (an opt-out flag is ml#650). A run over
+`--kv-blocks` has no `--warm-context`.
 
 The replicas warm up at once, each in the task of its scheduler (which keeps the plans it compiles), and with `--warm-context` every other replica takes the plans
 in the opposite order, so that a shared compile cache fills from both ends. With `--warm-context` the plans go in groups
@@ -296,10 +298,11 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   free-memory check of the warm-up (which counts the pool or the slots only); the worst case is `--max-active` sampled
   sequences at once, each as large as the context of its request, so leave that room on the device.
 - `stop` (chat route only; the OpenAI Responses API has none, so `/v1/responses` refuses it) is a text or a list of up
-  to four non-empty texts. The answer ends where the first of them appears in the decoded text, whichever tokens it
-  spans: the stop text is not part of the answer, `finish_reason` is `stop`, the usage counts the tokens generated up to
-  the one that completed the match, and the sequence is dropped. Text that could still grow into a stop is held back
-  (as a partial character is) and goes out when the answer ends without the match.
+  to four non-empty texts. The answer ends at the first stop to complete in the decoded text (not the one that starts
+  earliest: with `["abcd", "bc"]` and tokens `ab`, `c`, `d` it ends at `bc`), whichever tokens it spans: the stop text
+  is not part of the answer, `finish_reason` is `stop`, the usage counts the tokens generated up to the one that
+  completed the match, and the sequence is dropped. Text that could still grow into a stop is held back (as a partial
+  character is) and goes out when the answer ends without the match.
 - The deltas concatenate to the answer, one character at a time at most: a character split between tokens is held
   back until its last byte arrives, and flushed whole at the end, so no replacement character goes out for a
   character that is still arriving.

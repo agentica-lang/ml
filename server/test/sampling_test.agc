@@ -72,6 +72,22 @@ def test_values_out_of_range_are_400s_that_name_the_field() -> Result[Void]
   end
 end
 
+## A field of the wrong JSON type is a 400 too (a text for a number, a fraction for an integer), not a server failure.
+def test_a_field_of_the_wrong_type_is_a_400() -> Result[Void]
+  Replicas.with_chat do |dir|
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
+    port = Server.local_port(running)
+    chat = [["\"temperature\":\"hot\"", ""], ["\"top_k\":1.5", ""], ["\"seed\":\"3\"", ""]]
+    result = refusals(port, "/v1/chat/completions", chat, "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]")
+    if result.ok?
+      result = refusals(port, "/v1/responses", [["\"temperature\":\"hot\"", ""]], "\"input\":\"hi\"")
+    end
+
+    try Server.stop(running)
+    result
+  end
+end
+
 ## A run over a paged pool (`--kv-blocks`) takes a draw: the sampled sequence keeps a cache of its own beside the
 ## pool, so the request answers 200 where the scheduler would otherwise have refused it.
 def test_a_pool_run_takes_a_draw() -> Result[Void]

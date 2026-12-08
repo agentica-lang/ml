@@ -18,7 +18,7 @@
 ## - Completion count and typed stop. `count` is the generated ids so far; `reason` names why the answer ended
 ##   (`Length` when the budget ran out, `Stop` otherwise: a stop id never becomes a token, so an answer shorter than
 ##   the budget stopped), and `finish_text` spells it for the wire (`length` or `stop`).
-## - Stop strings. `emit_stopping` ends the answer at the first match of a stop string in the decoded text, whichever
+## - Stop strings. `emit_stopping` ends the answer at the first stop string to complete in the decoded text, whichever
 ##   tokens it spans: the text before the match goes out, the match and the rest never do (`Owed.stopped`), and the
 ##   trailing characters that could still grow into a stop string are held back like a partial character, so a stop
 ##   split between tokens is never half sent.

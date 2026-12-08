@@ -257,3 +257,12 @@ def test_a_replacement_run_that_resolves_off_the_stop_sends_the_held_text() -> R
   try Test.eq(owed.sent, "xaあy")
   ok()
 end
+
+## Of overlapping stops the first to complete ends the answer, not the one that starts earliest: with tokens `ab`, `c`
+## and `d`, `bc` completes at the second token while `abcd` is still growing, so the answer is `a`.
+def test_the_first_stop_to_complete_ends_the_answer() -> Result[Void]
+  owed = try walked(["abcd", "bc"], ["ab", "abc", "abcd"])
+  try Test.eq(owed.stopped, true)
+  try Test.eq(owed.emit, "a")
+  ok()
+end
