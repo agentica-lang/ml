@@ -185,6 +185,16 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   all three are on the CPU. The ids and `KvDecoder`'s inputs stay on the backend the model was opened on
   (`Qwen3.device`, `Stepper.backend`), because the first input of a trace is its backend. `n` of every block, or
   `none`, is every tensor on the device and the graph of every step is the plain one.
+- `qwen3_moe` (`Qwen3Moe`, `qwen3_moe.agc`): the Qwen3 block with a `Feed.Sparse` in the layers where `Qwen3.sparse?`
+  says so, Hugging Face's rule (not in `mlp_only_layers`, `num_experts > 0`, `(layer + 1) % decoder_sparse_step == 0`),
+  and a `Feed.Dense` of `intermediate_size` in the others. The six config fields are defaulted fields of `Qwen3.Config`
+  (a dense config decodes as before). `Qwen3Moe.experts` reads `mlp.gate.weight` `[experts, width]` as the `Moe` router
+  and joins the per-expert `gate_proj`, `up_proj` and `down_proj` into `[experts, ...]` in one traced `Tensor.stack`
+  (ggml has no eager stack), closing the parts; `Moe.normalize` is `norm_topk_prob`. Refused: `weights` other than `F32`
+  with a sparse layer (the experts of a real model are the GGUF's, `expert_matmul` takes `F32` or quantized weights on
+  ggml) and a split over a group of XLA devices (the experts are not split). `Generate.half_weights?` counts the router
+  and the expert weights. `check_config` refuses a negative `num_experts`, a `num_experts_per_tok` outside `1..num_experts`,
+  and a `decoder_sparse_step` or `moe_intermediate_size` below 1.
 - Blocks are `Nn.EncoderBlock`s with `norm_first: true` under a causal mask
   (`Nn.encoder_stack(..., causal: true)`): `input_layernorm` and
   `post_attention_layernorm` are `LayerNorm.rms` (the `beta` is zeros and
@@ -197,7 +207,7 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   `tie_word_embeddings` is true, with no copy of it, else `lm_head`. The `bfloat16` weights come as `F32` through `hub`.
 - The forward is one graph on ggml (`Lift.staged`). Every call traces and
   plans the graph again. Generation (below) keeps a cache and compiles its steps.
-- `model_type` `qwen3`, `qwen2` (Qwen2.5) or `llama` (SmolLM2), `silu`, no
+- `model_type` `qwen3`, `qwen3_moe`, `qwen2` (Qwen2.5) or `llama` (SmolLM2), `silu`, no
   `attention_bias`, no `mlp_bias`, no `rope_scaling` and
   `use_sliding_window: false` are read; the rest is an error. `qwen2` has no
   `q_norm` and `k_norm` and a bias on `q_proj`, `k_proj` and `v_proj`
