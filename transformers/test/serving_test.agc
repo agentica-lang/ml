@@ -8,6 +8,7 @@
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
 import S from "support"
+import Sample from "../src/sample"
 import Serving from "../src/serving"
 import Stepping from "../src/stepping"
 import Tensor from "pkg/tensor/tensor"
@@ -741,6 +742,82 @@ def test_a_stop_id_in_a_paired_round_ends_only_that_row() -> Result[Void]
   end
 end
 
+## A sampled sequence draws the ids of `Generate.generate` under the same sampling, and they are not the greedy ids: it
+## steps over its own cache, drawing from a generator of its own.
+def test_a_seeded_sampled_sequence_draws_the_ids_of_generate() -> Result[Void]
+  with_peer do |dir|
+    sampling = Sample.Sampling(temperature: 1.5, top_k: 5, seed: 21)
+    want = try drawn(dir, [1, 5, 2], 3, sampling)
+    try Test.assert(want != try standalone(dir, [1, 5, 2], 3, some(S.REF)), "the draw picked the greedy ids")
+    m = try Qwen3.open("#{dir}/tiny", S.REF)
+    g = try Generate.open(m)
+    server = try Serving.start(g, Serving.Limits())
+    try Test.assert(server.samples, "a run with a cache per sequence takes a sampling")
+    reply: Channel[Serving.Event] = Channel.new(8)
+    try Serving.submit(server, [1, 5, 2], 3, [], reply, some(sampling))
+    got = try collect(reply)
+    try Serving.stop(server)
+    Generate.close(g)
+    Qwen3.close_model(m)
+    Test.eq(got, want)
+  end
+end
+
+## The same draw beside two greedy rows that share a graph is the same ids, and the greedy rows still match their
+## standalone ids: the sampled sequence never joins the batch, so the others do not change its logits.
+def test_a_sampled_sequence_beside_a_batch_draws_the_same_ids() -> Result[Void]
+  with_peer do |dir|
+    sampling = Sample.Sampling(temperature: 1.5, top_k: 5, seed: 21)
+    want = try drawn(dir, [1, 5, 2], 3, sampling)
+    want_a = try standalone(dir, [4, 4, 9], 3, some(S.REF))
+    want_b = try standalone(dir, [2, 7, 1], 3, some(S.REF))
+    m = try Qwen3.open("#{dir}/tiny", S.REF)
+    g = try Generate.open(m)
+    server = try Serving.start(g, Serving.Limits(max_active: 3, max_batch: 3, max_pending: 4))
+    a_ch: Channel[Serving.Event] = Channel.new(8)
+    s_ch: Channel[Serving.Event] = Channel.new(8)
+    b_ch: Channel[Serving.Event] = Channel.new(8)
+    try Serving.submit(server, [4, 4, 9], 3, [], a_ch)
+    try Serving.submit(server, [1, 5, 2], 3, [], s_ch, some(sampling))
+    try Serving.submit(server, [2, 7, 1], 3, [], b_ch)
+    got_a = try collect(a_ch)
+    got_sampled = try collect(s_ch)
+    got_b = try collect(b_ch)
+    try Serving.stop(server)
+    runs = (try Serving.stats(server)).pair_runs
+    Generate.close(g)
+    Qwen3.close_model(m)
+    try Test.eq(got_sampled, want)
+    try Test.eq(got_a, want_a)
+    try Test.eq(got_b, want_b)
+    Test.assert(runs > 0, "the greedy rows did not share a graph")
+  end
+end
+
+## A run that keeps no cache per sequence (a `kv_blocks` pool) refuses a request with a sampling, naming why, and an
+## unusable sampling is refused in any run; a greedy request goes on beside them.
+def test_a_sampling_is_refused_where_it_cannot_draw() -> Result[Void]
+  with_peer do |dir|
+    m = try Qwen3.open("#{dir}/tiny", S.REF)
+    g = try Generate.open(m)
+    server = try Serving.start(g, Serving.Limits(max_active: 2, max_batch: 2, kv_blocks: 8, kv_block_size: 4))
+    try Test.assert(!server.samples, "a pool takes no sampling")
+    refused: Channel[Serving.Event] = Channel.new(8)
+    try Serving.submit(server, [1, 5, 2], 3, [], refused, some(Sample.Sampling(seed: 3)))
+    try expect_failed(refused, "needs a cache per sequence")
+    greedy: Channel[Serving.Event] = Channel.new(8)
+    try Serving.submit(server, [1, 5, 2], 3, [], greedy)
+    try Test.eq((try collect(greedy)).size, 3)
+    bad: Channel[Serving.Event] = Channel.new(8)
+    try Serving.submit(server, [1, 5, 2], 3, [], bad, some(Sample.Sampling(top_p: 0.0)))
+    try expect_failed(bad, "top_p must be above 0")
+    try Serving.stop(server)
+    Generate.close(g)
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
 ## A pending request that reaches `max_queue_wait_ms` expires before admission without affecting the active request or
 ## leaking queue or active capacity: the next request uses the freed slot and matches standalone generation.
 def test_expired_pending_request_fails_without_affecting_active_or_leaking_capacity() -> Result[Void]
@@ -1382,6 +1459,16 @@ def expect_failed(reply: Channel[Serving.Event], needle: String) -> Result[Void]
   end
 
   ok()
+end
+
+## The ids of `Generate.generate` of `ids` for `n` tokens under `sampling`, on the reference backend the cases serve from.
+def drawn(dir: String, ids: List[Int], n: Int, sampling: Sample.Sampling) -> Result[List[Int]]
+  m = try Qwen3.open("#{dir}/tiny", S.REF)
+  g = try Generate.open(m)
+  out = try Generate.generate(g, ids, n, [], some(sampling))
+  Generate.close(g)
+  Qwen3.close_model(m)
+  ok(out)
 end
 
 ## Every token until `Done`: the whole answer. A failure or a wait past `TIMEOUT_MS` is an error.

@@ -226,6 +226,13 @@ struct Scored
   cache: Cache
 end
 
+## `step_sampled`: the id drawn, the cache, and the state of the generator of the draws after it.
+struct Sampled
+  id: Int
+  cache: Cache
+  state: Int
+end
+
 ## The paged cache of many sequences (ml#92): per layer the keys and the values of every block,
 ## `[blocks * size, kv_heads * head_dim]` (`F16` on ggml, as a contiguous cache is kept, `F32` elsewhere), and the
 ## bookkeeping of its blocks (`Paged.Blocks`). A sequence is a `Paged.Table` of it. A step writes the new rows into the
@@ -429,6 +436,20 @@ def step_top[M](g: Core[M], cache: Cache, ids: List[Int], k: Int) -> Result[Step
 
   r = try found
   ok(Stepping.Candidates(ids: r.ids, logits: r.logits, cache: s.cache))
+end
+
+## `step` with the id drawn on the host from the largest logits under `sampling`, from the generator `state` (as
+## `Stepping.generate` draws off XLA): the step is this sequence's alone, so the same `Sample.start` and prompt give the
+## same ids however the other sequences of a server are batched.
+def step_sampled[M](g: Core[M], cache: Cache, ids: List[Int], sampling: Sample.Sampling, state: Int) -> Result[Sampled]
+  top = try step_top(g, cache, ids, Sample.window(sampling, g.usable))
+  drawn = Sample.pick_top(top.ids, top.logits, sampling, state)
+  if not drawn.ok?
+    finish(top.cache)
+  end
+
+  r = try drawn
+  ok(Sampled(id: r.id, cache: top.cache, state: r.state))
 end
 
 ## `step` with the id drawn in the graph (`Stepping.drawn`) from the `k` largest logits and the `inputs` of the draw

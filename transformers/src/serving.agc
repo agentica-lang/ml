@@ -10,7 +10,10 @@
 ## boundaries and each sequence hears its tokens on its own reply channel. With `Limits.kv_blocks` the sequences live in
 ## one paged pool instead (ml#92): a prompt runs through `Generate.step_paged`, a batch through
 ## `Generate.step_batch_paged`, which give the ids of `step` and `step_batch`, and a request is admitted when its blocks
-## are free. No HTTP, no sampling: a prompt runs as one step; there is no chunked prefill and no token budget. With a
+## are free. No HTTP: a prompt runs as one step; there is no chunked prefill and no token budget. A request may name a
+## `Sample.Sampling` (`sampling?` says whether the run takes it): such a sequence never shares a graph. It keeps a cache
+## of its own and each step is `Generate.step_sampled` alone, drawing from its own generator state (`Sample.start` of its
+## seed), so the same request gives the same ids alone or beside any other rows (`sampled_round`). With a
 ## `Draft` (ml#603) each sequence drafts with a second model while few are live, and steps as without one above that
 ## (`round`; `transformers/DESIGN.md`, "Draft-model speculation").
 ##
@@ -42,6 +45,7 @@
 import Generate from "generate"
 import KvDecoder from "kv_decoder"
 import Paged from "pkg/nn/paged"
+import Sample from "sample"
 import ShapeRules from "pkg/tensor/shape_rules"
 import SpecPolicy from "spec_policy"
 import Speculative from "speculative"
@@ -129,6 +133,8 @@ struct Submit
   stop: List[Int]
   reply: Address[Event]
   submitted_ms: Int = -1
+  ## How to draw each id, none for the greedy pick of the graph. Only a run that takes it (`sampling?`) runs it.
+  sampling: Optional[Sample.Sampling] = none
 end
 
 ## What the scheduler hears: a request, the cancellation of the sequence on a reply channel, or the end of the run.
@@ -148,6 +154,8 @@ struct Server
   metrics: Channel[Stats]
   inbox_rejected: Channel[Int]
   prepared: Channel[String]
+  ## Whether a request may name a `Sample.Sampling` (`sampling?` of the run); a request that does is refused otherwise.
+  samples: Bool = false
 end
 
 ## Scheduler serving metrics snapshot:
@@ -346,6 +354,7 @@ def start(
   try steps.send([], COMMAND_WAIT_MS)
   ok(
     Server(
+      samples: sampling?(g, limits, draft),
       inbox: inbox,
       task: Task.spawn(
         &serve,
@@ -437,16 +446,24 @@ def check_limits(limits: Limits) -> Result[Void]
   ok()
 end
 
-## Asks for `max_new` greedy ids after `prompt`, stopping before a `stop` id, with the tokens and the end on `reply`
-## (one request's own channel). `ok` means the scheduler took the request, not that it runs yet: the answer, or a
+## Asks for `max_new` ids after `prompt` (greedy, or drawn under `sampling`), stopping before a `stop` id, with the
+## tokens and the end on `reply` (one request's own channel). `ok` means the scheduler took the request, not that it runs yet: the answer, or a
 ## `Failed` with `saturated`, arrives on `reply`. An error means the queue is full (`saturated`) or the server stopped.
-def submit(s: Server, prompt: List[Int], max_new: Int, stop: List[Int], reply: Channel[Event]) -> Result[Void]
+def submit(
+  s: Server,
+  prompt: List[Int],
+  max_new: Int,
+  stop: List[Int],
+  reply: Channel[Event],
+  sampling: Optional[Sample.Sampling] = none,
+) -> Result[Void]
   submit = Submit(
     prompt: prompt,
     max_new: max_new,
     stop: stop,
     reply: reply.address,
     submitted_ms: Time.monotonic_ms(),
+    sampling: sampling,
   )
 
   sent = s.inbox.send(Command.Request(submit), SUBMIT_WAIT_MS)
@@ -556,6 +573,14 @@ def check_draft(g: Generate.Generator, limits: Limits, draft: Optional[Draft]) -
   ok()
 end
 
+## Whether a run of `g` under `limits` and `draft` takes requests with a `Sample.Sampling`: a cache per sequence, so no
+## `kv_blocks` pool, no slot cache or lane of XLA (`slotted?`, `Generate.lanes?`: their steps pick the id in the graph and
+## read back no logits), and no draft model (its rounds verify greedy picks). A request that names a sampling anywhere
+## else is a `Failed` that says so, which the server turns into a 400 before it submits.
+def sampling?(g: Generate.Generator, limits: Limits, draft: Optional[Draft] = none) -> Bool
+  limits.kv_blocks == 0 and !slotted?(g, limits) and !Generate.lanes?(g) and draft.none?
+end
+
 ## The widest batch of a run of `g` under `limits`: no wider than the rows that can be active.
 def batch_width(g: Generate.Generator, limits: Limits) -> Int
   [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
@@ -641,6 +666,8 @@ struct Live
   lane_refused: Bool = false
   ## With a draft model: the draft's cache and the policy's state (`Spec`).
   spec: Optional[Spec] = none
+  ## The state of the generator of its draws (`Sample.start`), 0 for a sequence that picks greedily.
+  draw: Int = 0
 end
 
 ## A sequence of a run with a draft model: the draft's cache (a prefix of its tokens, empty while it does not draft) and
@@ -723,6 +750,9 @@ struct Moved
   tables: List[Paged.Table]
   pool: Optional[Generate.Pool]
   reused: Int = 0
+  ## The state of the generator of the draws after the step of a sampled sequence (`sampled_round`), one per row; empty
+  ## for the rows that pick greedily.
+  states: List[Int] = []
   ## Over a slot cache: the slots after the step, the slot of each row, and the width of the step's graph; `lost`
   ## when a prompt ran but its write into the slots failed, which consumed them.
   slots: Optional[Generate.Slots] = none
@@ -930,6 +960,22 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
     return State(active: active, pending: pending, stopped: stopped, stats: next_stats)
   end
 
+  case s.sampling
+    some(drawing) ->
+      why = sampling_refusal(a, drawing)
+      if why != ""
+        _ = s.reply.send(Event.Failed(why), 0)
+        return State(
+          active: active,
+          pending: pending,
+          stopped: stopped,
+          stats: stats.with(failed_requests: stats.failed_requests + 1),
+        )
+      end
+
+    none -> nil
+  end
+
   now = Time.monotonic_ms()
   started = s.submitted_ms
   if started < 0
@@ -1001,6 +1047,15 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
   )
 end
 
+## Why a sequence cannot draw under `drawing` in this run: an unusable sampling (`Sample.check`), or a run that keeps no
+## cache per sequence or drafts (`sampling?`); "" when it can.
+def sampling_refusal(a: Args, drawing: Sample.Sampling) -> String
+  checked = Sample.check(drawing)
+  return "serving: #{checked.message}" if not checked.ok?
+  return "" if sampling?(a.g, a.limits, a.draft)
+  "serving: sampling needs a cache per sequence: no kv_blocks, no slots or lanes of XLA and no draft model"
+end
+
 ## `pool` with the table of `e` released, its computed tokens named first when prefixes are reused. A naming that
 ## fails only loses the reuse: the table is released unnamed, and the failure is logged.
 def given_back(a: Args, pool: Generate.Pool, e: Ended) -> Result[Generate.Pool]
@@ -1018,6 +1073,12 @@ end
 ## The live sequence of a request: an empty cache and table, nothing fed yet, the blocks it may hold, and with a draft
 ## model an empty draft cache and a new policy state.
 def fresh(a: Args, s: Submit, started_ms: Int, need: Int) -> Live
+  draw = 0
+  case s.sampling
+    some(drawing) -> draw = Sample.start(drawing)
+    none -> nil
+  end
+
   spec: Optional[Spec] = none
   case a.draft
     some(d) -> spec = some(Spec(draft: Generate.start(), policy: SpecPolicy.open(d.policy)))
@@ -1034,6 +1095,7 @@ def fresh(a: Args, s: Submit, started_ms: Int, need: Int) -> Live
     fed: false,
     started_ms: started_ms,
     spec: spec,
+    draw: draw,
   )
 end
 
@@ -1172,7 +1234,78 @@ def round(a: Args, st: State) -> State
     none -> nil
   end
 
-  undrafted_round(a, st)
+  drawing = st.active.select { |r| sampled?(r) }
+  return undrafted_round(a, st) if drawing.empty?
+  stepped = sampled_round(a, st.with(active: drawing))
+  greedy = st.active.select { |r| !sampled?(r) }
+  return stepped if greedy.empty?
+  after = undrafted_round(a, stepped.with(active: greedy))
+  after.with(active: after.active + stepped.active)
+end
+
+## Whether `r` draws its ids (`Submit.sampling` with a temperature above 0) instead of taking the greedy pick of a graph.
+def sampled?(r: Live) -> Bool
+  case r.want.sampling
+    some(drawing) -> drawing.temperature > 0.0
+    none -> false
+  end
+end
+
+## One step of each sequence of `st.active`, all of them sampled (`sampled?`): its prompt when it has not run, else its
+## last id, each alone over its own cache through `Generate.step_sampled`. A sampled sequence never shares a graph, so
+## its logits, and with its seeded generator its ids, are the same whatever else is live. A failing step consumed the
+## cache of its sequence, which alone ends.
+def sampled_round(a: Args, st: State) -> State
+  active = st.active
+  stats = st.stats
+  i = 0
+  while i < active.size
+    r = active[i]
+    ids = [r.last]
+    if !r.fed
+      ids = r.want.prompt
+    end
+
+    before = counted_before(a)
+    t0 = Time.monotonic_ms()
+    case Generate.step_sampled(a.g, r.cache, ids, r.want.sampling.unwrap!, r.draw)
+      ok(p) ->
+        t1 = Time.monotonic_ms()
+        spent = [t1 - t0, 0].max.unwrap!
+        if r.fed
+          stats = stats.with(decode_steps: stats.decode_steps + 1, total_decode_ms: stats.total_decode_ms + spent)
+        else
+          stats = stats.with(
+            prefill_requests: stats.prefill_requests + 1,
+            total_prefill_ms: stats.total_prefill_ms + spent,
+            prefilled_tokens: stats.prefilled_tokens + ids.size,
+          )
+        end
+
+        moved = Moved(ids: [p.id], caches: [p.cache], tables: [r.table], pool: none, states: [p.state])
+        kind = "decode"
+        waited = t0 - r.last_ms
+        if !r.fed
+          kind = "prefill"
+          waited = 0
+          if r.want.submitted_ms >= 0
+            waited = t0 - r.want.submitted_ms
+          end
+        end
+
+        number = stats.prefill_requests + stats.decode_steps
+        noted(a, t1 - t0, -> { note(a, kind, [r], moved, waited, t0, t1) }, before, number)
+        settled = settle_row(r, moved, 0, i, active, stats, t1)
+        active = settled.active
+        i = settled.next
+        stats = settled.stats
+      error(e) ->
+        active = fail_row(r, e.message, i, active)
+        stats = stats.with(failed_requests: stats.failed_requests + 1)
+    end
+  end
+
+  st.with(active: active, stats: stats)
 end
 
 ## A round as a run without a draft model takes it (see `round`).
@@ -2179,6 +2312,11 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
     slot = m.slot_of[k]
   end
 
+  draw = r.draw
+  if !m.states.empty?
+    draw = m.states[k]
+  end
+
   if r.want.stop.include?(id)
     Generate.finish(cache)
     draft_ended(r)
@@ -2231,7 +2369,16 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
     return Settled(
       active: active.set(
         i,
-        r.with(cache: cache, table: m.tables[k], ids: ids, last: id, fed: true, last_ms: step_end_ms, slot: slot),
+        r.with(
+          cache: cache,
+          table: m.tables[k],
+          ids: ids,
+          last: id,
+          fed: true,
+          last_ms: step_end_ms,
+          slot: slot,
+          draw: draw,
+        ),
       ),
       next: i + 1,
       removed: false,
