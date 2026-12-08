@@ -2409,6 +2409,9 @@ an_term ggml_run(an_env *env, struct ggml_Lease_state *lease, ggml_list_Float fi
     int64_t k;
 
     if (!p->leaves[i].donated) continue;
+    if (p->leaves[i].held != NULL && p->leaves[i].held->read_only) {
+      return tg_error(env, "an input written in place (a set_rows cache, an adam_step moment) is a mapped tensor, which is read-only");
+    }
     if (p->leaves[i].conv != NULL) return tg_error(env, "an input written in place (a set_rows cache, an adam_step moment) must be the tensor the graph was lowered with");
     for (k = 0; k < p->leaf_count; k++) {
       if (k != i && p->leaves[k].held != NULL && p->leaves[k].held == p->leaves[i].held) {

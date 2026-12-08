@@ -410,7 +410,16 @@ def load(
 
   residency = Placement.Residency.Loaded
   if (0...config.num_hidden_layers).any? { |i| sparse?(config, i) }
-    residency = try Placement.residency(c, backend, weights, experts)
+    names = Placement.Names(
+      layers: "#{root}.layers.",
+      blocks: config.num_hidden_layers,
+      table: "#{root}.embed_tokens.weight",
+      head: "lm_head.weight",
+      norm: "#{root}.norm.weight",
+      tied_head: some(config.tie_word_embeddings),
+    )
+
+    residency = try Placement.residency(c, backend, weights, names, experts, layers_on_device)
   end
 
   # a weight that fails closes every tensor loaded before it, which only the model would hold

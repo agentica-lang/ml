@@ -785,14 +785,16 @@ an_term ggml_map(an_env *env, int64_t device, ng_str path, int64_t offset, ggml_
   if (state->ctx == NULL) return tg_error(env, "out of memory");
   state->t = ggml_new_tensor_4d(state->ctx, type, ne[0], ne[1], ne[2], ne[3]);
   bytes = (int64_t)ggml_nbytes(state->t);
+  if (bytes == 0) return tg_error(env, "a mapped tensor holds at least one element");
   fd = ff_open_range(path.data, path.len, offset, bytes, 1, why, sizeof why);
   if (fd < 0) return tg_error(env, why);
   delta = offset % page;
-  state->store->map_len = (size_t)(delta + bytes > 0 ? delta + bytes : 1);
+  state->store->map_len = (size_t)(delta + bytes);
   base = mmap(NULL, state->store->map_len, PROT_READ, MAP_PRIVATE, fd, (off_t)(offset - delta));
   close(fd);
   if (base == MAP_FAILED) return tg_error(env, "the file could not be mapped");
   state->store->map = base;
+  state->store->read_only = true;
   state->vulkan = false;
   state->buffer = ggml_backend_cpu_buffer_from_ptr(base, state->store->map_len);
   if (state->buffer == NULL) return tg_error(env, "out of memory");

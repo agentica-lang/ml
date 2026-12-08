@@ -8,7 +8,9 @@ import Tensor from "pkg/tensor/tensor"
 ## The code of the error of a start that would leave less memory than the floor.
 MEMORY_FLOOR_CODE = "ML-MEMORY-FLOOR"
 
-## The bytes of `MemAvailable` that a start leaves free when `AGENTICA_ML_MEMORY_FLOOR` is not set.
+## The bytes of `MemAvailable` that a start leaves free when `AGENTICA_ML_MEMORY_FLOOR` is not set. A rough guard: it is
+## checked against the bytes of the weights that the host holds, not the KV cache, the compute buffers or what else the
+## process takes.
 MEMORY_FLOOR_BYTES = 1500000000
 
 ## Where the embedding table is, and the head with the final norm.
@@ -33,6 +35,17 @@ end
 enum Residency
   Loaded
   Mapped
+end
+
+## The tensor names a load reads, for counting what it holds: the blocks are the tensors under `layers`, `blocks` of them,
+## then the `table`, the `head` (the table when `tied_head` says so, else when there is none) and the final `norm`.
+struct Names
+  layers: String
+  blocks: Int
+  table: String
+  head: String
+  norm: String
+  tied_head: Optional[Bool]
 end
 
 ## What a model puts on the card, in bytes: each block (with its KV cache, if the caller counts it), the embedding table,
@@ -151,28 +164,36 @@ def resident(footprint: Footprint) -> Int
   total + footprint.head
 end
 
-## The bytes that a load holds in host memory under `weights`, as `(shared, experts)`: the tensors whose names have
-## `.experts.` (the routed experts) and all the others. Counted from the shapes and dtypes, nothing read.
-def split_bytes(c: Hub.Checkpoint, weights: Tensor.Dtype) -> Result[List[Int]]
-  shared = 0
-  experts = 0
+## The bytes of the routed-expert tensors (`.experts.` in their names) among the blocks of `names`, under `weights`.
+def expert_bytes(c: Hub.Checkpoint, names: Names, weights: Tensor.Dtype) -> Result[Int]
+  total = 0
   for name in Hub.names(c)
-    bytes = try Load.held_bytes(c, name, weights)
-    if name.include?(".experts.")
-      experts = experts + bytes
-    else
-      shared = shared + bytes
+    if name.start_with?(names.layers) and name.include?(".experts.")
+      total = total + try Load.held_bytes(c, name, weights)
     end
   end
 
-  ok([shared, experts])
+  ok(total)
 end
 
-## Whether every routed-expert tensor of `c` can be mapped on `backend` under `weights` (`Load.mappable?`), and there is one.
-def mappable?(c: Hub.Checkpoint, backend: Tensor.Backend, weights: Tensor.Dtype) -> Bool
-  names = Hub.names(c).select { |n| n.include?(".experts.") }
-  return false if names.empty? or c.gguf.none?
-  names.all? { |n: String| Load.mappable?(c, n, backend, weights) }
+## Whether every routed-expert tensor of `names` can be mapped on `backend` under `weights` (`Load.mappable?`), and there is
+## one: the checkpoint is a GGUF file.
+def mappable?(c: Hub.Checkpoint, backend: Tensor.Backend, weights: Tensor.Dtype, names: Names) -> Bool
+  experts = Hub.names(c).select { |n| n.start_with?(names.layers) and n.include?(".experts.") }
+  return false if experts.empty? or c.gguf.none?
+  experts.all? { |n: String| Load.mappable?(c, n, backend, weights) }
+end
+
+## The largest tensor the load reads, in bytes: what a load that puts every weight on a device has on the host at a time.
+def largest(c: Hub.Checkpoint, names: Names, weights: Tensor.Dtype) -> Result[Int]
+  top = 0
+  for name in Hub.names(c)
+    if name.start_with?(names.layers) or name == names.table or name == names.head or name == names.norm
+      top = [top, try Load.held_bytes(c, name, weights)].max.unwrap!
+    end
+  end
+
+  ok(top)
 end
 
 ## The `Residency` of the experts of a load that holds `shared` bytes besides them and `experts` bytes of them, when
@@ -217,16 +238,95 @@ def mapping(can_map: Bool) -> Result[Void]
   )
 end
 
+## What the host holds of a load of `names` on `backend` under `weights`, as `[shared, experts]` bytes, or `none` when this
+## code cannot count it: on the ggml CPU backend every weight (`resident`), the experts apart; on a Vulkan device what
+## `layers_on_device` leaves on the CPU (the blocks from the `n`th on, the table and the head where `placement` puts them
+## there) plus the largest tensor, which the host holds while it is copied over; on XLA, Torch and the reference the
+## weights are on a device or in a runtime that is not counted, so no floor applies.
+def host_bytes(
+  c: Hub.Checkpoint,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype,
+  names: Names,
+  layers_on_device: Optional[Int],
+) -> Result[Optional[List[Int]]]
+  case backend
+    Tensor.Backend.Ggml(Tensor.Device.Cpu) ->
+      fp = try footprint(
+        c,
+        names.layers,
+        names.blocks,
+        names.table,
+        names.head,
+        names.norm,
+        weights,
+        0,
+        names.tied_head,
+      )
+
+      experts = try expert_bytes(c, names, weights)
+      ok(some([resident(fp) - experts, experts]))
+    Tensor.Backend.Ggml(_) ->
+      fp = try footprint(
+        c,
+        names.layers,
+        names.blocks,
+        names.table,
+        names.head,
+        names.norm,
+        weights,
+        0,
+        names.tied_head,
+      )
+
+      side = placement(backend, names.blocks, layers_on_device)
+      held = try largest(c, names, weights)
+      first = names.blocks
+      if layers_on_device.some? and layers_on_device.unwrap! < names.blocks
+        first = layers_on_device.unwrap!
+      end
+
+      for i in first...names.blocks
+        held = held + fp.blocks[i]
+      end
+
+      home = Tensor.Backend.Ggml(Tensor.Device.Cpu)
+      if side.table == home
+        held = held + fp.table
+      end
+
+      if side.head == home and not fp.tied
+        held = held + fp.head
+      end
+
+      ok(some([held, 0]))
+    _ -> ok(none)
+  end
+end
+
 ## `choose` for the checkpoint `c` on `backend` under `weights`, against this machine's `MemAvailable` and the floor of the
-## environment (as `ensure_floor`). A checkpoint with no routed experts is `Loaded`.
+## environment (as `ensure_floor`), for the weights the host holds (`host_bytes`): a backend that is not the ggml CPU or a
+## Vulkan device is `Loaded` with no check (`Mapped` there is an error), and so is a checkpoint with no routed experts.
+## `layers_on_device` is what `Qwen3.open` was given.
 def residency(
   c: Hub.Checkpoint,
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  names: Names,
   requested: Optional[Residency] = none,
+  layers_on_device: Optional[Int] = none,
 ) -> Result[Residency]
-  sizes = try split_bytes(c, weights)
-  return ok(Residency.Loaded) if sizes[1] == 0
+  return ok(Residency.Loaded) if try expert_bytes(c, names, weights) == 0
+  held = try host_bytes(c, backend, weights, names, layers_on_device)
+  if held.none?
+    case requested
+      some(Residency.Mapped) -> try mapping(false)
+      _ -> nil
+    end
+
+    return ok(Residency.Loaded)
+  end
+
   floor = try floor_of(System.env("AGENTICA_ML_MEMORY_FLOOR").unwrap_or(""))
   available: Optional[Int] = none
   case File.read_text("/proc/meminfo")
@@ -234,7 +334,8 @@ def residency(
     error(_) -> nil
   end
 
-  choose(requested, sizes[0], sizes[1], mappable?(c, backend, weights), available, floor)
+  sizes = held.unwrap!
+  choose(requested, sizes[0], sizes[1], mappable?(c, backend, weights, names), available, floor)
 end
 
 ## `MemAvailable` of the text of `/proc/meminfo`, in bytes, `none` when it has no such line. It is what the kernel can
@@ -273,7 +374,8 @@ def check_floor(available: Int, need: Int, floor: Int) -> Result[Void]
   return ok() if available - need >= floor
   error(
     "#{MEMORY_FLOOR_CODE}: starting takes #{need} bytes of host memory, #{available} are available and #{floor} must " +
-    "stay free (AGENTICA_ML_MEMORY_FLOOR); a smaller model, a smaller cache or `layers_on_device` leave more",
+    "stay free (AGENTICA_ML_MEMORY_FLOOR); a smaller or more quantized model leaves more, and on a Vulkan device " +
+    "`layers_on_device` keeps more blocks there",
   )
 end
 

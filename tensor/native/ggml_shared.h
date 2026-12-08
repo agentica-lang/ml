@@ -47,6 +47,7 @@ struct tg_storage {
   size_t size_asked;
   void *map; /* the file mapping that the data of a mapped tensor lives in (`ggml_map`), unmapped last; else NULL */
   size_t map_len;
+  bool read_only; /* its data is a read-only mapping: a graph that writes a tensor in place refuses it (`ggml_run`) */
   struct deferred link;
 };
 

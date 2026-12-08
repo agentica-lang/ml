@@ -125,6 +125,7 @@ def test_what_cannot_be_mapped_is_an_error() -> Result[Void]
     try refused(Tensor.map_file(path, LEAD, [2, 100], Tensor.FloatFormat.Q4_K, CPU), "whole blocks")
     try refused(Tensor.map_file("#{path}.missing", 0, [1], Tensor.FloatFormat.F32, CPU), "cannot open")
     try refused(Tensor.map_file(path, -32, [1], Tensor.FloatFormat.F32, CPU), "0 or more")
+    try refused(Tensor.map_file(path, LEAD, [0, 4], Tensor.FloatFormat.F32, CPU), "at least one element")
     ok()
   end
 end
@@ -145,6 +146,36 @@ def test_closing_a_mapped_tensor_ends_its_mapping() -> Result[Void]
 
     _ = try Tensor.zeros([1], Tensor.Dtype.F32, CPU)
     try Test.assert(!(try File.read_text("/proc/self/maps")).include?(path), "the mapping is still there")
+    ok()
+  end
+end
+
+## A mapped tensor is read-only: a graph that writes its input in place (a `set_rows` cache) refuses it with an error, the
+## file and the tensor stay as they were, and the same graph writes a tensor that is not mapped.
+def test_a_graph_that_writes_a_mapped_tensor_in_place_is_refused() -> Result[Void]
+  return ok() if !try available?()
+  values = (0...12).map { |i| i.to_f + 1.0 }
+  bytes = Bytes.from_list(values.flat_map { |v: Float| Files.f32_bytes(v) }).unwrap!
+  with_data(bytes) do |path|
+    mapped = try Tensor.map_file(path, LEAD, [4, 3], Tensor.FloatFormat.F32, CPU)
+    fresh = try Tensor.from_list(
+      [-1.0, -2.0, -3.0].map { |v: Float| Tensor.Values.Float(v) },
+      [1, 3],
+      Tensor.Dtype.F32,
+      CPU,
+    )
+
+    at = try Tensor.from_list([Tensor.Values.Int(2)], [1], Tensor.Dtype.I32, CPU)
+    copy = try Tensor.from_list(values.map { |v: Float| Tensor.Values.Float(v) }, [4, 3], Tensor.Dtype.F32, CPU)
+    compiled = try Trace.compile(
+      [Trace.spec_of(mapped), Trace.spec_of(fresh), Trace.spec_of(at)],
+      ->(xs: List[Tensor.Tensor]) { ok([try Tensor.set_rows(xs[0], xs[1], xs[2])]) },
+    )
+
+    try refused(Trace.run(compiled, [mapped, fresh, at]), "mapped tensor, which is read-only")
+    try Test.eq(try floats(mapped), values)
+    out = try Trace.run(compiled, [copy, fresh, at])
+    try Test.eq((try floats(out[0])).drop(6).take(3), [-1.0, -2.0, -3.0])
     ok()
   end
 end

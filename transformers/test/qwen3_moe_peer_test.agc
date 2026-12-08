@@ -168,6 +168,51 @@ def test_mapped_experts_give_the_logits_of_loaded_ones_and_end_with_the_model() 
   end
 end
 
+## The memory floor counts what the host holds: every weight on the ggml CPU backend, on a Vulkan device only what
+## `layers_on_device` leaves on the CPU and the largest tensor in transit, and nothing on a backend whose weights are not
+## the host's (the reference here, XLA, Torch). A model that is not on the CPU is `Loaded` and never refused by the floor;
+## `Mapped` is an error there, for a folder, and for `weights` that do not keep the file's dtype.
+def test_the_floor_counts_the_weights_the_host_holds() -> Result[Void]
+  with_packed_peer do |dir|
+    gguf = try Hub.open("#{dir}/packed.gguf")
+    names = names_of(try Qwen3.gguf_config(gguf))
+    card = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+    q4 = Tensor.Dtype.Q4_K
+    cpu = (try Placement.host_bytes(gguf, S.GGML, q4, names, none)).unwrap!
+    try Test.assert(cpu[0] > 0 and cpu[1] > 0, "the CPU holds the shared weights and the experts: #{cpu}")
+    top = try Placement.largest(gguf, names, q4)
+    try Test.assert(top > 0 and top < cpu[0] + cpu[1], "the largest tensor is part of the model: #{top}")
+    # every block on the card: the host holds one tensor at a time
+    try Test.eq((try Placement.host_bytes(gguf, card, q4, names, none)).unwrap!, [top, 0])
+    try Test.eq((try Placement.host_bytes(gguf, card, q4, names, some(names.blocks))).unwrap!, [top, 0])
+    # the last block on the CPU: its bytes, the table and the transit; none of it when the head stays on the card
+    some_on_cpu = (try Placement.host_bytes(gguf, card, q4, names, some(names.blocks - 1))).unwrap!
+    try Test.assert(some_on_cpu[0] > top and some_on_cpu[0] < cpu[0] + cpu[1], "a block and the table: #{some_on_cpu}")
+    all_on_cpu = (try Placement.host_bytes(gguf, card, q4, names, some(0))).unwrap!
+    try Test.assert(all_on_cpu[0] >= cpu[0] + cpu[1], "every block on the CPU holds the whole model: #{all_on_cpu}")
+    try Test.assert((try Placement.host_bytes(gguf, S.REF, q4, names, none)).none?, "the reference is not counted")
+
+    for backend in [card, S.REF]
+      try Test.eq(try Placement.residency(gguf, backend, q4, names), Placement.Residency.Loaded)
+      try S.expect_error(
+        Placement.residency(gguf, backend, q4, names, some(Placement.Residency.Mapped)),
+        "cannot be mapped",
+      )
+    end
+
+    mapped = some(Placement.Residency.Mapped)
+    try Test.eq(try Placement.residency(gguf, S.GGML, q4, names), Placement.Residency.Loaded)
+    try Test.eq(try Placement.residency(gguf, S.GGML, q4, names, mapped), Placement.Residency.Mapped)
+    # a dtype that cannot be mapped: F32 weights dequantize the Q4_K and Q6_K experts of the file
+    try S.expect_error(Placement.residency(gguf, S.GGML, Tensor.Dtype.F32, names, mapped), "cannot be mapped")
+    folder = try Qwen3.checkpoint("#{dir}/mixed")
+    folder_names = names_of(try Qwen3.read_config("#{dir}/mixed"))
+    try Test.eq(try Placement.residency(folder, S.GGML, Tensor.Dtype.F32, folder_names), Placement.Residency.Loaded)
+    try S.expect_error(Placement.residency(folder, S.GGML, Tensor.Dtype.F32, folder_names, mapped), "cannot be mapped")
+    ok()
+  end
+end
+
 ## What cannot be mapped is an error that says so, before any weight is read: a folder, a `weights` that does not keep the
 ## dtype of the file, a backend that is not ggml CPU.
 def test_experts_that_cannot_be_mapped_are_refused() -> Result[Void]
@@ -202,6 +247,17 @@ def test_the_routed_experts_are_the_peers_on_the_reference_and_for_one_token() -
 end
 
 private
+
+def names_of(config: Qwen3.Config) -> Placement.Names
+  Placement.Names(
+    layers: "model.layers.",
+    blocks: config.num_hidden_layers,
+    table: "model.embed_tokens.weight",
+    head: "lm_head.weight",
+    norm: "model.norm.weight",
+    tied_head: some(config.tie_word_embeddings),
+  )
+end
 
 ## Whether the file `path` is mapped into this process, by `/proc/self/maps` (false where there is none).
 def mapped_in_maps?(path: String) -> Bool
