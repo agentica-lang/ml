@@ -3,9 +3,10 @@
 A local OpenAI- and Anthropic-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler:
 `GET /health`, `GET /metrics`, `POST /v1/chat/completions`, `POST /v1/responses` and `POST /v1/messages` (an event
 stream with `stream: true`, else one JSON body), and `POST /v1/messages/count_tokens`, served by Bond on a loopback
-address. It is the first step of the serving work: one model, the existing `Serving` scheduler, on the reference CPU backend or on XLA with a replica per device (`--backend xla`); an answer is
-greedy unless the request names a draw (`temperature`, `top_p`, `top_k`, `seed`, ml#636). `--kv-blocks` keeps every
-sequence in one paged KV pool, and `--reuse-prefixes` lets a continued response reuse the KV of the turns before it.
+address. It is the first step of the serving work: one model, the existing `Serving` scheduler, on the reference CPU
+backend or on XLA with a replica per device (`--backend xla`); an answer is greedy unless the request names a draw
+(`temperature`, `top_p`, `top_k`, `seed`, ml#636). `--kv-blocks` keeps every sequence in one paged KV pool, and
+`--reuse-prefixes` lets a continued response reuse the KV of the turns before it.
 
 - `src/server.agc` — the composition root: `start` validates, opens the tokenizer, boots the replicas, then wires the
   inference adapter and starts the HTTP server; `stop` ends the server, then each scheduler, then its generator and
