@@ -71,6 +71,19 @@ def test_the_text_is_that_of_the_templates() -> Result[Void]
   ok()
 end
 
+## `Qwen/Qwen3-30B-A3B` has the chat template of `Qwen/Qwen3-0.6B`, text for text (their `tokenizer_config.json` agree).
+def test_qwen3_moe_has_the_template_of_qwen3() -> Result[Void]
+  golden = try JSON.decode(try File.read_text("test/fixtures/chat_golden.json"), Golden)
+  cases = golden.cases.select { |c| c.family == "qwen3" }
+  try Test.assert(cases.size > 5, "the golden has the cases of qwen3")
+  for c in cases
+    messages = c.messages.map { |t| Chat.Message(role: t.role, content: t.content) }
+    try Test.eq(try Chat.apply("qwen3_moe", messages, c.add_generation_prompt, c.enable_thinking), c.text)
+  end
+
+  ok()
+end
+
 ## A case without `enable_thinking` passes none: the template's own default.
 def test_the_text_is_that_of_the_template_of_qwen35() -> Result[Void]
   golden = try JSON.decode(try File.read_text("test/fixtures/chat35_golden.json"), Golden35)
