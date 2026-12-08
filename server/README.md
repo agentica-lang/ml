@@ -363,6 +363,22 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   limit is the HTTP server's own 413, with no body. `x-api-key` is accepted as the key beside a bearer token, on every
   route; the 401 of `/v1/messages` carries `WWW-Authenticate: Bearer` as the others do. `anthropic-version` and other
   headers are ignored.
+- Tool calls (ml#636) are parse-only, with no guarantee. `/v1/chat/completions` takes `tools` (OpenAI's
+  `{"type": "function", "function": {...}}`) and a `tool_choice` of `auto` or `none` (`none` offers no tool);
+  `required` and a named function are 400s, since nothing forces the model to call. The tools, the calls of earlier
+  assistant turns (`tool_calls`, whose `arguments` are the JSON text of an object) and their answers (`tool` messages)
+  go to the prompt through the chat template of the model (`Chat.apply`, Qwen's `<tools>` block), never through a
+  template of this server. A reply that holds `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` blocks comes
+  back as `tool_calls` with `finish_reason` `tool_calls`; the text before a call stays content, and whitespace between
+  text and calls is dropped. There is no guarantee: the model may not call, or may write a call that does not parse,
+  and nothing in the sampler holds it to the schema of a tool. What is not a call stays text: a block whose JSON does
+  not parse or has no `name`, a call that the budget (`length`) or a stop string ends inside, and every `<tool_call>`
+  when the request offers no tool. A call that was whole when the budget ran out is a call, and the answer says
+  `length`. A stream never sends the tag as text, however its characters are split across tokens (the hold-back is that
+  of a stop string); it sends a call when it closes, as one `delta.tool_calls` with the `index`, the name and the whole
+  arguments text. A block that turns out not to be a call is sent as text when it closes. `/v1/responses` and
+  `/v1/messages` still refuse `tools`. The wire shapes follow the public OpenAI reference; the ids of the calls
+  (`call_...`) are made here.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client

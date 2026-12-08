@@ -10,6 +10,18 @@ def ask(port: Int, path: String, body: String, extra: List[String] = []) -> Resu
   JSON.parse(out.stdout.strip.split("\n").last)
 end
 
+## The `data` of the events of a streamed `reply` that are named `name`, in order.
+def data_of(reply: JSON.Value, name: String) -> Result[List[JSON.Value]]
+  found: List[JSON.Value] = []
+  for e in try (try reply.get("events")).list
+    if try (try e.get("event")).string == name
+      found = found.push(try e.get("data"))
+    end
+  end
+
+  ok(found)
+end
+
 ## The prompt tokens that the chat route reports for `body`: one scripted answer.
 def chat_prompt_tokens(port: Int, body: String) -> Result[Int]
   answer = try ask(port, "/v1/chat/completions", body)

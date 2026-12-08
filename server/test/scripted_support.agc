@@ -22,7 +22,8 @@ struct Script
 end
 
 ## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against
-## its port. `cap` is the most `max_tokens` a chat request may name, `warmed` the tokens warmed (0 for none).
+## its port. `cap` is the most `max_tokens` a chat request may name, `warmed` the tokens warmed (0 for none), and
+## `positions` the context.
 def with_scripted(
   dir: String,
   serving: Serving.Server,
@@ -30,9 +31,10 @@ def with_scripted(
   api_key: Optional[String] = none,
   cap: Int = 512,
   warmed: Int = 0,
+  positions: Int = 64,
 ) -> Result[Void]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", 64, 128, cap)
+  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", positions, 128, cap)
   server = try Bond.start(
     Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key, warmed_tokens: warmed)),
     "127.0.0.1",

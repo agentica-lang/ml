@@ -6,6 +6,9 @@
 ## range, or a field this server cannot honour, is a bounded 400 that names it, and a queue with no room is a 503,
 ## never a wait. `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636) are a second adapter over the same
 ## engine events, in the Anthropic wire (`Anthropic`); `Wire` names the spelling of an answer.
+## The chat route takes `tools` and reads the `<tool_call>` blocks of a reply as calls (`ToolCalls`, parse-only, no
+## guarantee): the hold-back of the tag is that of a stop string (`ToolCalls.advance` over what the stream core owes).
+## The Anthropic route refuses `tools` until its own wire reads them.
 ##
 ## The shape of the code keeps the contract:
 ##
@@ -46,9 +49,11 @@
 ##   chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`, with no wait for an event that never comes.
 
 import Anthropic from "anthropic"
+import ChatRequestWire from "chat_request"
 import Completion from "completion"
 import CompletionStream from "completion_stream"
 import Inference from "inference"
+import ToolCalls from "tool_calls"
 import Qwen3Inference from "qwen3_inference"
 import Bond from "pkg/bond/bond"
 # `Bpe` names the tokenizer only in the compatibility delegates below, which serve callers that already hold it;
@@ -166,15 +171,11 @@ struct StreamOptions
   include_usage: Optional[Bool] = none
 end
 
-# One turn of the conversation, as the client sends it: the inference boundary's `Turn` carries the two fields
-# the template reads, so the route decodes straight into it.
-
-# What the route reads: the messages, the budget, the streaming switch and how to draw (`Completion.options`; `top_k`
-# is not OpenAI's, a llama.cpp and vLLM extension). `n` is read only to be refused: this server answers once. `stop`,
-# a text or a list, is read from the parsed body (`stop_list`). Every other JSON field is ignored, `model` included
-# (the server has one model), so a stock OpenAI client's body decodes.
+# What the route reads beside the messages and the tools (`ChatRequestWire`): the budget, the streaming switch and how
+# to draw (`Completion.options`; `top_k` is not OpenAI's, a llama.cpp and vLLM extension). `n` is read only to be
+# refused: this server answers once. `stop`, a text or a list, is read from the parsed body (`stop_list`). Every other
+# JSON field is ignored, `model` included (the server has one model), so a stock OpenAI client's body decodes.
 struct ChatRequest
-  messages: List[Inference.Turn]
   max_tokens: Optional[Int] = none
   stream: Optional[Bool] = none
   stream_options: Optional[StreamOptions] = none
@@ -227,6 +228,20 @@ end
 struct Delta
   role: JSON.Field[String] = JSON.Field.Absent
   content: JSON.Field[String] = JSON.Field.Absent
+  tool_calls: JSON.Field[List[CallOut]] = JSON.Field.Absent
+end
+
+# A tool call of an answer: in a stream, with the `index` of the call; its arguments the JSON text of an object.
+struct CallOut
+  index: JSON.Field[Int] = JSON.Field.Absent
+  id: String
+  type: String
+  function: FunctionOut
+end
+
+struct FunctionOut
+  name: String
+  arguments: String
 end
 
 struct ChunkChoice
@@ -242,6 +257,12 @@ struct Chunk
   model: String
   choices: List[ChunkChoice]
   usage: JSON.Field[Usage] = JSON.Field.Absent
+end
+
+# Where the relay of one answer is: the stream core's accumulation and the reading of tool calls (none without tools).
+struct Progress
+  stream: CompletionStream.Stream
+  walk: Optional[ToolCalls.Walk]
 end
 
 # The wire an answer is spelled in: a chat completion, a response, or an Anthropic message.
@@ -261,6 +282,8 @@ struct Ident
   prompt_tokens: Int
   turn: Optional[Turn] = none
   wire: Wire = Wire.Chat
+  ## Where the reading of tool calls starts when the request offered tools, none when it did not.
+  walk: Optional[ToolCalls.Walk] = none
 end
 
 # What the task that turns inference events into SSE needs; it cannot take the `Conn`. It holds no scheduler
@@ -312,14 +335,15 @@ end
 # What the text of a new token leaves to the relay: go on with the stream that sent it, or stop there because the
 # client left, an error went out, or a stop string matched and the answer was finished.
 enum Piece
-  More(CompletionStream.Stream)
+  More(Progress)
   Ended
 end
 
 # The wire shape of a whole chat answer: its one message and choice, and the usage.
 struct Message
   role: String
-  content: String
+  content: JSON.Field[String]
+  tool_calls: JSON.Field[List[CallOut]] = JSON.Field.Absent
 end
 
 struct Choice
@@ -468,11 +492,11 @@ end
 
 def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   body = try Bond.json_body(conn, ChatRequest.codec)
-  return Bond.bad_request("messages must not be empty") if body.messages.empty?
-
   return Bond.bad_request("n is not supported: this server answers once") if body.n.some?
 
   parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
+  turns = try named(ChatRequestWire.turns(parsed))
+  tools = try named(ChatRequestWire.tools(parsed))
   options = try generation(body.temperature, body.top_p, body.top_k, body.seed, try stop_list(parsed))
 
   policy = policy_of(api)
@@ -482,16 +506,22 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     error(e) -> return Bond.bad_request(e.message)
   end
 
-  turns = body.messages
-  try named(within_chars(turns, "the messages hold"))
-  prompt = try named(prompt_for(api, turns, "the messages do not fit the chat template"))
+  try named(within_chars(turns, "the messages hold", tools))
+  prompt = try named(prompt_for(api, turns, "the messages do not fit the chat template", "", tools))
   reply = Inference.open_reply(max_tokens)
   case admitted(api, policy, body.max_tokens, prompt, max_tokens, options.sampling, reply)
     Admitted.Taken(n) -> max_tokens = n
     Admitted.Refused(status, message) -> return refusal(conn, status, message)
   end
 
-  ident = Ident(id: "", created: Time.now_ms() / 1000, model: api.inference.model_name, prompt_tokens: prompt.size)
+  ident = Ident(
+    id: "",
+    created: Time.now_ms() / 1000,
+    model: api.inference.model_name,
+    prompt_tokens: prompt.size,
+    walk: reading_from(tools),
+  )
+
   if body.stream == some(true)
     return stream_answer(api, conn, reply, ident, max_tokens, wants_usage(body), options.stop)
   end
@@ -572,19 +602,26 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   whole_answer(api, conn, reply, ident, max_tokens, [])
 end
 
-# The characters of the content of `turns`.
-def characters(turns: List[Inference.Turn]) -> Int
+# The characters of the content of `turns`, the calls they make and the `tools` offered.
+def characters(turns: List[Inference.Turn], tools: List[Inference.Tool] = []) -> Int
   chars = 0
   for m in turns
     chars += m.content.length
+    for call in m.calls
+      chars += call.name.length + JSON.encode(JSON.object(call.arguments)).length
+    end
+  end
+
+  for tool in tools
+    chars += JSON.encode(JSON.object(tool)).length
   end
 
   chars
 end
 
-# An error unless `turns` hold at most `MAX_PROMPT_CHARS` characters; `holds` names them in the message.
-def within_chars(turns: List[Inference.Turn], holds: String) -> Result[Void]
-  chars = characters(turns)
+# An error unless `turns` and `tools` hold at most `MAX_PROMPT_CHARS` characters; `holds` names them in the message.
+def within_chars(turns: List[Inference.Turn], holds: String, tools: List[Inference.Tool] = []) -> Result[Void]
+  chars = characters(turns, tools)
   return error("#{holds} #{chars} characters, at most #{MAX_PROMPT_CHARS}") if chars > MAX_PROMPT_CHARS
   ok()
 end
@@ -592,11 +629,17 @@ end
 # The tokens of the prompt that the chat template makes of `turns`, after `closing` (the text that ends a stored turn):
 # the boundary's own refusal of a special token, of a turn the template cannot take (`fits` names it) or of a text it
 # cannot encode, as the bad input it is. The error is plain: each route gives it its own shape.
-def prompt_for(api: Api, turns: List[Inference.Turn], fits: String, closing: String = "") -> Result[List[Int]]
-  special = api.inference.special_text.call(turns)
+def prompt_for(
+  api: Api,
+  turns: List[Inference.Turn],
+  fits: String,
+  closing: String = "",
+  tools: List[Inference.Tool] = [],
+) -> Result[List[Int]]
+  special = api.inference.special_text.call(turns, tools)
   return error(special) if special != ""
 
-  text = try tagged(fits, api.inference.apply.call(turns))
+  text = try tagged(fits, api.inference.apply.call(turns, tools))
   prompt = try tagged("the prompt is not encodable", api.inference.encode.call(closing + text))
   return error("the prompt encodes to no token") if prompt.empty?
   ok(prompt)
@@ -625,6 +668,12 @@ def admitted(
     ok(_) -> Admitted.Taken(budget)
     error(e) -> Admitted.Refused(503, e.message)
   end
+end
+
+# The reading of tool calls in the answer to a request that offers `tools`, none when it offers none.
+def reading_from(tools: List[Inference.Tool]) -> Optional[ToolCalls.Walk]
+  return none if tools.empty?
+  some(ToolCalls.start())
 end
 
 # The answer of a refused request: a 400 is Bond's `bad_request`, any other status a halted plain text.
@@ -1059,11 +1108,12 @@ def relay(pump: Pump) -> Void
   # The accumulation lives in the shared stream core: the route seeded it with the consumed first event, each token
   # is pushed once, and the sent text advances only through what the core owes. The pump still owns only its two
   # handles (the per-request reply and the events), never scheduler handles.
-  stream = CompletionStream.seed(pump.generated, pump.sent, pump.max_tokens)
+  now = Progress(stream: CompletionStream.seed(pump.generated, pump.sent, pump.max_tokens), walk: pump.ident.walk)
+
   decode = pump.decode
-  if not stream.generated.empty?
-    case piece(pump, stream, decode)
-      Piece.More(next) -> stream = next
+  if not now.stream.generated.empty?
+    case piece(pump, now, decode)
+      Piece.More(next) -> now = next
       Piece.Ended -> return
     end
   end
@@ -1071,7 +1121,7 @@ def relay(pump: Pump) -> Void
   # The route consumed a first `Done`, so this sequence ends before its first token: settle it here instead of
   # waiting for an event the scheduler will never send.
   if pump.settled
-    settle(pump, stream, decode)
+    settle(pump, now, decode)
     return
   end
 
@@ -1080,13 +1130,13 @@ def relay(pump: Pump) -> Void
       ok(event) ->
         case event
           Inference.Event.Token(id) ->
-            case piece(pump, CompletionStream.push(stream, id), decode)
-              Piece.More(next) -> stream = next
+            case piece(pump, now.with(stream: CompletionStream.push(now.stream, id)), decode)
+              Piece.More(next) -> now = next
               Piece.Ended -> return
             end
 
           Inference.Event.Done ->
-            settle(pump, stream, decode)
+            settle(pump, now, decode)
             return
 
           Inference.Event.Failed(message) ->
@@ -1105,17 +1155,21 @@ end
 
 # The text that `stream` owes after a new token, sent as a delta; a stop string that matched ends the answer, with
 # the finish reason `stop`.
-def piece(pump: Pump, stream: CompletionStream.Stream, decode: Fn[List[Int], Result[String]]) -> Piece
+def piece(pump: Pump, progress: Progress, decode: Fn[List[Int], Result[String]]) -> Piece
+  stream = progress.stream
   case CompletionStream.emit_stopping(decode, REPLACEMENT, pump.stop, stream.sent, stream.generated, false)
     ok(owed) ->
-      return Piece.Ended if not owed.emit.empty? and not send_text(pump, owed.emit)
+      case delivered(pump, progress, owed, owed.stopped)
+        some(now) ->
+          if owed.stopped
+            finish(pump, now, owed.sent, "stop", owed.matched)
+            return Piece.Ended
+          end
 
-      if owed.stopped
-        finish(pump, stream.generated, owed.sent, "stop", owed.matched)
-        return Piece.Ended
+          Piece.More(now.with(stream: CompletionStream.advanced(stream, owed)))
+        none -> Piece.Ended
       end
 
-      Piece.More(CompletionStream.advanced(stream, owed))
     error(e) ->
       send_error(pump, e.message, 500)
       Piece.Ended
@@ -1124,14 +1178,66 @@ end
 
 # The end of the answer: the last text flushed whole, the finish reason, the usage when asked, and `[DONE]`. A send
 # that fails means the client left: the stream stops there, as it does for any other piece.
-def settle(pump: Pump, stream: CompletionStream.Stream, decode: Fn[List[Int], Result[String]]) -> Void
+def settle(pump: Pump, progress: Progress, decode: Fn[List[Int], Result[String]]) -> Void
+  stream = progress.stream
   case CompletionStream.emit_stopping(decode, REPLACEMENT, pump.stop, stream.sent, stream.generated, true)
     ok(owed) ->
-      return if not owed.emit.empty? and not send_text(pump, owed.emit)
+      case delivered(pump, progress, owed, true)
+        some(now) ->
+          done = CompletionStream.advanced(stream, owed)
+          finish(pump, now.with(stream: done), done.sent, reason(pump, owed), owed.matched)
+        none -> nil
+      end
 
-      done = CompletionStream.advanced(stream, owed)
-      finish(pump, done.generated, done.sent, reason(pump, owed), owed.matched)
     error(e) -> send_error(pump, e.message, 500)
+  end
+end
+
+# Sends what `owed` adds to the visible text: its text as it is, or, when the request offered tools, the parts that
+# `ToolCalls.advance` reads in the visible text (`final` settles what it holds back). None when a send fails (the
+# client left), else the progress after it.
+def delivered(pump: Pump, progress: Progress, owed: CompletionStream.Owed, final: Bool) -> Optional[Progress]
+  found: List[ToolCalls.Part] = []
+  walk = progress.walk
+  index = 0
+  case progress.walk
+    some(before) ->
+      step = ToolCalls.advance(before, owed.sent, final)
+      found = step.parts
+      walk = some(step.walk)
+      index = before.calls
+    none ->
+      if not owed.emit.empty?
+        found = [ToolCalls.Part.Text(owed.emit)]
+      end
+  end
+
+  for part in found
+    return none if not sent_part(pump, part, index)
+
+    case part
+      ToolCalls.Part.Call(_) -> index += 1
+      _ -> nil
+    end
+  end
+
+  some(progress.with(walk: walk))
+end
+
+# Sends one part: a text (a call that is not one, too) as a delta, a call as a `tool_calls` delta.
+def sent_part(pump: Pump, part: ToolCalls.Part, index: Int) -> Bool
+  case part
+    ToolCalls.Part.Text(text) -> send_text(pump, text)
+    ToolCalls.Part.Broken(raw) -> send_text(pump, raw)
+    ToolCalls.Part.Call(call) ->
+      out = CallOut(
+        index: JSON.Field.Value(index),
+        id: "call_#{OpenSSL.Random.hex(12)}",
+        type: "function",
+        function: FunctionOut(name: call.name, arguments: JSON.encode(call.arguments)),
+      )
+
+      send_chunk(pump, Delta(tool_calls: JSON.Field.Value([out])), JSON.Field.Null)
   end
 end
 
@@ -1144,8 +1250,15 @@ def reason(pump: Pump, owed: CompletionStream.Owed) -> String
   CompletionStream.finish_text(CompletionStream.reason(pump.max_tokens, owed.count))
 end
 
-def finish(pump: Pump, generated: List[Int], text: String, reason: String, matched: String) -> Void
+def finish(pump: Pump, progress: Progress, text: String, reason: String, matched: String) -> Void
+  generated = progress.stream.generated
   completion_tokens = generated.size
+  calls = 0
+  case progress.walk
+    some(walk) -> calls = walk.calls
+    none -> nil
+  end
+
   case pump.ident.wire
     Wire.Responses ->
       kept(pump.responses, pump.ident, generated)
@@ -1157,7 +1270,12 @@ def finish(pump: Pump, generated: List[Int], text: String, reason: String, match
     Wire.Chat -> nil
   end
 
-  return if not send_chunk(pump, Delta(), JSON.Field.Value(reason))
+  wire_reason = reason
+  if calls > 0 and reason != "length"
+    wire_reason = "tool_calls"
+  end
+
+  return if not send_chunk(pump, Delta(), JSON.Field.Value(wire_reason))
 
   return if pump.include_usage and not send_usage(pump, completion_tokens)
 
@@ -1320,15 +1438,53 @@ def whole_response(ident: Ident, done: Collected) -> JSON.Value
   completed_response(ident, done.text, done.generated.size, response_status(done.reason))
 end
 
-# The `chat.completion` of a whole chat answer: the text, why it ended, and the usage.
+# The parts of a whole answer: its text, or, when the request offered tools, what `ToolCalls` reads in it.
+def reading(ident: Ident, done: Collected) -> List[ToolCalls.Part]
+  return ToolCalls.parts(done.text) if ident.walk.some?
+  return [] if done.text.empty?
+  [ToolCalls.Part.Text(done.text)]
+end
+
+# The `chat.completion` of a whole chat answer: its text and calls, why it ended, and the usage.
 def whole_completion(ident: Ident, done: Collected) -> JSON.Value
+  found = reading(ident, done)
+  text = ""
+  calls: List[CallOut] = []
+  for part in found
+    case part
+      ToolCalls.Part.Text(t) -> text = text + t
+      ToolCalls.Part.Broken(raw) -> text = text + raw
+      ToolCalls.Part.Call(call) ->
+        calls = calls.push(
+          CallOut(
+            id: "call_#{OpenSSL.Random.hex(12)}",
+            type: "function",
+            function: FunctionOut(name: call.name, arguments: JSON.encode(call.arguments)),
+          ),
+        )
+    end
+  end
+
+  message = Message(role: "assistant", content: JSON.Field.Value(text))
+  finish = done.reason
+  if not calls.empty?
+    message = message.with(tool_calls: JSON.Field.Value(calls))
+    if text.empty?
+      message = message.with(content: JSON.Field.Null)
+    end
+
+    if done.reason != "length"
+      finish = "tool_calls"
+    end
+  end
+
   JSON.from(
     Completed(
       id: ident.id,
       object: "chat.completion",
       created: ident.created,
       model: ident.model,
-      choices: [Choice(index: 0, message: Message(role: "assistant", content: done.text), finish_reason: done.reason)],
+      choices: [Choice(index: 0, message: message, finish_reason: finish)],
       usage: Usage(
         prompt_tokens: ident.prompt_tokens,
         completion_tokens: done.generated.size,

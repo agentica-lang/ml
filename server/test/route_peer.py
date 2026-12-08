@@ -1,12 +1,13 @@
-"""An independent client of the routes of the server tests: plain `http.client` and `json`, nothing of the
-server's own code. It posts one body and prints one line of JSON that the test reads:
+"""An independent client of the Anthropic and chat routes of the server tests: plain `http.client` and `json`, nothing
+of the server's own code. It posts one body and prints one line of JSON that the test reads:
 
     python3 -I test/route_peer.py PORT PATH 'JSON BODY' [Name:Value ...]
 
-`PATH` is `/v1/messages` or `/v1/messages/count_tokens`, and each `Name:Value` is a request header. The line holds
-`status`, `content_type`, `www_authenticate` (empty when absent), and then `json` (the parsed body) for a JSON answer,
-or `events` (a list of `{"event": name, "data": parsed}` in the order they arrived) and `text` (the `text_delta` pieces
-joined) for an event stream. A body that is neither is `raw`. Standard library only.
+`PATH` is `/v1/messages`, `/v1/messages/count_tokens` or `/v1/chat/completions`, and each `Name:Value` is a request
+header. The line holds `status`, `content_type`, `www_authenticate` (empty when absent), and then `json` (the parsed
+body) for a JSON answer, or `events` (a list of `{"event": name, "data": parsed}` in the order they arrived, the data of
+chat's `[DONE]` as that text) and `text` (the `text_delta` pieces of Anthropic's stream, or the `content` deltas of
+chat's, joined) for an event stream. A body that is neither is `raw`. Standard library only.
 """
 
 import http.client
@@ -25,8 +26,22 @@ def events_of(raw):
             elif line.startswith("data:"):
                 data.append(line[len("data:"):].lstrip())
         if data:
-            out.append({"event": name, "data": json.loads("\n".join(data))})
+            joined = "\n".join(data)
+            out.append({"event": name, "data": joined if joined == "[DONE]" else json.loads(joined)})
     return out
+
+
+def pieces(events):
+    """The text of the stream: `text_delta` of Anthropic's events, the `content` of the deltas of chat's chunks."""
+    for e in events:
+        data = e["data"]
+        if data == "[DONE]":
+            continue
+        if e["event"] == "content_block_delta" and data["delta"]["type"] == "text_delta":
+            yield data["delta"]["text"]
+        elif e["event"] is None:
+            for choice in data["choices"]:
+                yield choice["delta"].get("content") or ""
 
 
 def main():
@@ -45,8 +60,7 @@ def main():
     if "text/event-stream" in kind:
         events = events_of(raw)
         out["events"] = events
-        out["text"] = "".join(e["data"]["delta"]["text"] for e in events
-                              if e["event"] == "content_block_delta" and e["data"]["delta"]["type"] == "text_delta")
+        out["text"] = "".join(pieces(events))
     elif "json" in kind:
         out["json"] = json.loads(raw)
     else:
