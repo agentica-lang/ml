@@ -183,7 +183,8 @@ def check_floor(available: Int, need: Int, floor: Int) -> Result[Void]
 end
 
 ## `check_floor` against this machine's `MemAvailable`, with the floor of the environment. A machine whose
-## `/proc/meminfo` cannot be read is not checked.
+## `/proc/meminfo` cannot be read is not checked. `MemAvailable` is the whole machine's: a cgroup limit (a container) is
+## not in it.
 def ensure_floor(need: Int) -> Result[Void]
   floor = try floor_of(System.env("AGENTICA_ML_MEMORY_FLOOR").unwrap_or(""))
   case File.read_text("/proc/meminfo")

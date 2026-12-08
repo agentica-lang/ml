@@ -50,12 +50,33 @@ class Derivations(unittest.TestCase):
         self.assertFalse(probe.faster(1.1, 1.0))
 
 
+class RamRead(unittest.TestCase):
+    def test_no_copy_ends_past_the_buffer_whatever_the_core_count(self):
+        for threads in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12):
+            total, copies = probe.ram_copies(4, threads)
+            for offsets in copies:
+                for at in offsets:
+                    self.assertLessEqual(at + probe.RAM_CHUNK, total, "%d threads" % threads)
+
+    def test_a_read_on_three_and_six_threads_runs(self):
+        for threads in (3, 6):
+            self.assertGreater(probe.ram_rate(threads, 4, passes=2), 0)
+
+
+class Offsets(unittest.TestCase):
+    def test_random_reads_never_repeat_a_slice(self):
+        import random
+        offsets = probe.offsets_of("rand", 64 * probe.MIB, 64 * probe.MIB, random.Random(1))
+        self.assertEqual(len(offsets), 64)
+        self.assertEqual(len(set(offsets)), 64)
+
+
 class Smoke(unittest.TestCase):
     def test_a_tiny_run_prints_the_tables_and_removes_its_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = io.StringIO()
             with redirect_stdout(out):
-                probe.main(["--dir", tmp + "/probe", "--size-gb", "0.0078", "--sample-mb", "4", "--ram-mb", "16",
+                probe.main(["--dir", tmp + "/probe", "--size-gb", "0.0313", "--sample-mb", "4", "--ram-mb", "16",
                             "--no-sweep"])
             text = out.getvalue()
             self.assertIn("random", text)
