@@ -54,6 +54,12 @@ end
 ## `<think>` (`"off"`). `enable_thinking: some(false)` sets effort to `"off"`, and conflicting combinations with
 ## `reasoning_effort` are errors.
 ##
+## `qwen3` (and so `qwen3_moe`) takes `tools` (each a tool as the template reads it, usually `{"type": "function",
+## "function": {"name": ..., "description": ..., "parameters": ...}}`, written with `json.dumps(ensure_ascii=False)`
+## into the `<tools>` of the system turn), the `tool_calls` of an assistant message (written as `<tool_call>` blocks
+## after its text, whose `arguments` are the object's JSON) and `tool` messages (the answers, grouped in one `user`
+## turn of `<tool_response>` blocks). `qwen2` has the same in its own template and takes none of it here.
+##
 ## `qwen2` puts "You are Qwen, created by Alibaba Cloud. You are a helpful assistant." as the system turn when the first
 ## message is not one, and writes every message as it is (a `<think>` in one is text). `qwen3` puts none, and reads an
 ## assistant message as the template does: the text before a `</think>` is its reasoning and the text after it, without
@@ -126,8 +132,11 @@ def apply(
     return lfm3(messages, tools, add_generation_prompt, enable_thinking.unwrap_or(true), preserve_thinking)
   end
 
-  if not tools.empty? or preserve_thinking or messages.any? { |m| lfm3_only?(m) }
-    return error("tools, tool calls, reasoning fields and preserve_thinking are options of lfm3")
+  tooled = model_type == "qwen3"
+  if (not tools.empty? and not tooled) or preserve_thinking or messages.any? { |m| lfm3_only?(m, tooled) }
+    return error(
+      "tools, tool calls, reasoning fields and preserve_thinking are options of lfm3 (tools and calls also of qwen3)",
+    )
   end
 
   if (model_type == "qwen2" or model_type == "idefics3" or model_type == "llama") and enable_thinking == some(false)
@@ -137,9 +146,9 @@ def apply(
   thinking = enable_thinking.unwrap_or(model_type != "qwen3_5")
 
   for m in messages
-    return error("tools are not supported: a message with the role tool") if m.role == "tool"
+    return error("tools are not supported: a message with the role tool") if m.role == "tool" and not tooled
 
-    if m.role != "system" and m.role != "user" and m.role != "assistant"
+    if m.role != "system" and m.role != "user" and m.role != "assistant" and not (tooled and m.role == "tool")
       return error("a message role is system, user or assistant, got #{m.role}")
     end
   end
@@ -151,7 +160,9 @@ def apply(
 
   last_user = last_user_index(messages)
   text = ""
-  if messages[0].role == "system"
+  if not tools.empty?
+    text = tools_turn(messages[0], tools)
+  elsif messages[0].role == "system"
     text = turn("system", messages[0].content)
   elsif model_type == "qwen2"
     text = turn("system", "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.")
@@ -164,10 +175,15 @@ def apply(
       reply = split_reply(m.content)
       if i > last_user and (i == messages.size - 1 or not reply.reasoning.empty?)
         thought = "<think>\n#{strip_newlines(reply.reasoning)}\n</think>\n\n"
-        text = text + "<|im_start|>assistant\n#{thought}#{trim_start(reply.content)}<|im_end|>\n"
+        text = (
+          text +
+          "<|im_start|>assistant\n#{thought}#{trim_start(reply.content)}#{call_blocks(m, reply.content)}<|im_end|>\n"
+        )
       else
-        text = text + turn("assistant", reply.content)
+        text = text + "<|im_start|>assistant\n#{reply.content}#{call_blocks(m, reply.content)}<|im_end|>\n"
       end
+    elsif m.role == "tool"
+      text = text + tool_turn(messages, i)
     else
       text = text + turn(m.role, m.content)
     end
@@ -187,7 +203,65 @@ private
 
 CONTINUE_TAG = "CONTINUE_FINAL_MESSAGE_TAG "
 
-def lfm3_only?(m: Message) -> Bool = m.thinking.some? or not m.tool_calls.empty? or not m.tool_call_id.empty?
+TOOLS_HEAD = (
+  "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with " +
+  "function signatures within <tools></tools> XML tags:\n<tools>"
+)
+
+TOOLS_TAIL = (
+  "\n</tools>\n\nFor each function call, return a json object with function name and arguments within " +
+  "<tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n" +
+  "</tool_call>"
+)
+
+def lfm3_only?(m: Message, tooled: Bool) -> Bool
+  return m.thinking.some? if tooled
+  m.thinking.some? or not m.tool_calls.empty? or not m.tool_call_id.empty?
+end
+
+## The system turn of qwen3 with `tools`: the system message, if `first` is one, then the tools and how to call them.
+def tools_turn(first: Message, tools: List[Map[String, JSON.Value]]) -> String
+  head = ""
+  if first.role == "system"
+    head = first.content + "\n\n"
+  end
+
+  lines = tools.map { |t| "\n" + Pyjson.dumps(JSON.object(t)) }.join("")
+  "<|im_start|>system\n#{head}#{TOOLS_HEAD}#{lines}#{TOOLS_TAIL}<|im_end|>\n"
+end
+
+## The `<tool_call>` blocks that follow the text of an assistant message of qwen3, the first after a line break only
+## when there is text.
+def call_blocks(m: Message, content: String) -> String
+  text = ""
+  for i in 0...m.tool_calls.size
+    if i > 0 or not content.empty?
+      text = text + "\n"
+    end
+
+    call = m.tool_calls[i]
+    arguments = Pyjson.dumps(JSON.object(call.arguments))
+    text = text + "<tool_call>\n{\"name\": \"#{call.name}\", \"arguments\": #{arguments}}\n</tool_call>"
+  end
+
+  text
+end
+
+## A `tool` message of qwen3: one `<tool_response>` in the `user` turn that the first of a run of them opens and the
+## last closes.
+def tool_turn(messages: List[Message], i: Int) -> String
+  text = ""
+  if i == 0 or messages[i - 1].role != "tool"
+    text = "<|im_start|>user"
+  end
+
+  text = text + "\n<tool_response>\n#{messages[i].content}\n</tool_response>"
+  if i == messages.size - 1 or messages[i + 1].role != "tool"
+    text = text + "<|im_end|>\n"
+  end
+
+  text
+end
 
 def llama(messages: List[Message], add_generation_prompt: Bool) -> Result[String]
   text = "<|begin_of_text|>"

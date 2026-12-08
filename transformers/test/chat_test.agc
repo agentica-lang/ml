@@ -157,6 +157,38 @@ def test_the_text_is_that_of_the_template_of_lfm3() -> Result[Void]
   ok()
 end
 
+## The template of Qwen3 with tools, tool calls and tool answers (`chat_tools_golden.py`, rendered by Jinja2 from the
+## `tokenizer_config.json` of `Qwen/Qwen3-0.6B`), in the form Hugging Face takes them.
+def test_the_text_is_that_of_the_template_of_qwen3_with_tools() -> Result[Void]
+  golden = try JSON.parse(try File.read_text("test/fixtures/chat_tools_golden.json"))
+  cases = try JSON.list(try JSON.get(golden, "cases"))
+  try Test.eq(cases.size, 19)
+  for c in cases
+    messages = try messages_of(try JSON.list(try JSON.get(c, "messages")))
+    tools: List[Map[String, JSON.Value]] = []
+    if given(c, "tools").some?
+      tools = try tools_of(try JSON.list(given(c, "tools").unwrap!))
+    end
+
+    thinking: Optional[Bool] = none
+    if given(c, "enable_thinking").some?
+      thinking = some(try JSON.bool(given(c, "enable_thinking").unwrap!))
+    end
+
+    made = try Chat.apply(
+      "qwen3_moe",
+      messages,
+      try JSON.bool(try JSON.get(c, "add_generation_prompt")),
+      thinking,
+      tools,
+    )
+
+    try Test.eq(made, try JSON.string(try JSON.get(c, "text")))
+  end
+
+  ok()
+end
+
 ## Left alone, `enable_thinking` is what each template does when it is not told: Qwen3 thinks (the Qwen3.5 golden has
 ## the cases of `none` for its template).
 def test_the_default_of_enable_thinking_is_that_of_the_template() -> Result[Void]
@@ -194,13 +226,17 @@ def test_what_the_templates_do_not_cover_is_an_error() -> Result[Void]
   try Test.error?(Chat.apply("qwen3", []))
   try Test.error?(Chat.apply("mistral", hi))
   try Test.error?(Chat.apply("qwen2", hi, true, some(false)))
-  try Test.error?(Chat.apply("qwen3", hi + [Chat.Message(role: "tool", content: "42")]))
+  try Test.error?(Chat.apply("qwen2", hi + [Chat.Message(role: "tool", content: "42")]))
   Test.error?(Chat.apply("qwen3", hi + [Chat.Message(role: "narrator", content: "42")]))
 end
 
 def test_what_only_lfm3_reads_is_an_error_for_the_others() -> Result[Void]
   hi = [Chat.Message(role: "user", content: "Hi")]
-  try Test.error?(Chat.apply("qwen3", hi, true, none, [{"name": JSON.from("f")}]))
+  try Test.error?(Chat.apply("qwen2", hi, true, none, [{"name": JSON.from("f")}]))
+  try Test.error?(
+    Chat.apply("qwen2", [Chat.Message(role: "assistant", content: "", tool_calls: [Chat.ToolCall(name: "f")])]),
+  )
+
   try Test.error?(Chat.apply("qwen3", hi, true, none, [], true))
   try Test.error?(Chat.apply("qwen3_5", [Chat.Message(role: "user", content: "Hi", thinking: some("t"))]))
   try Test.error?(Chat.apply("lfm3", []))
