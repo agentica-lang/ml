@@ -9,6 +9,7 @@ HOME = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 CARD = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
 BLOCKS = 28
 MB = 1000000
+MEMINFO = "MemTotal:       12000000 kB\nMemFree:          500000 kB\nMemAvailable:    6000000 kB\nBuffers: 1 kB\n"
 
 ## On a Vulkan device the blocks from the `n`th on are on the CPU; with `none`, or on any other backend, they stay.
 def test_the_blocks_from_n_on_are_on_the_cpu_under_a_vulkan_device() -> Result[Void]
@@ -185,5 +186,57 @@ def test_the_footprint_counts_the_tensors_of_each_block_the_table_and_the_head()
     try Test.eq(got.blocks, [(12 + 4) * 4, (24 + 4) * 4])
     try Test.eq(got.head, 10 * 4 * 4 + 4 * 4)
     Test.eq(got.tied, true)
+  end
+end
+
+## The memory a model keeps in the host: its blocks, its table, and its head when the head is not the table.
+def test_resident_counts_the_head_only_when_it_is_not_the_table() -> Result[Void]
+  try Test.eq(Placement.resident(sizes(false)), 570 * MB)
+  Test.eq(Placement.resident(sizes(true)), 540 * MB)
+end
+
+## `MemAvailable` is read in bytes from the text of `/proc/meminfo`, and a text without it gives `none`.
+def test_available_memory_is_read_from_meminfo() -> Result[Void]
+  try Test.eq(Placement.available_bytes(MEMINFO), some(6000000 * 1024))
+  try Test.eq(Placement.available_bytes("MemTotal: 1 kB\nMemFree: 1 kB\n"), none)
+  Test.eq(Placement.available_bytes("MemAvailable: lots kB\n"), none)
+end
+
+## A start that leaves `floor` bytes free or more passes; one that leaves less is refused with the code of the floor.
+def test_a_start_that_would_break_the_floor_is_refused_with_its_code() -> Result[Void]
+  try Test.eq(Placement.check_floor(6000 * MB, 4500 * MB, 1500 * MB), ok())
+  try Test.eq(Placement.check_floor(6000 * MB, 0, 6000 * MB), ok())
+  case Placement.check_floor(6000 * MB, 4501 * MB, 1500 * MB)
+    ok(_) -> return error("a start that leaves 1499 MB free passed a floor of 1500 MB")
+    error(e) -> try Test.assert(e.message.start_with?(Placement.MEMORY_FLOOR_CODE), e.message)
+  end
+
+  ok()
+end
+
+## The floor is `AGENTICA_ML_MEMORY_FLOOR` bytes, 1.5 GB when it is empty, and a bad value is an error naming it.
+def test_the_floor_of_the_environment_is_a_number_of_bytes() -> Result[Void]
+  try Test.eq(Placement.floor_of(""), ok(Placement.MEMORY_FLOOR_BYTES))
+  try Test.eq(Placement.floor_of("2000000000"), ok(2000000000))
+  try Test.eq(Placement.floor_of("0"), ok(0))
+  case Placement.floor_of("-1")
+    ok(_) -> return error("a negative floor passed")
+    error(e) -> try Test.assert(e.message.include?("AGENTICA_ML_MEMORY_FLOOR"), e.message)
+  end
+
+  case Placement.floor_of("lots")
+    ok(_) -> return error("a floor of words passed")
+    error(e) -> try Test.assert(e.message.include?("whole number"), e.message)
+  end
+
+  ok()
+end
+
+## Against this machine: a start that needs nothing passes, one that needs more than all memory is refused.
+def test_ensure_floor_reads_this_machine() -> Result[Void]
+  try Test.eq(Placement.ensure_floor(0), ok())
+  case Placement.ensure_floor(1000000000000000)
+    ok(_) -> error("a start of a petabyte passed")
+    error(e) -> Test.assert(e.message.start_with?(Placement.MEMORY_FLOOR_CODE), e.message)
   end
 end

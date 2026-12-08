@@ -1,0 +1,363 @@
+"""Machine probe (ml#632): what this machine can read and compute, before any code streams weights from disk.
+
+It measures, on a test file of its own that it removes at the end:
+
+- sequential and random 1 MiB reads at queue depths 1, 8 and 16, buffered (cold: the file's pages are dropped with
+  `posix_fadvise(DONTNEED)` first) and with `O_DIRECT` (no page cache at all);
+- reads of a mapped file the way the experts of a layer are read: page faults by one thread and by one thread per
+  physical core, against `madvise(MADV_WILLNEED)` on all the slices of a layer first;
+- RAM read GB/s with one thread per physical core;
+- the CPU expert product on ggml for each thread count (`tensor/tools/expert_sweep.agc`, one process per count), and the
+  fewest threads within 2% of the fastest.
+
+Then it prints a table and the seconds per token of Qwen3-30B-A3B Q4_K_M that those rates give. The result tells whether
+parallel 1 MiB reads beat page-fault reads (ml#633 is worth building) or plain mmap is enough.
+
+It changes no system setting: no `drop_caches`, no sysctl. Standard library only, Linux.
+
+    CAP=3G ~/.cache/coordinator/capped.sh python3 tools/machine_probe.py [--size-gb 2] [--dir DIR] [--no-sweep]
+
+The sweep needs `agentica` and the ggml engine in the environment (`eval "$(sh tensor/tools/build-engine.sh | grep
+'^export ')"`); without them it is skipped and said so.
+"""
+
+import argparse
+import ctypes
+import mmap
+import os
+import random
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MIB = 1 << 20
+GB = 1e9
+DEFAULT_DIR = Path.home() / ".cache" / "agentica-ml" / "probe"
+DEPTHS = (1, 8, 16)
+# The slices that a layer reads for one token: 8 experts of 3 projections.
+LAYER_SLICES = 24
+REPEATS = 3
+
+# One token of Qwen3-30B-A3B Q4_K_M (ml#628): 48 layers, 8 of 128 experts each; gate and up are Q4_K and down Q6_K
+# (768 x 2048 values), and the rest of the model (attention, routers, embedding, head) is about 0.75 GB read from RAM.
+LAYERS = 48
+EXPERTS_PER_TOKEN = 8
+EXPERT_Q4_K_BYTES = 768 * 2048 // 256 * 144
+EXPERT_Q6_K_BYTES = 768 * 2048 // 256 * 210
+EXPERT_BYTES_PER_TOKEN = LAYERS * EXPERTS_PER_TOKEN * (2 * EXPERT_Q4_K_BYTES + EXPERT_Q6_K_BYTES)
+SHARED_BYTES_PER_TOKEN = 750_000_000
+# The share of the experts that the page cache keeps on a 12 GB machine (4 to 5 of 17.5 GB), the ml#628 plan's figure.
+CACHED_FRACTION = 0.25
+# A method of reading beats another when it is this much faster (the noise of cold disk reads).
+NOISE = 1.2
+
+
+def physical_cores(cpuinfo: str, logical: int) -> int:
+    """The physical cores of `/proc/cpuinfo` (distinct `physical id` and `core id`), `logical` when it lists none."""
+    cores, physical = set(), None
+    for line in cpuinfo.splitlines():
+        key, _, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if key == "physical id":
+            physical = value
+        elif key == "core id":
+            cores.add((physical, value))
+    return len(cores) or logical
+
+
+def pick_threads(ms_by_threads: dict, tolerance: float = 0.02) -> int:
+    """The fewest threads whose time is within `tolerance` of the fastest."""
+    best = min(ms_by_threads.values())
+    return min(n for n, ms in ms_by_threads.items() if ms <= best * (1 + tolerance))
+
+
+def token_seconds(read_rate: float, ram_rate: float, compute_s: float | None, cached: float) -> dict:
+    """Seconds for one token: the experts that the page cache does not hold come from disk at `read_rate` (bytes/s),
+    the experts' product takes `compute_s` (read from RAM; `ram_rate` stands in when it was not measured) and the
+    shared part of the model is read from RAM."""
+    disk = EXPERT_BYTES_PER_TOKEN * (1 - cached) / read_rate
+    compute = EXPERT_BYTES_PER_TOKEN / ram_rate if compute_s is None else compute_s
+    shared = SHARED_BYTES_PER_TOKEN / ram_rate
+    return {"disk": disk, "compute": compute, "shared": shared, "total": disk + compute + shared}
+
+
+def faster(rate: float, other: float, margin: float = NOISE) -> bool:
+    return rate > other * margin
+
+
+def median_rate(run, repeats: int = REPEATS) -> float:
+    return statistics.median(run() for _ in range(repeats))
+
+
+class TestFile:
+    """The file the disk reads use: random bytes, written and synced, outside the repository, removed at the end."""
+
+    def __init__(self, directory: Path, size: int):
+        self.directory, self.size = directory, size
+        self.path = directory / ("probe-%d.bin" % os.getpid())
+        self.made_directory = False
+
+    def __enter__(self):
+        if not self.directory.exists():
+            self.directory.mkdir(parents=True)
+            self.made_directory = True
+        free = os.statvfs(self.directory)
+        if free.f_bavail * free.f_frsize < self.size * 1.1:
+            raise SystemExit("probe: %s has less than %d MiB free" % (self.directory, self.size * 1.1 // MIB))
+        block = os.urandom(MIB)
+        with open(self.path, "wb") as f:
+            for i in range(self.size // MIB):
+                f.write(block[i % 251:] + block[: i % 251])
+            f.flush()
+            os.fsync(f.fileno())
+        self.drop()
+        return self
+
+    def __exit__(self, *_):
+        self.path.unlink(missing_ok=True)
+        if self.made_directory:
+            try:
+                self.directory.rmdir()
+            except OSError:
+                pass
+
+    def drop(self):
+        """Drops this file's pages from the page cache (its own pages only)."""
+        fd = os.open(self.path, os.O_RDONLY)
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
+
+
+def offsets_of(pattern: str, size: int, total: int, rng: random.Random) -> list:
+    """The 1 MiB-aligned offsets of `total` bytes of reads: in order, or at random places."""
+    count = min(total, size) // MIB
+    if pattern == "seq":
+        return [i * MIB for i in range(count)]
+    return [rng.randrange(size // MIB) * MIB for _ in range(count)]
+
+
+def read_rate(test: TestFile, pattern: str, direct: bool, depth: int, total: int) -> float:
+    """Bytes per second of `depth` threads reading 1 MiB at a time (a queue depth of `depth`), from a cold file."""
+    offsets = offsets_of(pattern, test.size, total, random.Random(7))
+    if not direct:
+        test.drop()
+    fd = os.open(test.path, os.O_RDONLY | (os.O_DIRECT if direct else 0))
+    # Ranges of the list are taken in order by whichever thread is free; a lock-free counter would race.
+    taken, lock = [0], threading.Lock()
+
+    def worker():
+        buf = mmap.mmap(-1, MIB)  # page aligned, as O_DIRECT needs
+        while True:
+            with lock:
+                i = taken[0]
+                taken[0] += 1
+            if i >= len(offsets):
+                return
+            if os.preadv(fd, [buf], offsets[i]) != MIB:
+                raise OSError("short read at %d" % offsets[i])
+
+    try:
+        start = time.perf_counter()
+        with ThreadPoolExecutor(depth) as pool:
+            for f in [pool.submit(worker) for _ in range(depth)]:
+                f.result()
+        return len(offsets) * MIB / (time.perf_counter() - start)
+    finally:
+        os.close(fd)
+
+
+def mapped_rate(test: TestFile, mode: str, threads: int, groups: int) -> float:
+    """Bytes per second of reading `groups` layers of `LAYER_SLICES` random 1 MiB slices of a mapped cold file: each
+    thread copies a slice, which faults its pages in (`mode` `fault`), or all the slices of the layer are first named
+    to the kernel with `MADV_WILLNEED` and then copied (`willneed`)."""
+    rng = random.Random(11)
+    test.drop()
+    fd = os.open(test.path, os.O_RDONLY)
+    mm = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+    base = ctypes.addressof(ctypes.c_char.from_buffer(mm))
+    local = threading.local()
+
+    def copy(offset):
+        if not hasattr(local, "buf"):
+            local.buf = ctypes.create_string_buffer(MIB)
+        ctypes.memmove(local.buf, base + offset, MIB)  # without the GIL, so the threads fault in parallel
+
+    try:
+        spent = 0.0
+        with ThreadPoolExecutor(threads) as pool:
+            for _ in range(groups):
+                layer = [rng.randrange(test.size // MIB) * MIB for _ in range(LAYER_SLICES)]
+                start = time.perf_counter()
+                if mode == "willneed":
+                    for offset in layer:
+                        mm.madvise(mmap.MADV_WILLNEED, offset, MIB)
+                list(pool.map(copy, layer))
+                spent += time.perf_counter() - start
+        return groups * LAYER_SLICES * MIB / spent
+    finally:
+        del base
+        local.__dict__.clear()
+        try:
+            mm.close()
+        except BufferError:
+            pass
+        os.close(fd)
+
+
+def ram_rate(threads: int, megabytes: int, passes: int = 4) -> float:
+    """Bytes per second that `threads` threads read from RAM (a copy into a small buffer that stays in the cache), the
+    first pass dropped."""
+    per_thread = megabytes * MIB // threads
+    src = ctypes.create_string_buffer(per_thread * threads)
+    ctypes.memset(src, 1, len(src))  # touches every page: an untouched one is the shared zero page
+    chunk = 256 * 1024
+
+    def worker(i, _):
+        dst = ctypes.create_string_buffer(chunk)
+        for at in range(i * per_thread, (i + 1) * per_thread, chunk):
+            ctypes.memmove(dst, ctypes.addressof(src) + at, chunk)
+
+    rates = []
+    with ThreadPoolExecutor(threads) as pool:
+        for p in range(passes):
+            start = time.perf_counter()
+            list(pool.map(worker, range(threads), range(threads)))
+            if p:
+                rates.append(per_thread * threads / (time.perf_counter() - start))
+    return statistics.median(rates)
+
+
+def write_expert_file(path: Path, experts: int = 128, rows: int = 768, inner: int = 2048):
+    """Random Q4_K blocks with valid scales (a gate or up projection of one layer), for the sweep."""
+    blocks = experts * rows * inner // 256
+    data = bytearray(os.urandom(blocks * 144))
+    for at, byte in enumerate([0x66, 0x1C, 0x66, 0x1C]):  # d and dmin: fp16 0x1C66, about 0.0003
+        data[at::144] = bytes([byte]) * blocks
+    path.write_bytes(data)
+    return experts, rows, inner
+
+
+def expert_sweep(directory: Path, logical: int, iterations: int = 30):
+    """Milliseconds per expert product (8 of 128 experts, Q4_K, one token) for each thread count, or the reason it was
+    not measured."""
+    root = Path(__file__).resolve().parent.parent / "tensor"
+    script = root / "tools" / "expert_sweep.agc"
+    file = directory / ("experts-%d.bin" % os.getpid())
+    try:
+        shape = write_expert_file(file)
+        out = {}
+        for n in range(1, logical + 1):
+            env = dict(os.environ, TENSOR_THREADS=str(n), TENSOR_REQUIRE_GGML="1")
+            run = subprocess.run(["agentica", str(script), str(file), *map(str, shape), str(iterations)],
+                                 cwd=root, env=env, capture_output=True, text=True, timeout=300)
+            lines = [l for l in run.stdout.splitlines() if l.startswith("ms=")]
+            if run.returncode or not lines:
+                return None, "expert_sweep.agc failed for %d threads: %s" % (n, (run.stderr or run.stdout)[-200:])
+            out[n] = float(lines[-1][3:])
+        return out, None
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "cannot run agentica: %s" % e
+    finally:
+        file.unlink(missing_ok=True)
+
+
+def gbs(x):
+    return "n/a" if x is None else "%.2f" % (x / GB)
+
+
+def table(rows, header):
+    widths = [max(len(str(r[i])) for r in [header] + rows) for i in range(len(header))]
+    line = lambda r: "  ".join(str(c).ljust(w) for c, w in zip(r, widths))
+    return "\n".join([line(header), line(["-" * w for w in widths])] + [line(r) for r in rows])
+
+
+def measure_disk(test: TestFile, total: int):
+    rates = {}
+    for pattern in ("seq", "rand"):
+        for direct in (False, True):
+            for depth in DEPTHS:
+                try:
+                    rates[pattern, direct, depth] = median_rate(lambda: read_rate(test, pattern, direct, depth, total))
+                except OSError:
+                    rates[pattern, direct, depth] = None  # O_DIRECT is not offered by this file system
+    return rates
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="where the test file goes (outside the repository)")
+    ap.add_argument("--size-gb", type=float, default=2.0, help="size of the test file")
+    ap.add_argument("--sample-mb", type=int, default=512, help="bytes read by each disk measurement")
+    ap.add_argument("--ram-mb", type=int, default=1024, help="bytes the RAM measurement reads in a pass")
+    ap.add_argument("--no-sweep", action="store_true", help="skip the CPU expert thread sweep")
+    ap.add_argument("--cached", type=float, default=CACHED_FRACTION, help="share of the experts the page cache holds")
+    args = ap.parse_args(argv)
+    if Path(__file__).resolve().parent.parent in args.dir.resolve().parents:
+        raise SystemExit("probe: the test file goes outside the repository")
+
+    logical = os.cpu_count() or 1
+    cores = physical_cores(Path("/proc/cpuinfo").read_text(), logical)
+    size = int(args.size_gb * (1 << 30)) // MIB * MIB
+    total = args.sample_mb * MIB
+    print("probe: %d logical CPUs, %d physical cores; test file %d MiB in %s (removed at the end)"
+          % (logical, cores, size // MIB, args.dir))
+    print("cold = the file's own pages dropped with posix_fadvise(DONTNEED) first; direct = O_DIRECT, no page cache\n")
+
+    with TestFile(args.dir, size) as test:
+        disk = measure_disk(test, total)
+        groups = max(total // (LAYER_SLICES * MIB), 2)
+        mapped = {
+            "page faults, 1 thread": median_rate(lambda: mapped_rate(test, "fault", 1, groups)),
+            "page faults, %d threads" % cores: median_rate(lambda: mapped_rate(test, "fault", cores, groups)),
+            "MADV_WILLNEED then %d threads" % cores: median_rate(lambda: mapped_rate(test, "willneed", cores, groups)),
+        }
+        ram = ram_rate(cores, args.ram_mb)
+        sweep, why = (None, "skipped by --no-sweep") if args.no_sweep else expert_sweep(args.dir, logical)
+
+    rows = []
+    for pattern, name in (("seq", "sequential"), ("rand", "random")):
+        for direct, how in ((False, "buffered, cold"), (True, "O_DIRECT")):
+            rows.append([name, how] + [gbs(disk[pattern, direct, d]) for d in DEPTHS])
+    print(table(rows, ["1 MiB reads", "cache", "QD 1 GB/s", "QD 8 GB/s", "QD 16 GB/s"]))
+    print()
+    print(table([[k, gbs(v)] for k, v in mapped.items()], ["mapped file, %d slices of 1 MiB per layer" % LAYER_SLICES, "GB/s"]))
+    print("\nRAM read, %d threads (one per physical core): %s GB/s" % (cores, gbs(ram)))
+
+    compute_s = None
+    if sweep:
+        best = pick_threads(sweep)
+        print("\nexpert product, 8 of 128 experts, Q4_K (ms by threads): " +
+              ", ".join("%d: %.2f" % (n, ms) for n, ms in sweep.items()))
+        print("fewest threads within 2%% of the fastest: %d (TENSOR_THREADS=%d)" % (best, best))
+        compute_s = sweep[best] / 1000 * 3 * LAYERS  # three projections in each of the layers
+    else:
+        print("\nexpert thread sweep: %s; the experts' time is taken at the RAM rate" % why)
+
+    pf = mapped["page faults, %d threads" % cores]
+    wn = mapped["MADV_WILLNEED then %d threads" % cores]
+    par = disk["rand", False, 16]
+    methods = [("page faults, %d threads" % cores, pf), ("MADV_WILLNEED, %d threads" % cores, wn),
+               ("1 MiB reads, buffered, QD 16", par)]
+    rows = []
+    for name, rate in methods:
+        cold = token_seconds(rate, ram, compute_s, 0.0)
+        warm = token_seconds(rate, ram, compute_s, args.cached)
+        rows.append([name, gbs(rate), "%.2f" % cold["total"], "%.2f" % warm["total"], "%.2f" % (1 / warm["total"])])
+    print("\nQwen3-30B-A3B Q4_K_M, one token: %.2f GB of experts and %.2f GB of shared weights"
+          % (EXPERT_BYTES_PER_TOKEN / GB, SHARED_BYTES_PER_TOKEN / GB))
+    print(table(rows, ["cold experts read by", "GB/s", "s/token, none cached", "s/token, %d%% cached" % (args.cached * 100),
+                       "tok/s"]))
+    print("\nRead-ahead of the experts of a layer (ml#633, MADV_WILLNEED) over page faults: %.2fx, %s"
+          % (wn / pf, "worth building" if faster(wn, pf) else "within the noise (%.0f%%): plain mmap is enough" % ((NOISE - 1) * 100)))
+    print("Explicit 1 MiB reads at QD 16 over page faults: %.2fx, %s"
+          % (par / pf, "faster" if faster(par, pf) else "within the noise"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
