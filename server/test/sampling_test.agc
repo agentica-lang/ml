@@ -70,23 +70,11 @@ def test_values_out_of_range_are_400s_that_name_the_field() -> Result[Void]
   end
 end
 
-## A run that keeps no cache per sequence (a `--kv-blocks` pool) cannot draw: the request is a 400 that says why, and
-## never an answer that ignores the field.
-def test_a_run_without_a_cache_per_sequence_refuses_to_draw() -> Result[Void]
-  Replicas.with_chat do |dir|
-    limits = Serving.Limits(max_active: 2, max_batch: 2, kv_blocks: 16, kv_block_size: 4)
-    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits)
-    port = Server.local_port(running)
-    result = refusals(
-      port,
-      "/v1/chat/completions",
-      [["\"temperature\":0.7", "not supported by this run"], ["\"top_k\":5", "not supported by this run"]],
-      "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]",
-    )
-
-    try Server.stop(running)
-    result
-  end
+## A run over a paged pool (`--kv-blocks`) takes a draw: the sampled sequence keeps a cache of its own beside the
+## pool, so the request answers 200 where the scheduler would otherwise have refused it.
+def test_a_pool_run_takes_a_draw() -> Result[Void]
+  limits = Serving.Limits(max_active: 2, max_batch: 2, kv_blocks: 16, kv_block_size: 4)
+  with_server(limits, ->(port: Int) { drawn_over_pool(port) })
 end
 
 ## Without `stream: true` the answer is one JSON body: a `chat.completion` whose text is what the stream of the same
@@ -161,6 +149,13 @@ def refusals(port: Int, path: String, cases: List[List[String]], rest: String) -
     try Test.assert(text.include?(c[1]), "#{c[0]} gave #{text}, without #{c[1]}")
   end
 
+  ok()
+end
+
+def drawn_over_pool(port: Int) -> Result[Void]
+  answer = try posted(port, chat_body("hi", 1, "\"temperature\":0.7,\"seed\":5"))
+  try Test.eq(try finish_of(answer), "length")
+  try Test.assert(!(try content_of(answer)).empty?, "the answer is empty")
   ok()
 end
 
@@ -309,8 +304,7 @@ def finish_of(answer: JSON.Value) -> Result[String]
   (try (try (try answer.get("choices")).at(0)).get("finish_reason")).string
 end
 
-## The routes over `serving`, which takes any draw (`samples`), with real Bond and HTTP around it and the tokenizer of the
-## fixture: `check` run against its port.
+## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against its port.
 def with_scripted(dir: String, serving: Serving.Server, check: Fn[Int, Result[Void]]) -> Result[Void]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
   inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", 64, 128, 512)
@@ -335,7 +329,6 @@ def scripted(text: String, seen: Channel[Serving.Submit]) -> Serving.Server
     metrics: metrics,
     inbox_rejected: rejected,
     prepared: Channel.new(1),
-    samples: true,
   )
 end
 

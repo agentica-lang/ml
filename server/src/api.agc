@@ -421,7 +421,7 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   return Bond.bad_request("n is not supported: this server answers once") if body.n.some?
 
   parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
-  options = try generation(api, body.temperature, body.top_p, body.top_k, body.seed, try stop_list(parsed))
+  options = try generation(body.temperature, body.top_p, body.top_k, body.seed, try stop_list(parsed))
 
   policy = policy_of(api)
   max_tokens = api.inference.default_max_tokens
@@ -487,7 +487,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     none -> nil
   end
 
-  options = try generation(api, body.temperature, body.top_p, body.top_k, body.seed, [])
+  options = try generation(body.temperature, body.top_p, body.top_k, body.seed, [])
   policy = policy_of(api)
   max_tokens = api.inference.default_max_tokens
   case Completion.budget("max_output_tokens", body.max_output_tokens, policy)
@@ -561,9 +561,8 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 # How a request draws and where it stops, checked (`Completion.options`): a 400 that names the field when a value is
-# out of its range, and when it asks to draw of a run that cannot (`Inference.samples`). `seed` is fresh when absent.
+# out of its range. `seed` is fresh when absent.
 def generation(
-  api: Api,
   temperature: Optional[Float],
   top_p: Optional[Float],
   top_k: Optional[Int],
@@ -571,14 +570,7 @@ def generation(
   stop: List[String],
 ) -> Result[Completion.Options]
   fresh = Completion.seed_from(OpenSSL.Random.random_bytes(4))
-  options = try named(Completion.options(temperature, top_p, top_k, seed, stop, fresh))
-  if options.sampling.some? and not api.inference.samples
-    return Bond.bad_request(
-      "temperature, top_p and top_k are not supported by this run: it keeps no cache per sequence (--kv-blocks, a draft model, XLA slots or lanes), so every answer is greedy",
-    )
-  end
-
-  ok(options)
+  named(Completion.options(temperature, top_p, top_k, seed, stop, fresh))
 end
 
 # `stop` of the parsed body: a text or a list of texts, none when absent or null.

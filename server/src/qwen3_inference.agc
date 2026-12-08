@@ -58,7 +58,6 @@ def from_servers(
     encode: ->(text: String) { Bpe.encode(tok, text) },
     decode: ->(ids: List[Int]) { Bpe.decode(tok, ids) },
     special_text: ->(turns: List[Inference.Turn]) { special_text(tok, turns) },
-    samples: servers.all? { |s| s.samples },
     submit: ->(prompt: List[Int], max_tokens: Int, sampling: Optional[Sample.Sampling], reply: Inference.Reply) {
       submit(servers, placed, ends, prompt, max_tokens, sampling, reply)
     },

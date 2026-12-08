@@ -278,11 +278,11 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   beside any other requests, because the scheduler steps a sampled sequence over its own cache with a generator of its
   own and never in a shared batch (greedy sequences keep sharing graphs; a sampled one costs a graph step of its own
   per token). A value out of its range is a 400 that names the field.
-- A run that keeps no cache per sequence cannot draw, and answers a request that names a draw with a 400 that says so,
-  never with a greedy answer: `--kv-blocks`, `--draft-model`, and on XLA the slot cache and the lane (`--max-batch` of 2
-  or more, or a lone sequence). Phase 1 of ml#636 wires the draw on the host (`Generate.step_sampled`); XLA can draw in
-  the graph (`Generate.step_draw`) and that path is not wired into the scheduler yet. `Inference.samples` and
-  `Serving.sampling?` give the rule.
+- Every run takes a draw (the plain one, `--kv-blocks`, `--draft-model`, the XLA slots and lanes): the scheduler keeps a
+  sampled sequence apart from the shared graphs, the pool blocks, the slots, the lanes and the draft (see
+  `transformers/DESIGN.md`). It holds a cache of its own beside the pool's, which `--kv-blocks` does not count. One
+  limit is left: a sampled step runs the `top K` head, which no warm-up compiles, so a server that sealed its plans
+  (`--warm-context`) answers a request that draws with a 503 `plan_not_warmed`, as for any step whose plan is missing.
 - `stop` (chat route only; the OpenAI Responses API has none, so `/v1/responses` refuses it) is a text or a list of up
   to four non-empty texts. The answer ends where the first of them appears in the decoded text, whichever tokens it
   spans: the stop text is not part of the answer, `finish_reason` is `stop`, the usage counts the tokens generated up to
