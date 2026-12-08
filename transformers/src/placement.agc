@@ -5,6 +5,12 @@ import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
 
+## The code of the error of a start that would leave less memory than the floor.
+MEMORY_FLOOR_CODE = "ML-MEMORY-FLOOR"
+
+## The bytes of `MemAvailable` that a start leaves free when `AGENTICA_ML_MEMORY_FLOOR` is not set.
+MEMORY_FLOOR_BYTES = 1500000000
+
 ## Where the embedding table is, and the head with the final norm.
 struct Placement
   table: Tensor.Backend
@@ -124,6 +130,73 @@ def budget(free: Int, reserve: Int, cap: Optional[Int]) -> Int
 
   return 0 if room < 0
   room
+end
+
+## What a model keeps in host memory, in bytes: its blocks, its table, and its head unless the head is the table.
+def resident(footprint: Footprint) -> Int
+  total = footprint.table
+  for b in footprint.blocks
+    total = total + b
+  end
+
+  return total if footprint.tied
+  total + footprint.head
+end
+
+## `MemAvailable` of the text of `/proc/meminfo`, in bytes, `none` when it has no such line. It is what the kernel can
+## give without swapping, the page cache that it would drop included; a driver's free figure is not (an iGPU shares
+## this memory).
+def available_bytes(meminfo: String) -> Optional[Int]
+  for line in meminfo.split("\n")
+    if line.start_with?("MemAvailable:")
+      words = line.split(" ").select { |w| !w.empty? }
+      if words.size >= 2
+        case words[1].to_i
+          ok(kb) -> return some(kb * 1024)
+          error(_) -> return none
+        end
+      end
+    end
+  end
+
+  none
+end
+
+## The floor of `AGENTICA_ML_MEMORY_FLOOR` (a whole number of bytes, 0 or more): `MEMORY_FLOOR_BYTES` when `text` is empty.
+def floor_of(text: String) -> Result[Int]
+  return ok(MEMORY_FLOOR_BYTES) if text == ""
+  case text.to_i
+    ok(n) ->
+      return error("AGENTICA_ML_MEMORY_FLOOR is 0 or more, got #{text}") if n < 0
+      ok(n)
+    error(_) -> error("AGENTICA_ML_MEMORY_FLOOR is a whole number of bytes, got #{text}")
+  end
+end
+
+## An error with `MEMORY_FLOOR_CODE` when `need` is negative, or when taking `need` bytes of the `available` ones would leave less than `floor`.
+def check_floor(available: Int, need: Int, floor: Int) -> Result[Void]
+  return error("#{MEMORY_FLOOR_CODE}: the bytes a start takes are 0 or more, got #{need}") if need < 0
+  return ok() if available - need >= floor
+  error(
+    "#{MEMORY_FLOOR_CODE}: starting takes #{need} bytes of host memory, #{available} are available and #{floor} must " +
+    "stay free (AGENTICA_ML_MEMORY_FLOOR); a smaller model, a smaller cache or `layers_on_device` leave more",
+  )
+end
+
+## `check_floor` against this machine's `MemAvailable`, with the floor of the environment. A machine whose
+## `/proc/meminfo` cannot be read is not checked. `MemAvailable` is the whole machine's: a cgroup limit (a container) is
+## not in it.
+def ensure_floor(need: Int) -> Result[Void]
+  floor = try floor_of(System.env("AGENTICA_ML_MEMORY_FLOOR").unwrap_or(""))
+  case File.read_text("/proc/meminfo")
+    ok(text) ->
+      case available_bytes(text)
+        some(available) -> check_floor(available, need, floor)
+        none -> ok()
+      end
+
+    error(_) -> ok()
+  end
 end
 
 ## The `Kv` of the `AGENTICA_ML_KV` variable that the tools read (`host` or `device`, `device` when it is not set).
