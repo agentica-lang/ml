@@ -440,7 +440,9 @@ end
 
 ## `step` with the id drawn on the host from the largest logits under `sampling`, from the generator `state` (as
 ## `Stepping.generate` draws off XLA): the step is this sequence's alone, so the same `Sample.start` and prompt give the
-## same ids however the other sequences of a server are batched.
+## same ids however the other sequences of a server are batched. Off XLA they are the ids of `generate` under the same
+## sampling; on XLA `generate` draws in the graph (`step_draw`), so only the steps of this function agree with each
+## other.
 def step_sampled[M](g: Core[M], cache: Cache, ids: List[Int], sampling: Sample.Sampling, state: Int) -> Result[Sampled]
   top = try step_top(g, cache, ids, Sample.window(sampling, g.usable))
   drawn = Sample.pick_top(top.ids, top.logits, sampling, state)

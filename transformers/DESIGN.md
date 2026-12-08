@@ -164,11 +164,18 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   is the greedy pick of the graph, shared as any greedy row) step first through `sampled_round`, each alone over a cache
   of its own with `Generate.step_sampled` (`step_top` and `Sample.pick_top`, the host draw of `Stepping.generate`)
   from its own generator state (`Sample.start` of its seed), and the others take the round they would take without
-  them. So a seeded request gives the same ids alone or beside any other rows, and costs one graph step per token. A
-  sampled sequence holds no pool block (`needed`), no slot and no lane, and has no draft; it holds a cache of its own
-  beside the pool's, which `kv_blocks` does not count. The head of its steps is `top K`, a plan of its own: a server
-  that sealed its plans (`--warm-context`) refuses it as `plan_not_warmed`, as any step whose plan the warm-up did not
-  compile.
+  them. So a seeded request gives the same ids alone or beside any other rows (those of `Generate.generate` off XLA; on
+  XLA `generate` draws in the graph, so they are the ids of the request alone through serving), and costs one graph
+  step per token. A sampled sequence holds no pool block (`needed`), no slot and no lane, and has no draft.
+  - Memory: it holds a contiguous cache of its own, outside `kv_blocks` and outside the free-memory check of a server's
+    warm-up; the worst case is `max_active` sampled sequences at once.
+  - Latency: a round steps the sampled sequences one after the other before the greedy ones, so k sampled sequences add
+    k graph steps per token to the greedy ones, and a cancel or a stop is heard after those steps.
+  - Counters: a sampled step counts in `decode_steps`, so the batch means include single-row steps.
+  - Plans: its head is `top K`, a plan of its own. A server that sealed its plans (`--warm-context`) refuses it as
+    `plan_not_warmed`, and one that warmed without sealing compiles it on the first sampled request, inside the
+    scheduler, which stalls every stream meanwhile. The server (ml#636, the PR that exposes sampling) puts the plan in
+    its warm-up.
 
 ## Qwen3
 

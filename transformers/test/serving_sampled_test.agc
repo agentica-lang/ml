@@ -9,6 +9,7 @@ import Qwen3 from "../src/qwen3"
 import S from "support"
 import Sample from "../src/sample"
 import Serving from "../src/serving"
+import Xla from "pkg/tensor/xla"
 
 ## How long a wait for an event may take. The bound only fails a stuck run.
 TIMEOUT_MS = 30000
@@ -117,6 +118,10 @@ def test_an_unusable_sampling_is_refused_naming_the_field() -> Result[Void]
       try expect_failed(reply, "must be")
     end
 
+    empty: Channel[Serving.Event] = Channel.new(8)
+    try Serving.submit(server, [1, 5, 2], 0, [], empty, some(Sample.Sampling(top_p: 0.0)))
+    try expect_failed(empty, "must be")
+
     greedy: Channel[Serving.Event] = Channel.new(8)
     try Serving.submit(server, [1, 5, 2], 3, [], greedy)
     try Test.eq((try collect(greedy)).size, 3)
@@ -171,6 +176,105 @@ def test_a_sealed_server_refuses_a_sampled_step_as_not_warmed_on_xla() -> Result
       try Serving.stop(server)
       Generate.close(g)
       Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## `Generate.step_sampled` alone: stepped by hand from a prompt, a seeded draw is the ids of `Generate.generate` under
+## the same sampling.
+def test_step_sampled_draws_the_seeded_ids_of_generate() -> Result[Void]
+  with_model do |g|
+    want = try ids(g, Row(prompt: [1, 5, 2], max_new: 3, sampling: some(DRAW)))
+    cache = Generate.start()
+    state = Sample.start(DRAW)
+    fed = [1, 5, 2]
+    got: List[Int] = []
+    for _ in 0...3
+      step = try Generate.step_sampled(g, cache, fed, DRAW, state)
+      got = got.push(step.id)
+      cache = step.cache
+      state = step.state
+      fed = [step.id]
+    end
+
+    Generate.finish(cache)
+    Test.eq(got, want)
+  end
+end
+
+## A draw that fails after the graph ran (an unusable sampling reaches `Sample.pick_top`) finishes the cache it was
+## given: no buffer is left on the device.
+def test_step_sampled_finishes_the_cache_when_the_draw_fails_on_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      try Test.error?(Generate.step_sampled(g, Generate.start(), [1, 5, 2], Sample.Sampling(top_p: 0.0), 1))
+      Generate.close(g)
+      try Test.eq(Xla.buffers(), before)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
+## A sampled sequence that is cancelled after its first token fails as cancelled and finishes its cache, and the greedy
+## sequence beside it still answers its own ids.
+def test_a_cancelled_sampled_sequence_leaves_the_greedy_one_running_on_reference_and_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in [S.REF] + try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      want = try ids(g, Row(prompt: [4, 4, 9], max_new: 4))
+      server = try Serving.start(g, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4))
+      drawn: Channel[Serving.Event] = Channel.new(16)
+      greedy: Channel[Serving.Event] = Channel.new(16)
+      try Serving.submit(server, [1, 5, 2], 8, [], drawn, some(DRAW))
+      try Serving.submit(server, [4, 4, 9], 4, [], greedy)
+      try expect_token(drawn)
+      try Serving.cancel(server, drawn)
+      try expect_failed(drawn, "cancelled")
+      try Test.eq(try collect(greedy), want)
+      try Serving.stop(server)
+      stats = try Serving.stats(server)
+      Generate.close(g)
+      try Test.eq(Xla.buffers(), before)
+      Qwen3.close_model(m)
+      try Test.eq(stats.cancelled_requests, 1)
+    end
+
+    ok()
+  end
+end
+
+## A sampled sequence whose consumer is gone (a closed channel) ends there, counted as disconnected with its cache
+## finished, and the greedy sequence beside it still answers its own ids.
+def test_a_sampled_sequence_whose_consumer_is_gone_leaves_the_greedy_one_running_on_reference_and_xla() -> Result[Void]
+  with_peer do |dir|
+    for backend in [S.REF] + try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      before = Xla.buffers()
+      want = try ids(g, Row(prompt: [4, 4, 9], max_new: 4))
+      server = try Serving.start(g, Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4))
+      drawn: Channel[Serving.Event] = Channel.new(16)
+      greedy: Channel[Serving.Event] = Channel.new(16)
+      try Serving.submit(server, [1, 5, 2], 8, [], drawn, some(DRAW))
+      try Serving.submit(server, [4, 4, 9], 4, [], greedy)
+      try expect_token(drawn)
+      drawn.close
+      try Test.eq(try collect(greedy), want)
+      try Serving.stop(server)
+      stats = try Serving.stats(server)
+      Generate.close(g)
+      try Test.eq(Xla.buffers(), before)
+      Qwen3.close_model(m)
+      try Test.eq(stats.disconnected_requests, 1)
     end
 
     ok()
@@ -252,6 +356,15 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
   end
 
   ok(seen)
+end
+
+## The first event of `reply`, which is a token.
+def expect_token(reply: Channel[Serving.Event]) -> Result[Void]
+  case reply.recv(TIMEOUT_MS)
+    ok(Serving.Event.Token(_)) -> ok()
+    ok(_) -> error("the first event is not a token")
+    error(e) -> error("no event in #{TIMEOUT_MS}ms: #{e.message}")
+  end
 end
 
 ## The failure of the sequence on `reply`, which holds `needle`.

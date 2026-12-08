@@ -14,7 +14,8 @@
 ## `Sample.Sampling`: such a sequence never shares a graph, in any run. It keeps a cache of its own (beside the pool,
 ## the slots or the lanes of the others, which it does not take) and each step is `Generate.step_sampled` alone, drawing
 ## from its own generator state (`Sample.start` of its seed), so the same request gives the same ids alone or beside
-## any other rows (`sampled_round`). With a `Draft` (ml#603) each sequence drafts with a second model while few are
+## any other rows (`sampled_round`); they are those of `Generate.generate` where it draws on the host, and on XLA,
+## where `generate` draws in the graph, those of the request alone through serving. With a `Draft` (ml#603) each sequence drafts with a second model while few are
 ## live, and steps as without one above that (`round`; `transformers/DESIGN.md`, "Draft-model speculation").
 ##
 ## The contract, which the shape of the code keeps:
@@ -938,18 +939,6 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
     )
   end
 
-  if s.max_new == 0
-    sent = s.reply.send(Event.Done, 0)
-    next_stats = stats
-    if sent.ok?
-      next_stats = stats.with(completed_requests: stats.completed_requests + 1)
-    else
-      next_stats = stats.with(disconnected_requests: stats.disconnected_requests + 1)
-    end
-
-    return State(active: active, pending: pending, stopped: stopped, stats: next_stats)
-  end
-
   case s.sampling
     some(drawing) ->
       why = sampling_refusal(drawing)
@@ -964,6 +953,18 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
       end
 
     none -> nil
+  end
+
+  if s.max_new == 0
+    sent = s.reply.send(Event.Done, 0)
+    next_stats = stats
+    if sent.ok?
+      next_stats = stats.with(completed_requests: stats.completed_requests + 1)
+    else
+      next_stats = stats.with(disconnected_requests: stats.disconnected_requests + 1)
+    end
+
+    return State(active: active, pending: pending, stopped: stopped, stats: next_stats)
   end
 
   now = Time.monotonic_ms()
@@ -2261,11 +2262,14 @@ def prefill(a: Args, pool: Optional[Generate.Pool], slots: Optional[Generate.Slo
 end
 
 ## A step over the pool or the slots failed after it ran: the pool (or the slot cache) is dead, and so is every
-## sequence of it. Every active sequence fails with `why`, the pool is closed and a new one takes its place (new empty
-## slots for the slots); when one cannot be opened the run ends (`State.broken`).
+## sequence of it. Every active sequence that used it fails with `why` (a sampled one has a cache of its own and goes
+## on), the pool is closed and a new one takes its place (new empty slots for the slots); when one cannot be opened the
+## run ends (`State.broken`).
 def lost(a: Args, st: State, why: String) -> State
   st = slot_lane_closed(st)
-  for live in st.active
+  kept = st.active.select { |r| sampled?(r) }
+  dead = st.active.select { |r| !sampled?(r) }
+  for live in dead
     release(live)
     _ = live.want.reply.send(Event.Failed(why), 0)
   end
@@ -2276,10 +2280,10 @@ def lost(a: Args, st: State, why: String) -> State
       none -> nil
     end
 
-    failed = st.stats.with(failed_requests: st.stats.failed_requests + st.active.size)
+    failed = st.stats.with(failed_requests: st.stats.failed_requests + dead.size)
     return case opened_slots(a)
-      ok(q) -> st.with(active: [], stats: failed, slots: q, ended: [])
-      error(e) -> st.with(active: [], stats: failed, slots: none, ended: [], broken: some(e.message))
+      ok(q) -> st.with(active: kept, stats: failed, slots: q, ended: [])
+      error(e) -> st.with(active: kept, stats: failed, slots: none, ended: [], broken: some(e.message))
     end
   end
 
@@ -2288,11 +2292,17 @@ def lost(a: Args, st: State, why: String) -> State
     none -> nil
   end
 
-  stats = st.stats.with(failed_requests: st.stats.failed_requests + st.active.size)
+  stats = st.stats.with(failed_requests: st.stats.failed_requests + dead.size)
   case Generate.open_pool(a.g, a.limits.kv_blocks, a.limits.kv_block_size)
-    ok(p) -> st.with(active: [], stats: stats, pool: some(p), ended: [])
+    ok(p) -> st.with(active: kept, stats: stats, pool: some(p), ended: [])
     error(e) ->
-      st.with(active: [], stats: stats, pool: none, ended: [], broken: some("serving: the pool is lost: #{e.message}"))
+      st.with(
+        active: kept,
+        stats: stats,
+        pool: none,
+        ended: [],
+        broken: some("serving: the pool is lost: #{e.message}"),
+      )
   end
 end
 
