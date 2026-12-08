@@ -1,6 +1,6 @@
 ## The Anthropic routes of the server (`POST /v1/messages`, `POST /v1/messages/count_tokens`, ml#636), with an
-## independent client, `anthropic_peer.py` (plain `http.client`, none of the server's own code), over the chat fixture of
-## `chat_peer.py`. The answers that need the model are one token (a reference step of the fixture costs about two
+## independent client, `anthropic_peer.py` (plain `http.client`, none of the server's own code), over the chat fixture
+## of `chat_peer.py`. The answers that need the model are one token (a reference step of the fixture costs about two
 ## million interpreter steps); the rest runs over a scripted scheduler, which sends the bytes of a known text, so a stop
 ## sequence spans token boundaries with no model step. Run from `server/`.
 
@@ -75,6 +75,18 @@ def test_a_multi_byte_stop_sequence_ends_the_message() -> Result[Void]
   scripted_run("xa。y", ->(port: Int) { multi_byte(port) })
 end
 
+## A `max_tokens` above the server's cap is cut to it, not refused (the chat route refuses it): the answer is at most the
+## cap and ends with `stop_reason` `max_tokens`, whole and streamed.
+def test_a_max_tokens_above_the_cap_is_cut_to_it() -> Result[Void]
+  Replicas.with_chat do |dir|
+    seen: Channel[Serving.Submit] = Channel.new(8)
+    serving = Scripted.scripted("say STOP", seen)
+    result = Scripted.with_scripted(dir, serving, ->(port: Int) { capped(port) }, none, 8)
+    try Scripted.close_scripted(serving)
+    result
+  end
+end
+
 ## `count_tokens` counts the prompt that the chat route would run for the same turns (the system text becomes a system
 ## turn), and reads no draw or budget.
 def test_count_tokens_counts_the_prompt_of_the_chat_route() -> Result[Void]
@@ -82,7 +94,8 @@ def test_count_tokens_counts_the_prompt_of_the_chat_route() -> Result[Void]
 end
 
 ## Every refusal is a 400 in the Anthropic error shape that names the field: what this server does not do (tools,
-## thinking, images, documents, a prefill), a value out of range, a field of the wrong JSON type, and a body that is not JSON.
+## thinking, images, documents, a prefill), a value out of range, a field of the wrong JSON type, a message with no
+## `role` or no `content`, and a body that is not JSON.
 def test_refusals_are_400s_in_the_error_shape_that_name_the_field() -> Result[Void]
   scripted_run("hi", ->(port: Int) { refused(port) })
 end
@@ -176,6 +189,21 @@ def multi_byte(port: Int) -> Result[Void]
   ok()
 end
 
+def capped(port: Int) -> Result[Void]
+  whole = try ask(port, "/v1/messages", request(4096, ""))
+  try Test.eq(try number(whole, ["status"]), 200)
+  try Test.eq(try text(whole, ["json", "content", "0", "text"]), "say STOP")
+  try Test.eq(try text(whole, ["json", "stop_reason"]), "max_tokens")
+  try Test.eq(try number(whole, ["json", "usage", "output_tokens"]), 8)
+
+  streamed = try ask(port, "/v1/messages", request(4096, "\"stream\":true"))
+  try Test.eq(try number(streamed, ["status"]), 200)
+  try Test.eq(try text(streamed, ["text"]), "say STOP")
+  last = (try names(streamed)).size - 2
+  try Test.eq(try text(streamed, ["events", "#{last}", "data", "delta", "stop_reason"]), "max_tokens")
+  Test.eq(try number(streamed, ["events", "#{last}", "data", "usage", "output_tokens"]), 8)
+end
+
 def counted(port: Int) -> Result[Void]
   plain = try ask(port, "/v1/messages/count_tokens", "{\"model\":\"m\",#{USER}}")
   system = try ask(port, "/v1/messages/count_tokens", "{\"model\":\"m\",\"system\":\"be brief\",#{USER}}")
@@ -185,6 +213,19 @@ def counted(port: Int) -> Result[Void]
     port,
     "{\"max_tokens\":1,\"messages\":[{\"role\":\"system\",\"content\":\"be brief\"},{\"role\":\"user\",\"content\":\"hi\"}]}",
   )
+
+  blocks = (
+    "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"b\"}]}]"
+  )
+
+  joined = try ask(port, "/v1/messages/count_tokens", "{\"model\":\"m\",#{blocks}}")
+  single = try ask(
+    port,
+    "/v1/messages/count_tokens",
+    "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"a\\nb\"}]}",
+  )
+
+  try Test.eq(try number(joined, ["json", "input_tokens"]), try number(single, ["json", "input_tokens"]))
 
   try Test.eq(try number(plain, ["json", "input_tokens"]), chat_plain)
   try Test.eq(try number(system, ["json", "input_tokens"]), chat_system)
@@ -212,7 +253,7 @@ def refused(port: Int) -> Result[Void]
   budgets = [
     ["\"max_tokens\":\"3\"", "max_tokens must be a whole number"],
     ["\"max_tokens\":0", "max_tokens is 0, needs at least 1"],
-    ["\"max_tokens\":100000", "max_tokens is 100000, at most 512"],
+    ["\"max_tokens\":-3", "max_tokens is -3, needs at least 1"],
   ]
 
   for c in budgets
@@ -249,6 +290,8 @@ def refused(port: Int) -> Result[Void]
       "messages[0].content must be a text or a list of text blocks",
     ],
     ["{\"model\":\"m\",\"max_tokens\":8,\"system\":7,#{USER}}", "system must be a text or a list of text blocks"],
+    ["{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"content\":\"hi\"}]}", "messages[0].role is required"],
+    ["{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\"}]}", "messages[0].content is required"],
     ["[1]", "the body must be a JSON object"],
     ["not json", "the body is not JSON"],
   ]
@@ -256,6 +299,14 @@ def refused(port: Int) -> Result[Void]
   for b in bodies
     try invalid(try ask(port, "/v1/messages", b[0]), b[1])
   end
+
+  over = try HTTP.post_response(
+    "http://127.0.0.1:#{port}/v1/chat/completions",
+    "{\"max_tokens\":4096,#{USER}}".bytes,
+    [HTTP.Header(name: "Content-Type", value: "application/json")],
+  )
+
+  try Test.eq(over.status, 400)
 
   counting = try ask(port, "/v1/messages/count_tokens", "{\"model\":\"m\",\"tools\":[],#{USER}}")
   try invalid(counting, "tools is not supported")
@@ -267,6 +318,12 @@ def overloaded(port: Int) -> Result[Void]
   try Test.eq(try number(whole, ["status"]), 503)
   try Test.eq(try text(whole, ["json", "type"]), "error")
   try Test.eq(try text(whole, ["json", "error", "type"]), "overloaded_error")
+
+  streamed = try ask(port, "/v1/messages", request(40, "\"stream\":true"))
+  try Test.eq(try number(streamed, ["status"]), 200)
+  names_seen = try names(streamed)
+  try Test.eq(names_seen.last, "error")
+  try Test.eq(try text(streamed, ["events", "#{names_seen.size - 1}", "data", "error", "type"]), "overloaded_error")
   ok()
 end
 
@@ -288,12 +345,28 @@ def keyed(port: Int) -> Result[Void]
   unkeyed = try ask(port, "/v1/messages/count_tokens", body)
   try Test.eq(try number(unkeyed, ["status"]), 401)
   try Test.eq(try text(unkeyed, ["json", "error", "type"]), "authentication_error")
+  try Test.eq(try text(unkeyed, ["www_authenticate"]), "Bearer")
   wrong = try ask(port, "/v1/messages/count_tokens", body, ["x-api-key:other"])
   try Test.eq(try number(wrong, ["status"]), 401)
   anthropic = try ask(port, "/v1/messages/count_tokens", body, ["x-api-key:secret"])
   try Test.eq(try number(anthropic, ["status"]), 200)
   bearer = try ask(port, "/v1/messages/count_tokens", body, ["Authorization:Bearer secret"])
-  Test.eq(try number(bearer, ["status"]), 200)
+  try Test.eq(try number(bearer, ["status"]), 200)
+
+  answer = try ask(port, "/v1/messages", request(8, ""), ["x-api-key:secret"])
+  try Test.eq(try number(answer, ["status"]), 200)
+  try Test.eq(try text(answer, ["json", "content", "0", "text"]), "hi")
+  closed = try ask(port, "/v1/messages", request(8, ""))
+  try Test.eq(try number(closed, ["status"]), 401)
+  try Test.eq(try text(closed, ["www_authenticate"]), "Bearer")
+
+  res = try HTTP.post_response(
+    "http://127.0.0.1:#{port}/v1/chat/completions",
+    "{\"max_tokens\":8,#{USER}}".bytes,
+    [HTTP.Header(name: "Content-Type", value: "application/json"), HTTP.Header(name: "x-api-key", value: "secret")],
+  )
+
+  Test.eq(res.status, 200)
 end
 
 ## A request for `max_tokens` new tokens with the members `extra` beside the user turn.

@@ -4,7 +4,7 @@ server's own code. It posts one body and prints one line of JSON that the test r
     python3 -I test/anthropic_peer.py PORT PATH 'JSON BODY' [Name:Value ...]
 
 `PATH` is `/v1/messages` or `/v1/messages/count_tokens`, and each `Name:Value` is a request header. The line holds
-`status`, `content_type`, and then `json` (the parsed body) for a JSON answer, or `events` (a list of
+`status`, `content_type`, `www_authenticate` (empty when absent), and then `json` (the parsed body) for a JSON answer, or `events` (a list of
 `{"event": name, "data": parsed}` in the order they arrived) and `text` (the `text_delta` pieces joined) for an event
 stream. A body that is neither is `raw`. Standard library only.
 """
@@ -41,7 +41,7 @@ def main():
     res = conn.getresponse()
     raw = res.read().decode("utf-8")
     kind = res.getheader("Content-Type", "")
-    out = {"status": res.status, "content_type": kind}
+    out = {"status": res.status, "content_type": kind, "www_authenticate": res.getheader("WWW-Authenticate", "")}
     if "text/event-stream" in kind:
         events = events_of(raw)
         out["events"] = events

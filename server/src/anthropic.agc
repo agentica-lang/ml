@@ -1,15 +1,16 @@
 ## The wire of the Anthropic Messages API (`POST /v1/messages`, `POST /v1/messages/count_tokens`, ml#636) for the `api`
 ## routes: the request read as the turns the chat template takes and the draw the sampler takes, and the message, the
-## stream events and the errors in Anthropic's shapes. A second adapter over the same engine events as the OpenAI routes:
-## the budget, the admission, the draw, the stop strings, the relay and the failure statuses stay in `api`,
+## stream events and the errors in Anthropic's shapes. A second adapter over the same engine events as the OpenAI
+## routes: the budget, the admission, the draw, the stop strings, the relay and the failure statuses stay in `api`,
 ## `completion` and `completion_stream`, and this module only spells them.
 ##
-## What the routes take: `model` (any name; the answer carries the served one), `max_tokens` (required, as in the API;
-## the server's own cap applies), `messages` (`user` and `assistant` turns whose content is a text or text blocks, the
-## last one a `user` turn), a top-level `system` (a text or text blocks), `temperature`, `top_p`, `top_k`,
-## `stop_sequences` and `stream`. Tools, tool choice, thinking, images, documents and every other kind of block are a 400
-## that names them. The wire shapes follow the public Messages API reference; `ping` events are not sent, and
-## `anthropic-version` and the other headers are ignored.
+## What the routes take: `model` (any name, and a name that is not the served one is accepted; the answer carries the
+## served one), `max_tokens` (required, a whole number of 1 or more; a value above the server's cap is cut to it),
+## `messages` (`user` and `assistant` turns whose content is a text or text blocks, the last one a `user` turn), a
+## top-level `system` (a text or text blocks), `temperature`, `top_p`, `top_k`, `stop_sequences` and `stream`. The text
+## blocks of one `system` or one message content are joined with a line break. Tools, tool choice, thinking, images,
+## documents and every other kind of block are a 400 that names them. The wire shapes follow the public Messages API
+## reference; `ping` events are not sent, and `anthropic-version` and the other headers are ignored.
 
 import Inference from "inference"
 import Bond from "pkg/bond/bond"
@@ -167,14 +168,14 @@ def stop_sequence(matched: String) -> JSON.Value
 end
 
 # `name` of `body` as a text; `required` makes its absence an error.
-def text_field(body: JSON.Value, name: String, required: Bool) -> Result[String]
+def text_field(body: JSON.Value, name: String, required: Bool, where: String = "") -> Result[String]
   found = body.get(name)
   if not found.ok? or found.unwrap!.kind == "null"
-    return error("#{name} is required") if required
+    return error("#{where}#{name} is required") if required
     return ok("")
   end
 
-  return error("#{name} must be a text") if found.unwrap!.kind != "string"
+  return error("#{where}#{name} must be a text") if found.unwrap!.kind != "string"
   found.unwrap!.string
 end
 
@@ -257,12 +258,14 @@ def turn_of(item: JSON.Value, index: Int) -> Result[Inference.Turn]
   where = "messages[#{index}]"
   return error("#{where} must be an object") if item.kind != "object"
 
-  role = try text_field(item, "role", true)
+  role = try text_field(item, "role", true, "#{where}.")
   return error("#{where}.role is system: the system prompt is the top-level system field") if role == "system"
 
   return error("#{where}.role must be user or assistant, got #{role}") if role != "user" and role != "assistant"
 
-  content = try item.get("content")
+  found = item.get("content")
+  return error("#{where}.content is required") if not found.ok? or found.unwrap!.kind == "null"
+  content = found.unwrap!
   return error("#{where}.content must not be empty") if content.kind == "string" and (try content.string).empty?
   return ok(Inference.Turn(role: role, content: try content.string)) if content.kind == "string"
   return error("#{where}.content must be a text or a list of text blocks") if content.kind != "array"
@@ -273,16 +276,16 @@ def turn_of(item: JSON.Value, index: Int) -> Result[Inference.Turn]
   end
 
   return error("#{where}.content must not be empty") if texts.empty?
-  ok(Inference.Turn(role: role, content: texts.join("")))
+  ok(Inference.Turn(role: role, content: texts.join("\n")))
 end
 
 # The text of a content block, or the reason this server does not take its kind of block.
 def block_text(block: JSON.Value, where: String) -> Result[String]
   return error("#{where} holds a block that is not an object") if block.kind != "object"
-  kind = try text_field(block, "type", true)
+  kind = try text_field(block, "type", true, "#{where}.")
   return error("#{where} holds a #{kind} block, which is not supported by this server (only text)") if kind != "text"
 
-  text = try text_field(block, "text", true)
+  text = try text_field(block, "text", true, "#{where}.")
   return error("#{where} holds a text block with no text") if text.empty?
   ok(text)
 end

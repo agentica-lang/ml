@@ -27,9 +27,10 @@ def with_scripted(
   serving: Serving.Server,
   check: Fn[Int, Result[Void]],
   api_key: Optional[String] = none,
+  cap: Int = 512,
 ) -> Result[Void]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", 64, 128, 512)
+  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", 64, 128, cap)
   server = try Bond.start(
     Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key)),
     "127.0.0.1",

@@ -1,12 +1,11 @@
 ## The OpenAI-shaped chat API of the `server` package (ml#90): `GET /health` and `POST /v1/chat/completions` over the
 ## inference boundary (`Inference`, built by the Qwen3 adapter over the transformers scheduler, the Qwen3 chat template
-## and the byte-level BPE tokenizer), `POST /v1/responses` (ml#422) that keeps each response's tokens, and the Anthropic
-## routes `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636, `Anthropic`), a second adapter over the same
-## engine events: one `Wire` names the spelling of an answer. All answer
+## and the byte-level BPE tokenizer), and `POST /v1/responses` (ml#422) that keeps each response's tokens. Both answer
 ## one JSON body, or an event stream with `stream: true`. A request names how to draw (`temperature`, `top_p`, `top_k`,
 ## `seed`) and, on the chat route, `stop` strings (ml#636); with none of them the answer is greedy. A value out of its
 ## range, or a field this server cannot honour, is a bounded 400 that names it, and a queue with no room is a 503,
-## never a wait.
+## never a wait. `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636) are a second adapter over the same
+## engine events, in the Anthropic wire (`Anthropic`); `Wire` names the spelling of an answer.
 ##
 ## The shape of the code keeps the contract:
 ##
@@ -18,9 +17,9 @@
 ##   task owns only its two handles (the per-request reply and the events): it never owns scheduler handles, so its
 ##   end cannot close the scheduler's inbox.
 ## - Bounded everything. The server hands one `Serving.Limits` (its `--max-active`, `--max-batch`, `--max-pending` and
-##   `--max-queue-wait-ms`) to the scheduler; every channel send and receive in the relay carries a timeout, so a slow or
-##   gone consumer ends its own sequence without stalling the others, and a stalled engine ends the stream with an error
-##   event instead of hanging it.
+##   `--max-queue-wait-ms`) to the scheduler; every channel send and receive in the relay carries a timeout, so a slow
+##   or gone consumer ends its own sequence without stalling the others, and a stalled engine ends the stream with an
+##   error event instead of hanging it.
 ## - No silent success. A sequence that fails after the head went out ends with an error event and no `[DONE]`; a
 ##   `[DONE]` always closes a stream whose deltas concatenate to the decoded answer.
 ## - UTF-8 across token boundaries. A character split between tokens decodes with a scrubbed replacement
@@ -282,6 +281,8 @@ struct Pump
   stop: List[String] = []
   settled: Bool = false
   responses: Optional[Cache.Store] = none
+  ## The text of `Inference.not_warmed`, which `failure_status` counts as a capacity refusal.
+  not_warmed: String = ""
 end
 
 # What the first event of an answer decides: the answer goes on with it, or the request is refused with a status (the
@@ -345,8 +346,9 @@ enum Admitted
   Refused(Int, String)
 end
 
-# The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case); otherwise a 401 that asks
-# for a bearer token.
+# The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case) or, on every route,
+# the same
+# key in `x-api-key`; otherwise a 401 that asks for a bearer token (in Anthropic's error shape on `/v1/messages`).
 # The digests of the two keys are compared, in constant time, so neither the time nor the length tells the key.
 def authorized(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   header = Bond.request_header(conn, "authorization").unwrap_or("")
@@ -652,12 +654,12 @@ def messages(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 end
 
-# `messages` with the 400s as plain errors, which it gives their shape.
+# `messages` with the errors of the request (not of the engine) as plain errors, which it gives the 400 shape.
 def begun(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   request = try anthropic_request(conn, false)
   options = try draw_options(request.temperature, request.top_p, request.top_k, none, request.stop)
   policy = policy_of(api)
-  max_tokens = try Completion.budget("max_tokens", request.max_tokens, policy)
+  max_tokens = try Completion.capped_budget("max_tokens", request.max_tokens, policy)
   prompt = try anthropic_prompt(api, request)
   reply = Inference.open_reply(max_tokens)
   case admitted(api, policy, request.max_tokens, prompt, max_tokens, options.sampling, reply)
@@ -674,9 +676,29 @@ def begun(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     wire: Wire.Anthropic,
   )
 
-  return stream_answer(api, conn, reply, ident, max_tokens, false, options.stop) if request.stream
+  ok(answered(api, conn, reply, ident, max_tokens, options.stop, request.stream))
+end
 
-  whole_answer(api, conn, reply, ident, max_tokens, options.stop)
+# The answer of an admitted request. What the engine side fails with is a 500 in Anthropic's shape, never a client 400.
+def answered(
+  api: Api,
+  conn: Bond.Conn,
+  reply: Inference.Reply,
+  ident: Ident,
+  max_tokens: Int,
+  stop: List[String],
+  streaming: Bool,
+) -> Bond.Conn
+  return engine_failed(conn, stream_answer(api, conn, reply, ident, max_tokens, false, stop)) if streaming
+
+  engine_failed(conn, whole_answer(api, conn, reply, ident, max_tokens, stop))
+end
+
+def engine_failed(conn: Bond.Conn, result: Result[Bond.Conn]) -> Bond.Conn
+  case result
+    ok(answer) -> answer
+    error(e) -> halted(conn, Wire.Anthropic, 500, e.message)
+  end
 end
 
 # `POST /v1/messages/count_tokens`: the tokens of the prompt that the same template makes of the body, the one that
@@ -850,8 +872,11 @@ def identified(api: Api, ident: Ident) -> Ident
 end
 
 # The status of a sequence that the scheduler failed with `message`: a 503 for a capacity refusal, a 500 otherwise.
-def failure_status(api: Api, message: String) -> Int
-  capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has", api.inference.not_warmed]
+def failure_status(api: Api, message: String) -> Int = status_of(message, api.inference.not_warmed)
+
+# `failure_status` from the text of the `not_warmed` refusal, for the pump, which holds no `Api`.
+def status_of(message: String, not_warmed: String) -> Int
+  capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has", not_warmed]
   return 503 if capacity.any? { |c| message.include?(c) }
 
   500
@@ -909,6 +934,7 @@ def stream_answer(
         max_tokens: max_tokens,
         stop: stop,
         responses: api.responses,
+        not_warmed: api.inference.not_warmed,
       )
 
       # Owning: the task owns `reply` and `events`, so a crash of the pump closes them and the response ends.
@@ -1066,13 +1092,13 @@ def relay(pump: Pump) -> Void
 
           Inference.Event.Failed(message) ->
             # The head went out as a 200: all that is left is an error event, and no `[DONE]`.
-            send_error(pump, message)
+            send_error(pump, message, status_of(message, pump.not_warmed))
             return
         end
 
       error(_) ->
         # The scheduler stalled: say so, since the head already went out as a 200.
-        send_error(pump, STALLED)
+        send_error(pump, STALLED, 504)
         return
     end
   end
@@ -1092,7 +1118,7 @@ def piece(pump: Pump, stream: CompletionStream.Stream, decode: Fn[List[Int], Res
 
       Piece.More(CompletionStream.advanced(stream, owed))
     error(e) ->
-      send_error(pump, e.message)
+      send_error(pump, e.message, 500)
       Piece.Ended
   end
 end
@@ -1106,7 +1132,7 @@ def settle(pump: Pump, stream: CompletionStream.Stream, decode: Fn[List[Int], Re
 
       done = CompletionStream.advanced(stream, owed)
       finish(pump, done.generated, done.sent, reason(pump, owed), owed.matched)
-    error(e) -> send_error(pump, e.message)
+    error(e) -> send_error(pump, e.message, 500)
   end
 end
 
@@ -1172,19 +1198,16 @@ def send_usage(pump: Pump, completion_tokens: Int) -> Bool
   pump.events.send(Bond.sse_event(JSON.encode(chunk)), EVENT_SEND_TIMEOUT_MS).ok?
 end
 
-def send_error(pump: Pump, message: String) -> Void
+# The error event that ends a stream after its head; `status` is the one the same failure has before a head, which the
+# Anthropic wire spells as the kind of its error.
+def send_error(pump: Pump, message: String, status: Int) -> Void
   case pump.ident.wire
     Wire.Responses ->
       failure = JSON.from({"type": "error", "code": "server_error", "message": message})
       _ = pump.events.send(Bond.sse_event(JSON.encode(failure), "error"), EVENT_SEND_TIMEOUT_MS)
       return
     Wire.Anthropic ->
-      kind = "api_error"
-      if message == STALLED
-        kind = "timeout_error"
-      end
-
-      _ = pump.events.send(Anthropic.error_event(kind, message), EVENT_SEND_TIMEOUT_MS)
+      _ = pump.events.send(Anthropic.error_event(Anthropic.error_type(status), message), EVENT_SEND_TIMEOUT_MS)
       return
     Wire.Chat -> nil
   end
