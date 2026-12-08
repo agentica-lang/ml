@@ -54,6 +54,16 @@ def budget(name: String, requested: Optional[Int], policy: Policy) -> Result[Int
   ok(tokens)
 end
 
+## `budget` for a route that cuts a budget past `policy.max_max_tokens` to it instead of refusing it (the Anthropic
+## clients send 1024 or more as a matter of course); a budget below 1 is still an error.
+def capped_budget(name: String, requested: Optional[Int], policy: Policy) -> Result[Int]
+  if requested.some? and requested.unwrap! > policy.max_max_tokens
+    return budget(name, some(policy.max_max_tokens), policy)
+  end
+
+  budget(name, requested, policy)
+end
+
 ## The budget of a request that named none, cut to the tokens warmed after a prompt of `prompt` tokens, so a client
 ## that does not set it is not refused for the default alone. An explicit budget is never cut: past the warmed tokens
 ## it is refused instead.

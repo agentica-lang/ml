@@ -28,7 +28,7 @@ ml/
 ├── transformers/    # LLMs & vision/multimodal models (Qwen3/3.5, BERT, CLIP, ViT, ResNet, LFM3, GraniteMoE), KV decoder, speculative decoding, scheduler
 │   ├── long/        # Extended/live model tests
 │   └── test/        # Model, HF peer parity, generation, and serving tests
-├── server/          # Local OpenAI-compatible HTTP/SSE serving & /metrics
+├── server/          # Local OpenAI- and Anthropic-compatible HTTP/SSE serving & /metrics
 │   └── test/        # Server capacity, queue wait, warm-up, and metrics tests
 ├── vision/          # Image loading, resizing, and preprocessing
 │   └── test/        # Image pipeline tests
