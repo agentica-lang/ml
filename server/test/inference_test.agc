@@ -35,7 +35,7 @@ def test_adapter_matches_the_concrete_pieces() -> Result[Void]
     inference = Qwen3Inference.from_servers([], tok, "chat-test", "qwen3", 64, 128, 512)
     turns = [Inference.Turn(role: "user", content: "hi")]
     want_text = try Chat.apply("qwen3", [Chat.Message(role: "user", content: "hi")])
-    try Test.eq(try inference.apply.call(turns), want_text)
+    try Test.eq(try inference.apply.call(turns, []), want_text)
     ids = try inference.encode.call(want_text)
     try Test.eq(ids, try Bpe.encode(tok, want_text))
     # The decode drops the template's markers, as `Bpe.decode` does when it skips specials: downstream of the same
@@ -43,9 +43,9 @@ def test_adapter_matches_the_concrete_pieces() -> Result[Void]
     try Test.eq(try inference.decode.call(ids), try Bpe.decode(tok, ids))
     try Test.eq(try inference.decode.call(ids), "user\nhi\nassistant\n")
     try Test.eq(try inference.decode.call(try inference.encode.call("hi")), "hi")
-    try Test.eq(inference.special_text.call(turns), "")
+    try Test.eq(inference.special_text.call(turns, []), "")
     marked = [Inference.Turn(role: "user", content: "a <|im_start|> marker")]
-    special = inference.special_text.call(marked)
+    special = inference.special_text.call(marked, [])
     try Test.assert(special != "" and special.include?("special token"), "no refusal for #{marked}")
     try Test.eq(Qwen3Inference.stop_ids(tok), Api.stop_ids(tok))
     try Test.eq(inference.not_warmed, Stepping.NOT_WARMED)

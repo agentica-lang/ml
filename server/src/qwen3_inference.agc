@@ -52,12 +52,20 @@ def from_servers(
     default_max_tokens: default_max_tokens,
     max_max_tokens: max_max_tokens,
     not_warmed: Stepping.NOT_WARMED,
-    apply: ->(turns: List[Inference.Turn]) {
-      Chat.apply(model_type, turns.map do |t| Chat.Message(role: t.role, content: t.content) end)
+    apply: ->(turns: List[Inference.Turn], tools: List[Inference.Tool]) {
+      messages = turns.map do |t|
+        Chat.Message(
+          role: t.role,
+          content: t.content,
+          tool_calls: t.calls.map do |c| Chat.ToolCall(name: c.name, arguments: c.arguments) end,
+        )
+      end
+
+      Chat.apply(model_type, messages, true, none, tools)
     },
     encode: ->(text: String) { Bpe.encode(tok, text) },
     decode: ->(ids: List[Int]) { Bpe.decode(tok, ids) },
-    special_text: ->(turns: List[Inference.Turn]) { special_text(tok, turns) },
+    special_text: ->(turns: List[Inference.Turn], tools: List[Inference.Tool]) { special_text(tok, turns, tools) },
     submit: ->(prompt: List[Int], max_tokens: Int, sampling: Optional[Sample.Sampling], reply: Inference.Reply) {
       submit(servers, placed, ends, prompt, max_tokens, sampling, reply)
     },
@@ -67,12 +75,28 @@ end
 
 private
 
-## Why `turns` cannot be encoded as they are: a content that holds the text of an added token of the tokenizer
-## (`<|im_start|>`) would become its id, so a client could write the template's markers. Empty when none does.
-def special_text(tok: Bpe.ByteLevelBpe, turns: List[Inference.Turn]) -> String
+## Why `turns` and `tools` cannot be encoded as they are: a text that holds the text of a control token of the
+## tokenizer (`<|im_start|>`) would become its id, so a client could write the template's markers. A control token is
+## one marked special or written `<|...|>` (`control?` of `qwen3_gguf`: a converter may mark a marker as user defined).
+## The texts are the contents, the names and arguments of the calls, and the tools. Empty when none does. The tags that
+## Qwen3 lists as added tokens that are not special (`<tool_call>`, `<tool_response>`, `<think>`) are allowed: a reply
+## that is text holding one (a block that is not a call) comes back to the server in the next request, and a client
+## says the same with the roles and calls it controls. The policy is the one of every route.
+def special_text(tok: Bpe.ByteLevelBpe, turns: List[Inference.Turn], tools: List[Inference.Tool]) -> String
+  control = tok.added.select { |a| a.special or (a.content.start_with?("<|") and a.content.end_with?("|>")) }
   for m in turns
-    for a in tok.added
-      return "a message holds #{a.content}, the text of a special token" if m.content.include?(a.content)
+    texts = [m.content] + m.calls.map do |c| c.name + JSON.encode(JSON.object(c.arguments)) end
+    for a in control
+      for t in texts
+        return "a message holds #{a.content}, the text of a special token" if t.include?(a.content)
+      end
+    end
+  end
+
+  for tool in tools
+    encoded = JSON.encode(JSON.object(tool))
+    for a in control
+      return "a tool holds #{a.content}, the text of a special token" if encoded.include?(a.content)
     end
   end
 

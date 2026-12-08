@@ -18,17 +18,30 @@
 ## - Events translate inline. `recv` reads one scheduler event off the reply channel and returns the matching `Event`
 ##   at once; the relay matches only `Event`, never the scheduler's own. A `Failed` after the head went out stays a
 ##   post-200 error event, never a status; the first one stays the route's status, decided by the route.
-## - Plain data travels, handles stay. `Turn` is the role and content the template reads; the store, the counters and
-##   the warmed bound stay with the route.
+## - Plain data travels, handles stay. `Turn` is the role, content and tool calls the template reads; the store, the
+##   counters and the warmed bound stay with the route.
 
 import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 
-## One turn of the conversation, as the client sends it: the role and the content the template reads.
+## A call of a tool that an assistant turn made: the tool's name and its arguments (a JSON object), as the template
+## reads them.
+struct Call
+  name: String
+  arguments: Map[String, JSON.Value]
+end
+
+## One turn of the conversation, as the client sends it: the role and the content the template reads, and the tool calls
+## of an assistant turn (the answer of a tool is a turn of the role `tool`).
 struct Turn
   role: String
   content: String
+  calls: List[Call] = []
 end
+
+## A tool the client offers, as the template reads it: the JSON object the client sent, usually
+## `{"type": "function", "function": {"name": ..., "description": ..., "parameters": ...}}`.
+type Tool = Map[String, JSON.Value]
 
 ## What one request hears: every new id in turn, then the end, or the reason it ended. A stop id ends the sequence
 ## and is never a token. Mirrors the scheduler's event one for one; `recv` translates inline.
@@ -56,10 +69,10 @@ struct Inference
   max_max_tokens: Int
   ## The sealed-plan code a request past the warmed tokens names (`Stepping.NOT_WARMED` for the scheduler).
   not_warmed: String
-  apply: Fn[List[Turn], Result[String]]
+  apply: Fn[List[Turn], List[Tool], Result[String]]
   encode: Fn[String, Result[List[Int]]]
   decode: Fn[List[Int], Result[String]]
-  special_text: Fn[List[Turn], String]
+  special_text: Fn[List[Turn], List[Tool], String]
   submit: Fn[List[Int], Int, Optional[Sample.Sampling], Reply, Result[Void]]
   snapshots: Fn[Result[List[JSON.Value]]]
 end
