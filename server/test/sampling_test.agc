@@ -25,6 +25,8 @@ struct Script
   inbox: Channel[Serving.Command]
   text: String
   seen: Channel[Serving.Submit]
+  ## What to fail the sequence with after its tokens, instead of ending it.
+  fail: String
 end
 
 ## What a request of the cases below posts, and where its answer goes.
@@ -92,10 +94,11 @@ def test_a_whole_response_is_one_json_body() -> Result[Void]
   with_server(Serving.Limits(), ->(port: Int) { response(port) })
 end
 
-## Two requests that name the same seed, sent together so that they share the scheduler, draw the same answer: each
-## sampled sequence steps over its own cache with its own generator (`transformers/test/serving_test.agc` proves the
-## same ids alone and beside other rows).
-def test_a_seeded_draw_is_reproducible_beside_another_request() -> Result[Void]
+## A smoke test of the seed through the whole server: two requests that name the same seed, sent together, answer the
+## same text. It draws one token (a model step costs about two million interpreter steps here), so it proves the seed
+## reaches the draw, not that long answers repeat; `transformers/test/serving_sampled_test.agc` proves the same ids
+## alone and beside other rows.
+def test_a_seeded_request_answers_the_same_text_twice_smoke() -> Result[Void]
   with_server(Serving.Limits(max_active: 2, max_batch: 2), ->(port: Int) { seeded(port) })
 end
 
@@ -124,6 +127,22 @@ def test_a_multi_byte_stop_string_ends_the_answer_across_token_boundaries() -> R
     try close_scripted(serving)
     result
   end
+end
+
+## A whole answer whose sequence the scheduler fails after its first tokens answers the status of the failure, as the
+## head of a stream does: a capacity refusal is a 503, anything else a 500.
+def test_a_whole_answer_that_the_scheduler_fails_midway_has_the_status_of_the_failure() -> Result[Void]
+  for failure in [["serving: queue wait expired", "503"], ["serving: broke", "500"]]
+    try Replicas.with_chat do |dir|
+      seen: Channel[Serving.Submit] = Channel.new(8)
+      serving = scripted("hi", seen, failure[0])
+      result = with_scripted(dir, serving, ->(port: Int) { failed_midway(port, failure[1]) })
+      try close_scripted(serving)
+      result
+    end
+  end
+
+  ok()
 end
 
 ## The draw a request names reaches the scheduler as `Sample.Sampling`: the fields as sent, a missing seed filled in,
@@ -246,6 +265,12 @@ def multi_byte_stop(port: Int) -> Result[Void]
   ok()
 end
 
+def failed_midway(port: Int, status: String) -> Result[Void]
+  refused = posted(port, chat_body("hi", 40, ""))
+  try Test.assert(!refused.ok?, "the answer was whole")
+  Test.assert(refused.message.include?("answered #{status}"), "the status is not #{status}: #{refused.message}")
+end
+
 def forwarded(port: Int, seen: Channel[Serving.Submit]) -> Result[Void]
   _ = try posted(port, chat_body("hi", 2, "\"temperature\":0.7,\"top_p\":0.9,\"top_k\":5,\"seed\":11"))
   sent = try seen.recv(Replicas.WAIT_MS)
@@ -258,6 +283,10 @@ def forwarded(port: Int, seen: Channel[Serving.Submit]) -> Result[Void]
   try Test.eq(drawn.top_p, 0.5)
 
   nulls = "\"temperature\":null,\"top_p\":null,\"top_k\":null,\"seed\":null,\"stop\":null,\"stream\":null"
+  unset = "\"stop\":null,\"tools\":null,\"n\":null,\"metadata\":null,\"temperature\":null,\"stream\":null"
+  _ = try posted_to(port, "/v1/responses", "{\"input\":\"hi\",\"max_output_tokens\":2,#{unset}}")
+  try Test.eq((try seen.recv(Replicas.WAIT_MS)).sampling, none)
+
   for extra in ["", "\"seed\":4", "\"temperature\":0,\"top_k\":3", nulls]
     _ = try posted(port, chat_body("hi", 2, extra))
     try Test.eq((try seen.recv(Replicas.WAIT_MS)).sampling, none)
@@ -341,7 +370,7 @@ def with_scripted(dir: String, serving: Serving.Server, check: Fn[Int, Result[Vo
 end
 
 ## A `Serving.Server` that answers each request with the bytes of `text` as tokens and then `Done`, and reports it on `seen`.
-def scripted(text: String, seen: Channel[Serving.Submit]) -> Serving.Server
+def scripted(text: String, seen: Channel[Serving.Submit], fail: String = "") -> Serving.Server
   inbox: Channel[Serving.Command] = Channel.new(8)
   metrics: Channel[Serving.Stats] = Channel.new(1)
   _ = metrics.send(Serving.Stats(), FAKE_MS)
@@ -349,7 +378,7 @@ def scripted(text: String, seen: Channel[Serving.Submit]) -> Serving.Server
   _ = rejected.send(0, FAKE_MS)
   Serving.Server(
     inbox: inbox,
-    task: Task.spawn(&script_serve, Script(inbox: inbox, text: text, seen: seen)),
+    task: Task.spawn(&script_serve, Script(inbox: inbox, text: text, seen: seen, fail: fail)),
     limits: Serving.Limits(),
     metrics: metrics,
     inbox_rejected: rejected,
@@ -371,7 +400,12 @@ def script_serve(script: Script) -> Result[Void]
           _ = request.reply.send(Serving.Event.Token(id), FAKE_MS)
         end
 
-        _ = request.reply.send(Serving.Event.Done, FAKE_MS)
+        if script.fail.empty?
+          _ = request.reply.send(Serving.Event.Done, FAKE_MS)
+        else
+          _ = request.reply.send(Serving.Event.Failed(script.fail), FAKE_MS)
+        end
+
       ok(Serving.Command.Stop) -> return ok()
       ok(Serving.Command.Cancel(_)) -> nil
       error(_) -> return ok()

@@ -14,7 +14,8 @@ import {
   warmed_by,
   prefill_jobs,
   drafted_jobs,
-  drawn_jobs,
+  drawn_prompts,
+  drawn_decodes,
   read_jobs,
   read_prompt,
   drafts?,
@@ -170,7 +171,8 @@ def warm_grouped(
     decodes = widths.map { |w2| WarmJob.SlotDecode(w2, slots, limits.slot_room) }
   end
 
-  prompts = warm_jobs(o, device, lengths.map { |n| WarmJob.Prefill(n) }, at_once)
+  # the prompts of the sampled steps are prompt plans too: they go with the prompts, in the group of their flags
+  prompts = warm_jobs(o, device, lengths.map { |n| WarmJob.Prefill(n) } + drawn_prompts(rooms), at_once)
   meet(meeting, i)
   grows: Result[Void] = ok()
   if prompts.ok?
@@ -197,8 +199,9 @@ def warm_grouped(
   precompiled(o, device, decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
   try warm_jobs(o, device, decodes, 1)
-  # the steps of a sampled sequence (`Generate.step_sampled`), which no other job runs: a sealed run serves a draw
-  try warm_jobs(o, device, drawn_jobs(rooms), at_once)
+  # the decode steps of a sampled sequence (`Generate.step_sampled`), which no other job runs: a sealed run serves
+  # a draw
+  try warm_jobs(o, device, drawn_decodes(rooms), at_once)
   case draft
     some(d) -> try warm_draft(o, d, limits, warm, at_once)
     none -> nil

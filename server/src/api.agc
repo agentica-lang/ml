@@ -81,7 +81,8 @@ RESPONSES_BYTES = 16 * 1024 * 1024
 ## never becomes a token, so the stored answer has no end of its own.
 TURN_END = "<|im_end|>\n"
 
-## The fields of the Responses API that this server cannot honour: each is a 400 that names it, never ignored.
+## The fields of the Responses API that this server cannot honour: each is a 400 that names it, never ignored (a field
+## that is `null` counts as absent, as stock OpenAI clients send it).
 UNSUPPORTED = [
   "tools",
   "tool_choice",
@@ -282,6 +283,14 @@ struct Collected
   reason: String
 end
 
+# How the events of a whole answer ended: it is whole, the scheduler failed the sequence with a message, or it stopped
+# answering.
+enum Collection
+  Whole(Collected)
+  Refused(String)
+  Stalled
+end
+
 # What the text of a new token leaves to the relay: go on with the stream that sent it, or stop there because the
 # client left, an error went out, or a stop string matched and the answer was finished.
 enum Piece
@@ -477,7 +486,8 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   body = try Bond.json_body(conn, ResponsesRequest.codec)
   parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
   for name in UNSUPPORTED
-    return Bond.bad_request("#{name} is not supported by this server") if parsed.get(name).ok?
+    named = parsed.get(name)
+    return Bond.bad_request("#{name} is not supported by this server") if named.ok? and named.unwrap!.kind != "null"
   end
 
   case body.model
@@ -689,18 +699,23 @@ def identified(api: Api, ident: Ident) -> Ident
   ident.with(id: "chatcmpl-#{api.counters.add("requests", 1)}")
 end
 
-# Waits for the first event: a `Failed` is a 503 for a capacity refusal and a 500 otherwise, a scheduler that does not
-# answer a 504. The reply is closed when the request is refused.
+# The status of a sequence that the scheduler failed with `message`: a 503 for a capacity refusal, a 500 otherwise.
+def failure_status(api: Api, message: String) -> Int
+  capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has", api.inference.not_warmed]
+  return 503 if capacity.any? { |c| message.include?(c) }
+
+  500
+end
+
+# Waits for the first event: a `Failed` is a `failure_status`, a scheduler that does not answer a 504. The reply is
+# closed when the request is refused.
 def head_of(api: Api, conn: Bond.Conn, reply: Inference.Reply) -> Head
   case Inference.recv(reply, api.answer_timeout_ms)
     ok(first) ->
       case first
         Inference.Event.Failed(message) ->
           Inference.close(reply)
-          capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has", api.inference.not_warmed]
-          return Head.Refused(Bond.halt(conn, 503, message)) if capacity.any? { |c| message.include?(c) }
-
-          Head.Refused(Bond.halt(conn, 500, message))
+          Head.Refused(Bond.halt(conn, failure_status(api, message), message))
         _ -> Head.Taken(first)
       end
 
@@ -761,20 +776,16 @@ def whole_answer(
       Inference.close(reply)
       ident = identified(api, ident)
       case answer
-        ok(done) ->
+        ok(Collection.Whole(done)) ->
           if ident.turn.some?
             kept(api.responses, ident, done.generated)
             return ok(Bond.json(conn, 200, whole_response(ident, done)))
           end
 
           ok(Bond.json(conn, 200, whole_completion(ident, done)))
-        error(e) ->
-          status = 500
-          if e.message == STALLED
-            status = 504
-          end
-
-          ok(Bond.halt(conn, status, e.message))
+        ok(Collection.Refused(message)) -> ok(Bond.halt(conn, failure_status(api, message), message))
+        ok(Collection.Stalled) -> ok(Bond.halt(conn, 504, STALLED))
+        error(e) -> ok(Bond.halt(conn, 500, e.message))
       end
   end
 end
@@ -787,16 +798,21 @@ def collect(
   first: Inference.Event,
   max_tokens: Int,
   stop: List[String],
-) -> Result[Collected]
+) -> Result[Collection]
   stream = CompletionStream.empty(max_tokens)
   event = first
   while true
     case event
       Inference.Event.Token(id) ->
         stream = CompletionStream.push(stream, id)
-        owed = try CompletionStream.emit_stopping(decode, REPLACEMENT, stop, stream.sent, stream.generated, false)
-        stream = CompletionStream.advanced(stream, owed)
-        return ok(Collected(text: owed.sent, generated: stream.generated, reason: "stop")) if owed.stopped
+        # without a stop string the text is decoded once, at the end; with one, after each token, as a stream does
+        if not stop.empty?
+          owed = try CompletionStream.emit_stopping(decode, REPLACEMENT, stop, stream.sent, stream.generated, false)
+          stream = CompletionStream.advanced(stream, owed)
+          if owed.stopped
+            return ok(Collection.Whole(Collected(text: owed.sent, generated: stream.generated, reason: "stop")))
+          end
+        end
 
       Inference.Event.Done ->
         owed = try CompletionStream.emit_stopping(decode, REPLACEMENT, stop, stream.sent, stream.generated, true)
@@ -805,13 +821,13 @@ def collect(
           why = "stop"
         end
 
-        return ok(Collected(text: owed.sent, generated: stream.generated, reason: why))
-      Inference.Event.Failed(message) -> return error(message)
+        return ok(Collection.Whole(Collected(text: owed.sent, generated: stream.generated, reason: why)))
+      Inference.Event.Failed(message) -> return ok(Collection.Refused(message))
     end
 
     case Inference.recv(reply, PIECE_WAIT_MS)
       ok(next) -> event = next
-      error(_) -> return error(STALLED)
+      error(_) -> return ok(Collection.Stalled)
     end
   end
 

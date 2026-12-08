@@ -445,8 +445,10 @@ def sampled_window[M](g: Core[M]) -> Int = Sample.window(Sample.Sampling(), g.us
 ## `step` with the id drawn on the host from the largest logits under `sampling`, from the generator `state` (as
 ## `Stepping.generate` draws off XLA): the step is this sequence's alone, so the same `Sample.start` and prompt give the
 ## same ids however the other sequences of a server are batched. Off XLA they are the ids of `generate` under the same
-## sampling; on XLA `generate` draws in the graph (`step_draw`), so only the steps of this function agree with each
-## other.
+## sampling, up to 256 candidates: the graph step always asks for `sampled_window` ids and `top_k` is applied on the
+## host, so a `top_k` above 256 draws from the largest 256 where `generate` takes `top_k`, and a tie at the edge of
+## `top_k` keeps all the tied ids. On XLA `generate` draws in the graph (`step_draw`), so only the steps of this
+## function agree with each other.
 def step_sampled[M](g: Core[M], cache: Cache, ids: List[Int], sampling: Sample.Sampling, state: Int) -> Result[Sampled]
   top = try step_top(g, cache, ids, sampled_window(g))
   drawn = Sample.pick_top(top.ids, top.logits, sampling, state)

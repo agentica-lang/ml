@@ -189,6 +189,9 @@ works on XLA only (elsewhere it does nothing) and is refused with `--kv-blocks`,
 Its cost grows fast: `k` rooms take `k` prefills, `k(k-1)/2` growths and `k` decodes per batch width, so
 `--warm-context 128 --max-active 4 --max-batch 4` is 26 plans, about 40 minutes cold on an `inf2.xlarge` NeuronCore and 2 minutes
 from the compile cache.
+A request that draws (ml#636) runs its own plans, so `--warm-context` also compiles one prompt plan and one one-id
+plan per room for them (`2k` more plans for `k` rooms, one `top K` head each): on the example above about 10 more
+plans on 26, so roughly a third more compile time. A run over `--kv-blocks` has no `--warm-context`.
 
 The replicas warm up at once, each in the task of its scheduler (which keeps the plans it compiles), and with `--warm-context` every other replica takes the plans
 in the opposite order, so that a shared compile cache fills from both ends. With `--warm-context` the plans go in groups
@@ -271,7 +274,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   stream as `choices[0].message.content`, `finish_reason` `stop` or `length`, and `usage`; for `/v1/responses`, the
   `response` object that `response.completed` (or `response.incomplete`) carries.
 - Drawing (ml#636): `temperature` (0 to 2), `top_p` (above 0, at most 1), `top_k` (0 or more, an extension that
-  OpenAI does not have) and `seed` (0 to 2147483645). A request that names none of the first three is greedy, as
+  OpenAI does not have; `-1`, which
+  some servers take as "off", is a 400 here, so use 0 or omit it) and `seed` (0 to 2147483645). A request that names none of the first three is greedy, as
   before; `seed` alone changes nothing, since a greedy answer is the same every time. A request that names any of
   them draws, at temperature 1 when it names none; `temperature: 0` is greedy whatever else it names. Without a `seed`
   a draw takes a fresh one, so name one to repeat an answer: the same seed and prompt give the same text alone or

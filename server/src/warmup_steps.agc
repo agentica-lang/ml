@@ -225,8 +225,14 @@ end
 
 ## The jobs of the sampled steps of a run, one prompt per room of `rooms` and the step of one id that grows a cache of
 ## half a room to it, as `decodes` does for the greedy ones.
-def drawn_jobs(rooms: List[Int]) -> List[WarmJob]
-  rooms.map { |room| WarmJob.DrawnPrompt(room) } + rooms.map { |room| WarmJob.DrawnDecode([room / 2, 1].max.unwrap!) }
+def drawn_jobs(rooms: List[Int]) -> List[WarmJob] = drawn_prompts(rooms) + drawn_decodes(rooms)
+
+## The prompt plans of `drawn_jobs`: they compile with the flags of a prompt, so the warm-up runs them with the prompts.
+def drawn_prompts(rooms: List[Int]) -> List[WarmJob] = rooms.map { |room| WarmJob.DrawnPrompt(room) }
+
+## The step plans of `drawn_jobs`: they compile with the flags of a decode step, so the warm-up runs them with those.
+def drawn_decodes(rooms: List[Int]) -> List[WarmJob]
+  rooms.map { |room| WarmJob.DrawnDecode([room / 2, 1].max.unwrap!) }
 end
 
 ## A sequence of `rows` rows (its prompt fills the room before it) read out of `slots` slots of `room` rows into a cache
