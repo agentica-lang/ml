@@ -1,8 +1,9 @@
 ## Tool calls on the chat route (ml#636, parse-only), through real Bond and HTTP with the independent
 ## client `route_peer.py`. A scripted scheduler (`scripted_support.agc`) sends the bytes of a reply as tokens, one per
-## byte, so the `<tool_call>` tag is always split across tokens (and the text before it holds multi-byte characters);
-## the tokenizer is that of the chat fixture. The request path is checked against the template: the prompt of a
-## conversation with tools, a call and its answer has the tokens that `Chat.apply` makes of it. No guarantee is tested
+## byte, so the `<tool_call>` tag is always split across tokens (and the text before it holds multi-byte characters;
+## a `tagged` script sends each tag as its one id, as the real tokenizer has them); the tokenizer is that of the chat
+## fixture. The request path is checked against the template: the prompt of a conversation with tools, a call and its
+## answer has the ids that `Chat.apply` makes of it. No guarantee is tested
 ## because there is none: a reply that is not a call stays text. Run from `server/`.
 
 import Peer from "peer_support"
@@ -18,6 +19,9 @@ OTHER = "<tool_call>\n{\"name\": \"now\", \"arguments\": {\"zone\": \"東京\"}}
 
 ## What the model says: text with multi-byte characters, a call, another one.
 REPLY = "Let me look 東京.\n#{CALL}\n#{OTHER}"
+
+## A block that is not a call.
+BROKEN = "a <tool_call>\nnot json\n</tool_call> b"
 
 SCHEMA = "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}"
 
@@ -35,13 +39,30 @@ def test_a_chat_stream_has_the_text_and_a_delta_for_each_call() -> Result[Void]
   served(REPLY, ->(port: Int) { completion_stream(port) })
 end
 
-## What is not a call stays text, and so does everything when the request offers no tool.
-def test_what_is_not_a_call_stays_text() -> Result[Void]
-  served("a <tool_call>\nnot json\n</tool_call> b", ->(port: Int) { not_calls(port) })
+## The tags of a call are one token each in the real tokenizer (an added token that is not special): the reply is read
+## as it is with bytes.
+def test_a_call_whose_tags_are_one_token_each_is_read() -> Result[Void]
+  try served(REPLY, ->(port: Int) { completion(port) }, true)
+  served(REPLY, ->(port: Int) { completion_stream(port) }, true)
 end
+
+## What is not a call stays text, and so does everything when the request offers no tool.
+def test_what_is_not_a_call_stays_text() -> Result[Void] = served(BROKEN, ->(port: Int) { not_calls(port) })
 
 def test_a_call_that_the_budget_or_a_stop_cuts_stays_text() -> Result[Void]
   served(REPLY, ->(port: Int) { cut(port) })
+end
+
+## The text of such a reply comes back in the next request as the content of an assistant message, with the tags it
+## holds: they are not special tokens, so the request is accepted and the prompt is the template's.
+def test_a_reply_that_is_text_can_be_sent_back() -> Result[Void]
+  Replicas.with_chat do |dir|
+    seen: Channel[Serving.Submit] = Channel.new(8)
+    serving = Scripted.scripted(BROKEN, seen, "", true)
+    result = Scripted.with_scripted(dir, serving, ->(port: Int) { replayed(port, dir, seen) }, none, 512, 0, 2048)
+    try Scripted.close_scripted(serving)
+    result
+  end
 end
 
 ## The request: the tools and the calls and answers of the history reach the prompt through the template of the model.
@@ -49,7 +70,7 @@ def test_the_prompt_of_a_conversation_with_tools_is_that_of_the_template() -> Re
   Replicas.with_chat do |dir|
     seen: Channel[Serving.Submit] = Channel.new(8)
     serving = Scripted.scripted("hi", seen)
-    result = Scripted.with_scripted(dir, serving, ->(port: Int) { prompts(port, dir) }, none, 512, 0, 2048)
+    result = Scripted.with_scripted(dir, serving, ->(port: Int) { prompts(port, dir, seen) }, none, 512, 0, 2048)
     try Scripted.close_scripted(serving)
     result
   end
@@ -61,10 +82,10 @@ end
 
 private
 
-def served(says: String, check: Fn[Int, Result[Void]]) -> Result[Void]
+def served(says: String, check: Fn[Int, Result[Void]], tagged: Bool = false) -> Result[Void]
   Replicas.with_chat do |dir|
     seen: Channel[Serving.Submit] = Channel.new(8)
-    serving = Scripted.scripted(says, seen)
+    serving = Scripted.scripted(says, seen, "", tagged)
     result = Scripted.with_scripted(dir, serving, check, none, 512, 0, 2048)
     try Scripted.close_scripted(serving)
     result
@@ -154,6 +175,18 @@ def cut(port: Int) -> Result[Void]
   before = REPLY.slice(0, REPLY.index_of("Madrid").unwrap!)
   try Test.eq(try Peer.text(stop, ["json", "choices", "0", "message", "content"]), before)
 
+  # the same in a stream: the text up to the stop, then `stop`
+  stopped = try Peer.ask(
+    port,
+    "/v1/chat/completions",
+    "{\"max_tokens\":300,\"stream\":true,\"stop\":[\"Madrid\"],#{USER},#{OPENAI_TOOLS}}",
+  )
+
+  try Test.eq(try Peer.text(stopped, ["text"]), before)
+  ended = try (try stopped.get("events")).list
+  try Test.eq(try Peer.text(ended[ended.size - 2], "data,choices,0,finish_reason".split(",")), "stop")
+  try Test.eq(try Peer.text(ended.last, ["data"]), "[DONE]")
+
   streamed = try Peer.ask(port, "/v1/chat/completions", "{\"max_tokens\":40,\"stream\":true,#{USER},#{OPENAI_TOOLS}}")
   try Test.eq(try Peer.text(streamed, ["text"]), cut_text(40))
   last = try (try streamed.get("events")).list
@@ -170,24 +203,34 @@ def cut(port: Int) -> Result[Void]
   Test.eq(try Peer.text(whole, "json,choices,0,message,tool_calls,0,function,name".split(",")), "get_weather")
 end
 
-## The tokens of the prompt that `Chat.apply` makes of the conversation, with `tools`.
-def template_tokens(
+## The ids of the prompt that `Chat.apply` makes of the conversation, with `tools`.
+def template_ids(
   tok: Bpe.ByteLevelBpe,
   messages: List[Chat.Message],
   tools: List[Map[String, JSON.Value]],
-) -> Result[Int]
-  ok((try Bpe.encode(tok, try Chat.apply("qwen3", messages, true, none, tools))).size)
+) -> Result[List[Int]]
+  Bpe.encode(tok, try Chat.apply("qwen3", messages, true, none, tools))
 end
 
-def prompts(port: Int, dir: String) -> Result[Void]
-  tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  weather = {
+## The ids of the prompt of the scheduler's request for `body` (a chat request of one token).
+def prompt_ids(port: Int, body: String, seen: Channel[Serving.Submit]) -> Result[List[Int]]
+  answer = try Peer.ask(port, "/v1/chat/completions", body)
+  try Test.eq(try Peer.number(answer, ["status"]), 200)
+  ok((try seen.recv(10_000)).prompt)
+end
+
+def weather_tool() -> Result[Map[String, JSON.Value]]
+  ok({
     "type": JSON.from("function"),
     "function": try JSON.parse(
       "{\"name\":\"get_weather\",\"description\":\"Gets the weather.\",\"parameters\":#{SCHEMA}}",
     ),
-  }
+  })
+end
 
+def prompts(port: Int, dir: String, seen: Channel[Serving.Submit]) -> Result[Void]
+  tok = try Bpe.open("#{dir}/chat/tokenizer.json")
+  weather = try weather_tool()
   asked = [Chat.Message(role: "user", content: "Weather?")]
   called = (
     asked +
@@ -203,31 +246,22 @@ def prompts(port: Int, dir: String) -> Result[Void]
 
   # the tools reach the prompt, through the template
   chat_user = "{\"max_tokens\":1,#{USER}"
-  try Test.eq(try Peer.chat_prompt_tokens(port, "#{chat_user}}"), try template_tokens(tok, asked, []))
-  want = try template_tokens(tok, called, [weather])
-  try Test.eq(
-    try Peer.chat_prompt_tokens(port, "#{chat_user},#{OPENAI_TOOLS}}"),
-    try template_tokens(tok, asked, [weather]),
-  )
+  try Test.eq(try prompt_ids(port, "#{chat_user}}", seen), try template_ids(tok, asked, []))
+  try Test.eq(try prompt_ids(port, "#{chat_user},#{OPENAI_TOOLS}}", seen), try template_ids(tok, asked, [weather]))
 
   # `tool_choice` none offers none
-  try Test.eq(
-    try Peer.chat_prompt_tokens(port, "#{chat_user},#{OPENAI_TOOLS},\"tool_choice\":\"none\"}"),
-    try template_tokens(tok, asked, []),
-  )
+  none_chosen = "#{chat_user},#{OPENAI_TOOLS},\"tool_choice\":\"none\"}"
+  try Test.eq(try prompt_ids(port, none_chosen, seen), try template_ids(tok, asked, []))
 
   # a call and its answer in the history make the prompt of the template; the arguments are the JSON text of an object
   chat_history = (
     "\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":\"Let me look.\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Madrid\\\"}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"call_1\",\"content\":\"21 °C\"}]"
   )
 
-  try Test.eq(try Peer.chat_prompt_tokens(port, "{\"max_tokens\":1,#{chat_history},#{OPENAI_TOOLS}}"), want)
+  want = try template_ids(tok, called, [weather])
+  try Test.eq(try prompt_ids(port, "{\"max_tokens\":1,#{chat_history},#{OPENAI_TOOLS}}", seen), want)
 
-  # an assistant message that is only a call has no content in OpenAI's form
-  bare = (
-    "\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"now\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"noon\"}]"
-  )
-
+  # an assistant message that is only a call has no content in OpenAI's form, and its arguments may be empty
   bare_turns = (
     asked +
     [
@@ -236,7 +270,63 @@ def prompts(port: Int, dir: String) -> Result[Void]
     ]
   )
 
-  Test.eq(try Peer.chat_prompt_tokens(port, "{\"max_tokens\":1,#{bare}}"), try template_tokens(tok, bare_turns, []))
+  for arguments in ["{}", ""]
+    bare = (
+      "\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"now\",\"arguments\":\"#{arguments}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"noon\"}]"
+    )
+
+    try Test.eq(try prompt_ids(port, "{\"max_tokens\":1,#{bare}}", seen), try template_ids(tok, bare_turns, []))
+  end
+
+  # no calls in the list are no calls
+  none_made = (
+    "\"messages\":[{\"role\":\"user\",\"content\":\"Weather?\"},{\"role\":\"assistant\",\"content\":\"Let me look.\",\"tool_calls\":[]}]"
+  )
+
+  looked = asked + [Chat.Message(role: "assistant", content: "Let me look.")]
+  Test.eq(try prompt_ids(port, "{\"max_tokens\":1,#{none_made}}", seen), try template_ids(tok, looked, []))
+end
+
+## The reply of a `tagged` script comes back as the content of assistant messages (a block that is not a call, and a
+## call that was cut), with the tags as the one token each that they are, and the prompt is the template's.
+def replayed(port: Int, dir: String, seen: Channel[Serving.Submit]) -> Result[Void]
+  tok = try Bpe.open("#{dir}/chat/tokenizer.json")
+  weather = try weather_tool()
+  said = try Peer.ask(port, "/v1/chat/completions", "{\"max_tokens\":300,#{USER},#{OPENAI_TOOLS}}")
+  try Test.eq(try Peer.text(said, ["json", "choices", "0", "message", "content"]), BROKEN)
+  try Test.eq(try Peer.text(said, ["json", "choices", "0", "finish_reason"]), "stop")
+  _ = try seen.recv(10_000)
+
+  cut_call = "Let me look.\n<tool_call>\n{\"name\": \"get_wea"
+  quoted = ["Weather?", BROKEN, "Again", cut_call, "<tool_response>\nx\n</tool_response>"].map do |t|
+    JSON.encode(JSON.from(t))
+  end
+
+  history = (
+    "\"messages\":[{\"role\":\"user\",\"content\":#{quoted[0]}},{\"role\":\"assistant\",\"content\":#{quoted[1]}},{\"role\":\"user\",\"content\":#{quoted[2]}},{\"role\":\"assistant\",\"content\":#{quoted[3]}},{\"role\":\"tool\",\"content\":#{quoted[4]}}]"
+  )
+
+  turns = [
+    Chat.Message(role: "user", content: "Weather?"),
+    Chat.Message(role: "assistant", content: BROKEN),
+    Chat.Message(role: "user", content: "Again"),
+    Chat.Message(role: "assistant", content: cut_call),
+    Chat.Message(role: "tool", content: "<tool_response>\nx\n</tool_response>"),
+  ]
+
+  ids = try prompt_ids(port, "{\"max_tokens\":1,#{history},#{OPENAI_TOOLS}}", seen)
+  try Test.eq(ids, try template_ids(tok, turns, [weather]))
+  try Test.assert(ids.include?(259) and ids.include?(260), "the tags of a call are one token each")
+
+  # what is special is still refused: the template's own markers
+  marked = try Peer.ask(
+    port,
+    "/v1/chat/completions",
+    "{\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"a <|im_start|> marker\"}]}",
+  )
+
+  try Test.eq(try Peer.number(marked, ["status"]), 400)
+  Test.assert((try Peer.text(marked, ["raw"])).include?("a message holds <|im_start|>"), "names it")
 end
 
 def refused(port: Int) -> Result[Void]
@@ -316,6 +406,18 @@ def refused(port: Int) -> Result[Void]
   try Test.eq(try Peer.number(anthropic, ["status"]), 400)
   try Test.assert(
     (try Peer.text(anthropic, ["json", "error", "message"])).include?("tools is not supported"),
+    "names it",
+  )
+
+  user_calls = try Peer.ask(
+    port,
+    "/v1/chat/completions",
+    "{\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"x\",\"tool_calls\":[]}]}",
+  )
+
+  try Test.eq(try Peer.number(user_calls, ["status"]), 400)
+  try Test.assert(
+    (try Peer.text(user_calls, ["raw"])).include?("messages[0].tool_calls is for an assistant"),
     "names it",
   )
 

@@ -376,8 +376,11 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   when the request offers no tool. A call that was whole when the budget ran out is a call, and the answer says
   `length`. A stream never sends the tag as text, however its characters are split across tokens (the hold-back is that
   of a stop string); it sends a call when it closes, as one `delta.tool_calls` with the `index`, the name and the whole
-  arguments text. A block that turns out not to be a call is sent as text when it closes. `/v1/responses` and
-  `/v1/messages` still refuse `tools`. The wire shapes follow the public OpenAI reference; the ids of the calls
+  arguments text. A block that turns out not to be a call is sent as text when it closes. The `name` of a call is the
+  one the model wrote: it is not checked against the offered tools (OpenAI's API does not either), so a client checks it
+  before it dispatches. The tools count in the 8192-character limit of the prompt, which a large set of tools can pass
+  (a 400 that names the limit); there is no separate bound for them. `/v1/responses` and `/v1/messages` still refuse
+  `tools`. The wire shapes follow the public OpenAI reference; the ids of the calls
   (`call_...`) are made here.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty

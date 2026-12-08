@@ -75,13 +75,17 @@ end
 
 private
 
-## Why `turns` and `tools` cannot be encoded as they are: a text that holds the text of an added token of the tokenizer
-## (`<|im_start|>`) would become its id, so a client could write the template's markers. The texts are the contents, the
-## names and arguments of the calls, and the tools. Empty when none does.
+## Why `turns` and `tools` cannot be encoded as they are: a text that holds the text of a special token of the
+## tokenizer (`<|im_start|>`) would become its id, so a client could write the template's markers. The texts are the
+## contents, the names and arguments of the calls, and the tools. Empty when none does. The tags that Qwen3 lists as
+## added tokens that are not special (`<tool_call>`, `<tool_response>`, `<think>`) are allowed: a reply that is text
+## holding one (a block that is not a call) comes back to the server in the next request, and a client says the same
+## with the roles and calls it controls.
 def special_text(tok: Bpe.ByteLevelBpe, turns: List[Inference.Turn], tools: List[Inference.Tool]) -> String
+  special = tok.added.select { |a| a.special }
   for m in turns
     texts = [m.content] + m.calls.map do |c| c.name + JSON.encode(JSON.object(c.arguments)) end
-    for a in tok.added
+    for a in special
       for t in texts
         return "a message holds #{a.content}, the text of a special token" if t.include?(a.content)
       end
@@ -89,7 +93,7 @@ def special_text(tok: Bpe.ByteLevelBpe, turns: List[Inference.Turn], tools: List
   end
 
   for tool in tools
-    for a in tok.added
+    for a in special
       if JSON.encode(JSON.object(tool)).include?(a.content)
         return "a tool holds #{a.content}, the text of a special token"
       end

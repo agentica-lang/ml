@@ -5,8 +5,8 @@
 ##
 ## A message is an object with a `role` and a `content` text. An assistant message may have a `null` content when it
 ## has `tool_calls`, each `{"id", "type": "function", "function": {"name", "arguments"}}` whose `arguments` are the
-## JSON text of an object; a `tool` message is the answer to one. A tool is `{"type": "function", "function": {"name",
-## ...}}` and goes to the template as the client wrote it. `tool_choice` is `auto` (or absent) or `none` (no tool is
+## JSON text of an object (empty is none); a `tool` message is the answer to one. A tool is
+## `{"type": "function", "function": {"name", ...}}` and goes to the template as the client wrote it. `tool_choice` is `auto` (or absent) or `none` (no tool is
 ## offered); anything that forces a call (`required`, or a named function) is refused, since nothing forces the model.
 
 import Inference from "inference"
@@ -60,7 +60,8 @@ def turn_of(item: JSON.Value, index: Int) -> Result[Inference.Turn]
 
   calls: List[Inference.Call] = []
   found = item.get("tool_calls")
-  if role == "assistant" and found.ok? and found.unwrap!.kind != "null"
+  if found.ok? and found.unwrap!.kind != "null"
+    return error("#{where}.tool_calls is for an assistant message, not #{role}") if role != "assistant"
     return error("#{where}.tool_calls must be a list") if found.unwrap!.kind != "array"
     for call in try found.unwrap!.list
       calls = calls.push(try call_of(call, "#{where}.tool_calls[#{calls.size}]"))
@@ -85,6 +86,10 @@ def call_of(call: JSON.Value, where: String) -> Result[Inference.Call]
   name = try text_field(fn.unwrap!, "name", "#{where}.function")
   return error("#{where}.function.name must not be empty") if name.empty?
   given = try text_field(fn.unwrap!, "arguments", "#{where}.function")
+  if given.strip.empty?
+    given = "{}"
+  end
+
   parsed = JSON.parse(given)
   return error("#{where}.function.arguments is not a JSON object") if not parsed.ok? or parsed.unwrap!.kind != "object"
 

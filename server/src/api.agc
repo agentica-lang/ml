@@ -53,8 +53,8 @@ import ChatRequestWire from "chat_request"
 import Completion from "completion"
 import CompletionStream from "completion_stream"
 import Inference from "inference"
-import ToolCalls from "tool_calls"
 import Qwen3Inference from "qwen3_inference"
+import ToolCalls from "tool_calls"
 import Bond from "pkg/bond/bond"
 # `Bpe` names the tokenizer only in the compatibility delegates below, which serve callers that already hold it;
 # the execution path (routes, relay, pump) runs through the inference boundary and never names it.

@@ -12,6 +12,9 @@ import Serving from "pkg/transformers/serving"
 ## How long one scripted scheduler send or receive may take.
 FAKE_MS = 10_000
 
+## The tool and think tags that the fixture's tokenizer has as added tokens, in the order of their ids from 259.
+TAGS = ["<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<think>", "</think>"]
+
 ## A scripted scheduler: its inbox, the text it answers every request with, and where it reports each request it got.
 struct Script
   inbox: Channel[Serving.Command]
@@ -19,6 +22,8 @@ struct Script
   seen: Channel[Serving.Submit]
   ## What to fail the sequence with after its tokens, instead of ending it.
   fail: String
+  ## Send the tags of the fixture's tokenizer (`TAGS`) as their one id each, not as bytes.
+  tagged: Bool
 end
 
 ## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against
@@ -49,7 +54,7 @@ end
 
 ## A `Serving.Server` that answers each request with the bytes of `text` as tokens and then `Done`, and reports it on
 ## `seen`.
-def scripted(text: String, seen: Channel[Serving.Submit], fail: String = "") -> Serving.Server
+def scripted(text: String, seen: Channel[Serving.Submit], fail: String = "", tagged: Bool = false) -> Serving.Server
   inbox: Channel[Serving.Command] = Channel.new(8)
   metrics: Channel[Serving.Stats] = Channel.new(1)
   _ = metrics.send(Serving.Stats(), FAKE_MS)
@@ -57,7 +62,7 @@ def scripted(text: String, seen: Channel[Serving.Submit], fail: String = "") -> 
   _ = rejected.send(0, FAKE_MS)
   Serving.Server(
     inbox: inbox,
-    task: Task.spawn(&script_serve, Script(inbox: inbox, text: text, seen: seen, fail: fail)),
+    task: Task.spawn(&script_serve, Script(inbox: inbox, text: text, seen: seen, fail: fail, tagged: tagged)),
     limits: Serving.Limits(),
     metrics: metrics,
     inbox_rejected: rejected,
@@ -75,7 +80,7 @@ def script_serve(script: Script) -> Result[Void]
     case script.inbox.recv(FAKE_MS)
       ok(Serving.Command.Request(request)) ->
         _ = script.seen.send(request, FAKE_MS)
-        for id in script.text.bytes.to_a.take(request.max_new)
+        for id in script_ids(script).take(request.max_new)
           _ = request.reply.send(Serving.Event.Token(id), FAKE_MS)
         end
 
@@ -92,4 +97,31 @@ def script_serve(script: Script) -> Result[Void]
   end
 
   ok()
+end
+
+## The tokens of the script: the bytes of its text, with each tag as its one id when the script is `tagged`.
+def script_ids(script: Script) -> List[Int]
+  rest = script.text.bytes.to_a
+  return rest if not script.tagged
+
+  out: List[Int] = []
+  while not rest.empty?
+    hit = -1
+    for n in 0...TAGS.size
+      tag = TAGS[n].bytes.to_a
+      if rest.take(tag.size) == tag
+        hit = n
+      end
+    end
+
+    if hit < 0
+      out = out.push(rest[0])
+      rest = rest.drop(1)
+    else
+      out = out.push(259 + hit)
+      rest = rest.drop(TAGS[hit].bytes.to_a.size)
+    end
+  end
+
+  out
 end
