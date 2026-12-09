@@ -45,11 +45,12 @@ python3 -I test/chat_peer.py         # prints a temporary folder that holds chat
 agentica src/server.agc --model /tmp/agentica-chat-XXXXXXXX/chat --port 8080 --max-active 10 --max-batch 10
 ```
 
-`--model` is a folder with `config.json`, `model.safetensors` and `tokenizer.json`; `--name` is the model name in
-the chunks (`qwen3` by default), `--host` is `127.0.0.1` or `localhost` by default (another host needs a key or
-`--no-auth`, see below), and `--port 0` picks a free one, printed at startup.
+`--model` is a folder with `config.json`, `model.safetensors` and `tokenizer.json`, or a `.gguf` file (whose
+tokenizer is read with `Bpe.open_gguf`); `--name` is the model name in the chunks (`qwen3` by default), `--host` is
+`127.0.0.1` or `localhost` by default (another host needs a key or `--no-auth`, see below), and `--port 0` picks a
+free one, printed at startup.
 
-`--backend` is `reference` (the default) or `xla`: a replica per device of the XLA plugin, each a copy of the model
+`--backend` is `reference` (the default), `ggml` (ggml CPU), or `xla`: a replica per device of the XLA plugin, each a copy of the model
 with its own generator and scheduler, so `NEURON_RT_VISIBLE_CORES=0-1` under `AGENTICA_ML_NEURON_PLUGIN` is meant
 to serve on both NeuronCores (the site's "XLA on AWS Neuron" page). Only our CPU plugin with two host devices has run
 it so far, not an inf2. The requests go round the replicas in turn (a replica whose queue refuses passes the request
@@ -62,13 +63,16 @@ its maximum across the devices, and a sampled step, or one that answers the logi
 number of devices. Only our CPU plugin with two host devices has run it so far (`test/xla_serve_test.agc`: warmed up,
 batched, the reference backend's text).
 
-`--weights` defaults to `f32`. On XLA, `--weights bf16` and `--weights f16` load the big matrices as half weights.
+`--weights` defaults to `f32`. On ggml, `--weights q4_k` and `--weights q8_0` keep the quantized blocks of a `.gguf` file
+(and `qwen3_moe` GGUF experts map automatically when host memory requires it); both are refused before loading for a
+safetensors folder or another backend. On XLA, `--weights bf16` and `--weights f16` load the big matrices as half weights.
 With BF16, Qwen3-8B fits when split across the two NeuronCores of an inf2. `--weights fp8` quantizes the attention
 and MLP projections on XLA to E4M3 at load time, with an F32 scale of `absmax / 240` per output channel and a
 positive scale floor. Those projections use BF16 compute by default. Add `--compute fp8` with `--weights fp8`
 to trade accuracy for speed on hardware with fast FP8 matmuls. This mode quantizes activations per token and uses
 FP8 for both matmul operands. It is experimental: it compiles for Neuron but is not measured there yet. The embedding table and output head use the BF16 weight policy. Use the same
-`--weights` and `--compute` options for `--prepare` and `--require-precompiled`.
+`--weights` and `--compute` options for `--prepare` and `--require-precompiled`. For `qwen3_moe`, `--split` and
+`--weights fp8` / `--compute fp8` are refused until XLA/Neuron expert splitting lands.
 
 `--draft-model DIR` (off by default, ml#603) opens a small model of the same token ids (Qwen3-0.6B for Qwen3-8B)
 beside each replica, on its device, with a KV cache of its own per sequence. While at most `--draft-max-streams`
@@ -339,7 +343,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   new turns. The history is the tokens the model computed, not the text rendered again, so its blocks match in the
   pool. An id of another scope, an unknown one, one stored with `store: false` or one the store dropped is a 404 that
   says nothing of it; the id is a lookup key, not proof. Whether the pool still holds the blocks changes what is
-  computed, never the answer. Only the qwen3 template continues; other models are a 400.
+  computed, never the answer. Only the qwen3 and qwen3_moe templates continue; other models are a 400.
 - `POST /v1/messages` is the Anthropic Messages API over the same engine and the same budget, draw, stop and failure
   rules (ml#636). It reads `model` (required; a name that is not the served one is accepted, and the answer carries
   the served name), `max_tokens` (required, a whole number of 1 or more; unlike the chat route, a value above 512 is
@@ -426,7 +430,8 @@ agentica test --max-steps 10000000
 agentica test --max-steps 400000000 long/   # the continuations over a paged pool, as CI runs them
 ```
 
-The tests spawn `test/chat_peer.py` for the fixture, so they need `python3`; every streamed answer is compared with
+The tests spawn `test/chat_peer.py` (and `test/qwen3_moe_peer.py` for `qwen3_moe` on ggml CPU; Vulkan and Neuron
+serving of `qwen3_moe` are not tested) for the fixture, so they need `python3`; every streamed answer is compared with
 the same greedy answer from `Generate.generate`, and two clients stream at once to check that they advance together.
 Ten clients stream at once against `--max-active 10 --max-batch 10`, and the scheduler's own `Serving.stats` has to
 count a shared decode round, which is what proves batching reached the real server path; the stats carry no width, so

@@ -532,7 +532,7 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 # `POST /v1/responses`: the checks of `chat`, then the prompt, new or after the stored tokens of
-# `previous_response_id` (only in the same client scope, and only for the ChatML template of qwen3).
+# `previous_response_id` (only in the same client scope, and only for the ChatML template of qwen3/qwen3_moe).
 def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   body = try Bond.json_body(conn, ResponsesRequest.codec)
   parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
@@ -567,7 +567,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   closing = ""
   case body.previous_response_id
     some(id) ->
-      if api.inference.model_type != "qwen3"
+      if api.inference.model_type != "qwen3" and api.inference.model_type != "qwen3_moe"
         return Bond.bad_request(
           "previous_response_id needs the qwen3 template, the model is #{api.inference.model_type}",
         )

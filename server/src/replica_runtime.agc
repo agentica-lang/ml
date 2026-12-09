@@ -342,15 +342,45 @@ def check_draft(cfg: Startup, sealed: Bool) -> Result[Void]
   dm = cfg.draft.unwrap!
   return error("--draft-model keeps a cache per sequence: not with --kv-blocks") if cfg.limits.kv_blocks > 0
 
-  if dm.weights != Tensor.Dtype.F32 and cfg.backends.any? { |b| b == Tensor.Backend.Reference }
-    return error("--draft-weights #{dm.weights} needs --backend xla: the reference backend holds F32 weights only")
-  end
-
+  try check_weights(dm.dir, cfg.backends, dm.weights, dm.compute, "--draft-weights", "--draft-compute")
   if sealed
     return error(
       "--draft-model needs --compile-on-demand: sealed plans with a draft are not supported yet, as no run has shown " +
       "that the warm-up covers every plan a draft round and its moves take (ml#603)",
     )
+  end
+
+  ok()
+end
+
+## Refuses unsupported `weights`, `compute`, `backends` and `dir` combinations before opening a tokenizer or model
+## (`flag` names the weight option and `compute_flag` the compute option).
+def check_weights(
+  dir: String,
+  backends: List[Tensor.Backend],
+  weights: Tensor.Dtype,
+  compute: Tensor.Dtype,
+  flag: String = "--weights",
+  compute_flag: String = "--compute",
+) -> Result[Void]
+  if compute == Tensor.Dtype.F8E4M3 and weights != Tensor.Dtype.F8E4M3
+    return error("#{compute_flag}: F8E4M3 requires #{flag}: F8E4M3")
+  end
+
+  if weights == Tensor.Dtype.Q4_K or weights == Tensor.Dtype.Q8_0
+    if backends.any? { |b| not ggml?(b) }
+      return error("#{flag}: #{weights} needs --backend ggml (quantized weights are only held by ggml)")
+    end
+
+    return error("#{flag}: #{weights} needs a .gguf model, got #{dir}") if not dir.end_with?(".gguf")
+  end
+
+  if weights == Tensor.Dtype.F8E4M3 and backends.any? { |b| not xla?(b) }
+    return error("#{flag}: F8E4M3 needs --backend xla")
+  end
+
+  if weights != Tensor.Dtype.F32 and backends.any? { |b| b == Tensor.Backend.Reference }
+    return error("#{flag}: #{weights} needs --backend xla or ggml: the reference backend holds F32 weights only")
   end
 
   ok()
@@ -393,5 +423,21 @@ def undone[T](model: Qwen3.Qwen3, result: Result[T]) -> Result[T]
     error(e) ->
       Qwen3.close_model(model)
       error(e.message)
+  end
+end
+
+private
+
+def ggml?(b: Tensor.Backend) -> Bool
+  case b
+    Tensor.Backend.Ggml(_) -> true
+    _ -> false
+  end
+end
+
+def xla?(b: Tensor.Backend) -> Bool
+  case b
+    Tensor.Backend.Xla(_) -> true
+    _ -> false
   end
 end
