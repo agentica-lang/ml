@@ -4,6 +4,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- The packages ask for Agentica 0.42.2 (was 0.40.0): `AGENTICA_VERSION` and `agentica.toml` of every package and the install snippets; `train` asks for `telemetry-0.3.0`, which 0.42 needs (an actor message carries an `Actor.Reply`).
 - `/v1/messages` and `/v1/messages/count_tokens` take `tools` (custom ones) and a `tool_choice` of `auto` or `none` (`any` and `tool` are a 400), the `tool_use` and `tool_result` blocks of earlier turns, and a Qwen `<tool_call>{json}</tool_call>` in the reply comes back as `tool_use` blocks (`stop_reason` `tool_use`, the arguments as one `input_json_delta` in a stream), as the chat route does (ml#636); both routes refuse an empty or repeated tool name with a 400.
 - `/v1/chat/completions` takes `tools` (and a `tool_choice` of `auto` or `none`; a forced call is a 400), the calls and answers of earlier turns, and returns a Qwen `<tool_call>{json}</tool_call>` in the reply as `tool_calls` (`finish_reason` `tool_calls`), parse-only with no guarantee; a block that is not a call stays text, and a stream never sends the tag as text. The tools reach the prompt through the model's chat template (ml#636).
 - `Chat.apply("qwen3", ...)` takes `tools`, the `tool_calls` of an assistant message and `tool` messages, as the template of `Qwen/Qwen3-0.6B` writes them (its golden is rendered by Jinja2 from that template, `test/chat_tools_golden.py`); `qwen3_moe` has the same (ml#636).

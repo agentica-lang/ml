@@ -64,7 +64,7 @@ Inside this repository `agc-ir`, `tensor`, `nn`, `train`, `hub`, `asr`,
 `transformers`, `vision` and `server` are members of one Agentica workspace
 (the root `agentica.toml`), so they read each other from their folders;
 `whisper` is a project of its own, not a member. Each package keeps its modules
-in `src/` (Agentica 0.40.0 or newer). Each package
+in `src/` (Agentica 0.42.2 or newer). Each package
 pins its own Agentica version (`AGENTICA_VERSION`), and CI runs `check`,
 `fmt --check` and `test` on each folder that has an `agentica.toml`, on that
 version.

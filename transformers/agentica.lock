@@ -57,9 +57,9 @@ hash = "sha256:52af6519caffd1d94526785fef831c7dac5d8009b7c7ca8a2287305f94980908"
 name = "telemetry"
 git = "https://github.com/agentica-lang/packages"
 subdir = "telemetry"
-tag = "telemetry-0.2.0"
-commit = "1614d70ebe5cf4dc82eef883199d05668c8fa2e9"
-hash = "sha256:35d7c26534c4e8a6cd954062dbf1f48514452347726ef9d69d7701f39d24c705"
+tag = "telemetry-0.3.0"
+commit = "233eab50720382b22a17af8573b2d5646b192d1e"
+hash = "sha256:b51040fbd042a30fd442fa03ad261eeb77b05b6348d33f3abc3ec65653df5e4c"
 
 [[package]]
 name = "tensor"
