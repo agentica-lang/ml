@@ -449,5 +449,6 @@ printing `IDENTICAL` or `DIFFERS` per stream and a `tok/s` table per `N`, and ex
 `--tie-gap` (`0` by default):
 
 ```sh
+agentica src/server.agc --model /path/to/model --backend ggml --max-active 8 --max-batch 8 --max-pending 16 --port 8080
 python3 ../tools/batch_identity.py http://127.0.0.1:8080 --max-tokens 16
 ```

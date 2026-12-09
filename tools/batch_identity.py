@@ -15,11 +15,14 @@ import argparse
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import http.client
 import json
+import math
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_PROMPTS = [
@@ -33,7 +36,12 @@ DEFAULT_PROMPTS = [
     "Write the first three letters of the alphabet.",
 ]
 DEFAULT_BATCHES = [1, 2, 4, 8]
+MAX_BATCH = 64
 SNIPPET_RADIUS = 16
+
+
+class StreamError(Exception):
+    """Raised when an SSE stream fails mid-stream or ends without [DONE]."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +114,7 @@ def extract_top2_gap(choice: Mapping[str, object]) -> float | None:
     for entry in top:
         if isinstance(entry, Mapping):
             lp = entry.get("logprob")
-            if isinstance(lp, int | float) and not isinstance(lp, bool):
+            if isinstance(lp, int | float) and not isinstance(lp, bool) and math.isfinite(lp):
                 vals.append(float(lp))
     if len(vals) < 2:
         return None
@@ -194,22 +202,42 @@ def format_table(summaries: Sequence[BatchSummary]) -> str:
     return "\n".join(lines)
 
 
-def parse_sse_lines(lines: Iterable[bytes]) -> tuple[str, int, list[float | None]]:
+def parse_sse_lines(
+    lines: Iterable[bytes],
+    *,
+    deadline: float | None = None,
+) -> tuple[str, int, list[float | None]]:
     """Parse SSE lines from /v1/chat/completions into (text, tokens, gaps)."""
     parts: list[str] = []
     gaps: list[float | None] = []
     usage_tokens: int | None = None
     chunk_count = 0
+    saw_done = False
+    saw_error_event = False
 
     for raw in lines:
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("stream exceeded total timeout")
         line = raw.decode("utf-8", errors="replace").strip()
+        if not line:
+            if saw_error_event:
+                raise StreamError("server sent error event")
+            continue
+        if line.startswith("event:"):
+            if line[6:].strip() == "error":
+                saw_error_event = True
+            continue
         if not line.startswith("data:"):
             continue
         payload = line[5:].strip()
         if payload == "[DONE]":
+            saw_done = True
             break
         event = json.loads(payload)
         if isinstance(event, Mapping):
+            err = event.get("error")
+            if err is not None:
+                raise StreamError(f"server error event: {err}")
             usage = event.get("usage")
             if isinstance(usage, Mapping):
                 ct = usage.get("completion_tokens")
@@ -228,6 +256,8 @@ def parse_sse_lines(lines: Iterable[bytes]) -> tuple[str, int, list[float | None
                             chunk_count += 1
                             gaps.extend([gap] * len(content))
 
+    if not saw_done:
+        raise StreamError("stream ended before [DONE]")
     tokens = usage_tokens if usage_tokens is not None else chunk_count
     return "".join(parts), tokens, gaps
 
@@ -262,8 +292,9 @@ def request_stream(
         method="POST",
     )
     t0 = time.monotonic()
+    deadline = t0 + timeout
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        text, tokens, gaps = parse_sse_lines(resp)
+        text, tokens, gaps = parse_sse_lines(resp, deadline=deadline)
     elapsed = time.monotonic() - t0
     return StreamResult(
         text=text,
@@ -284,7 +315,11 @@ def run_batch(
     api_key: str | None = None,
 ) -> tuple[list[StreamResult], float]:
     """Run `concurrency` streams simultaneously using a barrier."""
-    barrier = threading.Barrier(concurrency)
+    started_at: list[float] = []
+    barrier = threading.Barrier(
+        concurrency,
+        action=lambda: started_at.append(time.monotonic()),
+    )
 
     def worker(idx: int) -> StreamResult:
         prompt = prompts[idx % len(prompts)]
@@ -298,11 +333,11 @@ def run_batch(
             api_key=api_key,
         )
 
-    t0 = time.monotonic()
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         results = list(pool.map(worker, range(concurrency)))
-    elapsed = time.monotonic() - t0
-    return results, elapsed
+    t1 = time.monotonic()
+    t0 = started_at[0] if started_at else t1
+    return results, max(0.0, t1 - t0)
 
 
 def _format_verdict(v: StreamVerdict) -> str:
@@ -314,6 +349,31 @@ def _format_verdict(v: StreamVerdict) -> str:
         f"at char {v.diff_pos} (top2_gap={gap_str}) "
         f"expected={v.expected_snippet} actual={v.actual_snippet}"
     )
+
+
+def _format_http_error(exc: urllib.error.HTTPError) -> str:
+    try:
+        body = exc.read().decode("utf-8", errors="replace").strip()
+    except OSError:
+        body = ""
+    if body:
+        return f"{exc}: {body[:200]}"
+    return str(exc)
+
+
+def _validate_args(args: argparse.Namespace) -> str | None:
+    parsed = urllib.parse.urlparse(args.url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return "url must be an http:// or https:// URL with a host"
+    if any(n < 1 or n > MAX_BATCH for n in args.batches):
+        return f"--batches values must be between 1 and {MAX_BATCH}"
+    if args.max_tokens < 1:
+        return "--max-tokens must be >= 1"
+    if not math.isfinite(args.timeout) or args.timeout <= 0.0:
+        return "--timeout must be a finite number > 0"
+    if not math.isfinite(args.tie_gap) or args.tie_gap < 0.0:
+        return "--tie-gap must be a finite number >= 0"
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -328,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         type=int,
         default=list(DEFAULT_BATCHES),
-        help="concurrency levels to test (default: 1 2 4 8)",
+        help=f"concurrency levels to test (1..{MAX_BATCH}, default: 1 2 4 8)",
     )
     parser.add_argument(
         "--prompts",
@@ -370,11 +430,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run control and batched passes, print report, and return exit code."""
     args = build_parser().parse_args(argv)
-    if any(n < 1 for n in args.batches):
-        print("batch_identity: --batches values must be >= 1", file=sys.stderr)
-        return 2
-    if args.tie_gap < 0.0:
-        print("batch_identity: --tie-gap must be >= 0", file=sys.stderr)
+    err = _validate_args(args)
+    if err is not None:
+        print(f"batch_identity: {err}", file=sys.stderr)
         return 2
 
     max_n = max(args.batches)
@@ -424,7 +482,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"\nBatch N={n} ({summary.status}, {summary.tok_per_s:.2f} tok/s):")
             for v in verdicts:
                 print(_format_verdict(v))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+    except urllib.error.HTTPError as exc:
+        print(f"batch_identity: request failed: {_format_http_error(exc)}", file=sys.stderr)
+        return 2
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        json.JSONDecodeError,
+        threading.BrokenBarrierError,
+        StreamError,
+        OSError,
+    ) as exc:
         print(f"batch_identity: request failed: {exc}", file=sys.stderr)
         return 2
 
