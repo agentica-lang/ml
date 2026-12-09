@@ -424,7 +424,7 @@ jobs:
         working-directory: transformers
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc test/xla_load_test.agc test/xla_fp8_test.agc test/serving_test.agc test/serving_sampled_test.agc test/serving_draft_test.agc test/speculative_test.agc test/smolvlm_vision_test.agc test/generate_qwen35_image_test.agc
+        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc test/xla_load_test.agc test/xla_fp8_test.agc test/serving_test.agc test/serving_sampled_test.agc test/serving_draft_test.agc test/speculative_test.agc test/smolvlm_vision_test.agc test/generate_qwen35_image_test.agc test/qwen3_moe_batch_test.agc
 
       # The cases that loop over every backend this machine has, XLA among them, with no backend in their name.
       # llama_gguf_test.agc is not here: reading GGUF needs the ggml module, which this job does not build.

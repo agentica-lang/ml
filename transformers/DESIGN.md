@@ -239,6 +239,14 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   routing of the same number of tokens, not `k / E`: a finite sample of flat routing already puts more than `k / E` of
   the lookups on its most used experts. The hit rate that counts is that of a hot set chosen on the other domains. The
   peer records the experts it picks (`routed` of `expected.json`) and the tests compare them.
+  Routing (`Tensor.top_ids`, `Tensor.expert_matmul`) stays inside the traced graph on ggml and XLA, so `DecodeLane` and
+  `SlotLane` keep token ids, caches, and positions on the device (`test/qwen3_moe_batch_test.agc` checks `DecodeLane`,
+  `SlotLane`, and `step_slots` on `Xla(Cpu)`, and confirms lanes and slots refuse cleanly on ggml CPU and reference).
+  Across rows, `Moe.moe` folds `[rows, 1, d]` to `[rows, d]` and routes each row independently, so `step_batch` and
+  `step_batch_paged` (and `Serving`) match single-step greedy ids up to `Generate.batch_width` (`MAX_HOST_BATCH = 10` on
+  ggml CPU, `packed.gguf` `Q4_K`/`Q6_K` included). On ggml, `ggml_mul_mat_id` groups rows by expert so each selected
+  expert matrix is read once per batch; under uniform routing of 8 of 128 experts, expected distinct experts per layer
+  are `128 * (1 - (15 / 16)^n)` (`8` at `n=1`, `52` at `n=8`, `82` at `n=16`, `111` at `n=32`).
 - Blocks are `Nn.EncoderBlock`s with `norm_first: true` under a causal mask
   (`Nn.encoder_stack(..., causal: true)`): `input_layernorm` and
   `post_attention_layernorm` are `LayerNorm.rms` (the `beta` is zeros and
