@@ -4,6 +4,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- `tools/batch_identity.py` checks the server's batch-identity contract over HTTP (`1, 2, 4, 8` concurrent streams vs. single-stream greedy controls, comparing decoded text, reporting the first differing position, top-2 gap when `logprobs` are present, and `tok/s`, exiting `1` on differences beyond `--tie-gap`; ml#634).
 - The server serves `qwen3_moe` (`Qwen3-30B-A3B`) folders and `.gguf` files (including `/v1/responses` `previous_response_id`), adds `--backend ggml` (ggml CPU) and `--weights q4_k|q8_0`, and opens the tokenizer from a `.gguf` (`Bpe.open_gguf`), refusing invalid backend/weight/format combinations before loading; tested on ggml CPU and reference (dense Qwen3), not Vulkan or Neuron (ml#628).
 
 - The packages ask for Agentica 0.42.2 (was 0.40.0): `AGENTICA_VERSION` and `agentica.toml` of every package and the install snippets; `train` asks for `telemetry-0.3.0`, which 0.42 needs (an actor message carries an `Actor.Reply`).

@@ -438,3 +438,17 @@ count a shared decode round, which is what proves batching reached the real serv
 the test does not claim one round held all ten rows. `long/responses_test.agc` checks that a continued response
 answers what a server with a cache per sequence answers, that it reused the first turn's blocks, that a pool that had
 to evict them prefills again with the same answer, and that two branches of one response keep their own histories.
+
+### Batch identity
+
+`tools/batch_identity.py` checks the batching contract against a running server over HTTP (stdlib Python only): each
+prompt runs alone at `temperature: 0` as a control, then `N` streams (`1, 2, 4, 8` by default) run together with the
+same prompts. Because `/v1/chat/completions` does not expose token IDs or `logprobs`, the script compares decoded
+response text (and reads `logprobs`/`top_logprobs` only when present, otherwise printing `n/a` for the top-2 gap),
+printing `IDENTICAL` or `DIFFERS` per stream and a `tok/s` table per `N`, and exiting `1` on any difference beyond
+`--tie-gap` (`0` by default):
+
+```sh
+agentica src/server.agc --model /path/to/model --backend ggml --max-active 8 --max-batch 8 --max-pending 16 --port 8080
+python3 ../tools/batch_identity.py http://127.0.0.1:8080 --max-tokens 16
+```
