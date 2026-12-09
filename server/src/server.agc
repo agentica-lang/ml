@@ -70,6 +70,7 @@ export ReplicaRuntime.DraftModel
 export ReplicaRuntime.Drafted
 export ReplicaRuntime.draft_backend
 export ReplicaRuntime.check_draft
+export ReplicaRuntime.check_weights
 export ReplicaRuntime.boot
 export ReplicaRuntime.open_replica
 export ReplicaRuntime.undo_started
@@ -169,7 +170,13 @@ def start(
     on = [Tensor.Backend.Reference]
   end
 
-  try check_weights(dir, on, weights, compute)
+  try ReplicaRuntime.check_weights(dir, on, weights, compute)
+  case draft
+    some(dm) ->
+      try ReplicaRuntime.check_weights(dm.dir, on, dm.weights, dm.compute, "--draft-weights", "--draft-compute")
+    none -> nil
+  end
+
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
   try jobs_for(warm_jobs, [], -> { 1 })
   tok = try open_tokenizer(dir)
@@ -587,7 +594,7 @@ end
 ## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|ggml|xla] [--split N] [--weights f32|bf16|f16|fp8|q8_0|q4_k] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--warm-jobs N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
-## [--log-level info|debug] [--api-key-env NAME] [--no-auth] [--draft-model DIR] [--draft-weights f32|bf16|f16|fp8]
+## [--log-level info|debug] [--api-key-env NAME] [--no-auth] [--draft-model DIR] [--draft-weights f32|bf16|f16|fp8|q8_0|q4_k]
 ## [--draft-compute fp8] [--draft-max-streams N]`.
 def main() -> Void
   parsed = OP.parse(parser(), System.args())
@@ -672,50 +679,6 @@ def main() -> Void
 end
 
 private
-
-def ggml?(b: Tensor.Backend) -> Bool
-  case b
-    Tensor.Backend.Ggml(_) -> true
-    _ -> false
-  end
-end
-
-def xla?(b: Tensor.Backend) -> Bool
-  case b
-    Tensor.Backend.Xla(_) -> true
-    _ -> false
-  end
-end
-
-# Refuses unsupported weight, compute, backend and model-path combinations before opening the tokenizer or weights.
-def check_weights(
-  dir: String,
-  backends: List[Tensor.Backend],
-  weights: Tensor.Dtype,
-  compute: Tensor.Dtype,
-) -> Result[Void]
-  if compute == Tensor.Dtype.F8E4M3 and weights != Tensor.Dtype.F8E4M3
-    return error("compute: F8E4M3 requires weights: F8E4M3")
-  end
-
-  if weights == Tensor.Dtype.Q4_K or weights == Tensor.Dtype.Q8_0
-    if backends.any? { |b| not ggml?(b) }
-      return error("weights: #{weights} needs --backend ggml (quantized weights are only held by ggml)")
-    end
-
-    return error("weights: #{weights} needs a .gguf model, got #{dir}") if not dir.end_with?(".gguf")
-  end
-
-  if weights == Tensor.Dtype.F8E4M3 and backends.any? { |b| not xla?(b) }
-    return error("weights: F8E4M3 needs --backend xla")
-  end
-
-  if weights != Tensor.Dtype.F32 and backends.any? { |b| b == Tensor.Backend.Reference }
-    return error("weights: #{weights} needs --backend xla or ggml: the reference backend holds F32 weights only")
-  end
-
-  ok()
-end
 
 def open_tokenizer(dir: String) -> Result[Bpe.ByteLevelBpe]
   return Bpe.open_gguf(dir) if dir.end_with?(".gguf")

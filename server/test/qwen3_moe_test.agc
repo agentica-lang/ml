@@ -149,6 +149,25 @@ def test_qwen3_moe_and_cli_refusals() -> Result[Void]
       "xla",
     )
 
+    try expect_error_contains(
+      Server.start(
+        gguf,
+        "moe",
+        "127.0.0.1",
+        0,
+        backends: [xla_cpu],
+        weights: Tensor.Dtype.F32,
+        compute: Tensor.Dtype.F8E4M3,
+      ),
+      "F8E4M3",
+    )
+
+    inherited_draft = try Server.draft_from(some(folder), none, none, 1, Tensor.Dtype.Q4_K)
+    try expect_error_contains(
+      Server.start(gguf, "moe", "127.0.0.1", 0, backends: [GGML], weights: Tensor.Dtype.Q4_K, draft: inherited_draft),
+      ".gguf",
+    )
+
     # MoE refusals on XLA (`--split` and `--weights fp8` / `--compute fp8`)
     try expect_error_contains(Server.start(folder, "moe", "127.0.0.1", 0, backends: [xla_group]), "not split")
 
