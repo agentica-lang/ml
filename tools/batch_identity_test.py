@@ -163,6 +163,25 @@ class TableAndSSETests(unittest.TestCase):
         with self.assertRaises(bi.StreamError):
             bi.parse_sse_lines(non_sse)
 
+        event_err = [
+            b"event: error\n",
+            b'data: {"message":"stalled"}\n',
+            b"\n",
+            b"data: [DONE]\n",
+        ]
+        with self.assertRaises(bi.StreamError):
+            bi.parse_sse_lines(event_err)
+
+    def test_parse_sse_lines_ignores_negative_completion_tokens(self) -> None:
+        lines = [
+            b'data: {"choices":[{"delta":{"content":"hi"}}]}\n',
+            b'data: {"choices":[],"usage":{"completion_tokens":-5}}\n',
+            b"data: [DONE]\n",
+        ]
+        text, tokens, _ = bi.parse_sse_lines(lines)
+        self.assertEqual(text, "hi")
+        self.assertEqual(tokens, 1)
+
     def test_parse_sse_lines_enforces_total_deadline(self) -> None:
         with self.assertRaises(TimeoutError):
             bi.parse_sse_lines([b": ping\n"], deadline=time.monotonic() - 1.0)
@@ -276,6 +295,7 @@ class FakeServerIntegrationTests(unittest.TestCase):
     def test_main_exit_2_on_validation_and_http_or_stream_errors(self) -> None:
         for bad_argv in (
             ["127.0.0.1:8080"],
+            ["http://[::1"],
             ["http://127.0.0.1:8080", "--timeout", "-1"],
             ["http://127.0.0.1:8080", "--batches", "65"],
         ):

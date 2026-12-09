@@ -241,7 +241,7 @@ def parse_sse_lines(
             usage = event.get("usage")
             if isinstance(usage, Mapping):
                 ct = usage.get("completion_tokens")
-                if isinstance(ct, int) and not isinstance(ct, bool):
+                if isinstance(ct, int) and not isinstance(ct, bool) and ct >= 0:
                     usage_tokens = ct
             choices = event.get("choices")
             if isinstance(choices, list) and choices:
@@ -354,7 +354,7 @@ def _format_verdict(v: StreamVerdict) -> str:
 def _format_http_error(exc: urllib.error.HTTPError) -> str:
     try:
         body = exc.read().decode("utf-8", errors="replace").strip()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         body = ""
     if body:
         return f"{exc}: {body[:200]}"
@@ -362,7 +362,10 @@ def _format_http_error(exc: urllib.error.HTTPError) -> str:
 
 
 def _validate_args(args: argparse.Namespace) -> str | None:
-    parsed = urllib.parse.urlparse(args.url)
+    try:
+        parsed = urllib.parse.urlparse(args.url)
+    except ValueError:
+        return "url must be a valid http:// or https:// URL"
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return "url must be an http:// or https:// URL with a host"
     if any(n < 1 or n > MAX_BATCH for n in args.batches):
