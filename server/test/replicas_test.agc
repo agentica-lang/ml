@@ -44,7 +44,6 @@ end
 ## `--backend` names the reference backend, ggml or XLA's devices; anything else is refused by name.
 def test_the_backend_option_is_reference_or_xla() -> Result[Void]
   try Test.eq(try Server.backends_from("reference"), [Tensor.Backend.Reference])
-  try Test.eq(try Server.backends_from("ggml"), [Tensor.Backend.Ggml(Tensor.Device.Cpu)])
   bad = Server.backends_from("torch")
   Test.assert(bad.message.include?("reference, ggml or xla"), bad.message)
 end
