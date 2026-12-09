@@ -41,11 +41,12 @@ def test_a_refused_request_goes_to_the_next_replica() -> Result[Void]
   end
 end
 
-## `--backend` names the reference backend or XLA's devices; anything else is refused by name.
+## `--backend` names the reference backend, ggml or XLA's devices; anything else is refused by name.
 def test_the_backend_option_is_reference_or_xla() -> Result[Void]
   try Test.eq(try Server.backends_from("reference"), [Tensor.Backend.Reference])
+  try Test.eq(try Server.backends_from("ggml"), [Tensor.Backend.Ggml(Tensor.Device.Cpu)])
   bad = Server.backends_from("torch")
-  Test.assert(bad.message.include?("reference or xla"), bad.message)
+  Test.assert(bad.message.include?("reference, ggml or xla"), bad.message)
 end
 
 ## `--split N` groups the XLA devices N at a time, a replica per group; it needs XLA, at least one device, and a count

@@ -118,9 +118,9 @@ struct Running
   stored: List[String] = []
 end
 
-## Starts the server over the model in `dir` (a `config.json`, a `model.safetensors` and a `tokenizer.json`, as
-## `transformers/test/qwen_peer.py` writes): one replica per backend of `backends` (the reference backend when it is
-## empty; `xla_backends` gives one per XLA device), `model_name` in the chunks, on `host:port`
+## Starts the server over the model in `dir` (a folder with `config.json`, `model.safetensors` and `tokenizer.json`,
+## or a `.gguf` file): one replica per backend of `backends` (the reference backend when it is empty; `xla_backends`
+## gives one per XLA device), `model_name` in the chunks, on `host:port`
 ## (port 0 picks a free one, read back with `local_port`). A host that is not loopback needs `auth` to hold a key or
 ## `no_auth`; an empty key, or a key with `no_auth`, is refused. `limits` bounds the
 ## scheduler (two active, four pending, two per batch and 30 s queue wait when the caller names none), and is checked
@@ -169,13 +169,10 @@ def start(
     on = [Tensor.Backend.Reference]
   end
 
-  if weights != Tensor.Dtype.F32 and on.any? { |b| b == Tensor.Backend.Reference }
-    return error("weights: #{weights} needs --backend xla: the reference backend holds F32 weights only")
-  end
-
+  try check_weights(dir, on, weights, compute)
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
   try jobs_for(warm_jobs, [], -> { 1 })
-  tok = try Bpe.open("#{dir}/tokenizer.json")
+  tok = try open_tokenizer(dir)
 
   # the replicas, from the compile-cache fetch to the seal, with the scheduler warm-up in between
   booted = try ReplicaRuntime.boot(
@@ -298,13 +295,15 @@ def parser() -> OP.Parser
         name: "model",
         metavar: "DIR",
         default: "model",
-        help: "model folder: config.json, model.safetensors, tokenizer.json",
+        help: "model folder (config.json, model.safetensors, tokenizer.json) or .gguf file",
       ),
       Opt(name: "name", metavar: "NAME", default: "qwen3", help: "model name in the chunk bodies"),
       Opt(
         name: "backend",
         default: "reference",
-        help: "reference, or xla: a replica per XLA device (each NeuronCore under AGENTICA_ML_NEURON_PLUGIN)",
+        help: (
+          "reference, ggml (CPU), or xla: a replica per XLA device (each NeuronCore under AGENTICA_ML_NEURON_PLUGIN)"
+        ),
       ),
       Opt(
         name: "split",
@@ -317,7 +316,7 @@ def parser() -> OP.Parser
       Opt(
         name: "weights",
         default: "f32",
-        help: "store weights as f32, bf16, f16, or fp8 (XLA attention and MLP projections)",
+        help: "store weights as f32, bf16, f16, fp8 (XLA), q8_0 or q4_k (ggml GGUF)",
       ),
       Opt(name: "compute", help: "fp8 enables FP8 projection matmuls on XLA with --weights fp8"),
       Opt(
@@ -467,7 +466,9 @@ def weights_from(name: String, flag: String = "--weights") -> Result[Tensor.Dtyp
     "bf16" -> ok(Tensor.Dtype.BF16)
     "f16" -> ok(Tensor.Dtype.F16)
     "fp8" -> ok(Tensor.Dtype.F8E4M3)
-    _ -> error("expected f32, bf16, f16 or fp8 for #{flag}, got #{name}")
+    "q8_0" -> ok(Tensor.Dtype.Q8_0)
+    "q4_k" -> ok(Tensor.Dtype.Q4_K)
+    _ -> error("expected f32, bf16, f16, fp8, q8_0 or q4_k for #{flag}, got #{name}")
   end
 end
 
@@ -535,19 +536,25 @@ def debug_from(level: String) -> Result[Bool]
   end
 end
 
-## The backends of `--backend` and `--split`: the reference backend, or one `Backend.Xla` per device of the XLA plugin,
-## or with `split` above 1 one per group of `split` devices, a model split by heads over each (ml#250, `grouped`).
+## The backends of `--backend` and `--split`: the reference backend, ggml CPU, or one `Backend.Xla` per device of the
+## XLA plugin, or with `split` above 1 one per group of `split` devices, a model split by heads over each (`grouped`).
 def backends_from(name: String, split: Int = 1) -> Result[List[Tensor.Backend]]
   return error("--split is #{split}: 1 or more devices") if split < 1
   case name
     "reference" ->
       return error("--split #{split} splits a model over XLA devices: it needs --backend xla") if split > 1
       ok([Tensor.Backend.Reference])
+    "ggml" ->
+      return error("--split #{split} splits a model over XLA devices: it needs --backend xla") if split > 1
+      cpu = Tensor.Backend.Ggml(Tensor.Device.Cpu)
+      return error("--backend ggml: the ggml backend is not available (tensor/README.md)") if not Tensor.available(cpu)
+
+      ok([cpu])
     "xla" ->
       on = Tensor.xla_devices()
       return error("--backend xla: the XLA plugin does not load (tensor/README.md, \"The XLA backend\")") if on.empty?
       grouped(on, split)
-    _ -> error("--backend is #{name}: reference or xla")
+    _ -> error("--backend is #{name}: reference, ggml or xla")
   end
 end
 
@@ -577,7 +584,7 @@ def auth_from(name: String, no_auth: Bool) -> Result[Auth]
   end
 end
 
-## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|xla] [--split N] [--weights f32|bf16|f16|fp8] [--host HOST] [--port PORT] [--max-active N]
+## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|ggml|xla] [--split N] [--weights f32|bf16|f16|fp8|q8_0|q4_k] [--host HOST] [--port PORT] [--max-active N]
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--warm-jobs N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
 ## [--log-level info|debug] [--api-key-env NAME] [--no-auth] [--draft-model DIR] [--draft-weights f32|bf16|f16|fp8]
@@ -662,4 +669,55 @@ def main() -> Void
 
   _ = stopped
   served.unwrap!
+end
+
+private
+
+def ggml?(b: Tensor.Backend) -> Bool
+  case b
+    Tensor.Backend.Ggml(_) -> true
+    _ -> false
+  end
+end
+
+def xla?(b: Tensor.Backend) -> Bool
+  case b
+    Tensor.Backend.Xla(_) -> true
+    _ -> false
+  end
+end
+
+# Refuses unsupported weight, compute, backend and model-path combinations before opening the tokenizer or weights.
+def check_weights(
+  dir: String,
+  backends: List[Tensor.Backend],
+  weights: Tensor.Dtype,
+  compute: Tensor.Dtype,
+) -> Result[Void]
+  if compute == Tensor.Dtype.F8E4M3 and weights != Tensor.Dtype.F8E4M3
+    return error("compute: F8E4M3 requires weights: F8E4M3")
+  end
+
+  if weights == Tensor.Dtype.Q4_K or weights == Tensor.Dtype.Q8_0
+    if backends.any? { |b| not ggml?(b) }
+      return error("weights: #{weights} needs --backend ggml (quantized weights are only held by ggml)")
+    end
+
+    return error("weights: #{weights} needs a .gguf model, got #{dir}") if not dir.end_with?(".gguf")
+  end
+
+  if weights == Tensor.Dtype.F8E4M3 and backends.any? { |b| not xla?(b) }
+    return error("weights: F8E4M3 needs --backend xla")
+  end
+
+  if weights != Tensor.Dtype.F32 and backends.any? { |b| b == Tensor.Backend.Reference }
+    return error("weights: #{weights} needs --backend xla or ggml: the reference backend holds F32 weights only")
+  end
+
+  ok()
+end
+
+def open_tokenizer(dir: String) -> Result[Bpe.ByteLevelBpe]
+  return Bpe.open_gguf(dir) if dir.end_with?(".gguf")
+  Bpe.open("#{dir}/tokenizer.json")
 end
