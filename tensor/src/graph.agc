@@ -233,17 +233,17 @@ end
 def walk(roots: List[Types.Tensor], env: Map[Ref, Int]) -> Result[List[Types.Tensor]]
   seen: Set[Ref] = Set.new([])
   found: List[Types.Tensor] = []
-  stack = roots
-  while !stack.empty?
-    t = stack.last
-    stack = stack.take(stack.size - 1)
+  pending = roots
+  while !pending.empty?
+    t = pending.last
+    pending = pending.take(pending.size - 1)
     n = try node_of(t)
     if !seen.include?(n.id)
       seen = seen.add(n.id)
       found = found.push(t)
       case n.op
         Types.Op.Input -> return error("node #{n.id} is an input of another trace") if !env.has_key?(n.id)
-        _ -> stack = stack + n.args
+        _ -> pending = pending + n.args
       end
     end
   end
