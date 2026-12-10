@@ -28,6 +28,8 @@ def test_replicas_warm_at_once_and_serve_without_compiling() -> Result[Void]
         "the warm-ups did not overlap",
       )
 
+      try C.clock_ok(ticks)
+
       port = Server.local_port(running)
       before = try compiles(port)
       prompts = ["a", "b", "yes", "no"]

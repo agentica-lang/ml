@@ -70,7 +70,7 @@ end
 ## With `draft` (`--draft-model`, ml#603) each replica opens a draft model beside it too, and its scheduler drafts
 ## while few streams decode (`Serving.Draft`); the draft runs on one device, the first of a `--split` group, with plans
 ## compiled on demand (`ReplicaRuntime.check_draft`). `pace` is what a test replaces: the clock of the schedulers and
-## of the warm-up (`Serving.Pace`).
+## of the warm-up, and the round gate (`Serving.Pace`); replicas that share a pace share its one gate.
 def start(
   dir: String,
   model_name: String,

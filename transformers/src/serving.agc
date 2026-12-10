@@ -128,7 +128,8 @@ end
 ## with `kv_blocks` the pool is opened next (on a backend that batches, `Generate.pairs`), and the scheduler closes it
 ## when it ends. `prepare` (a warm-up) runs in the scheduler's task before it serves, so the plans it compiles live as
 ## long as the scheduler: a plan compiled in a task that ends is closed with it. `ready` waits for it; when it fails the
-## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix (the clock).
+## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix: the clock, and the
+## rounds (`before_round` holds each until the test lets it go; `enqueued` hears each command put in the inbox).
 def start(
   g: Generate.Generator,
   limits: Limits,
@@ -190,6 +191,7 @@ def start(
           prepared: prepared,
           draft: draft,
           now: clock(pace),
+          before_round: gate(pace),
         ),
       ),
       limits: limits,
@@ -303,7 +305,11 @@ def submit(
   )
 
   sent = s.inbox.send(Command.Request(submit), SUBMIT_WAIT_MS)
-  return ok() if sent.ok?
+  if sent.ok?
+    enqueued(s)
+    return ok()
+  end
+
   return error("serving: the server is stopped") if s.inbox.closed?
 
   bump_counter(s.inbox_rejected)
@@ -315,7 +321,11 @@ end
 ## with nothing sent. An error means the server stopped, or the queue is full and the cancel was not heard (retriable).
 def cancel(s: Server, reply: Channel[Event]) -> Result[Void]
   sent = s.inbox.send(Command.Cancel(reply.address), COMMAND_WAIT_MS)
-  return ok() if sent.ok?
+  if sent.ok?
+    enqueued(s)
+    return ok()
+  end
+
   return error("serving: the server is stopped") if s.inbox.closed?
   error("serving: the server is not taking cancels")
 end
@@ -327,7 +337,7 @@ end
 ## this returns `ok()`: then the task has joined and the caller may close the generator and the model.
 def stop(s: Server) -> Result[Void]
   case s.inbox.send(Command.Stop, COMMAND_WAIT_MS)
-    ok(_) -> nil
+    ok(_) -> enqueued(s)
     error(_) ->
       if s.inbox.closed?
         case Task.await(s.task, 1)
@@ -402,6 +412,25 @@ end
 
 private
 
+## Tells the `enqueued` of the pace of `s`, if it has one, that a command is in the inbox.
+def enqueued(s: Server) -> Void
+  case s.pace
+    some(p) ->
+      case p.enqueued
+        some(told) -> told.call()
+        none -> nil
+      end
+
+    none -> nil
+  end
+end
+
+## The `before_round` of `pace`, none without one.
+def gate(pace: Optional[Pace]) -> Optional[Fn[Int, Void]]
+  return none if pace.none?
+  pace.unwrap!.before_round
+end
+
 def serve(a: Args) -> Result[Void]
   pool = a.pool
   case a.prepare
@@ -445,6 +474,7 @@ def serve(a: Args) -> Result[Void]
     slot_lane: Generate.lanes?(a.g) and a.slotted,
   )
 
+  rounds = 0
   while true
     if not st.pending.empty?
       st = expire(a, st)
@@ -488,6 +518,16 @@ def serve(a: Args) -> Result[Void]
       st = sync_counts(st)
       publish_stats(a, st.stats)
       next
+    end
+
+    case a.before_round
+      some(wait) ->
+        if not st.active.empty?
+          rounds += 1
+          wait.call(rounds)
+        end
+
+      none -> nil
     end
 
     st = reclaim(a, round(a, st))

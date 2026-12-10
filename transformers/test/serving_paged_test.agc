@@ -4,6 +4,7 @@
 ## one the pool could never hold fails, and a bad request fails alone. On the reference backend and ggml's CPU engine;
 ## `vulkan_paged_test.agc` serves on a Vulkan device. Run from `transformers/`.
 
+import C from "clock_support"
 import Generate from "../src/generate"
 import Nn from "pkg/nn/nn"
 import Padded from "pkg/nn/kv"
@@ -173,13 +174,28 @@ def test_a_cancel_gives_its_blocks_to_a_waiting_request() -> Result[Void]
       m = try Qwen3.open("#{dir}/tiny", try cheapest())
       g = try Generate.open(m)
       try Test.eq(Generate.paged_blocks(g, 3, 6, SIZE), 3)
-      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 6, kv_block_size: SIZE))
+      gate = C.gate()
+      server = try Serving.start(
+        g,
+        Serving.Limits(max_active: 2, kv_blocks: 6, kv_block_size: SIZE),
+        pace: some(C.held(gate)),
+      )
+
       a: Channel[Serving.Event] = Channel.new(16)
       b: Channel[Serving.Event] = Channel.new(8)
-      try Serving.submit(server, [1, 5, 2], 14, [], a)
-      _ = try token(a)
-      try Serving.submit(server, [2, 7, 1], 6, [], b)
-      try Serving.cancel(server, a)
+      ran = C.guarded(gate) do
+        # A holds the whole pool, held after its first round; B waits for the pool and the cancel of A is read in the
+        # round after: it frees the blocks and admits B.
+        try Serving.submit(server, [1, 5, 2], 14, [], a)
+        _ = try C.at(gate)
+        try C.step(gate)
+        _ = try token(a)
+        try Serving.submit(server, [2, 7, 1], 6, [], b)
+        try Serving.cancel(server, a)
+        C.step(gate)
+      end
+
+      try ran
       got = try collect(b)
       try Serving.stop(server)
       stats = try Serving.stats(server)
@@ -202,13 +218,26 @@ def test_a_gone_consumer_gives_its_blocks_to_a_waiting_request() -> Result[Void]
     ->(dir: String) {
       m = try Qwen3.open("#{dir}/tiny", try cheapest())
       g = try Generate.open(m)
-      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 6, kv_block_size: SIZE))
+      gate = C.gate()
+      server = try Serving.start(
+        g,
+        Serving.Limits(max_active: 2, kv_blocks: 6, kv_block_size: SIZE),
+        pace: some(C.held(gate)),
+      )
+
       a: Channel[Serving.Event] = Channel.new(16)
       b: Channel[Serving.Event] = Channel.new(8)
-      try Serving.submit(server, [1, 5, 2], 14, [], a)
-      _ = try token(a)
-      try Serving.submit(server, [2, 7, 1], 6, [], b)
-      a.close
+      ran = C.guarded(gate) do
+        try Serving.submit(server, [1, 5, 2], 14, [], a)
+        _ = try C.at(gate)
+        try C.step(gate)
+        _ = try token(a)
+        try Serving.submit(server, [2, 7, 1], 6, [], b)
+        a.close
+        C.step(gate)
+      end
+
+      try ran
       got = try collect(b)
       try Serving.stop(server)
       stats = try Serving.stats(server)
@@ -233,15 +262,32 @@ def test_a_step_that_fails_after_it_ran_loses_the_pool_and_a_new_one_serves() ->
     ->(dir: String) {
       m = try Qwen3.open("#{dir}/tiny", try cheapest())
       g = try Generate.open(try cut_table(m, 7), usable: 7)
-      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 24, kv_block_size: SIZE))
+      gate = C.gate()
+      server = try Serving.start(
+        g,
+        Serving.Limits(max_active: 2, kv_blocks: 24, kv_block_size: SIZE),
+        pace: some(C.held(gate)),
+      )
+
       a: Channel[Serving.Event] = Channel.new(32)
       b: Channel[Serving.Event] = Channel.new(16)
       c: Channel[Serving.Event] = Channel.new(16)
-      try Serving.submit(server, [1, 5, 2], 28, [], a)
-      _ = try token(a)
-      try Serving.submit(server, [1, 2, 7], 4, [], b)
-      _ = try failure(b)
-      _ = try failure(a)
+      ran = C.guarded(gate) do
+        try Serving.submit(server, [1, 5, 2], 10, [], a)
+        _ = try C.at(gate)
+        try C.step(gate)
+        _ = try token(a)
+        # The round after reads B and holds again with both live; the round that runs its prompt fails, and ends A too,
+        # so the run holds no more.
+        try Serving.submit(server, [1, 2, 7], 4, [], b)
+        try C.step(gate)
+        try C.release(gate)
+        _ = try failure(b)
+        _ = try failure(a)
+        ok()
+      end
+
+      try ran
       try Serving.submit(server, [1, 5, 2], 3, [], c)
       got = try collect(c)
       try Serving.stop(server)
