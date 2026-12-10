@@ -2,16 +2,16 @@
 ## through the decoder blocks and return the logits or the pick, eagerly or, on `Ggml` and XLA, as one compiled graph
 ## (`advance`).
 
-import Backend from "backend"
-import Greedy from "greedy"
+import Backend from "../backend"
+import Greedy from "../greedy"
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
-import Lifted from "lifted"
+import Lifted from "../compiled/lifted"
 import Pick from "pick"
-import Plans from "plans"
-import Stages from "stages"
-import StepCache from "step_cache"
-import Whisper from "model"
+import Plans from "../compiled/plans"
+import Stages from "../compiled/stages"
+import StepCache from "cache"
+import Whisper from "../model"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 

@@ -1,8 +1,8 @@
 ## The scores a `step_pick` chooses from and the choice itself, as graph functions of the step: `scored` adds the mask
 ## and, with `Stamps`, Whisper's timestamp rules to the logits, and `picked` finds the likeliest id and its log-probability.
 
-import Greedy from "greedy"
-import StepCache from "step_cache"
+import Greedy from "../greedy"
+import StepCache from "cache"
 import Tensor from "pkg/tensor/tensor"
 
 ## The scores a step picks from: `logits` with `mask` added, and with `stamps` Whisper's timestamp rules as

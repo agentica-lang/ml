@@ -69,7 +69,7 @@ class Selection(unittest.TestCase):
             self.assertEqual(self.select("pull_request", path)["torch"], "true", path)
 
     def test_the_xla_and_torch_jobs_run_for_asr(self):
-        out = self.select("pull_request", "asr/src/stages.agc")
+        out = self.select("pull_request", "asr/src/compiled/stages.agc")
         self.assertEqual([out["xla"], out["torch"]], ["true", "true"])
 
     def test_the_xla_job_runs_for_the_server(self):

@@ -5,7 +5,7 @@
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Whisper from "model"
+import Whisper from "../model"
 
 ## `m` with every tensor a constant of the current trace.
 def traced(m: Whisper.Model) -> Whisper.Model
