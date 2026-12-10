@@ -192,7 +192,7 @@ def run_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
       ok()
     WarmJob.SlotPrefill(count, tokens, slots, room) ->
       prompts = (0...count).map { |k| Generate.SlotPrompt(slot: k, ids: List.repeat(0, tokens)) }
-      # into slots that hold caches, as serving runs them (`Serving.prefilled_together`)
+      # into slots that hold caches, as serving runs them (`ServingPlain.prefilled_together`)
       q = Generate.release_slot(try filled_slot(g, try Generate.open_slots(slots, room), 0, tokens), 0)
       stepped = Generate.prefill_slots(g, q, prompts)
       if not stepped.ok?
@@ -301,7 +301,7 @@ def slot_decoded(g: Generate.Generator, slots: Generate.Slots, width: Int) -> Re
   end
 end
 
-## The slot lane that a step of `width` slots takes in serving (`Serving.slot_laned`): its plan is compiled too, with two
+## The slot lane that a step of `width` slots takes in serving (`ServingSlots.slot_laned`): its plan is compiled too, with two
 ## steps in flight and read, and the slots come back. None where the run has no lane (`Generate.slot_lane_ready?`).
 ## Consumed, even when this fails.
 def slot_laned_decode(g: Generate.Generator, slots: Generate.Slots, width: Int) -> Result[Generate.Slots]
@@ -355,7 +355,7 @@ def warmed_by(g: Generate.Generator, device: String, what: String, body: Fn[Resu
   ok()
 end
 
-## The lane that a lone sequence takes after a step that gave `id` over `cache` (`Serving.laned_start`): its plan is
+## The lane that a lone sequence takes after a step that gave `id` over `cache` (`ServingSlots.laned_start`): its plan is
 ## compiled too, over the cache of the step before, with two steps in flight and read. The cache is consumed.
 def laned_decode(g: Generate.Generator, cache: Generate.Cache, id: Int) -> Result[Void]
   lane = try Generate.lane_open(g, cache, id, 2, 2)

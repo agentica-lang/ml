@@ -1,7 +1,10 @@
 ## The types a scheduler run is made of and the few functions that read them: the limits of a run, what a request hears
 ## and says (`Event`, `Submit`, `Command`), and the state the scheduler task keeps (`Args`, `Live`, `State` and the
-## values a step hands back), with the slot cache and the graph widths a run takes (`opened_slots`, `bucket`). `serving.agc` re-exports the public ones and holds the scheduler; the modules that split
-## it import these. No scheduler code lives here; the helpers call only `Generate`.
+## values a step hands back), and what `Limits` and the generator imply of a run: its batch width, whether it is slotted,
+## the widths it prefills and warms (`batch_width`, `slotted?`, `prefill_widths`, `widths`, `PREFILL_BATCH_TOKENS`), the
+## slot cache and the graph widths of its steps (`opened_slots`, `bucket`). `serving.agc` re-exports the public ones and
+## holds the scheduler; the modules that split it import these. No scheduler code lives here; the helpers call only
+## `Generate`.
 
 import Generate from "generate"
 import KvDecoder from "kv_decoder"

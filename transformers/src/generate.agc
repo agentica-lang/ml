@@ -489,7 +489,7 @@ def precompile_rollback(g: Generator, room: Int) -> Result[Void]
 end
 
 ## `count` prompts of `tokens` prefilled together into slots of `capacity` slots of at least `reserve` rows
-## (`prefill_slots`), into slots that hold caches, as serving runs them (`Serving.prefilled_together`).
+## (`prefill_slots`), into slots that hold caches, as serving runs them (`ServingPlain.prefilled_together`).
 def precompile_slot_prefill(g: Generator, count: Int, tokens: Int, capacity: Int, reserve: Int) -> Result[Void]
   c = core(g)
   s = c.stepper
