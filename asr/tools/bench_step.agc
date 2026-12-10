@@ -15,6 +15,7 @@
 ## id and a log-probability come back, where the default `Asr.step` reads the logits.
 
 import Asr from "../src/asr"
+import Backend from "../src/backend"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
 import Tokenizer from "../src/tokenizer"
@@ -109,12 +110,6 @@ end
 ## Closes the self-attention keys and values of `cache`, as `Asr.transcribe` does once a step replaced them.
 def release(cache: Asr.Cache) -> Void
   for kv in cache.own
-    for t in [kv.key, kv.value]
-      case t.handle
-        Tensor.Handle.Native(h) -> Native.close(h)
-        Tensor.Handle.Ggml(h) -> Native.close(h)
-        _ -> nil
-      end
-    end
+    Backend.close([kv.key, kv.value])
   end
 end

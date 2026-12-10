@@ -10,11 +10,13 @@ import Mel from "../src/mel"
 import Tensor from "pkg/tensor/tensor"
 import Tokenizer from "../src/tokenizer"
 import Trace from "pkg/tensor/trace"
+import Xla from "pkg/tensor/xla"
 
 REF = Tensor.Backend.Reference
 TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 GGML = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+XLA = Tensor.Backend.Xla(Tensor.Device.Cpu)
 
 ## The reference computes in doubles, as the peer does, with the same GELU.
 ABS = 0.000000001
@@ -716,6 +718,30 @@ def test_transcribe_takes_options_and_refuses_bad_input() -> Result[Void]
   end
 end
 
+## On XLA the tensors `Asr` frees are XLA buffers: a transcription (the log-mel inputs and graph outputs, the encoder
+## output, each step's cache and ids) gives back every buffer it took once the plans are warm, and `close_model` frees
+## the weights (`Xla.buffers()` is back to its start), with the same tokens as the reference.
+def test_xla_a_transcription_frees_the_buffers_it_took() -> Result[Void]
+  with_fixtures do |dir|
+    tok = try Tokenizer.open("test/fixtures/tokenizer.json")
+    pcm = (0...960).map { |i| ((i % 37).to_f / 37.0 - 0.5).to_float32 }
+    want = try Asr.transcribe(try Asr.open("#{dir}/speech/model.safetensors", REF), tok, pcm)
+    for backend in try xla_backends()
+      start = Xla.buffers()
+      m = try Asr.open("#{dir}/speech/model.safetensors", backend)
+      try Test.eq((try Asr.transcribe(m, tok, pcm)).tokens, want.tokens)
+      before = Xla.buffers()
+      try Test.eq((try Asr.transcribe(m, tok, pcm)).tokens, want.tokens)
+      try Test.eq(Xla.buffers(), before)
+      Asr.close_model(m)
+      try Test.assert(Tensor.closed?(m.tokens.table) and Tensor.closed?(m.conv1.weight), "the weights are open")
+      try Test.eq(Xla.buffers(), start)
+    end
+
+    ok()
+  end
+end
+
 ## Audio over one window (here 6 frames, 960 samples) is read a window at a time, each one starting where the last
 ## timestamp of the one before said, on every backend alike, with the times of the segments counted from the start of
 ## the audio. The language is the first window's.
@@ -877,6 +903,14 @@ end
 ## The ggml backends this machine has: its CPU backend when the module is
 ## built, and Vulkan device 0 when ggml sees one. With `TENSOR_REQUIRE_GGML`
 ## set to anything but "" (CI sets it) a missing module is an error.
+## `[XLA]` when the plugin is there, none when it is not, an error when it is required (`TENSOR_REQUIRE_XLA`) and missing.
+def xla_backends() -> Result[List[Tensor.Backend]]
+  return ok([XLA]) if Tensor.available(XLA)
+  flag = System.env("TENSOR_REQUIRE_XLA")
+  return error("XLA required but not installed (TENSOR_REQUIRE_XLA is set)") if flag.ok? and try flag != ""
+  ok([])
+end
+
 def ggml_backends() -> Result[List[Tensor.Backend]]
   try Tensor.vulkan_fp16(false)
   if !Tensor.available(GGML)

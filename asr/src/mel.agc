@@ -1,6 +1,7 @@
 ## Whisper's log-mel frontend: 16 kHz mono samples to the `[mels, frames]`
 ## log-mel spectrogram the encoder takes (`asr/DESIGN.md`).
 
+import Backend from "backend"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 
@@ -288,7 +289,7 @@ def run(
     none -> Trace.eval_many(inputs, ->(xs: List[Tensor.Tensor]) { graph(xs, mels, frames, backend) }, false)
   end
 
-  close(inputs)
+  Backend.close(inputs)
   checked(try ran)
 end
 
@@ -315,22 +316,22 @@ end
 ## The features of the answer of `graph`, once their sum is finite; it closes the check.
 def checked(out: List[Tensor.Tensor]) -> Result[Tensor.Tensor]
   seen = Tensor.to_list(out[1])
-  close([out[1]])
+  Backend.close([out[1]])
   case seen
     ok(values) ->
       case values[0]
         Tensor.Values.Float(total) ->
           return ok(out[0]) if total - total == 0.0
 
-          close([out[0]])
+          Backend.close([out[0]])
           error("log_mel needs finite samples of about -1..1")
         _ ->
-          close([out[0]])
+          Backend.close([out[0]])
           error("the log-mel check is not a float")
       end
 
     error(e) ->
-      close([out[0]])
+      Backend.close([out[0]])
       error(e)
   end
 end
@@ -598,14 +599,4 @@ end
 def log10(x: Float) -> Float
   return -10.0 if x <= FLOOR
   Math.log10(x)
-end
-
-## Closes the ggml tensors of `ts` now; the other backends' are the arena's.
-def close(ts: List[Tensor.Tensor]) -> Void
-  for t in ts
-    case t.handle
-      Tensor.Handle.Ggml(h) -> Native.close(h)
-      _ -> nil
-    end
-  end
 end

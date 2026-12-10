@@ -4,6 +4,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- Fixed: `asr` frees its tensors through `Tensor.close`, so on XLA `Asr.close_model` frees the weights (it left their buffers alive before) and the log-mel inputs and outputs and the step tensors are closed too, as on libtorch and ggml; the transcript is unchanged (ml#668).
 - **Breaking:** the `Generator` of Granite MoE, LFM3, Qwen3.5, Qwen4-Exp and Llama is now `KvDecoder.Core[Model]` (a `Generator(...)` built by hand no longer exists, and it has a `stepper` field; Llama's `Generator.kv` is `g.stepper.kv`); their `start` and `generate` come from `KvDecoder` and take its optional `sight`, which a model that reads no images refuses with "reads no images" (ml#668).
 - `KvDecoder.Core` and every model `Generator` carry a `switches` field read once at `open` (`KvDecoder.switches()`); a hand-built `Core` must pass it (ml#668).
 - `Serving.Event.Failed` carries a `Serving.Cause` (`Capacity | NotWarmed | Other`) before its message; patterns `Failed(message)` become `Failed(_, message)`. The server answers 503 or 500 from the cause, not from the words of the message (ml#668).
