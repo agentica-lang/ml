@@ -1,7 +1,10 @@
 ## The types a scheduler run is made of and the few functions that read them: the limits of a run, what a request hears
 ## and says (`Event`, `Submit`, `Command`), and the state the scheduler task keeps (`Args`, `Live`, `State` and the
-## values a step hands back), with the slot cache and the graph widths a run takes (`opened_slots`, `bucket`). `serving.agc` re-exports the public ones and holds the scheduler; the modules that split
-## it import these. No scheduler code lives here; the helpers call only `Generate`.
+## values a step hands back), and what `Limits` and the generator imply of a run: its batch width, whether it is slotted,
+## the widths it prefills and warms (`batch_width`, `slotted?`, `prefill_widths`, `widths`, `PREFILL_BATCH_TOKENS`), the
+## slot cache and the graph widths of its steps (`opened_slots`, `bucket`). `serving.agc` re-exports the public ones and
+## holds the scheduler; the modules that split it import these. No scheduler code lives here; the helpers call only
+## `Generate`.
 
 import Generate from "generate"
 import KvDecoder from "kv_decoder"
@@ -17,6 +20,9 @@ DEFAULT_MAX_QUEUE_WAIT_MS = 30_000
 ## counters) wait to be heard. The scheduler drains the inbox every round, so the wait only bounds a pathological stall.
 ## Refusals are retriable and leave the server running.
 COMMAND_WAIT_MS = 5000
+
+## The most tokens one graph of prompts prefilled together holds, padding included (`prefill_widths`).
+PREFILL_BATCH_TOKENS = 1024
 
 ## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, at most
 ## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default), and a queued request
@@ -303,4 +309,35 @@ def bucket(n: Int, widest: Int) -> Int
   end
 
   [w, [widest, n].max.unwrap!].min.unwrap!
+end
+
+## The widest batch of a run of `g` under `limits`: no wider than the rows that can be active.
+def batch_width(g: Generate.Generator, limits: Limits) -> Int
+  [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
+end
+
+## Whether a run of `g` under `limits` decodes over a slot cache (`Generate.step_slots`, ml#557) instead of a cache per
+## sequence: on a backend with slots (`Generate.slots?`, XLA), without a pool, when every active sequence has a slot
+## (`max_active` at most the batch width) and batches of two or more run. Its slots are `batch_width`.
+def slotted?(g: Generate.Generator, limits: Limits) -> Bool
+  width = batch_width(g, limits)
+  Generate.slots?(g) and limits.kv_blocks == 0 and width >= 2 and limits.max_active <= width
+end
+
+## The counts of prompts of up to `tokens` ids that a slotted run prefills in one graph (`Generate.prefill_slots`,
+## ml#587): the `widths` of 2 or more whose prompts, padded to their span (`Generate.prompt_span`), hold at most
+## `PREFILL_BATCH_TOKENS` tokens, so that a graph of prompts stays the size of one long prompt; none for a run that is
+## not `slotted?`. The scheduler and the server's warm-up both read it.
+def prefill_widths(g: Generate.Generator, limits: Limits, tokens: Int) -> List[Int]
+  return [] if !slotted?(g, limits)
+  span = Generate.prompt_span(g, tokens)
+  widths(g, limits).select { |w| w >= 2 and w * span <= PREFILL_BATCH_TOKENS }
+end
+
+## The widths of the batch graphs a run of `g` under `limits` takes where it pads (`Generate.buckets?`; `bucket` of
+## each count of rows), the ones a warm-up compiles: `[1]` where it does not batch.
+def widths(g: Generate.Generator, limits: Limits) -> List[Int]
+  widest = batch_width(g, limits)
+  return [1] if widest < 1
+  (1..widest).to_a.map { |n| bucket(n, widest) }.uniq
 end

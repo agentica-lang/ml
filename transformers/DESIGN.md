@@ -161,6 +161,11 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   slot (`Serving.slotted?`: `max_active` at most the width, no pool), the decode steps run over a slot cache instead
   (`Generate.step_slots`, ml#557): a prompt is written into the lowest free slot, every decode-ready row steps in
   one graph, a sequence that ends frees its slot (`reclaim`), and a step that fails loses the slots as a pool is lost.
+- The scheduler is split by what a round does, bottom-up (`tools/check_imports.py`, band 6): `serving_stats` (the
+  `Stats` and their derived numbers), `serving_run` (the types of a run, its widths and the slot cache), `serving_admission`
+  (the queue), `serving_settle` (what a step leaves of a row), `serving_plain` (prompts and batched decode steps) and
+  `serving_slots` (the lone sequence's lane, the slot lane and `undrafted_round`); `serving.agc` keeps the public control
+  surface, the task and the sampled and draft rounds.
 - A request may name a `Sample.Sampling` (`Serving.submit(..., sampling)`, ml#636). Such a sequence never shares a graph:
   the batch, slot, lane, pool and draft steps pick the id in the graph, and a draw needs the largest logits of one
   sequence. `round` splits the live sequences: the ones that draw (`sampled?`, a temperature above 0; a temperature of 0
@@ -994,7 +999,7 @@ host, as in `settle_row`, so the ids of a step a sequence did not need are dropp
 last row of the room or model limit, whichever is first. A frozen write uses that next feed position, which the host rewrites,
 and the lane gives -1 for a slot after it (`SlotLane.valid`).
 
-`Serving.slot_round` runs a round: the lane opens when every live sequence has its prompt run and its plan is ready
+`ServingSlots.slot_round` runs a round: the lane opens when every live sequence has its prompt run and its plan is ready
 (`slot_laned`, an upload of the state and a read of it, to check it), and each round takes the next ids (`slot_lane_pass`).
 With `slot_room` zero, it opens only when the matching lane plan is already compiled, avoiding compiles at each room growth.
 Anything that changes the rows gives the slots back through a drain (`slot_unlane`, `Generate.slot_lane_suspend`: the steps
