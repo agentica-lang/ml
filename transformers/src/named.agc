@@ -1,6 +1,6 @@
 ## The weights of a model by name, for training it (`Params.split` of `train`): a map from the names of the
 ## checkpoint to the tensors of the layers, and the layers back from such a map. DistilBERT and BERT share the encoder
-## half; Qwen3 and Llama share the decoder helpers (`dense_weights` and below).
+## half; Qwen3 and Llama share the decoder helpers (`norm_weights` and below, with `dense` for the layers).
 
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
@@ -8,13 +8,7 @@ import Tensor from "pkg/tensor/tensor"
 
 ## An error unless `given` has the names of `own`, no more and no fewer, each with the shape `own` holds.
 def check(own: Map[String, Tensor.Tensor], given: Map[String, Tensor.Tensor]) -> Result[Void]
-  for name in given.keys.sort
-    old = try own.get(name).to_result("the model has no weight #{name}")
-    if Tensor.shape(given[name]) != Tensor.shape(old)
-      return error("#{name}: the model holds #{Tensor.shape(old)}, got #{Tensor.shape(given[name])}")
-    end
-  end
-
+  try fitting(own, given)
   for name in own.keys.sort
     return error("the weights have no #{name}") if !given.has_key?(name)
   end
@@ -74,15 +68,6 @@ def with_block(weights: Map[String, Tensor.Tensor], n: Load.BlockNames, b: Nn.En
   )
 end
 
-## `out` with the weight of `d` (and its bias, when it has one) under `prefix`.
-def dense_weights(out: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense) -> Result[Map[String, Tensor.Tensor]]
-  named = out.put("#{prefix}.weight", try Load.checkpoint_weight("#{prefix}.weight", d))
-  case d.b
-    some(b) -> ok(named.put("#{prefix}.bias", b))
-    none -> ok(named)
-  end
-end
-
 ## `out` with the weight of an RMS norm under `prefix` when there is one; its `beta` is not used.
 def norm_weights(
   out: Map[String, Tensor.Tensor],
@@ -95,10 +80,13 @@ def norm_weights(
   end
 end
 
+## The tensor `name` of `weights`, or an error when it is missing.
 def get(weights: Map[String, Tensor.Tensor], name: String) -> Result[Tensor.Tensor]
   weights.get(name).to_result("the weights have no #{name}")
 end
 
+## `d` with the tensors of `weights` under `prefix`, or an error when one is missing (unlike `with_dense`, which
+## cannot fail).
 def dense_with(weights: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense) -> Result[Nn.Dense]
   w = try get(weights, "#{prefix}.weight")
   case d.b
@@ -107,6 +95,8 @@ def dense_with(weights: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense)
   end
 end
 
+## `n` with the tensor of `weights` under `prefix`, or an error when it is missing (unlike `with_norm`, which cannot
+## fail).
 def norm_with(
   weights: Map[String, Tensor.Tensor],
   prefix: String,

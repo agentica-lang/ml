@@ -548,25 +548,25 @@ def embeddings(_m: Qwen3) -> List[String] = ["model.embed_tokens.weight"]
 def weights(m: Qwen3) -> Result[Map[String, Tensor.Tensor]]
   out = {"model.embed_tokens.weight": m.tokens.table}
   if not m.config.tie_word_embeddings
-    out = try Named.dense_weights(out, "lm_head", m.head)
+    out = try Named.dense(out, "lm_head", m.head)
   end
 
   for i in 0...m.stack.blocks.size
     b = m.stack.blocks[i]
     p = "model.layers.#{i}."
-    out = try Named.dense_weights(out, "#{p}self_attn.q_proj", b.attention.query)
-    out = try Named.dense_weights(out, "#{p}self_attn.k_proj", b.attention.key)
-    out = try Named.dense_weights(out, "#{p}self_attn.v_proj", b.attention.value)
-    out = try Named.dense_weights(out, "#{p}self_attn.o_proj", b.attention.output)
+    out = try Named.dense(out, "#{p}self_attn.q_proj", b.attention.query)
+    out = try Named.dense(out, "#{p}self_attn.k_proj", b.attention.key)
+    out = try Named.dense(out, "#{p}self_attn.v_proj", b.attention.value)
+    out = try Named.dense(out, "#{p}self_attn.o_proj", b.attention.output)
     out = Named.norm_weights(out, "#{p}self_attn.q_norm", b.attention.query_norm)
     out = Named.norm_weights(out, "#{p}self_attn.k_norm", b.attention.key_norm)
     out = Named.norm_weights(out, "#{p}input_layernorm", some(b.norm1))
     out = Named.norm_weights(out, "#{p}post_attention_layernorm", some(b.norm2))
     mlp = try Feed.mlp(b.feed)
-    out = try Named.dense_weights(out, "#{p}mlp.up_proj", mlp.up)
-    out = try Named.dense_weights(out, "#{p}mlp.down_proj", mlp.down)
+    out = try Named.dense(out, "#{p}mlp.up_proj", mlp.up)
+    out = try Named.dense(out, "#{p}mlp.down_proj", mlp.down)
     case mlp.gate
-      some(g) -> out = try Named.dense_weights(out, "#{p}mlp.gate_proj", g)
+      some(g) -> out = try Named.dense(out, "#{p}mlp.gate_proj", g)
       none -> nil
     end
   end
