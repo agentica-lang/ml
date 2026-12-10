@@ -937,7 +937,7 @@ stop id, a failed step or a cancel, and frees every buffer once (its invariants
 are the list at the top of the file, checked over scripts and random runs of a
 fake device by `test/decode_core_test.agc`). `src/decode_lane.agc` is the loop
 that runs its actions against a `Device` (start a step, wait for its run, start and
-wait for a readback, free) and a sink; `KvDecoder.lane_device` is the XLA device,
+wait for a readback, free) and a sink; `lane_device` of `kv_lane.agc` is the XLA device,
 on `Trace.start` (a run the plugin has taken, whose outputs a later run may read)
 and `Xla.read_start`. A step takes the id as a float on the device (converted to
 `I32` in the graph), builds its one-hot in the graph and answers the next position

@@ -1,9 +1,9 @@
 ## The decode lanes of the decoder (`kv_decoder.agc` re-exports every public name): the decode of a sequence on XLA
-## whose steps leave the id on the device, run by the scheduler of `decode_core.agc` (`lane`, for `Stepping.Decoder.lane`)
-## or driven one id at a time by a server (`lane_open`, `lane_next`, `lane_suspend`, `lane_close`). It holds the `Lane`,
-## `Carry`, `Pulled` and `Resumed` types, the gate `lanes?` and `lane_ready?`, the keys of the plans of a lane step
-## (`lane_tag`, `lane_plan?`, `LANE_SUFFIX`), the warm-up plan `shaped_lane`, and the step itself (`lane_step`,
-## `lane_plan`, `lane_device`).
+## whose steps leave the id on the device, run by the scheduler of `decode_core.agc` (`lane`, for
+## `Stepping.Decoder.lane`) or driven one id at a time by a server (`lane_open`, `lane_next`, `lane_suspend`,
+## `lane_close`). It holds the `Lane`, `Carry`, `Pulled` and `Resumed` types, the gate `lanes?` and `lane_ready?`, the
+## keys of the plans of a lane step (`lane_tag`, `lane_phase_tag`, `lane_plan?`, `LANE_SUFFIX`), the warm-up plan
+## `shaped_lane`, and the step itself (`lane_step`, `lane_plan`, `lane_device`).
 
 import Padded from "pkg/nn/kv"
 import Tensor from "pkg/tensor/tensor"
