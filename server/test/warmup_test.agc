@@ -2,9 +2,9 @@
 ## warm-up failure. Run from `server/`.
 
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
-import WarmupCoord from "../src/warmup_coord"
-import WarmupSteps from "../src/warmup_steps"
+import ReplicaRuntime from "../src/replica/runtime"
+import WarmupCoord from "../src/replica/warmup_coord"
+import WarmupSteps from "../src/replica/warmup_steps"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"

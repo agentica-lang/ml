@@ -11,31 +11,31 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `src/server.agc` — the composition root: `start` validates, opens the tokenizer, boots the replicas, then wires the
   inference adapter and starts the HTTP server; `stop` ends the server, then each scheduler, then its generator and
   model. Also the command line (613 lines). It no longer re-exports the names of the three modules below; import them.
-- `src/replica_runtime.agc` — the replica lifecycle: `boot` opens per replica the model and the generator in that
+- `src/replica/runtime.agc` — the replica lifecycle: `boot` opens per replica the model and the generator in that
   order, lends each generator to its scheduler, whose task warms it up first (all replicas at once), then the
   readiness check, the compile-cache fetch/put timing and the sealed plans; `close_replicas`, `open_replica` and the
   rollback helpers.
-- `src/warmup_coord.agc` — the startup warm-up coordination: the per-replica entry (`warmed_into`), the grouped
+- `src/replica/warmup_coord.agc` — the startup warm-up coordination: the per-replica entry (`warmed_into`), the grouped
   `--warm-context` plans (`warm_grouped`, `warm_jobs`, `precompiled`), the ordering and planning helpers (the KV
   rooms, the `--warm-jobs` sizing and the slot-capacity checks) and the replica meeting and readiness helpers
   (`Meeting`, `meeting_of`, `meet`, `watch_ready`, `abandon`).
-- `src/warmup_steps.agc` — the warm-up execution: the `WarmJob` plans (`Warmup` widths and compile counts), `run_job`
+- `src/replica/warmup_steps.agc` — the warm-up execution: the `WarmJob` plans (`Warmup` widths and compile counts), `run_job`
   with the slot fill/decode/lane, non-slot decode/lane and paged-width steps, and the cache cleanup. A structural
   move from `src/server.agc` with no behavior change.
-- `src/api.agc` — the routes and the validation of a request; `src/relay.agc` — the relay that turns scheduler events
-  into SSE `chat.completion.chunk` events (or, on the Anthropic routes, the events of a message); `src/anthropic.agc` —
+- `src/api.agc` — the routes and the validation of a request; `src/api/relay.agc` — the relay that turns scheduler events
+  into SSE `chat.completion.chunk` events (or, on the Anthropic routes, the events of a message); `src/api/anthropic.agc` —
   the Anthropic wire: the request read as turns and a draw, and the message, the stream events and the errors.
-- `src/answer.agc` — what an answer is, apart from the route and the stream: its `Ident`, the events of a whole answer
+- `src/api/answer.agc` — what an answer is, apart from the route and the stream: its `Ident`, the events of a whole answer
   read into text, ids and a reason (`collect`), and the JSON body of a whole answer in each wire (chat completion,
   response, message), and the store's `Stored` reader and writer; `api.agc` imports it.
-- `src/metrics.agc` — what `/metrics` reports: the status of every replica made into one (the counts added, the slowest
-  replica's step percentile, the draft rates made again from the sums); `src/auth.agc` — the check of the API key
+- `src/api/metrics.agc` — what `/metrics` reports: the status of every replica made into one (the counts added, the slowest
+  replica's step percentile, the draft rates made again from the sums); `src/api/auth.agc` — the check of the API key
   (`Authorization: Bearer` or `x-api-key`) in constant time, and the 401 in each wire's shape.
-- `src/completion.agc`, `src/completion_stream.agc`, `src/chat_request.agc` and `src/tool_calls.agc` — the pure policy
+- `src/completion.agc`, `src/completion/stream.agc`, `src/api/chat_request.agc` and `src/completion/tool_calls.agc` — the pure policy
   of the routes with no HTTP: the budget and admission, the incremental decoding of a stream with its stop strings, the
   turns of a chat request, and the `<tool_call>` blocks of a reply read as calls.
 - `src/inference.agc` — the narrow outbound inference boundary the routes run through (turns, events, the reply
-  handle and the strategy), and `src/qwen3_inference.agc` — that boundary over the Qwen3 template, the byte-level
+  handle and the strategy), and `src/inference/qwen3.agc` — that boundary over the Qwen3 template, the byte-level
   BPE tokenizer and the transformers scheduler replicas.
 - `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc`, `test/replicas_test.agc` and
   `test/warm_parallel_test.agc` — the tests,

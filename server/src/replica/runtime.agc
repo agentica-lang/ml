@@ -7,7 +7,7 @@
 ## warm-up/readiness→require_precompiled→put→audits→seal order and the warning-vs-error paths `server` had.
 ## Re-exported as `Server.*` so existing callers keep working.
 
-import CompileCache from "compile_cache"
+import CompileCache from "../compile_cache"
 import {Warmup} from "warmup_steps"
 import {
   Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, warm_rooms,

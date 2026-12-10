@@ -6,7 +6,7 @@
 ## flags and the counts; `draft_plans_test.agc` the plans that the warm-up holds. Run from `server/`.
 
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
+import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"

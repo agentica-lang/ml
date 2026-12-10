@@ -2,7 +2,7 @@
 ## and that a reply walked one character at a time (as a stream does, with the tag split anywhere) gives the same
 ## parts as the whole. Pure: no model, no server. Run from `server/`.
 
-import ToolCalls from "../src/tool_calls"
+import ToolCalls from "../src/completion/tool_calls"
 
 CALL = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Madrid\"}}\n</tool_call>"
 

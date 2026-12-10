@@ -2,7 +2,7 @@
 
 It serves one bucket, path style, on 127.0.0.1 and a free port, and prints `port N`. Every request must carry a valid
 AWS Signature Version 4, checked here from the request as received (a separate implementation of the signing of
-`src/s3.agc`); a wrong one is a 403 `SignatureDoesNotMatch`. It knows ListObjectsV2 (two keys per page, so a listing
+`src/compile_cache/s3.agc`); a wrong one is a 403 `SignatureDoesNotMatch`. It knows ListObjectsV2 (two keys per page, so a listing
 takes the continuation token), GET and PUT of an object. `GET /_keys` and `GET /_puts` (unsigned) list the keys, and
 the keys in the order they were put, one per line. It ends when its stdin closes.
 

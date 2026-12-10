@@ -1,10 +1,10 @@
-## The transport-neutral stream core of `src/completion_stream.agc`: the token accumulation, the decoded-prefix
+## The transport-neutral stream core of `src/completion/stream.agc`: the token accumulation, the decoded-prefix
 ## invariant, the UTF-8 holdback and flush, the completion count, and the typed stop. Pure unit tests only: every
 ## decode crosses the narrow `Fn` boundary as a fake, so no tokenizer, no model, no server and no HTTP run here. The
 ## wire (Bond, SSE, `[DONE]`, the store) stays at the edge in `api`, covered by `server_test` and `responses_test`.
 ## Run from `server/`.
 
-import CompletionStream from "../src/completion_stream"
+import CompletionStream from "../src/completion/stream"
 
 ## The scrubbed replacement character a decode writes for bytes that are not complete UTF-8 yet.
 REPLACEMENT = String.from_code(65533)

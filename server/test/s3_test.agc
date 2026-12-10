@@ -3,7 +3,7 @@
 
 import Server from "../src/server"
 import CompileCache from "../src/compile_cache"
-import S3 from "../src/s3"
+import S3 from "../src/compile_cache/s3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
