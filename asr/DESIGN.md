@@ -40,6 +40,20 @@ padding 1) → gelu → `+ embed_positions` → blocks → `layer_norm`. Decoder
 `embed_tokens + embed_positions` → blocks over the encoder output →
 `layer_norm` → `hidden · embed_tokensᵀ` (the output projection is tied).
 
+## Modules (`src/`)
+
+`asr.agc` is the public module: it exports the names below from their
+modules and defines `listen`, `step`, `step_pick` and `transcribe` with
+the stepping and the windowing (`decoder.agc` and `transcribe.agc` will
+take them). The others import only lower ones: `backend.agc` (whether a
+backend runs whole graphs, closing tensors), `model.agc` (`Config`,
+`Model`, loading), `lifted.agc` (the model's tensors as trace constants,
+and as lists), `plans.agc` (the model's map of compiled functions),
+`step_cache.agc` (`Cache` and the values of a step), `stages.agc`
+(features, encoder, decoder, `close_model`), `pick.agc` (the score and
+pick graph of `step_pick`), and `mel.agc`, `tokenizer.agc` and
+`greedy.agc` (below).
+
 ## Decisions
 
 - **The config comes from `config.json`** beside the weights, decoded into
