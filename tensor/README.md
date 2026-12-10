@@ -31,6 +31,8 @@ answers whether this machine has it, and the dispatch arm answers
   shapes, and run it many times.
   `src/graph.agc` is the recording side the `Trace` arms call; it also holds the shared graph analysis (`walk`, the
   in-place donors) that `lower`, `stablehlo` and `trace` use.
+- `src/grad_rules.agc` — the backward rule of each op (`vjp`), built with `Tensor.*` on traced tensors; `Trace.gradients`
+  calls it.
 - `src/stablehlo.agc` — `Trace.stablehlo`: the traced graph as StableHLO text for XLA and IREE; the goldens are
   in `train/test/fixtures/stablehlo/` (`DESIGN.md` §12). It takes its device, flags and half-weight policy as a
   `Target`; `src/xla_emit.agc` builds that from the process's environment (`XlaDevice`) for `Trace` and the tests.
