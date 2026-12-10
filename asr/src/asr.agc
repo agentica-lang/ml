@@ -7,9 +7,10 @@
 ## (`mel.agc`), the encoder and greedy decoding (`greedy.agc`) on audio of any
 ## length, in windows of 30 s that seek. Inference only. On `Ggml` each stage
 ## and each step is one compiled graph of the model's tensors as trace
-## constants. `Config`, `Model` and `load` are defined in `model.agc` and
-## exported here.
+## constants. `Config`, `Model`, `config`, `open`, `load`, `EPS` and `PREFIX` are defined
+## in `model.agc` and exported here.
 
+import Backend from "backend"
 import Greedy from "greedy"
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
@@ -170,7 +171,7 @@ def encode(m: Whisper.Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
   blocks: Optional[Trace.Compiled] = none
   for i in 0...m.encoder.size
     fresh = h
-    if Whisper.compiled(Tensor.backend(h))
+    if Backend.compiled(Tensor.backend(h))
       # The blocks have one shape: the weights are inputs, so one traced and
       # planned graph runs every block.
       if i == 0
@@ -276,7 +277,7 @@ end
 def step(m: Whisper.Model, cache: Cache, ids: List[Int], spare: List[Tensor.Tensor] = []) -> Result[Stepped]
   try guard(checked(m, cache, ids), spare)
   backend = Tensor.backend(m.tokens.table)
-  if Whisper.compiled(backend)
+  if Backend.compiled(backend)
     a = try advance(m, cache, ids, none, spare, none)
     read = System.Profile.measure("ml.readback") do floats(a.first) end
     close([a.first])
@@ -340,7 +341,7 @@ def step_pick(
     none -> nil
   end
 
-  if Whisper.compiled(backend)
+  if Backend.compiled(backend)
     a = try advance(m, cache, ids, some(mask), spare, stamps)
     read = System.Profile.measure("ml.readback") do floats(a.first) end
     close([a.first])
@@ -642,7 +643,7 @@ end
 ## The window `[1, mels, frames]` of the log-mel `everything` `[1, mels, total]` from frame `seek`, `size` frames of it,
 ## then zeros up to `frames`. On `Ggml` a graph of its own, which is not kept: it differs for every `seek`.
 def cut(everything: Tensor.Tensor, seek: Int, size: Int, frames: Int) -> Result[Tensor.Tensor]
-  if not Whisper.compiled(Tensor.backend(everything))
+  if not Backend.compiled(Tensor.backend(everything))
     return Native.arena do windowed(everything, seek, size, frames) end
   end
 
@@ -727,7 +728,7 @@ def decide(
   emitted: List[Int] = []
   logprob = 0.0
   spent: List[Tensor.Tensor] = []
-  if Whisper.compiled(backend)
+  if Backend.compiled(backend)
     size = m.config.vocab_size
     first = try masked(Greedy.mask(rules, size, true), backend)
     rest = try masked(Greedy.mask(rules, size, false), backend)
@@ -849,7 +850,7 @@ def run(
   args: List[Tensor.Tensor],
   f: Fn[Whisper.Model, List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
 ) -> Result[List[Tensor.Tensor]]
-  if Whisper.compiled(Tensor.backend(args[0]))
+  if Backend.compiled(Tensor.backend(args[0]))
     return Trace.eval_many(args, ->(xs: List[Tensor.Tensor]) { f.call(traced(m), xs) })
   end
 
@@ -864,7 +865,7 @@ def staged(
   x: Tensor.Tensor,
   f: Fn[Whisper.Model, Tensor.Tensor, Result[Tensor.Tensor]],
 ) -> Result[Tensor.Tensor]
-  if Whisper.compiled(Tensor.backend(x))
+  if Backend.compiled(Tensor.backend(x))
     return Trace.eval([x], ->(xs: List[Tensor.Tensor]) { f.call(traced(m), xs[0]) })
   end
 

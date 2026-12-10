@@ -2,6 +2,7 @@
 ## of the checkpoint's names and shapes against `config.json`. `asr.agc` runs the model; the plans a loaded model
 ## carries (`Model.plans`, `Model.mel`) are made here because `load` is what builds them.
 
+import Backend from "backend"
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
 import Mel from "mel"
@@ -130,15 +131,6 @@ def load(
   ok(m)
 end
 
-## Whether `backend` runs model computation through whole traced graphs (`Ggml` and XLA).
-def compiled(backend: Tensor.Backend) -> Bool
-  case backend
-    Tensor.Backend.Ggml(_) -> true
-    Tensor.Backend.Xla(_) -> true
-    _ -> false
-  end
-end
-
 private
 
 ## On `Ggml`, the log-mel graph compiled for the model's window. It runs in the task that opens the model, which is why
@@ -147,7 +139,7 @@ private
 ## every transcription; the pin belongs to this task and lives as long as the model does. `load` pays about 35 ms of
 ## Agentica to make the basis, plus the upload of the constants.
 def compile_mel(config: Config, backend: Tensor.Backend) -> Result[Optional[Trace.Compiled]]
-  return ok(none) if !compiled(backend)
+  return ok(none) if !Backend.compiled(backend)
   mels = config.num_mel_bins
   frames = 2 * config.max_source_positions
   ok(
