@@ -57,7 +57,7 @@ import {
   grown,
   grow_key,
 } from "kv_cache"
-import {Request, Pages, Splice, Stepper, Core} from "kv_attend"
+import {Request, Pages, Splice, Stepper, Core, Switches} from "kv_attend"
 import Placement from "placement"
 import Sample from "sample"
 import Stepping from "stepping"
@@ -93,6 +93,7 @@ export KvAttend.Reading
 export KvAttend.Attended
 export KvAttend.Stepper
 export KvAttend.Core
+export KvAttend.Switches
 export KvAttend.answered
 export KvAttend.reading
 export KvAttend.spliced
@@ -184,12 +185,32 @@ struct Resumed
   ahead: List[Int]
 end
 
+## The environment switches of this process (`Switches`): what `open` reads, once.
+def switches() -> Switches
+  depth: Optional[String] = none
+  raw = System.env("AGENTICA_ML_LANE_DEPTH")
+  if raw.ok?
+    depth = some(raw.unwrap!)
+  end
+
+  Switches(
+    read_behind: System.env("AGENTICA_ML_READ_BEHIND").unwrap_or("") != "0",
+    lane: System.env("AGENTICA_ML_LANE").unwrap_or("") != "0",
+    host_draw: System.env("AGENTICA_ML_HOST_DRAW").unwrap_or("") == "1",
+    kv_f32: System.env("AGENTICA_ML_KV_F32").unwrap_or("") == "1",
+    lane_depth: depth,
+  )
+end
+
 ## The `Core` of `model`. `usable` is how many ids it may answer (see `Core.usable`); the whole vocabulary when it is 0.
-def open[M](model: M, stepper: Stepper[M], usable: Int = 0) -> Result[Core[M]]
+## `read` is the `switches` the caller read to make `stepper` (`Stepper.half_kv`); `switches()` when none.
+def open[M](model: M, stepper: Stepper[M], usable: Int = 0, read: Optional[Switches] = none) -> Result[Core[M]]
   ids = try Stepping.usable_ids(usable, stepper.vocab)
   cell: Channel[Stepping.Plans] = Channel.new(1)
   try cell.send(Stepping.Plans(graphs: {}, counters: Stepping.Counters()), 1000)
-  ok(Core(model: model, stepper: stepper, plans: cell, usable: ids, whole: false))
+  ok(
+    Core(model: model, stepper: stepper, plans: cell, usable: ids, whole: false, switches: read.unwrap_or(switches())),
+  )
 end
 
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
@@ -435,10 +456,7 @@ end
 
 ## Whether the decode of `g` may run in a lane (`lane`, `lane_open`): its steps may leave the id on the device
 ## (`holds?`) and neither `AGENTICA_ML_READ_BEHIND=0` nor `AGENTICA_ML_LANE=0` is set.
-def lanes?[M](g: Core[M]) -> Bool
-  read_behind = System.env("AGENTICA_ML_READ_BEHIND").unwrap_or("") != "0"
-  holds?(g) and read_behind and System.env("AGENTICA_ML_LANE").unwrap_or("") != "0"
-end
+def lanes?[M](g: Core[M]) -> Bool = holds?(g) and g.switches.read_behind and g.switches.lane
 
 ## The part of the key of a lane step's plan that follows `Stepping.plan_key(1, room, room, room, Head.Pick)`.
 def lane_tag(cache: Cache) -> String = lane_phase_tag(phase_of(cache))
@@ -900,12 +918,12 @@ end
 ## What `Stepping.generate` needs of `g`.
 def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
   draw: Optional[Fn[Cache, List[Int], Int, List[Float], Result[Stepping.Picked[Cache]]]] = none
-  if draws?(g.stepper.backend) and System.env("AGENTICA_ML_HOST_DRAW").unwrap_or("") != "1"
+  if draws?(g.stepper.backend) and !g.switches.host_draw
     draw = some(->(c: Cache, ids: List[Int], k: Int, inputs: List[Float]) { step_draw(g, c, ids, k, inputs) })
   end
 
   held: Optional[Fn[Cache, List[Int], Optional[Tensor.Tensor], Stepping.Head, List[Float], Result[Stepping.Held[Cache]]]] = none
-  if holds?(g) and System.env("AGENTICA_ML_READ_BEHIND").unwrap_or("") != "0"
+  if holds?(g) and g.switches.read_behind
     held = some(
       ->(c: Cache, ids: List[Int], token: Optional[Tensor.Tensor], mode: Stepping.Head, inputs: List[Float]) {
         step_held(g, c, ids, token, mode, inputs)
@@ -928,6 +946,7 @@ def decoder[M](g: Core[M], first: Cache) -> Stepping.Decoder[Cache]
     draw: draw,
     held: held,
     lane: laned,
+    depth: g.switches.lane_depth,
   )
 end
 

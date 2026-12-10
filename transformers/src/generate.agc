@@ -40,6 +40,8 @@ struct Generator
   ## See `KvDecoder.Core`.
   usable: Int
   whole: Bool
+  ## See `KvDecoder.Core`.
+  switches: KvDecoder.Switches
   ## Where the cache is kept (`Placement.Kv`).
   kv: Placement.Kv
 end
@@ -156,8 +158,9 @@ end
 ## The generator of `m`. `usable` is how many ids it may answer (see `Generator.usable`); the whole vocabulary when it
 ## is 0.
 def open(m: Qwen3.Qwen3, usable: Int = 0, kv: Placement.Kv = Placement.Kv.Device) -> Result[Generator]
-  c = try KvDecoder.open(m, stepper(m, kv), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, kv: kv))
+  read = KvDecoder.switches()
+  c = try KvDecoder.open(m, stepper(m, kv, read.kv_f32), usable, some(read))
+  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches, kv: kv))
 end
 
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
@@ -1368,7 +1371,14 @@ end
 ## The `KvDecoder.Core` of `g`: its model, its steps and its compiled plans, for the decoders of `kv_decoder.agc` and
 ## `speculative.agc`.
 def core(g: Generator) -> KvDecoder.Core[Qwen3.Qwen3]
-  KvDecoder.Core(model: g.model, stepper: stepper(g.model, g.kv), plans: g.plans, usable: g.usable, whole: g.whole)
+  KvDecoder.Core(
+    model: g.model,
+    stepper: stepper(g.model, g.kv, g.switches.kv_f32),
+    plans: g.plans,
+    usable: g.usable,
+    whole: g.whole,
+    switches: g.switches,
+  )
 end
 
 ## Exact greedy decoding from `ids` with the draft model of `d` (such as Qwen3-0.6B for Qwen3-8B), its draft length
@@ -2031,7 +2041,7 @@ def first_slots(t: Tensor.Tensor, width: Int) -> Result[Tensor.Tensor]
 end
 
 ## What the decoder needs of `m`.
-def stepper(m: Qwen3.Qwen3, kv: Placement.Kv) -> KvDecoder.Stepper[Qwen3.Qwen3]
+def stepper(m: Qwen3.Qwen3, kv: Placement.Kv, kv_f32: Bool) -> KvDecoder.Stepper[Qwen3.Qwen3]
   KvDecoder.Stepper(
     layers: m.config.num_hidden_layers,
     limit: m.config.max_position_embeddings,
@@ -2041,7 +2051,7 @@ def stepper(m: Qwen3.Qwen3, kv: Placement.Kv) -> KvDecoder.Stepper[Qwen3.Qwen3]
     rotated: false,
     kv: kv,
     kv_shape: [m.config.num_key_value_heads, m.config.head_dim],
-    half_kv: half_weights?(m) and System.env("AGENTICA_ML_KV_F32").unwrap_or("") != "1",
+    half_kv: half_weights?(m) and !kv_f32,
     traced: ->(p: Qwen3.Qwen3) { Qwen3.traced(p) },
     stepped: ->(p: Qwen3.Qwen3, req: KvDecoder.Request) { stepped(p, req) },
   )

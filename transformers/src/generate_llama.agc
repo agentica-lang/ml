@@ -15,6 +15,8 @@ struct Generator
   plans: Channel[Stepping.Plans]
   usable: Int
   whole: Bool
+  ## See `KvDecoder.Core`.
+  switches: KvDecoder.Switches
   kv: Placement.Kv
 end
 
@@ -25,7 +27,7 @@ type Scored = KvDecoder.Scored
 ## The generator of `m`. `usable` is how many ids it may answer; 0 means the whole vocabulary.
 def open(m: Llama.Llama, usable: Int = 0, kv: Placement.Kv = Placement.Kv.Device) -> Result[Generator]
   c = try KvDecoder.open(m, stepper(m, kv), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, kv: kv))
+  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches, kv: kv))
 end
 
 ## How many steps `g` has compiled.
@@ -92,7 +94,14 @@ end
 private
 
 def core(g: Generator) -> KvDecoder.Core[Llama.Llama]
-  KvDecoder.Core(model: g.model, stepper: stepper(g.model, g.kv), plans: g.plans, usable: g.usable, whole: g.whole)
+  KvDecoder.Core(
+    model: g.model,
+    stepper: stepper(g.model, g.kv),
+    plans: g.plans,
+    usable: g.usable,
+    whole: g.whole,
+    switches: g.switches,
+  )
 end
 
 def stepper(m: Llama.Llama, kv: Placement.Kv) -> KvDecoder.Stepper[Llama.Llama]

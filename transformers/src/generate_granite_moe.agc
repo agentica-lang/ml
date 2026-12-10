@@ -24,6 +24,8 @@ struct Generator
   ## See `KvDecoder.Core`.
   usable: Int
   whole: Bool
+  ## See `KvDecoder.Core`.
+  switches: KvDecoder.Switches
 end
 
 type Cache = KvDecoder.Cache
@@ -34,7 +36,7 @@ type Scored = KvDecoder.Scored
 ## is 0.
 def open(m: GraniteMoe.GraniteMoe, usable: Int = 0) -> Result[Generator]
   c = try KvDecoder.open(m, stepper(m), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false))
+  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches))
 end
 
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
@@ -97,7 +99,14 @@ end
 private
 
 def core(g: Generator) -> KvDecoder.Core[GraniteMoe.GraniteMoe]
-  KvDecoder.Core(model: g.model, stepper: stepper(g.model), plans: g.plans, usable: g.usable, whole: g.whole)
+  KvDecoder.Core(
+    model: g.model,
+    stepper: stepper(g.model),
+    plans: g.plans,
+    usable: g.usable,
+    whole: g.whole,
+    switches: g.switches,
+  )
 end
 
 ## What the decoder needs of `m`.

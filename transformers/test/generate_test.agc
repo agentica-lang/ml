@@ -2007,6 +2007,29 @@ def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result
   end
 end
 
+## A generator keeps the switches it read when it opened, and a copy with others obeys them with no environment: no
+## lane when `lane` is off, and the error of a depth that is not a positive integer when a lane runs.
+def test_a_generator_obeys_the_switches_it_holds() -> Result[Void]
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/tiny", backend)
+      g = try Generate.open(m)
+      on = g.with(switches: g.switches.with(lane: true, read_behind: true, lane_depth: none))
+      try Test.eq(Generate.lanes?(on), true)
+      try Test.eq(Generate.lanes?(g.with(switches: on.switches.with(lane: false))), false)
+      try Test.eq(Generate.lanes?(g.with(switches: on.switches.with(read_behind: false))), false)
+      bad = on.with(switches: on.switches.with(lane_depth: some("0")))
+      got = Generate.generate(bad, [1, 5, 2], 4)
+      try Test.error?(got)
+      try Test.assert(got.message.include?("AGENTICA_ML_LANE_DEPTH"), got.message)
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
 ## The last line `test/lane_depth_probe.agc` prints with `AGENTICA_ML_LANE_DEPTH` set to `depth`.
 def probed(dir: String, depth: String, serve: Bool = false) -> Result[String]
   words = [dir]

@@ -35,6 +35,8 @@ struct Generator
   usable: Int
   ## Every step reads the whole capacity of the cache, not only the rows in use: `false` from `open`.
   whole: Bool
+  ## See `KvDecoder.Core`.
+  switches: KvDecoder.Switches
 end
 
 ## The keys and values of the full-attention layers (in the order of the layers) and the two states of each
@@ -47,7 +49,7 @@ type Scored = KvDecoder.Scored
 ## it is 0.
 def open(m: Qwen3_5.Qwen3_5, usable: Int = 0) -> Result[Generator]
   c = try KvDecoder.open(m, stepper(m), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false))
+  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches))
 end
 
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
@@ -126,7 +128,14 @@ def axis_masks(m: Qwen3_5.Qwen3_5, req: KvDecoder.Request, h: Tensor.Tensor) -> 
 end
 
 def core(g: Generator) -> KvDecoder.Core[Qwen3_5.Qwen3_5]
-  KvDecoder.Core(model: g.model, stepper: stepper(g.model), plans: g.plans, usable: g.usable, whole: g.whole)
+  KvDecoder.Core(
+    model: g.model,
+    stepper: stepper(g.model),
+    plans: g.plans,
+    usable: g.usable,
+    whole: g.whole,
+    switches: g.switches,
+  )
 end
 
 ## The kinds of layer of a model: how many are full attention and how many linear.

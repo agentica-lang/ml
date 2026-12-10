@@ -98,6 +98,9 @@ struct Decoder[C]
   ## last step, the stop ids and the sink of the ids. With it `generate` keeps `depth` steps in flight, and nothing but
   ## the id of a step crosses to the host.
   lane: Optional[Fn[C, LaneRun, Result[DecodeLane.Ended]]] = none
+  ## The value of `AGENTICA_ML_LANE_DEPTH`, none when it is not set: the steps a lane keeps in flight (`lane_depth`), an
+  ## error raised when a lane runs.
+  depth: Optional[String] = none
 end
 
 ## What `Decoder.lane` runs: the prompt, the head of the steps, the inputs of the draw of each step (an empty list for a
@@ -880,7 +883,7 @@ def generate_lane[C](
   sampling: Optional[Sample.Sampling],
   mode: Head,
 ) -> Result[List[Int]]
-  depth = try lane_depth(System.env("AGENTICA_ML_LANE_DEPTH"))
+  depth = try lane_depth(d.depth.to_result("unset"))
   state = 0
   case sampling
     some(s) -> state = Sample.start(s)
