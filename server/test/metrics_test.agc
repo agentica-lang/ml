@@ -3,7 +3,6 @@
 ## `server/`.
 
 import C from "clock_support"
-import Replicas from "replicas_support"
 import Server from "../src/server"
 import Serving from "pkg/transformers/serving"
 import HTTP from "std/http"
@@ -77,8 +76,7 @@ def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result
 
     # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it.
     streaming = Task.spawn do open_stream(port, "hi", 5) end
-    try Replicas.active(running.replicas[0].serving, 1)
-    reads = C.reads(clock)
+    _ = try C.at(gate)
     posted = Task.spawn do
       HTTP.post_response(
         "http://127.0.0.1:#{port}/v1/chat/completions",
@@ -87,8 +85,9 @@ def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result
       )
     end
 
-    try C.read_by(clock, reads + 1)
+    try C.queued(gate, running.replicas[0].serving, 1)
     try C.advance(clock, 10)
+    try C.step(gate)
     C.open(gate)
     response_b = try Task.await(posted)
     stream_a = try Task.await(streaming)

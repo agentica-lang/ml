@@ -13,7 +13,6 @@ import Qwen3Inference from "../src/qwen3_inference"
 import CompileCache from "../src/compile_cache"
 import CompletionStream from "../src/completion_stream"
 import C from "clock_support"
-import Replicas from "replicas_support"
 import Server from "../src/server"
 import ReplicaRuntime from "../src/replica_runtime"
 import WarmupCoord from "../src/warmup_coord"
@@ -725,14 +724,14 @@ def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
   clock = try C.fake()
   gate = C.gate()
   with_paced(limits, some(C.held(gate, some(clock)))) do |live, serving|
-    # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it: B's submit is
-    # the next read of the clock, then the deadline passes and the rounds go on.
+    # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it: the rounds
+    # let through read B, then the deadline passes and the next round expires it.
     streaming = Task.spawn do open_stream(live, "hi", 7) end
-    try Replicas.active(serving, 1)
-    reads = C.reads(clock)
+    _ = try C.at(gate)
     posted = Task.spawn do post(live, request_body("hi", 2)) end
-    try C.read_by(clock, reads + 1)
+    try C.queued(gate, serving, 1)
     try C.advance(clock, 10)
+    try C.step(gate)
     C.open(gate)
     response_b = try Task.await(posted)
     stream_a = try Task.await(streaming)

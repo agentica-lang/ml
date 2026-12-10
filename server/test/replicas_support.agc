@@ -9,9 +9,6 @@ import HTTP from "std/http"
 
 WAIT_MS = 180_000
 
-## How long a request may take to show in the published stats.
-QUEUE_WAIT_MS = 20_000
-
 ## What `/metrics` says: the sum, and each replica's own counts.
 struct Metrics
   completed_requests: Int
@@ -88,26 +85,6 @@ def settled(port: Int, completed: Int) -> Result[Metrics]
     seen = try JSON.decode(try HTTP.text(res.body, res.headers), Metrics)
     return ok(seen) if seen.completed_requests >= completed and seen.active_requests == 0
     return error("the metrics did not settle in #{WAIT_MS}ms: #{seen}") if Time.monotonic_ms() > deadline
-    pause: Channel[Int] = Channel.new(1)
-    _ = pause.recv(5)
-  end
-
-  error("unreachable")
-end
-
-## Waits until the scheduler of `serving` has `n` active requests (its published stats) and none has completed: an event,
-## with `QUEUE_WAIT_MS` only as the bound of a stuck run. A premise that breaks (a request completed first) is an error
-## at once.
-def active(serving: Serving.Server, n: Int) -> Result[Void]
-  deadline = Time.monotonic_ms() + QUEUE_WAIT_MS
-  while true
-    seen = try Serving.stats(serving)
-    return ok() if seen.active_requests == n
-    return error("a request completed before #{n} were active: #{seen}") if seen.completed_requests > 0
-    if Time.monotonic_ms() > deadline
-      return error("the scheduler did not hold #{n} active requests in #{QUEUE_WAIT_MS}ms")
-    end
-
     pause: Channel[Int] = Channel.new(1)
     _ = pause.recv(5)
   end

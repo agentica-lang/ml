@@ -183,13 +183,19 @@ def test_a_cancel_gives_its_blocks_to_a_waiting_request() -> Result[Void]
 
       a: Channel[Serving.Event] = Channel.new(16)
       b: Channel[Serving.Event] = Channel.new(8)
-      try Serving.submit(server, [1, 5, 2], 14, [], a)
-      try C.release(gate)
-      _ = try token(a)
-      try Serving.submit(server, [2, 7, 1], 6, [], b)
-      try Serving.cancel(server, a)
-      try C.release(gate)
-      C.open(gate)
+      ran = C.guarded(gate) do
+        # A holds the whole pool, held after its first round; B waits for the pool and the cancel of A is read in the
+        # round after: it frees the blocks and admits B.
+        try Serving.submit(server, [1, 5, 2], 14, [], a)
+        _ = try C.at(gate)
+        try C.step(gate)
+        _ = try token(a)
+        try Serving.submit(server, [2, 7, 1], 6, [], b)
+        try Serving.cancel(server, a)
+        C.step(gate)
+      end
+
+      try ran
       got = try collect(b)
       try Serving.stop(server)
       stats = try Serving.stats(server)
@@ -221,13 +227,17 @@ def test_a_gone_consumer_gives_its_blocks_to_a_waiting_request() -> Result[Void]
 
       a: Channel[Serving.Event] = Channel.new(16)
       b: Channel[Serving.Event] = Channel.new(8)
-      try Serving.submit(server, [1, 5, 2], 14, [], a)
-      try C.release(gate)
-      _ = try token(a)
-      try Serving.submit(server, [2, 7, 1], 6, [], b)
-      a.close
-      try C.release(gate)
-      C.open(gate)
+      ran = C.guarded(gate) do
+        try Serving.submit(server, [1, 5, 2], 14, [], a)
+        _ = try C.at(gate)
+        try C.step(gate)
+        _ = try token(a)
+        try Serving.submit(server, [2, 7, 1], 6, [], b)
+        a.close
+        C.step(gate)
+      end
+
+      try ran
       got = try collect(b)
       try Serving.stop(server)
       stats = try Serving.stats(server)
@@ -262,15 +272,22 @@ def test_a_step_that_fails_after_it_ran_loses_the_pool_and_a_new_one_serves() ->
       a: Channel[Serving.Event] = Channel.new(32)
       b: Channel[Serving.Event] = Channel.new(16)
       c: Channel[Serving.Event] = Channel.new(16)
-      try Serving.submit(server, [1, 5, 2], 10, [], a)
-      try C.release(gate)
-      _ = try token(a)
-      try Serving.submit(server, [1, 2, 7], 4, [], b)
-      # The round that reads B, and the one that runs its prompt: A asks for more ids than the two let through.
-      try C.release(gate, 2)
-      _ = try failure(b)
-      _ = try failure(a)
-      C.open(gate)
+      ran = C.guarded(gate) do
+        try Serving.submit(server, [1, 5, 2], 10, [], a)
+        _ = try C.at(gate)
+        try C.step(gate)
+        _ = try token(a)
+        # The round after reads B and holds again with both live; the round that runs its prompt fails, and ends A too,
+        # so the run holds no more.
+        try Serving.submit(server, [1, 2, 7], 4, [], b)
+        try C.step(gate)
+        try C.release(gate)
+        _ = try failure(b)
+        _ = try failure(a)
+        ok()
+      end
+
+      try ran
       try Serving.submit(server, [1, 5, 2], 3, [], c)
       got = try collect(c)
       try Serving.stop(server)

@@ -83,48 +83,55 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
     limits = Serving.Limits(max_active: 1, max_pending: 2, max_batch: 1, max_queue_wait_ms: 10_000)
     gate = C.gate()
     server = try Serving.start(g, limits, pace: some(C.held(gate)))
-
-    # 1. Active + pending + saturated + cancel while pending. The gate lets three rounds through, short of the 10 ids
-    # of A.
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     c_ch: Channel[Serving.Event] = Channel.new(32)
     d_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 5, 2], 10, [], a_ch)
-    try C.release(gate)
-    _ = try expect_token(a_ch)
-    try Serving.submit(server, [4, 4, 9, 2, 7, 1], 3, [], b_ch)
-    try Serving.submit(server, [1, 2, 3], 2, [], c_ch)
-    sent_d = Serving.submit(server, [1, 2, 3], 2, [], d_ch)
-    try C.release(gate)
-    try refused(sent_d, d_ch)
-    try Serving.cancel(server, b_ch)
-    try C.release(gate)
-    try expect_failed(b_ch, "cancelled")
-
-    # 2. Cancel A, which admits C, and drain C.
-    try Serving.cancel(server, a_ch)
-    C.open(gate)
-    try expect_failed(a_ch, "cancelled")
-    got_c = try collect(c_ch)
-    try Test.eq(got_c.size, 2)
-
-    # 3. Disconnected consumer mid-stream (closing reply channel), once the run is idle and held again.
-    _ = try settled(server, 1)
-    C.hold(gate)
     e_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 5, 2], 10, [], e_ch)
-    try C.release(gate)
-    _ = try expect_token(e_ch)
-    e_ch.close
-
-    # Submit a short request after E disconnects so the scheduler drains and observes E's closed channel.
     f_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 2, 3], 2, [], f_ch)
-    C.open(gate)
-    got_f = try collect(f_ch)
-    try Test.eq(got_f.size, 2)
+    g_ch: Channel[Serving.Event] = Channel.new(32)
+    h_ch: Channel[Serving.Event] = Channel.new(32)
+    ran = C.guarded(gate) do
+      # 1. Active + pending + saturated + cancel while pending. A is admitted and held before its first round, so B, C
+      # and D arrive together in the inbox (three commands); each `step` lets one round through and holds at the next.
+      try Serving.submit(server, [1, 5, 2], 10, [], a_ch)
+      _ = try C.at(gate)
+      try Serving.submit(server, [4, 4, 9, 2, 7, 1], 3, [], b_ch)
+      try Serving.submit(server, [1, 2, 3], 2, [], c_ch)
+      sent_d = Serving.submit(server, [1, 2, 3], 2, [], d_ch)
+      try C.step(gate)
+      try refused(sent_d, d_ch)
+      try Serving.cancel(server, b_ch)
+      try C.step(gate)
+      try expect_failed(b_ch, "cancelled")
 
+      # 2. Cancel A, which admits C, and drain C.
+      try Serving.cancel(server, a_ch)
+      try C.step(gate)
+      try expect_failed(a_ch, "cancelled")
+      C.open(gate)
+      got_c = try collect(c_ch)
+      try Test.eq(got_c.size, 2)
+
+      # 3. Disconnected consumer mid-stream (closing reply channel), once the run is idle and held again.
+      _ = try settled(server, 1)
+      C.hold(gate)
+      try Serving.submit(server, [1, 5, 2], 10, [], e_ch)
+      _ = try C.at(gate)
+      try C.step(gate)
+      _ = try expect_token(e_ch)
+      e_ch.close
+
+      # Submit a short request after E disconnects so the scheduler drains and observes E's closed channel.
+      try Serving.submit(server, [1, 2, 3], 2, [], f_ch)
+      try C.step(gate)
+      C.open(gate)
+      got_f = try collect(f_ch)
+      try Test.eq(got_f.size, 2)
+      ok()
+    end
+
+    try ran
     mid = try settled(server, 2)
     try Test.eq(mid.pending_requests, 0)
     try Test.eq(mid.active_requests, 0)
@@ -132,10 +139,12 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
     try Test.eq(mid.rejected_requests, 1)
     try Test.eq(mid.disconnected_requests, 1)
     try Test.eq(mid.completed_requests, 2)
-    try Test.assert(mid.admitted_requests >= 4, "expected >= 4 admitted requests, got #{mid.admitted_requests}")
-    try Test.assert(mid.prefill_requests >= 4, "expected >= 4 prefill requests, got #{mid.prefill_requests}")
+    try Test.eq(mid.admitted_requests, 4)
+    try Test.eq(mid.prefill_requests, 4)
+    # The steps and tokens of A and E after the cancel and the disconnect depend on the scheduler's own order of
+    # rounds: the rounds the case let through are the lower bound.
     try Test.assert(mid.decode_steps >= 4, "expected >= 4 decode steps, got #{mid.decode_steps}")
-    try Test.assert(mid.first_token_requests >= 4, "expected >= 4 first tokens, got #{mid.first_token_requests}")
+    try Test.eq(mid.first_token_requests, 4)
     try Test.assert(mid.generated_tokens >= 8, "expected >= 8 generated tokens, got #{mid.generated_tokens}")
     try Test.assert(mid.total_queue_wait_ms >= 0, "negative total_queue_wait_ms")
     try Test.assert(mid.total_prefill_ms >= 0, "negative total_prefill_ms")
@@ -145,15 +154,17 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
 
     # 4. Stop with an active + pending request in flight, then check stats on the stopped server.
     C.hold(gate)
-    g_ch: Channel[Serving.Event] = Channel.new(32)
-    h_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 5, 2], 20, [], g_ch)
-    try C.release(gate)
-    _ = try expect_token(g_ch)
-    try Serving.submit(server, [1, 2, 3], 20, [], h_ch)
-    try C.stopped(gate, server)
+    halted = C.guarded(gate) do
+      try Serving.submit(server, [1, 5, 2], 20, [], g_ch)
+      _ = try C.at(gate)
+      try Serving.submit(server, [1, 2, 3], 20, [], h_ch)
+      try C.step(gate)
+      C.stopped(gate, server)
+    end
+
     Generate.close(g)
     Qwen3.close_model(m)
+    try halted
 
     stopped_stats = try Serving.stats(server)
     try Test.eq(stopped_stats.pending_requests, 0)
@@ -177,20 +188,26 @@ def test_serving_submit_fast_fail_saturation_counts_rejected_requests() -> Resul
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     c_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 5, 2], 10, [], a_ch)
-    try C.release(gate)
-    _ = try expect_token(a_ch)
-    # With `max_pending: 0`, inbox capacity is 1, and the gate keeps the scheduler from reading it: B fills the inbox
-    # and C is a fast-fail `Serving.submit` error; the scheduler refuses B as `saturated` once it reads it.
-    try Serving.submit(server, [1, 2, 3], 1, [], b_ch)
-    c_res = Serving.submit(server, [1, 2, 3], 1, [], c_ch)
-    try Test.assert(!c_res.ok?, "the full inbox took a request")
-    try Test.assert(c_res.message.include?("saturated"), "the refusal #{c_res.message} does not say saturated")
-    try C.release(gate)
-    try expect_failed(b_ch, "saturated")
-    try Serving.cancel(server, a_ch)
-    try C.release(gate)
-    try expect_failed(a_ch, "cancelled")
+    ran = C.guarded(gate) do
+      # A is admitted and held before its first round, so the inbox (one command with `max_pending: 0`) is not read
+      # between B and C: B fills it and C is a fast-fail `Serving.submit` error; the scheduler refuses B as `saturated`
+      # in the round that lets A through.
+      try Serving.submit(server, [1, 5, 2], 10, [], a_ch)
+      _ = try C.at(gate)
+      try Serving.submit(server, [1, 2, 3], 1, [], b_ch)
+      c_res = Serving.submit(server, [1, 2, 3], 1, [], c_ch)
+      try Test.assert(!c_res.ok?, "the full inbox took a request")
+      try Test.assert(c_res.message.include?("saturated"), "the refusal #{c_res.message} does not say saturated")
+      try C.step(gate)
+      try expect_failed(b_ch, "saturated")
+      # The cancel of A is the last thing the run reads: nothing is left to hold at after that round.
+      try Serving.cancel(server, a_ch)
+      try C.release(gate)
+      try expect_failed(a_ch, "cancelled")
+      ok()
+    end
+
+    try ran
     try Serving.stop(server)
     Generate.close(g)
     Qwen3.close_model(m)
