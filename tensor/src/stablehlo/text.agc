@@ -1,9 +1,9 @@
 ## The text of a StableHLO program that does not depend on an op: the element and tensor types, an op line built by
 ## `agc-ir`, the literals of a constant, the types of a signature, and the sharding of a split program.
-## `stablehlo_lines.agc` chains them into each op's lines (`tensor/DESIGN.md` §12).
+## `stablehlo/lines.agc` chains them into each op's lines (`tensor/DESIGN.md` §12).
 
 import IR from "pkg/agc-ir/ir"
-import Types from "types"
+import Types from "../types"
 
 def ir_op(
   name: String,

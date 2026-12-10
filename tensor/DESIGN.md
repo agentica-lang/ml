@@ -992,7 +992,7 @@ The price:
   `eval_many` evaluates every tensor a traced function answers in one pass (a
   training step: the loss, the new parameters and the optimizer state).
   Backends stay forward-only.
-- The rules are the `vjp` of `grad_rules.agc`, one arm per op. `copy`, `contiguous`
+- The rules are the `vjp` of `trace/grad_rules.agc`, one arm per op. `copy`, `contiguous`
   and `to_device` to `Cpu` are the identity (every backend that computes is on
   `Cpu`; a move across devices answers an error). Each rule is tested against
   a central difference of the traced function on the reference backend. On
@@ -1139,7 +1139,7 @@ The price:
   gives (a NaN): the reference refuses these with an error, and only the index
   of a `gather` or a `scatter_add` is checked (`checked`). The backward rules
   of `pow`, `clamp`, `batch_matmul` and `to_dtype` do not exist yet
-  (`grad_rules.agc`), so a gradient does not pass through them on any backend; the
+  (`trace/grad_rules.agc`), so a gradient does not pass through them on any backend; the
   backward of `attention` is written with `batch_matmul`, which it uses forward
   only. The quantized dtypes have no MLIR element type; `Bool` is `i1`, `U8` is
   `ui8`.

@@ -10,17 +10,17 @@
 ## enters a trace through `constant`.
 
 import GgmlRaw from "ggml_native"
-import GradRules from "grad_rules"
+import GradRules from "trace/grad_rules"
 import Graph from "graph"
 import Lower from "lower"
 import Stablehlo from "stablehlo"
 import StablehloAudit from "stablehlo_audit"
 import Tensor from "tensor"
-import TraceDiff from "trace_diff"
-import TraceEval from "trace_eval"
+import TraceDiff from "trace/diff"
+import TraceEval from "trace/eval"
 import Types from "types"
 import Xla from "xla"
-import XlaEmit from "xla_emit"
+import XlaEmit from "xla/emit"
 
 export Stablehlo.Module
 export TraceDiff.Diff
@@ -490,7 +490,7 @@ end
 ## and `b`; the answer lists the first node, in graph order, whose output is outside the tolerance while its inputs are
 ## within, and the nodes with the largest errors. A float element agrees when `|a - b| <= atol + rtol * max(|a|, |b|)`,
 ## an integer or `Bool` one only when equal, and a non-finite one only when the other side has the same. The rest is in
-## `src/trace_diff.agc`.
+## `src/trace/diff.agc`.
 def diff(
   args: List[Types.Tensor],
   a: Types.Backend,

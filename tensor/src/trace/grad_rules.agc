@@ -1,10 +1,10 @@
 ## The backward pass of `Trace.gradients` (`tensor/DESIGN.md` §10): `propagate` adds the cotangent of a node to the
 ## arguments it flows to, by the backward rule of each op, built with `Tensor.*` on traced tensors.
 
-import Graph from "graph"
-import Tensor from "tensor"
-import Types from "types"
-import Windows from "windows"
+import Graph from "../graph"
+import Tensor from "../tensor"
+import Types from "../types"
+import Windows from "../windows"
 
 ## The constants of `gelu_tanh_approx` (`src/reference.agc`).
 SQRT2_OVER_PI = 0.7978845608028654

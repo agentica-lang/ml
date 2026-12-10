@@ -89,7 +89,7 @@ def test_the_reference_matches_pytorch() -> Result[Void]
   ok()
 end
 
-## A trace on the reference runs the node as `compute` of `trace_eval.agc` does.
+## A trace on the reference runs the node as `compute` of `trace/eval.agc` does.
 def test_a_trace_on_the_reference_matches_pytorch() -> Result[Void]
   for c in (try golden()).cases
     x = try inputs_of(c, REF)

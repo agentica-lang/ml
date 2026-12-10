@@ -31,19 +31,19 @@ answers whether this machine has it, and the dispatch arm answers
   shapes, and run it many times.
   `src/graph.agc` is the recording side the `Trace` arms call; it also holds the shared graph analysis (`walk`, the
   in-place donors) that `lower`, `stablehlo` and `trace` use.
-- `src/trace_eval.agc` — runs a traced graph on a backend node by node through the public API (`Trace.evaluate`);
-  `src/trace_diff.agc` — `Trace.diff`, the first node where two backends disagree.
-- `src/grad_rules.agc` — the backward rule of each op (`vjp`), built with `Tensor.*` on traced tensors; `Trace.gradients`
+- `src/trace/eval.agc` — runs a traced graph on a backend node by node through the public API (`Trace.evaluate`);
+  `src/trace/diff.agc` — `Trace.diff`, the first node where two backends disagree.
+- `src/trace/grad_rules.agc` — the backward rule of each op (`vjp`), built with `Tensor.*` on traced tensors; `Trace.gradients`
   calls it.
 - `src/stablehlo.agc` — `Trace.stablehlo`: the traced graph as StableHLO text for XLA and IREE; the goldens are
   in `train/test/fixtures/stablehlo/` (`DESIGN.md` §12). It takes its device, flags and half-weight policy as a
-  `Target`; `src/xla_emit.agc` builds that from the process's environment (`XlaDevice`) for `Trace` and the tests.
-- `src/stablehlo_text.agc` — the part of the StableHLO text that depends on no op: element and tensor types, an op line, the
+  `Target`; `src/xla/emit.agc` builds that from the process's environment (`XlaDevice`) for `Trace` and the tests.
+- `src/stablehlo/text.agc` — the part of the StableHLO text that depends on no op: element and tensor types, an op line, the
   literals of a constant, the types of a signature and the sharding of a split program.
-- `src/stablehlo_lines.agc` — the builders of one op's lines that several emitters share (`Lines`/`put*`, `slice_op`,
+- `src/stablehlo/lines.agc` — the builders of one op's lines that several emitters share (`Lines`/`put*`, `slice_op`,
   `dot_numbers`, `compare_attrs`, the concat and broadcast dims, `bits_with`) and the split-aware reshape (`reshaped`,
   `per_value`).
-- `src/stablehlo_attention.agc` — the StableHLO emitter of attention with its helpers, the policy for half-precision
+- `src/stablehlo/attention.agc` — the StableHLO emitter of attention with its helpers, the policy for half-precision
   keys and values (`attends_half?`, `half_cache?`), and `rope`, the attention block's position encoding, kept here for
   that reason and not for shared helpers.
 - `src/reference.agc` — the reference backend, pure Agentica over
