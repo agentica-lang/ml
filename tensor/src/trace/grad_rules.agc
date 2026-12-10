@@ -2,8 +2,8 @@
 ## arguments it flows to, by the backward rule of each op, built with `Tensor.*` on traced tensors.
 
 import Graph from "graph"
-import Tensor from "tensor"
-import Types from "types"
+import Tensor from "../tensor"
+import Types from "../types"
 import Windows from "windows"
 
 ## The constants of `gelu_tanh_approx` (`src/reference.agc`).

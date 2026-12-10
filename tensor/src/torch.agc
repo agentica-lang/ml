@@ -6,7 +6,7 @@
 ## because a native handle is a resource, and a resource is nominal to the
 ## `extern module` block that declares it: `Tensor.handle` cannot name a
 ## handle declared elsewhere (`tensor/DESIGN.md` §2, §7). The module it drives
-## is `src/native.agc`.
+## is `src/torch/native.agc`.
 ##
 ## Rules this file keeps, inherited from the public wrappers and the repo's FFI
 ## rules:
@@ -40,9 +40,9 @@
 ## (`README.md`, "What is implemented").
 
 import FileRange from "file_range"
-import Raw from "native"
+import Raw from "torch/native"
 import Shapes from "shapes"
-import TorchDtypes from "torch_dtypes"
+import TorchDtypes from "torch/dtypes"
 import Types from "types"
 
 ## True when the native module is loaded. `[native.torch] optional = true` in

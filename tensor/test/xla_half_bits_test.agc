@@ -4,7 +4,7 @@
 
 import Support from "xla_support"
 import Tensor from "../src/tensor"
-import XlaDevice from "../src/xla_device"
+import XlaDevice from "../src/xla/device"
 
 def test_every_half_pattern_widens_by_its_bits_as_the_reference() -> Result[Void]
   return ok() if !try Support.present()

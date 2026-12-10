@@ -14,7 +14,7 @@ import Support from "xla_support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 import Xla from "../src/xla"
-import XlaDevice from "../src/xla_device"
+import XlaDevice from "../src/xla/device"
 
 ## The relative step of bf16 (8 bits of mantissa): the gap of a product whose input is rounded to bf16.
 BF16_STEP = 0.00390625

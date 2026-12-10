@@ -1,4 +1,4 @@
-/* The C side of `extern module "ggml"` in ggml_native.agc, made by native-gen.
+/* The C side of `extern module "ggml"` in native.agc, made by native-gen.
    Do not edit it: change the .agc and make it again. */
 #ifndef GGML_NATIVE_H
 #define GGML_NATIVE_H

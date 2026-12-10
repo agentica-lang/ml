@@ -1,7 +1,7 @@
 ## Shared types of the `tensor/` package (`tensor/DESIGN.md` §2).
 ##
-## This module imports three things: `src/native.agc`, `src/ggml_native.agc`
-## and `src/xla_native.agc`, the `extern module` declarations whose resources
+## This module imports three things: `src/torch/native.agc`, `src/ggml/native.agc`
+## and `src/xla/native.agc`, the `extern module` declarations whose resources
 ## the `Native`, `Ggml` and `Xla` arms of `Handle` name. Agentica resources are nominal to the block that declares them, so
 ## the backend's handle type has to be visible here for a `Tensor` to carry one
 ## (`tensor/DESIGN.md` §1, §2, §7).
@@ -16,10 +16,10 @@
 ## hold exactly integral values; `Bool` holds `1.0`/`0.0`. `Values` is the
 ## dtype-tagged crossing type for `from_list`/`to_list` only.
 
-import GgmlRaw from "ggml_native"
-import Raw from "native"
+import GgmlRaw from "ggml/native"
+import Raw from "torch/native"
 import Shapes from "shapes"
-import XlaRaw from "xla_native"
+import XlaRaw from "xla/native"
 
 enum Dtype
   F32
@@ -77,7 +77,7 @@ enum Device
   Group(List[Device])
 end
 
-## What a compiled program is for, which picks the flags of Neuron's compiler (`src/xla_device.agc`): `Prompt` reads
+## What a compiled program is for, which picks the flags of Neuron's compiler (`src/xla/device.agc`): `Prompt` reads
 ## a whole prompt into an empty cache, `Decode` steps over a cache (one token, a batch of rows or a speculative check),
 ## and `Any` is every other program.
 enum Phase

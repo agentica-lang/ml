@@ -17,8 +17,8 @@
 ## change to the `extern module` block:
 ##
 ## ```sh
-## agentica deps/native-gen/cli.agc src/native.agc --output native/torch_native.h
-## agentica deps/native-gen/cli.agc src/native.agc --output native/torch_native.h --check
+## agentica deps/native-gen/cli.agc src/torch/native.agc --output native/torch_native.h
+## agentica deps/native-gen/cli.agc src/torch/native.agc --output native/torch_native.h --check
 ## ```
 ##
 ## libtorch is a system dependency, not a copy: `tools/build-torch.sh` finds it
@@ -31,7 +31,7 @@
 ## What crosses: `Int`, `Float`, `Bool`, `List` and `Result`, and the resource.
 ## A shape, a dtype and a device cross as nothing but what carries them: the
 ## shape is a `List[Int]`, the dtype is one of the codes of
-## `src/torch_dtypes.agc`, and libtorch on CPU has no device to name. Every call
+## `src/torch/dtypes.agc`, and libtorch on CPU has no device to name. Every call
 ## runs on the compute pool, because every one of them blocks (`compute def`).
 
 extern module "torch"

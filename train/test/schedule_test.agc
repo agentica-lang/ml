@@ -5,7 +5,7 @@
 
 import Data from "../src/data"
 import Loss from "../src/loss"
-import Lower from "pkg/tensor/lower"
+import Lower from "pkg/tensor/ggml/lower"
 import Optim from "../src/optim"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

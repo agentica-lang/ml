@@ -4,8 +4,8 @@
 ## The results of the ggml tests agree on the fallback too, so only the flag tells which path a mask takes. It needs no
 ## ggml module.
 
-import Graph from "../src/graph"
-import Lower from "../src/lower"
+import Graph from "../src/trace/graph"
+import Lower from "../src/ggml/lower"
 import Tensor from "../src/tensor"
 import Types from "../src/types"
 

@@ -2,9 +2,9 @@
 ## `NodeDiff` it answers are this module's, as `Trace` names them.
 
 import Graph from "graph"
-import Tensor from "tensor"
-import TraceEval from "trace_eval"
-import Types from "types"
+import Tensor from "../tensor"
+import TraceEval from "eval"
+import Types from "../types"
 
 ## How many nodes `Diff.worst` lists.
 WORST = 5

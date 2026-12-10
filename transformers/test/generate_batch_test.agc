@@ -8,7 +8,7 @@
 ## wide case in `generate_test.agc`. Run from `transformers/`.
 
 import Generate from "../src/generate"
-import GgmlRaw from "pkg/tensor/ggml_native"
+import GgmlRaw from "pkg/tensor/ggml/native"
 import Qwen3 from "../src/qwen3"
 import S from "support"
 import Serving from "../src/serving"

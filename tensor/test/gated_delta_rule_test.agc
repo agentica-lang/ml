@@ -162,7 +162,7 @@ def test_the_padding_leaves_the_state_alone_on_ggml() -> Result[Void]
   close(real, c.out, F32_TOL, "out")
 end
 
-## A trace on the reference runs the node as `compute` of `trace_eval.agc` does, through the packed answer.
+## A trace on the reference runs the node as `compute` of `trace/eval.agc` does, through the packed answer.
 def test_a_trace_on_the_reference_matches_hugging_face() -> Result[Void]
   for c in (try golden()).cases
     x = try inputs_of(c, REF)

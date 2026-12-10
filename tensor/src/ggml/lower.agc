@@ -16,10 +16,10 @@
 ## know is an error naming it, before anything is compiled.
 
 import Binary from "std/binary"
-import Ggml from "ggml"
-import GgmlRaw from "ggml_native"
-import Graph from "graph"
-import Types from "types"
+import Ggml from "../ggml"
+import GgmlRaw from "native"
+import Graph from "../trace/graph"
+import Types from "../types"
 
 ## The op codes of `native/ggml_graph.c`, in its order.
 LEAF = 0
@@ -145,7 +145,7 @@ end
 def pinned(p: Program, held: GgmlRaw.Pin) -> Program = p.with(pin: GgmlRaw.pin_id(held))
 
 ## The graph of `p` in the structural cache, built if it is not there, kept
-## out of the cache's eviction for as long as the `Pin` lives (`ggml_native.agc`).
+## out of the cache's eviction for as long as the `Pin` lives (`ggml/native.agc`).
 ## The pin is owned by the task that makes it, and ends with it or with
 ## `Native.close`; the graph then stays in the cache as any other.
 def pin(p: Program) -> Result[GgmlRaw.Pin]

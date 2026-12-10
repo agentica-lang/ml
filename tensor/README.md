@@ -29,31 +29,31 @@ answers whether this machine has it, and the dispatch arm answers
   with the same ops and run it on a real backend (`DESIGN.md` §10).
   `compile` and `run` trace and lower a function once, for inputs of fixed
   shapes, and run it many times.
-  `src/graph.agc` is the recording side the `Trace` arms call; it also holds the shared graph analysis (`walk`, the
+  `src/trace/graph.agc` is the recording side the `Trace` arms call; it also holds the shared graph analysis (`walk`, the
   in-place donors) that `lower`, `stablehlo` and `trace` use.
-- `src/trace_eval.agc` — runs a traced graph on a backend node by node through the public API (`Trace.evaluate`);
-  `src/trace_diff.agc` — `Trace.diff`, the first node where two backends disagree.
-- `src/grad_rules.agc` — the backward rule of each op (`vjp`), built with `Tensor.*` on traced tensors; `Trace.gradients`
+- `src/trace/eval.agc` — runs a traced graph on a backend node by node through the public API (`Trace.evaluate`);
+  `src/trace/diff.agc` — `Trace.diff`, the first node where two backends disagree.
+- `src/trace/grad_rules.agc` — the backward rule of each op (`vjp`), built with `Tensor.*` on traced tensors; `Trace.gradients`
   calls it.
 - `src/stablehlo.agc` — `Trace.stablehlo`: the traced graph as StableHLO text for XLA and IREE; the goldens are
   in `train/test/fixtures/stablehlo/` (`DESIGN.md` §12). It takes its device, flags and half-weight policy as a
-  `Target`; `src/xla_emit.agc` builds that from the process's environment (`XlaDevice`) for `Trace` and the tests.
-- `src/stablehlo_text.agc` — the part of the StableHLO text that depends on no op: element and tensor types, an op line, the
+  `Target`; `src/xla/emit.agc` builds that from the process's environment (`XlaDevice`) for `Trace` and the tests.
+- `src/stablehlo/text.agc` — the part of the StableHLO text that depends on no op: element and tensor types, an op line, the
   literals of a constant, the types of a signature and the sharding of a split program.
-- `src/stablehlo_lines.agc` — the builders of one op's lines that several emitters share (`Lines`/`put*`, `slice_op`,
+- `src/stablehlo/lines.agc` — the builders of one op's lines that several emitters share (`Lines`/`put*`, `slice_op`,
   `dot_numbers`, `compare_attrs`, the concat and broadcast dims, `bits_with`) and the split-aware reshape (`reshaped`,
   `per_value`).
-- `src/stablehlo_attention.agc` — the StableHLO emitter of attention with its helpers, the policy for half-precision
+- `src/stablehlo/attention.agc` — the StableHLO emitter of attention with its helpers, the policy for half-precision
   keys and values (`attends_half?`, `half_cache?`), and `rope`, the attention block's position encoding, kept here for
   that reason and not for shared helpers.
 - `src/reference.agc` — the reference backend, pure Agentica over
   `List[Float]`; the oracle every other backend is checked against.
 - `src/torch.agc` — the libtorch backend: the §3.1 primitives libtorch
   expresses, per-op checks, and one `Native.arena` per call (§8).
-- `src/native.agc` — the FFI boundary and nothing else: `resource
+- `src/torch/native.agc` — the FFI boundary and nothing else: `resource
   TensorHandle` and the `compute def` calls. The generated header
   `native/torch_native.h` comes from this file (native-gen).
-- `src/torch_dtypes.agc` — the dtype codes that cross to C and the conversions
+- `src/torch/dtypes.agc` — the dtype codes that cross to C and the conversions
   between a storage double and a `Values`.
 - `src/shapes.agc` — the shape arithmetic every backend shares (element count,
   axis checks, the shape an op leaves); pure, it imports nothing.
@@ -65,14 +65,14 @@ answers whether this machine has it, and the dispatch arm answers
   table cannot name (`TORCH_DIR`, `CC` with the rpath, `CPLUS_INCLUDE_PATH`,
   `LIBRARY_PATH`, `LD_LIBRARY_PATH`). Without a libtorch it exits 1 and says
   what it looked for.
-- `src/ggml.agc`, `src/ggml_native.agc`, `native/ggml.c` — the ggml backend
+- `src/ggml.agc`, `src/ggml/native.agc`, `native/ggml.c` — the ggml backend
   (CPU and Vulkan): creation, upload and readback over the pinned
   `third_party/ggml`; see "The ggml backend" below.
-- `src/lower.agc`, `native/ggml_graph.c` — `Trace.evaluate` on `Ggml`: the
+- `src/ggml/lower.agc`, `native/ggml_graph.c` — `Trace.evaluate` on `Ggml`: the
   traced graph lowered to one ggml graph, with the structural cache.
 - `tools/build-engine.sh` — builds ggml (CPU, or CPU + Vulkan) into a cache
   shared by every worktree and prints its exports; CI runs it.
-- `src/xla.agc`, `src/xla_device.agc`, `src/xla_native.agc`, `native/xla.c` — the XLA backend (CPU, or a NeuronCore):
+- `src/xla.agc`, `src/xla/device.agc`, `src/xla/native.agc`, `native/xla.c` — the XLA backend (CPU, or a NeuronCore):
   XLA's PJRT plugin loaded with `dlopen`, a `Trace.compile` emitted as
   StableHLO and compiled once; see "The XLA backend" below.
   `native/pjrt_c_api.h` is the PJRT header, vendored with its notice.
@@ -370,7 +370,7 @@ does **not** install libtorch (a 473 MB `libtorch_cpu.so` plus 51 MB of
 headers; the repository never downloads it). So:
 
 - That job proves that the package checks and formats, that the committed
-  header is the one native-gen makes from `src/native.agc`, and that the suite
+  header is the one native-gen makes from `src/torch/native.agc`, and that the suite
   runs green with the module absent.
 - The `torch` job installs Ubuntu's `libtorch-dev` (a system package; its
   version is printed in the job log), builds `native/torch.c` and runs the test
@@ -380,8 +380,8 @@ headers; the repository never downloads it). So:
   torch tests instead of passing them as absent. It proves that the C++ compiles
   against that libtorch and that the values agree with the reference. It runs,
   in parallel with the packages, when `tensor/`, `nn/`, `train/`, `transformers/` or the
-  workflow changes (`tools/plan.py` decides); it also runs the libtorch cases of those packages. The line coverage of `src/torch.agc`, `src/torch_dtypes.agc` and
-  `src/native.agc` is counted from this job (`tools/coverage_check.py --only
+  workflow changes (`tools/plan.py` decides); it also runs the libtorch cases of those packages. The line coverage of `src/torch.agc`, `src/torch/dtypes.agc` and
+  `src/torch/native.agc` is counted from this job (`tools/coverage_check.py --only
   libtorch`), not from the package job.
 - The release the numbers of this README were measured on is libtorch 2.4.1+cpu
   at `$HOME/opt/libtorch`; the `torch` job tests whatever version Ubuntu's

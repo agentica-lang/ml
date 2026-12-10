@@ -1,11 +1,11 @@
 ## The native side of the XLA backend: the calls of `native/xla.c`, a thin C layer over the PJRT C API of a plugin that
 ## it loads with `dlopen` at run time (`tensor/DESIGN.md` §7). Nothing of XLA is linked at build time.
 ##
-## This file is the FFI boundary and nothing else, as `ggml_native.agc` is for ggml. `src/xla.agc` is the backend.
+## This file is the FFI boundary and nothing else, as `ggml/native.agc` is for ggml. `src/xla.agc` is the backend.
 ## After a change to the block, from the package folder:
 ##
 ## ```sh
-## agentica deps/native-gen/cli.agc src/xla_native.agc --output native/xla_native.h
+## agentica deps/native-gen/cli.agc src/xla/native.agc --output native/xla_native.h
 ## ```
 ##
 ## A dtype crosses as a code of `src/xla.agc` (`code_of`). The calls copy, compile or compute, so they run on the

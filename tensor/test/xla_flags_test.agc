@@ -7,7 +7,7 @@ import Support from "xla_support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 import Xla from "../src/xla"
-import XlaDevice from "../src/xla_device"
+import XlaDevice from "../src/xla/device"
 
 def test_a_phase_adds_what_nxd_inference_passes_unless_given() -> Result[Void]
   m = XlaDevice.MODULAR_FLOW

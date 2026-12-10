@@ -1,4 +1,4 @@
-/* The thin C++ layer of `src/native.agc`, on the header that native-gen makes
+/* The thin C++ layer of `src/torch/native.agc`, on the header that native-gen makes
    from its `extern module` block. libtorch has no C API, so this file is C++
    that lives in a `.c` file: the build table of `agentica.toml` takes `.c`
    sources and names no compiler, so `CC` selects the C++ driver (see
@@ -16,10 +16,10 @@
    (`failed` classifies `c10::Error`, every other `std::exception`, and
    anything else) — agentica-lang/ml#12.
 
-   Do not edit the generated header: change `src/native.agc` and make the
+   Do not edit the generated header: change `src/torch/native.agc` and make the
    header again. */
 
-/* A row whose `def` has a `## @fresh` line in `src/native.agc` is AN_FRESH (API 1.5): a tensor handle owns a
+/* A row whose `def` has a `## @fresh` line in `src/torch/native.agc` is AN_FRESH (API 1.5): a tensor handle owns a
    `torch::Tensor` of its own, made with `new`; a view holds its base by libtorch's refcount, never by pointing into
    another handle's state. So an arena that keeps a result keeps it alone, not the tensors it came from. A new row that
    makes a handle must make one that owns all its memory (no `from_blob` over borrowed data, no view of memory that is

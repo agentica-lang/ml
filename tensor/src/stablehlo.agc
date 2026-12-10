@@ -1,5 +1,5 @@
 ## A traced graph as StableHLO text (`tensor/DESIGN.md` §12): one `func.func @main` that takes the inputs, then the
-## lifted constants, and returns the outputs. It is the second lowering of a trace, beside `lower.agc`, and it knows no
+## lifted constants, and returns the outputs. It is the second lowering of a trace, beside `ggml/lower.agc`, and it knows no
 ## backend or runtime: the text is what XLA (PJRT) and IREE read.
 ##
 ## Shapes are static and every elementwise op takes operands of one shape, as the `Tensor.*` wrappers check, so the
@@ -7,15 +7,15 @@
 ## An op the emitter does not know is an error naming it.
 
 import IR from "pkg/agc-ir/ir"
-import Conv from "stablehlo_conv"
-import Graph from "graph"
+import Conv from "stablehlo/conv"
+import Graph from "trace/graph"
 import Reference from "reference"
-import Pool from "stablehlo_pool"
-import Attention from "stablehlo_attention"
-import Emit from "stablehlo_lines"
-import Text from "stablehlo_text"
+import Pool from "stablehlo/pool"
+import Attention from "stablehlo/attention"
+import Emit from "stablehlo/lines"
+import Text from "stablehlo/text"
 import ShapeRules from "shape_rules"
-import Delta from "stablehlo_delta"
+import Delta from "stablehlo/delta"
 import Types from "types"
 
 ## Starts the text of a node that has two results.
@@ -41,7 +41,7 @@ end
 ## Where a program runs and what it depends on: the `device` (the one target a traced `to_device` may name), whether
 ## its half weights are widened by their bits (`by_bits`), the `flags` of Neuron's compiler it is compiled with
 ## (`Module.flags`), and whether a `matmul` of a `BF16` weight reads it as it is (`half_products`). `emit` reads none of
-## it from the environment: `XlaEmit.target` (`src/xla_emit.agc`) builds it from the process's own, and is what keeps
+## it from the environment: `XlaEmit.target` (`src/xla/emit.agc`) builds it from the process's own, and is what keeps
 ## `by_bits` equal to `XlaDevice.half_by_bits?(flags)` and `half_products` to `XlaDevice.half_products?()`; a caller
 ## that builds a `Target` by hand keeps them so. `parts` is set by `emit`: callers leave it.
 struct Target

@@ -3,7 +3,7 @@
 
 import HTTP from "std/http"
 import Xla from "../src/xla"
-import XlaInstall from "../src/xla_install"
+import XlaInstall from "../src/xla/install"
 
 BODY = "xla plugin bytes"
 # `printf 'xla plugin bytes' | sha256sum`

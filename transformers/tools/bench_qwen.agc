@@ -23,7 +23,7 @@ import Qwen3 from "../src/qwen3"
 import Sample from "../src/sample"
 import Stepping from "../src/stepping"
 import Load from "pkg/hub/load"
-import Lower from "pkg/tensor/lower"
+import Lower from "pkg/tensor/ggml/lower"
 import Tensor from "pkg/tensor/tensor"
 
 PROMPT = 128

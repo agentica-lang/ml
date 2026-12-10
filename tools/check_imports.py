@@ -35,21 +35,21 @@ PACKAGES = {
     "whisper": set(),
 }
 
-TENSOR_SURFACE = {"tensor", "trace", "xla", "stablehlo_audit", "shape_rules"}
+TENSOR_SURFACE = {"tensor", "trace", "xla", "stablehlo/audit", "shape_rules"}
 
 BANDS = {
     # 0 natives and pure leaves, 1 types and the StableHLO text, 2 backend-neutral (recorder, reference semantics, StableHLO emitter),
     # 3 backends and their helpers, 4 ggml lowering, 5 the facade, 6 windows, 7 trace and grad_rules.
     "tensor": {
-        "native": 0, "ggml_native": 0, "xla_native": 0, "file_range": 0, "shape_rules": 0, "shapes": 0, "stablehlo_audit": 0,
-        "stablehlo_conv": 0, "stablehlo_delta": 0, "stablehlo_pool": 0, "stablehlo_reduce": 0,
-        "types": 1, "stablehlo_lines": 1, "stablehlo_text": 1,
-        "reference": 2, "graph": 2, "stablehlo": 2, "stablehlo_attention": 2,
-        "ggml": 3, "torch": 3, "torch_dtypes": 3, "xla": 3, "xla_device": 3, "xla_emit": 3,
-        "lower": 4, "xla_install": 4,
+        "torch/native": 0, "ggml/native": 0, "xla/native": 0, "file_range": 0, "shape_rules": 0, "shapes": 0, "stablehlo/audit": 0,
+        "stablehlo/conv": 0, "stablehlo/delta": 0, "stablehlo/pool": 0, "stablehlo/reduce": 0,
+        "types": 1, "stablehlo/lines": 1, "stablehlo/text": 1,
+        "reference": 2, "trace/graph": 2, "stablehlo": 2, "stablehlo/attention": 2,
+        "ggml": 3, "torch": 3, "torch/dtypes": 3, "xla": 3, "xla/device": 3, "xla/emit": 3,
+        "ggml/lower": 4, "xla/install": 4,
         "tensor": 5,
-        "windows": 6,
-        "grad_rules": 7, "trace": 7, "trace_diff": 7, "trace_eval": 7,
+        "trace/windows": 6,
+        "trace": 7, "trace/grad_rules": 7, "trace/diff": 7, "trace/eval": 7,
     },
     # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators and Qwen3's batch forwards, 5 generate, 6 serving and its parts.
     "transformers": {
@@ -64,7 +64,7 @@ BANDS = {
         "smolvlm_vision": 2,
         "stepping": 3, "kv_cache": 3, "kv_attend": 3, "kv_step": 3, "kv_lane": 3, "kv_paged": 3, "kv_decoder": 3, "speculative": 3,
         "generate_granite_moe": 4, "generate_lfm3": 4, "generate_llama": 4, "generate_qwen35": 4,
-        "generate_qwen4_exp": 4, "qwen3_batch": 4, "generate_slots": 4, "generate_slot_lane": 4, "generate_batch": 4,
+        "generate_qwen4_exp": 4, "qwen3_batch": 4, "generate_slots": 4, "generate_slot_lane": 4, "generate_batch": 4, "generate_warm": 4,
         "generate": 5,
         "serving": 6, "serving_stats": 6, "serving_run": 6, "serving_admission": 6, "serving_settle": 6,
         "serving_plain": 6, "serving_slots": 6, "serving_spec": 6,

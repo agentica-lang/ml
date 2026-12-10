@@ -1,13 +1,13 @@
 ## The builders of one op's lines that several StableHLO emitters share (`tensor/DESIGN.md` §12): `Lines` and the
 ## `put*` helpers that add `agc-ir` ops to it, `slice_op`, `dot_numbers`, `compare_attrs`, the concat and broadcast
 ## dimensions, `bits_with`, and the split-aware reshape (`reshaped`, `per_value`). They build on the text of
-## `stablehlo_text.agc`.
+## `stablehlo/text.agc`.
 
 import IR from "pkg/agc-ir/ir"
-import ShapeRules from "shape_rules"
-import Reduce from "stablehlo_reduce"
-import Text from "stablehlo_text"
-import Types from "types"
+import ShapeRules from "../shape_rules"
+import Reduce from "reduce"
+import Text from "text"
+import Types from "../types"
 
 ## The lines of an op that takes several, the first named `%first`.
 struct Lines

@@ -2,8 +2,8 @@
 ## `step`, `step_pick` and the compiled step return, the `Stamps` input of `step_pick`, and the functions on a cache
 ## that need no model. `Forward` and `Grown` are the step's internal values.
 
-import Backend from "backend"
-import Greedy from "greedy"
+import Backend from "../backend"
+import Greedy from "../greedy"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 

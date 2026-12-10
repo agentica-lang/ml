@@ -2,7 +2,7 @@
 ## layer over the pinned ggml submodule (`third_party/ggml`), behind the
 ## `extern module` block below.
 ##
-## This file is the FFI boundary and nothing else, as `native.agc` is for
+## This file is the FFI boundary and nothing else, as `torch/native.agc` is for
 ## libtorch. `src/ggml.agc` is the backend: it validates shapes, dtypes and
 ## devices before a call here and answers `error` when the module is not
 ## loaded. It lives in `tensor/` for the reason the torch module does: the
@@ -13,7 +13,7 @@
 ## from the package folder:
 ##
 ## ```sh
-## agentica deps/native-gen/cli.agc src/ggml_native.agc --output native/ggml_native.h
+## agentica deps/native-gen/cli.agc src/ggml/native.agc --output native/ggml_native.h
 ## ```
 ##
 ## A device crosses as an `Int`: `-1` is ggml's CPU backend and `i >= 0` the

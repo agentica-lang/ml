@@ -480,7 +480,7 @@ def embedding_loss(xs: List[Tensor.Tensor], ids: Tensor.Tensor) -> Result[Tensor
   Tensor.sum(try Tensor.mul(out, out))
 end
 
-## The gradient of a loss through the ops of a transformer's block, by the rules of `grad_rules.agc`, compiled by XLA.
+## The gradient of a loss through the ops of a transformer's block, by the rules of `trace/grad_rules.agc`, compiled by XLA.
 def test_value_and_grad_through_the_new_ops_matches_the_reference() -> Result[Void]
   return ok() if !try Support.present()
   got = try gradients(Support.xla())
@@ -607,7 +607,7 @@ def agrees(
   Support.close(got, want)
 end
 
-## The `ToDevice` arms of the backward rules (`grad_rules.agc`) and of the lowering (`stablehlo.agc`), pinned in order
+## The `ToDevice` arms of the backward rules (`trace/grad_rules.agc`) and of the lowering (`stablehlo.agc`), pinned in order
 ## (ml#481): a move to the program's own device has a gradient that passes through, another core of the same kind
 ## differentiates but does not lower, and a move to Vulkan has no backward rule.
 def test_to_device_arms_differentiate_and_lower_by_device() -> Result[Void]

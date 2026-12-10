@@ -38,16 +38,16 @@ class ImportDirection(unittest.TestCase):
         self.assertIn("nn/src/a: imports package hub, which nn may not use", problems)
 
     def test_other_packages_import_only_the_tensor_surface(self):
-        problems = self.check({"nn/src/a.agc": ["pkg/tensor/lower"], "tensor/src/lower.agc": []})
-        self.assertIn("nn/src/a: imports pkg/tensor/lower, outside the tensor surface", problems)
+        problems = self.check({"nn/src/a.agc": ["pkg/tensor/ggml/lower"], "tensor/src/ggml/lower.agc": []})
+        self.assertIn("nn/src/a: imports pkg/tensor/ggml/lower, outside the tensor surface", problems)
 
     def test_a_package_the_table_does_not_know_is_an_error(self):
         problems = self.check({"newpkg/src/a.agc": []})
         self.assertTrue(any(p.startswith("newpkg: not in PACKAGES") for p in problems))
 
     def test_a_module_does_not_import_a_band_above(self):
-        problems = self.check({"tensor/src/types.agc": ["graph"], "tensor/src/graph.agc": []})
-        self.assertIn("tensor/src/types: imports graph (band 2), above its band 1", problems)
+        problems = self.check({"tensor/src/types.agc": ["trace/graph"], "tensor/src/trace/graph.agc": []})
+        self.assertIn("tensor/src/types: imports trace/graph (band 2), above its band 1", problems)
         problems = self.check({"transformers/src/sample.agc": ["serving"], "transformers/src/serving.agc": []})
         self.assertIn("transformers/src/sample: imports serving (band 6), above its band 0", problems)
 
@@ -67,10 +67,10 @@ class ImportDirection(unittest.TestCase):
             self.assertIn(f"{package}/src/new_module: not in BANDS of tools/check_imports.py, add it", problems)
 
     def test_a_debt_that_is_paid_must_leave_the_table(self):
-        debt = {("tensor", "graph", "lower"): "a test edge"}
+        debt = {("tensor", "trace/graph", "ggml/lower"): "a test edge"}
         with mock.patch.dict(check_imports.DEBT, debt):
-            problems = self.check({"tensor/src/graph.agc": ["types"], "tensor/src/types.agc": []})
-        self.assertIn("tensor/src/graph: no longer imports lower, remove it from DEBT (a test edge)", problems)
+            problems = self.check({"tensor/src/trace/graph.agc": ["types"], "tensor/src/types.agc": []})
+        self.assertIn("tensor/src/trace/graph: no longer imports ggml/lower, remove it from DEBT (a test edge)", problems)
 
     def test_a_multi_line_import_with_a_comment_is_read(self):
         text = 'import {\n  Server,  # the scheduler\n} from "serving"\n'
@@ -98,8 +98,8 @@ class ImportDirection(unittest.TestCase):
         self.assertIn("nn/src/a: imports ../../server/src/server, which is no module of nn/src", problems)
 
     def test_the_tensor_surface_is_the_whole_path(self):
-        problems = self.check({"nn/src/a.agc": ["pkg/tensor/tensor/../lower"], "tensor/src/lower.agc": []})
-        self.assertIn("nn/src/a: imports pkg/tensor/tensor/../lower, outside the tensor surface", problems)
+        problems = self.check({"nn/src/a.agc": ["pkg/tensor/tensor/../ggml/lower"], "tensor/src/ggml/lower.agc": []})
+        self.assertIn("nn/src/a: imports pkg/tensor/tensor/../ggml/lower, outside the tensor surface", problems)
 
     def test_a_package_importing_itself_by_pkg_path_is_local(self):
         problems = self.check({"transformers/src/sample.agc": ["pkg/transformers/serving"],

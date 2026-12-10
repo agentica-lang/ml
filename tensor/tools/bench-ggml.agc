@@ -13,7 +13,7 @@
 ## Times are wall clock (`Time.monotonic_ns`), the median of the steps after
 ## two warm ones; the first step, which compiles the graph, is printed apart.
 
-import Lower from "../src/lower"
+import Lower from "../src/ggml/lower"
 import Types from "../src/types"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"

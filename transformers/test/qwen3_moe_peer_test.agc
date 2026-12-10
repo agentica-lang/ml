@@ -213,6 +213,33 @@ def test_the_floor_counts_the_weights_the_host_holds() -> Result[Void]
   end
 end
 
+## The last line `test/floor_probe.agc` prints for the packed GGUF file with `AGENTICA_ML_MEMORY_FLOOR` set to `floor`.
+def floored(path: String, floor: String) -> Result[String]
+  p = try Process.spawn_captured(
+    "agentica",
+    ["--max-steps", "200000000", "test/floor_probe.agc", path],
+    Process.Options(timeout_ms: 300_000, env: {"AGENTICA_ML_MEMORY_FLOOR": floor}),
+  )
+
+  out = try Process.output(p, 300_000)
+  code = try Process.wait(p, 300_000)
+  return error("the probe exited with #{code}: #{out.stdout} #{out.stderr}") if code != 0
+  ok(out.stdout.strip.split("\n").last)
+end
+
+## `Qwen3.open` with the experts mapped reads the floor of the environment: a floor that no machine can leave free is the
+## error `ML-MEMORY-FLOOR` that names the variable, before any weight is read, and a floor of 0 maps the experts.
+def test_a_mapped_load_that_breaks_the_floor_is_refused_with_its_code() -> Result[Void]
+  with_packed_peer do |dir|
+    path = "#{dir}/packed.gguf"
+    refused = try floored(path, "1000000000000000000")
+    try Test.assert(refused.start_with?("error: #{Placement.MEMORY_FLOOR_CODE}"), refused)
+    try Test.assert(refused.include?("AGENTICA_ML_MEMORY_FLOOR"), refused)
+    try Test.eq(try floored(path, "0"), "mapped")
+    ok()
+  end
+end
+
 ## What cannot be mapped is an error that says so, before any weight is read: a folder, a `weights` that does not keep the
 ## dtype of the file, a backend that is not ggml CPU.
 def test_experts_that_cannot_be_mapped_are_refused() -> Result[Void]

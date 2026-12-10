@@ -4,7 +4,7 @@
 ## is a CPU tensor, and a cache on the CPU is written in place. Without a Vulkan device these checks only assert that no
 ## device is there.
 
-import GgmlRaw from "../src/ggml_native"
+import GgmlRaw from "../src/ggml/native"
 import Support from "support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"

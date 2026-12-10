@@ -4,7 +4,7 @@
 ## named twice, of a run short of arguments and of arguments on the wrong devices, and the buffers left alive.
 
 import Xla from "../../src/xla"
-import XlaRaw from "../../src/xla_native"
+import XlaRaw from "../../src/xla/native"
 
 COL = (
   "module @col attributes {mhlo.num_partitions = 2 : i32, mhlo.num_replicas = 1 : i32} {\n" +

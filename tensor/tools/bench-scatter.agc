@@ -16,7 +16,7 @@
 ## runs after two warm ones, with the first (which compiles the graph) apart.
 ## Every index appears twice or more, and the gradient column includes tracing the loss.
 
-import Lower from "../src/lower"
+import Lower from "../src/ggml/lower"
 import Types from "../src/types"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
