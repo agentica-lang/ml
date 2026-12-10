@@ -748,16 +748,26 @@ def test_split_inputs_annotate_every_argument_and_result() -> Result[Void]
   )
 end
 
-## `emit` reads the widening of half weights from its target, not from the environment, so no process per value is needed.
-def test_emit_widens_a_bf16_input_by_bits_only_when_its_target_says_so() -> Result[Void]
+## `emit` reads the widening of half weights, the products of `BF16` weights and the flags from its target, not from
+## the environment, so no process per value is needed.
+def test_emit_follows_its_target_not_the_environment() -> Result[Void]
   x = Graph.record(Types.Op.Input, [], [4], Tensor.Dtype.BF16)
   outs = [try Tensor.to_dtype(x, Tensor.Dtype.F32)]
-  exact = Emitter.Target(device: Tensor.Device.Cpu, by_bits: false)
+  exact = Emitter.Target(device: Tensor.Device.Cpu, by_bits: false, flags: "--auto-cast none")
   by_bits = try Emitter.emit([x], outs, exact.with(by_bits: true))
   try Test.assert(by_bits.text.include?("stablehlo.shift_left"), "widened by bits: #{by_bits.text}")
   converted = try Emitter.emit([x], outs, exact)
   try Test.assert(!converted.text.include?("shift_left"), "converted: #{converted.text}")
-  Test.eq(converted.flags, "")
+  try Test.eq(converted.flags, "--auto-cast none")
+
+  a = Graph.record(Types.Op.Input, [], [2, 3], Tensor.Dtype.F32)
+  w = Graph.record(Types.Op.Input, [], [3, 4], Tensor.Dtype.BF16)
+  product = [try Tensor.matmul(a, w)]
+  kept = try Emitter.emit([a, w], product, exact)
+  widened = try Emitter.emit([a, w], product, exact.with(half_products: false))
+  weight_to_f32 = "(tensor<3x4xbf16>) -> (tensor<3x4xf32>)"
+  try Test.assert(!kept.text.include?(weight_to_f32), "a product reads the BF16 weight as it is: #{kept.text}")
+  Test.assert(widened.text.include?(weight_to_f32), "the weight widened first: #{widened.text}")
 end
 
 ## `keep_split` in a split program is Shardy's sharding constraint and makes its output lie split; on one device it

@@ -37,10 +37,11 @@ struct Module
 end
 
 ## Where a program runs and what it depends on: the `device` (the one target a traced `to_device` may name), whether
-## its half weights are widened by their bits (`XlaDevice.half_by_bits?`), the `flags` of Neuron's compiler it is
-## compiled with (`Module.flags`), and whether a `matmul` of a `BF16` weight reads it as it is
-## (`XlaDevice.half_products?`). `emit` reads none of it from the environment: `src/xla_emit.agc` builds it from the
-## process's own.
+## its half weights are widened by their bits (`by_bits`), the `flags` of Neuron's compiler it is compiled with
+## (`Module.flags`), and whether a `matmul` of a `BF16` weight reads it as it is (`half_products`). `emit` reads none of
+## it from the environment: `XlaEmit.target` (`src/xla_emit.agc`) builds it from the process's own, and is what keeps
+## `by_bits` equal to `XlaDevice.half_by_bits?(flags)` and `half_products` to `XlaDevice.half_products?()`; a caller
+## that builds a `Target` by hand keeps them so. `parts` is set by `emit`: callers leave it.
 struct Target
   device: Types.Device
   by_bits: Bool
