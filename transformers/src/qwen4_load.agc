@@ -104,6 +104,17 @@ def build_head(
   build_dense(c, prefix, [config.vocab_size, config.hidden_size], backend, weights)
 end
 
+## Loader helper shared with `Qwen4Gguf` to construct the shared `Nn.Rope`.
+def build_rope(config: Text) -> Result[Nn.Rope]
+  ok(
+    Nn.Rope(
+      base: config.rope_parameters.rope_theta,
+      dims: some(try rotary_dims(config)),
+      sections: some(config.rope_parameters.mrope_section.unwrap_or([11, 11, 10])),
+    ),
+  )
+end
+
 ## Loader helper shared with `Qwen4Gguf` to assemble a `Hyper.Hyper` stream mixer.
 def build_hyper(
   norm: Nn.LayerNorm,
@@ -311,17 +322,4 @@ def host(c: Hub.Checkpoint, name: String, shape: List[Int]) -> Result[List[Float
   t = try Load.weight(c, name, shape.size, Tensor.Backend.Reference)
   try build_expect_shape(name, t, shape)
   build_values_of(t)
-end
-
-private
-
-## Loader helper shared with `Qwen4Gguf` to construct the shared `Nn.Rope`.
-def build_rope(config: Text) -> Result[Nn.Rope]
-  ok(
-    Nn.Rope(
-      base: config.rope_parameters.rope_theta,
-      dims: some(try rotary_dims(config)),
-      sections: some(config.rope_parameters.mrope_section.unwrap_or([11, 11, 10])),
-    ),
-  )
 end

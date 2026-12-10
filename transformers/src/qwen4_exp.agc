@@ -87,6 +87,7 @@ export Qwen4Load.build_weight
 export Qwen4Load.build_dense
 export Qwen4Load.build_rms
 export Qwen4Load.build_head
+export Qwen4Load.build_rope
 export Qwen4Load.build_hyper
 export Qwen4Load.build_load_hyper
 export Qwen4Load.build_delta
