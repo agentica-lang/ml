@@ -42,17 +42,18 @@ padding 1) → gelu → `+ embed_positions` → blocks → `layer_norm`. Decoder
 
 ## Modules (`src/`)
 
-`asr.agc` is the public module: it exports the names below from their
-modules and defines `transcribe` and the windowing (`transcribe.agc` will
-take them). The others import only lower ones: `backend.agc` (whether a
-backend runs whole graphs, closing tensors), `model.agc` (`Config`,
-`Model`, loading), `lifted.agc` (the model's tensors as trace constants,
-and as lists), `plans.agc` (the model's map of compiled functions),
-`step_cache.agc` (`Cache` and the values of a step), `stages.agc`
-(features, encoder, decoder, `close_model`), `pick.agc` (the score and
-pick graph of `step_pick`), `decoder.agc` (`listen`, `step`, `step_pick`:
-the eager and the compiled step), and `mel.agc`, `tokenizer.agc` and
-`greedy.agc` (below).
+`asr.agc` is the public facade: it defines nothing and exports the names
+below from their modules. The others import only lower ones: `backend.agc`
+(whether a backend runs whole graphs, closing tensors), `model.agc`
+(`Config`, `Model`, loading), `lifted.agc` (the model's tensors as trace
+constants, and as lists), `plans.agc` (the model's map of compiled
+functions), `step_cache.agc` (`Cache` and the values of a step),
+`stages.agc` (features, encoder, decoder, `close_model`), `pick.agc` (the
+score and pick graph of `step_pick`), `decoder.agc` (`listen`, `step`,
+`step_pick`: the eager and the compiled step), `transcribe.agc`
+(`transcribe`, `Options`, `Transcript`: windows that seek, language and
+the decoding loop), and `mel.agc`, `tokenizer.agc` and `greedy.agc`
+(below).
 
 ## Decisions
 
