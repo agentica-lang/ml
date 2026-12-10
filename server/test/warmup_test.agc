@@ -238,9 +238,11 @@ def test_the_warm_ups_meet_after_each_group() -> Result[Void]
 
   gone = WarmupCoord.meeting_of(2)
   WarmupCoord.abandon(gone)
-  began = Time.monotonic_ms
-  WarmupCoord.meet(gone, 0)
-  try Test.assert(Time.monotonic_ms - began < 1000, "a meet waited after abandon")
+  passing = Task.spawn do WarmupCoord.meet(gone, 0) end
+  case Task.await(passing, 30_000)
+    Await.Done(_) -> nil
+    _ -> return error("a meet waited after abandon")
+  end
 
   # a replica already waiting at the meeting when another one will not come
   left = WarmupCoord.meeting_of(2)

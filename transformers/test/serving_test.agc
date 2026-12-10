@@ -16,6 +16,11 @@ import Xla from "pkg/tensor/xla"
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.
 TIMEOUT_MS = 30000
 
+## How many tokens a request asks for when a case needs it to be live while the test makes its checks: the scheduler
+## steps it for as long as the checks take, and the case cancels it once they are in, so that it costs no more steps
+## than those (the tiny model holds 32 positions: the prompt and `HOLD` ids fit).
+HOLD = 28
+
 ## The refusal of a plan that was not compiled before serving is told by the code of `Stepping`, whole or inside the
 ## text a scheduler wraps it in, and no other step failure is.
 def test_a_refused_plan_is_told_by_its_code() -> Result[Void]
@@ -790,14 +795,16 @@ def test_pending_request_admitted_before_deadline_completes() -> Result[Void]
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 1, max_pending: 1, max_batch: 1, max_queue_wait_ms: 10_000)
     server = try Serving.start(g, limits)
-    a_ch: Channel[Serving.Event] = Channel.new(32)
+    a_ch: Channel[Serving.Event] = Channel.new(HOLD + 8)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     c_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 5, 2], 8, [], a_ch)
+    try Serving.submit(server, [1, 5, 2], HOLD, [], a_ch)
     first_a = try expect_token(a_ch)
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 3, [], b_ch)
     try expect_rejected(server, [1, 2, 3], 2, c_ch)
-    got_a = [first_a] + try collect(a_ch)
+    got_a = [first_a] + try take_tokens(a_ch, want_a.size - 1)
+    try Serving.cancel(server, a_ch)
+    try expect_failed(a_ch, "cancelled")
     got_b = try collect(b_ch)
     try Serving.stop(server)
     Generate.close(g)
@@ -1302,19 +1309,22 @@ def saturated(dir: String) -> Result[Void]
   want_b = try standalone(dir, [4, 4, 9], 5)
   g = try Generate.open(m)
   server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1))
-  a_ch: Channel[Serving.Event] = Channel.new(64)
+  a_ch: Channel[Serving.Event] = Channel.new(HOLD + 8)
   b_ch: Channel[Serving.Event] = Channel.new(32)
   c_ch: Channel[Serving.Event] = Channel.new(8)
   d_ch: Channel[Serving.Event] = Channel.new(8)
-  try Serving.submit(server, [1, 5, 2], 8, [], a_ch)
+  try Serving.submit(server, [1, 5, 2], HOLD, [], a_ch)
   first_a = try expect_token(a_ch)
-  # B waits while A steps; C arrives with every slot taken and is refused on its own channel.
+  # B waits while A steps; C arrives with every slot taken and is refused on its own channel. A asks for `HOLD`
+  # ids, so it is live for all of that, and it is cancelled once the refusals are in.
   try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
   try Serving.submit(server, [2, 7, 1], 5, [], c_ch)
   try expect_failed(c_ch, "saturated", Serving.Cause.Capacity)
   # D is refused either at the queue or on its own channel, whichever fills first.
   try expect_rejected(server, [1, 2, 3], 6, d_ch)
-  got_a = [first_a] + try collect(a_ch)
+  got_a = [first_a] + try take_tokens(a_ch, want_a.size - 1)
+  try Serving.cancel(server, a_ch)
+  try expect_failed(a_ch, "cancelled")
   got_b = try collect(b_ch)
   try Serving.stop(server)
   Generate.close(g)
@@ -1327,9 +1337,9 @@ def shutdown(dir: String) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", S.REF)
   g = try Generate.open(m)
   server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1))
-  a_ch: Channel[Serving.Event] = Channel.new(64)
+  a_ch: Channel[Serving.Event] = Channel.new(HOLD + 8)
   b_ch: Channel[Serving.Event] = Channel.new(8)
-  try Serving.submit(server, [1, 5, 2], 20, [], a_ch)
+  try Serving.submit(server, [1, 5, 2], HOLD, [], a_ch)
   _ = try expect_token(a_ch)
   # B waits while A steps; the stop fails them both and ends the task.
   try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
@@ -1369,6 +1379,16 @@ def expect_token(reply: Channel[Serving.Event]) -> Result[Int]
 
     error(e) -> error("no token in #{TIMEOUT_MS}ms: #{e.message}")
   end
+end
+
+## The next `n` tokens on `reply`, within `TIMEOUT_MS` each.
+def take_tokens(reply: Channel[Serving.Event], n: Int) -> Result[List[Int]]
+  seen: List[Int] = []
+  while seen.size < n
+    seen = seen.push(try expect_token(reply))
+  end
+
+  ok(seen)
 end
 
 ## A failure holding `needle`, of the cause `cause` (`Other` unless a capacity refusal), arrives on `reply`, after any
