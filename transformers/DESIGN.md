@@ -164,8 +164,9 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
 - The scheduler is split by what a round does, bottom-up (`tools/check_imports.py`, band 6): `serving_stats` (the
   `Stats` and their derived numbers), `serving_run` (the types of a run, its widths and the slot cache), `serving_admission`
   (the queue), `serving_settle` (what a step leaves of a row), `serving_plain` (prompts and batched decode steps) and
-  `serving_slots` (the lone sequence's lane, the slot lane and `undrafted_round`); `serving.agc` keeps the public control
-  surface, the task and the sampled and draft rounds.
+  `serving_slots` (the lone sequence's lane, the slot lane and `undrafted_round`) and `serving_spec` (the rounds of a run
+  with a draft model); `serving.agc` keeps the public control surface, the task, the choice of round (`round`) and the
+  sampled round.
 - A request may name a `Sample.Sampling` (`Serving.submit(..., sampling)`, ml#636). Such a sequence never shares a graph:
   the batch, slot, lane, pool and draft steps pick the id in the graph, and a draw needs the largest logits of one
   sequence. `round` splits the live sequences: the ones that draw (`sampled?`, a temperature above 0; a temperature of 0
