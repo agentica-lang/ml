@@ -12,6 +12,7 @@ import Graph from "graph"
 import Reference from "reference"
 import Pool from "stablehlo_pool"
 import Reduce from "stablehlo_reduce"
+import Text from "stablehlo_text"
 import ShapeRules from "shape_rules"
 import Delta from "stablehlo_delta"
 import Types from "types"
@@ -109,27 +110,27 @@ def emit(
   for t in nodes
     n = try Graph.node_of(t)
     case n.op
-      Types.Op.Constant(c) -> lies = lies.push(split_of(c))
+      Types.Op.Constant(c) -> lies = lies.push(Text.split_of(c))
       _ -> nil
     end
   end
 
-  mesh = try mesh_of(lies)
+  mesh = try Text.mesh_of(lies)
   on = on.with(parts: mesh.size)
   folded = try folded_transposes(nodes, outs)
   params: List[String] = []
   for i in 0...inputs.size
-    shown = try type_of(inputs[i])
+    shown = try Text.type_of(inputs[i])
     attrs: List[String] = []
     if aliased.has_key?(i)
       attrs = attrs.push("tf.aliasing_output = #{aliased[i]} : i32")
     end
 
     if !mesh.empty?
-      attrs = attrs.push(sharding(lies[i].unwrap!.axis, inputs[i].shape.size))
+      attrs = attrs.push(Text.sharding(lies[i].unwrap!.axis, inputs[i].shape.size))
     end
 
-    params = params.push("%arg#{i}: #{shown}#{attributes(attrs)}")
+    params = params.push("%arg#{i}: #{shown}#{Text.attributes(attrs)}")
   end
 
   constants: List[Types.Tensor] = []
@@ -146,13 +147,13 @@ def emit(
         at = inputs.size + constants.size
         arg = "%arg#{at}"
         names = names.put(n.id, arg)
-        shown = try type_of(t)
+        shown = try Text.type_of(t)
         attrs: List[String] = []
         if !mesh.empty?
-          attrs = attrs.push(sharding(lies[at].unwrap!.axis, t.shape.size))
+          attrs = attrs.push(Text.sharding(lies[at].unwrap!.axis, t.shape.size))
         end
 
-        params = params.push("#{arg}: #{shown}#{attributes(attrs)}")
+        params = params.push("#{arg}: #{shown}#{Text.attributes(attrs)}")
         constants = constants.push(c)
       _ ->
         rhs = transposed_rhs(n, folded)
@@ -207,7 +208,7 @@ def emit(
   end
 
   results = outs.map { |o| names[Graph.id_of(o)] }
-  types = try types_of(outs)
+  types = try Text.types_of(outs)
   lying: List[Types.Split] = []
   if !mesh.empty?
     sources: Map[Int, Int] = {}
@@ -234,7 +235,7 @@ def emit(
     flag = bounds[0]
     for f in bounds.drop(1)
       bit = IR.TensorType(shape: [], element: IR.Element.I1)
-      body = body.push(numbered(next, try ir_op("stablehlo.or", [flag, f], [bit, bit], bit, [], next)))
+      body = body.push(numbered(next, try Text.ir_op("stablehlo.or", [flag, f], [bit, bit], bit, [], next)))
       flag = "%#{next}"
       next = next + 1
     end
@@ -249,7 +250,7 @@ def emit(
     # the flag of `checked` is a scalar, whole on each device
     ranks = outs.map { |o| o.shape.size }.push(0)
     axes = lying.map { |l| l.axis }.push(none)
-    shown = (0...types.size).map { |j| "#{types[j]} {#{sharding(axes[j], ranks[j])}}" }
+    shown = (0...types.size).map { |j| "#{types[j]} {#{Text.sharding(axes[j], ranks[j])}}" }
     head = [
       "module attributes {mhlo.num_partitions = #{mesh.size} : i32, mhlo.num_replicas = 1 : i32} {",
       "  sdy.mesh @mesh = <[\"m\"=#{mesh.size}]>",
@@ -322,15 +323,15 @@ def widened(t: Types.Tensor, n: Types.Node, names: List[String], first: Int, on:
     x = n.args[i]
     if x.dtype == Types.Dtype.F16 or x.dtype == Types.Dtype.BF16
       wide = x.with(dtype: Types.Dtype.F32)
-      from = try ir_type(x.shape, x.dtype)
-      to = try ir_type(wide.shape, wide.dtype)
+      from = try Text.ir_type(x.shape, x.dtype)
+      to = try Text.ir_type(wide.shape, wide.dtype)
       lines = out.lines
       if x.dtype == Types.Dtype.BF16 and by_bits
         lines = lines + try bf16_bits(x.shape, names[i], first + lines.size)
       elsif x.dtype == Types.Dtype.F16 and by_bits
         lines = lines + (try f16_bits(x.shape, names[i], first + lines.size)).defs
       else
-        lines = lines.push(try ir_op("stablehlo.convert", [names[i]], [from], to, [], first + lines.size))
+        lines = lines.push(try Text.ir_op("stablehlo.convert", [names[i]], [from], to, [], first + lines.size))
       end
 
       out = out.with(lines: lines, args: out.args.set(i, wide), names: out.names.set(i, "%#{first + lines.size - 1}"))
@@ -353,11 +354,11 @@ def narrowed(n: Types.Node, names: List[String], first: Int, half: Types.Dtype) 
     x = n.args[i]
     if x.dtype == Types.Dtype.F32
       to = x.with(dtype: half)
-      line = try ir_op(
+      line = try Text.ir_op(
         "stablehlo.convert",
         [names[i]],
-        [try ir_type(x.shape, x.dtype)],
-        try ir_type(to.shape, to.dtype),
+        [try Text.ir_type(x.shape, x.dtype)],
+        try Text.ir_type(to.shape, to.dtype),
         [],
         first + out.lines.size,
       )
@@ -391,34 +392,34 @@ def narrows?(op: Types.Op) -> Bool = matmul?(op)
 # A `BF16` tensor widened to `F32` by its bits, its 16 bits moved to the top of an `I32`: exact, and a NeuronCore,
 # whose compiler turns a `convert` that feeds a product into a product in `BF16` (about 1e-3 off), keeps it `F32`.
 def bf16_bits(shape: List[Int], name: String, first: Int) -> Result[List[String]]
-  half = try ir_type(shape, Types.Dtype.BF16)
-  short = try ir_type(shape, Types.Dtype.I16)
-  word = try ir_type(shape, Types.Dtype.I32)
-  wide = try ir_type(shape, Types.Dtype.F32)
+  half = try Text.ir_type(shape, Types.Dtype.BF16)
+  short = try Text.ir_type(shape, Types.Dtype.I16)
+  word = try Text.ir_type(shape, Types.Dtype.I32)
+  wide = try Text.ir_type(shape, Types.Dtype.F32)
   ok([
-    try ir_op("stablehlo.bitcast_convert", [name], [half], short, [], first),
-    try ir_op("stablehlo.convert", ["%#{first}"], [short], word, [], first + 1),
-    try splat(Types.Values.Int(16), shape, Types.Dtype.I32),
-    try ir_op("stablehlo.shift_left", ["%#{first + 1}", "%#{first + 2}"], [word, word], word, [], first + 3),
-    try ir_op("stablehlo.bitcast_convert", ["%#{first + 3}"], [word], wide, [], first + 4),
+    try Text.ir_op("stablehlo.bitcast_convert", [name], [half], short, [], first),
+    try Text.ir_op("stablehlo.convert", ["%#{first}"], [short], word, [], first + 1),
+    try Text.splat(Types.Values.Int(16), shape, Types.Dtype.I32),
+    try Text.ir_op("stablehlo.shift_left", ["%#{first + 1}", "%#{first + 2}"], [word, word], word, [], first + 3),
+    try Text.ir_op("stablehlo.bitcast_convert", ["%#{first + 3}"], [word], wide, [], first + 4),
   ])
 end
 
 # An `F16` tensor widened to `F32` by its bits, for the same reason as `bf16_bits`: a normal value moves its exponent
 # from bias 15 to 127, a subnormal one is its mantissa times 2^-24, and an infinity or a NaN keeps its mantissa.
 def f16_bits(shape: List[Int], name: String, first: Int) -> Result[Lines]
-  w = try ir_type(shape, Types.Dtype.I32)
-  f = try ir_type(shape, Types.Dtype.F32)
-  flags = try ir_type(shape, Types.Dtype.Bool)
+  w = try Text.ir_type(shape, Types.Dtype.I32)
+  f = try Text.ir_type(shape, Types.Dtype.F32)
+  flags = try Text.ir_type(shape, Types.Dtype.Bool)
   l = try put_ir(
     Lines(first: first, defs: []),
     "stablehlo.bitcast_convert",
     [name],
-    [try ir_type(shape, Types.Dtype.F16)],
-    try ir_type(shape, Types.Dtype.I16),
+    [try Text.ir_type(shape, Types.Dtype.F16)],
+    try Text.ir_type(shape, Types.Dtype.I16),
   )
 
-  l = try put_ir(l, "stablehlo.convert", [last(l)], [try ir_type(shape, Types.Dtype.I16)], w)
+  l = try put_ir(l, "stablehlo.convert", [last(l)], [try Text.ir_type(shape, Types.Dtype.I16)], w)
   l = try bits_with(l, "and", last(l), 65535, shape, w)
   h = last(l)
   l = try bits_with(l, "and", h, 32768, shape, w)
@@ -438,15 +439,15 @@ def f16_bits(shape: List[Int], name: String, first: Int) -> Result[Lines]
   l = try bits_with(l, "or", tail, 2139095040, shape, w)
   special = last(l)
   l = try put_ir(l, "stablehlo.convert", [m], [w], f)
-  l = put(l, try splat(Types.Values.Float(0.000000059604644775390625), shape, Types.Dtype.F32))
+  l = put(l, try Text.splat(Types.Values.Float(0.000000059604644775390625), shape, Types.Dtype.F32))
   l = try put_binary(l, "multiply", "%#{l.first + l.defs.size - 2}", last(l), f)
   l = try put_ir(l, "stablehlo.bitcast_convert", [last(l)], [f], w)
   small = last(l)
-  l = put(l, try splat(Types.Values.Int(0), shape, Types.Dtype.I32))
+  l = put(l, try Text.splat(Types.Values.Int(0), shape, Types.Dtype.I32))
   l = try put_ir(l, "stablehlo.compare", [e, last(l)], [w, w], flags, compare_attrs("EQ", Types.Dtype.I32))
   l = try put_ir(l, "stablehlo.select", [last(l), small, normal], [flags, w, w], w)
   picked = last(l)
-  l = put(l, try splat(Types.Values.Int(31), shape, Types.Dtype.I32))
+  l = put(l, try Text.splat(Types.Values.Int(31), shape, Types.Dtype.I32))
   l = try put_ir(l, "stablehlo.compare", [e, last(l)], [w, w], flags, compare_attrs("EQ", Types.Dtype.I32))
   l = try put_ir(l, "stablehlo.select", [last(l), special, picked], [flags, w, w], w)
   l = try put_binary(l, "or", sign, last(l), w)
@@ -455,7 +456,7 @@ end
 
 # `x op n` over `I32` bits, with `n` a constant of the shape.
 def bits_with(l: Lines, op: String, x: String, n: Int, shape: List[Int], w: IR.TensorType) -> Result[Lines]
-  k = put(l, try splat(Types.Values.Int(n), shape, Types.Dtype.I32))
+  k = put(l, try Text.splat(Types.Values.Int(n), shape, Types.Dtype.I32))
   put_binary(k, op, x, last(k), w)
 end
 
@@ -495,10 +496,10 @@ end
 
 # One text per SSA value of the node `t`, the first named `%first`; none means the node is its first argument.
 def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Target) -> Result[List[String]]
-  out = try ir_type(t.shape, t.dtype)
+  out = try Text.ir_type(t.shape, t.dtype)
   ins = try ir_types(n.args)
   case n.op
-    Types.Op.Full(v) -> ok([try splat(v, t.shape, t.dtype)])
+    Types.Op.Full(v) -> ok([try Text.splat(v, t.shape, t.dtype)])
     Types.Op.Copy -> ok([])
     Types.Op.Contiguous -> ok([])
     Types.Op.KeepSplit(axis) ->
@@ -507,8 +508,10 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
         return error("keep_split: #{t.shape[axis]} along axis #{axis} does not split evenly over #{on.parts} devices")
       end
 
-      held = IR.Attr.DialectAttr("sdy", "sharding", lie(some(axis), t.shape.size))
-      ok([try ir_op("sdy.sharding_constraint", a, [out], out, [IR.Attribute(key: "sharding", value: held)], first)])
+      held = IR.Attr.DialectAttr("sdy", "sharding", Text.lie(some(axis), t.shape.size))
+      ok([
+        try Text.ir_op("sdy.sharding_constraint", a, [out], out, [IR.Attribute(key: "sharding", value: held)], first),
+      ])
     Types.Op.ToDevice(device) ->
       return ok([]) if device == on.device
       error(
@@ -535,14 +538,17 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     # `clamp` for `lo <= hi` (`Tensor.clamp`) without triggering it.
     Types.Op.Clamp(lo, hi) ->
       ok([
-        try fill(lo, t),
-        try fill(hi, t),
-        try ir_op("stablehlo.maximum", [a[0], "%#{first}"], [out, out], out, [], first + 2),
-        try ir_op("stablehlo.minimum", ["%#{first + 2}", "%#{first + 1}"], [out, out], out, [], first + 3),
+        try Text.fill(lo, t),
+        try Text.fill(hi, t),
+        try Text.ir_op("stablehlo.maximum", [a[0], "%#{first}"], [out, out], out, [], first + 2),
+        try Text.ir_op("stablehlo.minimum", ["%#{first + 2}", "%#{first + 1}"], [out, out], out, [], first + 3),
       ])
     Types.Op.ToDtype -> convert(t, n.args[0], a[0], first, on.by_bits)
     Types.Op.Relu ->
-      ok([try fill(0.0, t), try ir_op("stablehlo.maximum", [a[0], "%#{first}"], [out, out], out, [], first + 1)])
+      ok([
+        try Text.fill(0.0, t),
+        try Text.ir_op("stablehlo.maximum", [a[0], "%#{first}"], [out, out], out, [], first + 1),
+      ])
     Types.Op.Gelu -> gelu(t, a[0], first)
     Types.Op.StopGrad -> ok([])
     Types.Op.Matmul -> matmul(t, n.args, a, first, ShapeRules.matmul_rhs_contract(false))
@@ -550,16 +556,16 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.Reshape ->
       x = n.args[0]
       ok([try reshaped(a[0], x.shape, t.shape, t.dtype, kept_axis(x), on.parts, first)])
-    Types.Op.Squeeze(_) -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
-    Types.Op.Unsqueeze(_) -> ok([try ir_op("stablehlo.reshape", a, ins, out, [], first)])
+    Types.Op.Squeeze(_) -> ok([try Text.ir_op("stablehlo.reshape", a, ins, out, [], first)])
+    Types.Op.Unsqueeze(_) -> ok([try Text.ir_op("stablehlo.reshape", a, ins, out, [], first)])
     Types.Op.Permute(axes) -> ok([try transpose_op(a[0], ins[0], out, axes, first)])
-    Types.Op.Concat(axis) -> ok([try ir_op("stablehlo.concatenate", a, ins, out, concat_dim(axis), first)])
+    Types.Op.Concat(axis) -> ok([try Text.ir_op("stablehlo.concatenate", a, ins, out, concat_dim(axis), first)])
     Types.Op.Stack(axis) -> stack(t, n.args, a, axis, first)
     Types.Op.BatchMatmul -> batch_matmul(t, n.args, a, first)
     Types.Op.Conv1d(stride, padding) -> conv1d(t, n.args, a, stride, padding, first)
     Types.Op.Conv2d(stride, padding, groups) -> conv2d(t, n.args, a, stride, padding, groups, first)
     Types.Op.GatedDeltaRule ->
-      ok(["func.call @gated_delta_#{first}(#{a.join(", ")}) : #{try signature(n.args, try type_of(t))}"])
+      ok(["func.call @gated_delta_#{first}(#{a.join(", ")}) : #{try Text.signature(n.args, try Text.type_of(t))}"])
     Types.Op.MaxPool2d(kernel, stride, padding) -> max_pool2d(t, n.args[0], a[0], kernel, stride, padding, first)
     Types.Op.AvgPool1d(kernel, stride, padding) -> avg_pool1d(t, n.args[0], a[0], kernel, stride, padding, first)
     Types.Op.AvgPool2d(kernel, stride, padding) -> avg_pool2d(t, n.args[0], a[0], kernel, stride, padding, first)
@@ -570,9 +576,9 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.Sum(axes, keep_dims) -> reduction(t, n.args[0], a[0], axes, keep_dims, "add", first)
     Types.Op.Mean(axes, keep_dims) -> mean(t, n.args[0], a[0], axes, keep_dims, first)
     Types.Op.Max(axes, keep_dims) -> reduction(t, n.args[0], a[0], axes, keep_dims, "maximum", first)
-    Types.Op.Lt -> ok([try ir_op("stablehlo.compare", a, ins, out, compare_attrs("LT", n.args[0].dtype), first)])
-    Types.Op.Eq -> ok([try ir_op("stablehlo.compare", a, ins, out, compare_attrs("EQ", n.args[0].dtype), first)])
-    Types.Op.Where -> ok([try ir_op("stablehlo.select", a, [ins[0], out, out], out, [], first)])
+    Types.Op.Lt -> ok([try Text.ir_op("stablehlo.compare", a, ins, out, compare_attrs("LT", n.args[0].dtype), first)])
+    Types.Op.Eq -> ok([try Text.ir_op("stablehlo.compare", a, ins, out, compare_attrs("EQ", n.args[0].dtype), first)])
+    Types.Op.Where -> ok([try Text.ir_op("stablehlo.select", a, [ins[0], out, out], out, [], first)])
     Types.Op.Arange(start, _, step) -> arange(t, start, step, first)
     Types.Op.Gather -> gather(t, n.args, a, first)
     Types.Op.SetRows -> set_rows(t, n.args, a, first)
@@ -588,11 +594,11 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
 end
 
 def elementwise(op: String, a: List[String], out: IR.TensorType, first: Int) -> Result[List[String]]
-  ok([try ir_op("stablehlo.#{op}", a, a.map { |_| out }, out, [], first)])
+  ok([try Text.ir_op("stablehlo.#{op}", a, a.map { |_| out }, out, [], first)])
 end
 
 def transpose_op(name: String, x: IR.TensorType, out: IR.TensorType, axes: List[Int], first: Int) -> Result[String]
-  ir_op(
+  Text.ir_op(
     "stablehlo.transpose",
     [name],
     [x],
@@ -605,7 +611,7 @@ end
 def ir_types(ts: List[Types.Tensor]) -> Result[List[IR.TensorType]]
   out: List[IR.TensorType] = []
   for t in ts
-    out = out.push(try ir_type(t.shape, t.dtype))
+    out = out.push(try Text.ir_type(t.shape, t.dtype))
   end
 
   ok(out)
@@ -719,9 +725,9 @@ end
 # Rows of the source at the indices: one row slice per index, the indices' axes first, as `Reference.gather` answers.
 # An index outside the rows is clamped, as XLA does.
 def gather(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
-  types = [try ir_type(args[0].shape, args[0].dtype), try ir_type(args[1].shape, args[1].dtype)]
+  types = [try Text.ir_type(args[0].shape, args[0].dtype), try Text.ir_type(args[1].shape, args[1].dtype)]
   attrs = gather_attrs(args[0].shape, args[1].shape.size)
-  ok([try ir_op("stablehlo.gather", a, types, try ir_type(t.shape, t.dtype), attrs, first)])
+  ok([try Text.ir_op("stablehlo.gather", a, types, try Text.ir_type(t.shape, t.dtype), attrs, first)])
 end
 
 # See StableHLO reduce_window: padding takes the initial value, so padded cells must not win over negative inputs.
@@ -734,14 +740,14 @@ def max_pool2d(
   pad: Int,
   first: Int,
 ) -> Result[List[String]]
-  input = try ir_type(x.shape, x.dtype)
+  input = try Text.ir_type(x.shape, x.dtype)
   entry = IR.block([input, IR.TensorType(shape: [], element: input.element)])
   built = try Pool.max_pool2d(entry, entry.args[0], entry.args[1], kernel, stride, pad)
-  if built.values[0].type != try ir_type(t.shape, t.dtype)
+  if built.values[0].type != try Text.ir_type(t.shape, t.dtype)
     return error("max_pool2d IR result type does not match the graph")
   end
 
-  ok([try fill_scalar("maximum", t.dtype)] + try ir_lines(built.block, [a, "%#{first}"], first + 1))
+  ok([try Text.fill_scalar("maximum", t.dtype)] + try Text.ir_lines(built.block, [a, "%#{first}"], first + 1))
 end
 
 def expert_matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
@@ -751,14 +757,14 @@ def expert_matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], fi
   rows = weights.shape[1]
   inner = weights.shape[2]
   entry = IR.block([
-    try ir_type(weights.shape, weights.dtype),
-    try ir_type(x.shape, x.dtype),
-    try ir_type(ids.shape, ids.dtype),
+    try Text.ir_type(weights.shape, weights.dtype),
+    try Text.ir_type(x.shape, x.dtype),
+    try Text.ir_type(ids.shape, ids.dtype),
   ])
 
-  selected = try ir_type(ids.shape + [rows, inner], weights.dtype)
-  broadcast_x = try ir_type(ids.shape + [inner], x.dtype)
-  out = try ir_type(t.shape, t.dtype)
+  selected = try Text.ir_type(ids.shape + [rows, inner], weights.dtype)
+  broadcast_x = try Text.ir_type(ids.shape + [inner], x.dtype)
+  out = try Text.ir_type(t.shape, t.dtype)
   gathered = try IR.append(
     entry,
     "stablehlo.gather",
@@ -783,14 +789,14 @@ def expert_matmul(t: Types.Tensor, args: List[Types.Tensor], a: List[String], fi
     [dot_numbers([0, 1], [0, 1], [2], [3])],
   )
 
-  ir_lines(product.block, [a[0], a[1], a[2]], first)
+  Text.ir_lines(product.block, [a[0], a[1], a[2]], first)
 end
 
 def gather_attrs(source: List[Int], index_rank: Int) -> List[IR.Attribute]
   rest = source.drop(1)
   fields = ["collapsed_slice_dims = [0]", "start_index_map = [0]", "index_vector_dim = #{index_rank}"]
   if !rest.empty?
-    fields = ["offset_dims = #{ints((0...rest.size).to_a.map { |i| index_rank + i })}"] + fields
+    fields = ["offset_dims = #{Text.ints((0...rest.size).to_a.map { |i| index_rank + i })}"] + fields
   end
 
   [
@@ -803,54 +809,25 @@ end
 def dot_numbers(lhs_batch: List[Int], rhs_batch: List[Int], lhs: List[Int], rhs: List[Int]) -> IR.Attribute
   fields: List[String] = []
   if !lhs_batch.empty?
-    fields = ["lhs_batching_dimensions = #{ints(lhs_batch)}", "rhs_batching_dimensions = #{ints(rhs_batch)}"]
+    fields = ["lhs_batching_dimensions = #{Text.ints(lhs_batch)}", "rhs_batching_dimensions = #{Text.ints(rhs_batch)}"]
   end
 
-  fields = fields + ["lhs_contracting_dimensions = #{ints(lhs)}", "rhs_contracting_dimensions = #{ints(rhs)}"]
+  fields = (
+    fields +
+    ["lhs_contracting_dimensions = #{Text.ints(lhs)}", "rhs_contracting_dimensions = #{Text.ints(rhs)}"]
+  )
+
   IR.Attribute(key: "dot_dimension_numbers", value: IR.Attr.DialectAttr("stablehlo", "dot", fields.join(", ")))
-end
-
-def ir_op(
-  name: String,
-  sources: List[String],
-  types: List[IR.TensorType],
-  result: IR.TensorType,
-  attributes: List[IR.Attribute],
-  first: Int,
-  regions: List[IR.Block] = [],
-) -> Result[String]
-  entry = IR.block(types)
-  added = try IR.append(entry, name, entry.args, [result], attributes, regions)
-  lines = try ir_lines(added.block, sources, first)
-  ok(lines[0])
-end
-
-def ir_lines(b: IR.Block, sources: List[String], first: Int) -> Result[List[String]]
-  names: Map[Ref, String] = {}
-  for i in 0...sources.size
-    names = names.put(b.args[i].id, sources[i])
-  end
-
-  lines: List[String] = []
-  for i in 0...b.ops.size
-    op = b.ops[i]
-    lines = lines.push(try IR.operation(op, names, "ir#{first}_#{i}", "    "))
-    for value in op.results
-      names = names.put(value.id, "%#{first + i}")
-    end
-  end
-
-  ok(lines)
 end
 
 # `adam_step` over `[p, g, m, v, hyper]`: the new `[p, m, v]` stacked on a new first axis, from the ops of
 # `Tensor.adam_composed` over the 7 numbers of `hyper` (`lr, beta1, beta2, eps, decay, correct1, correct2`).
 def adam(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
   dtype = args[0].dtype
-  shape = try ir_type(args[0].shape, dtype)
-  scalar = try ir_type([], dtype)
-  row = try ir_type([1], dtype)
-  hyper = try ir_type(args[4].shape, args[4].dtype)
+  shape = try Text.ir_type(args[0].shape, dtype)
+  scalar = try Text.ir_type([], dtype)
+  row = try Text.ir_type([1], dtype)
+  hyper = try Text.ir_type(args[4].shape, args[4].dtype)
   l = Lines(first: first, defs: [])
   at: List[String] = []
   for i in 0...7
@@ -860,7 +837,7 @@ def adam(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int)
     at = at.push(last(l))
   end
 
-  l = put(l, try fill(1.0, args[0]))
+  l = put(l, try Text.fill(1.0, args[0]))
   one = last(l)
   l = try put_binary(l, "subtract", one, at[1], shape)
   keep1 = last(l)
@@ -891,29 +868,37 @@ def adam(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int)
   l = try put_binary(l, "multiply", a[0], shrink, shape)
   l = try put_binary(l, "subtract", last(l), step, shape)
   p = last(l)
-  layer = try ir_type([1] + args[0].shape, dtype)
+  layer = try Text.ir_type([1] + args[0].shape, dtype)
   rows: List[String] = []
   for x in [p, m, v]
     l = try put_ir(l, "stablehlo.reshape", [x], [shape], layer)
     rows = rows.push(last(l))
   end
 
-  l = try put_ir(l, "stablehlo.concatenate", rows, [layer, layer, layer], try ir_type(t.shape, t.dtype), concat_dim(0))
+  l = try put_ir(
+    l,
+    "stablehlo.concatenate",
+    rows,
+    [layer, layer, layer],
+    try Text.ir_type(t.shape, t.dtype),
+    concat_dim(0),
+  )
+
   ok(l.defs)
 end
 
 # Part `i` of an `adam_step`: its layer `i` of the stacked result.
 def adam_part(t: Types.Tensor, stacked: Types.Tensor, name: String, i: Int, first: Int) -> Result[List[String]]
-  layer = try ir_type([1] + t.shape, t.dtype)
+  layer = try Text.ir_type([1] + t.shape, t.dtype)
   l = try put_slice(
     Lines(first: first, defs: []),
     name,
-    try ir_type(stacked.shape, stacked.dtype),
+    try Text.ir_type(stacked.shape, stacked.dtype),
     [i] + t.shape.map { |_| 0 },
     [i + 1] + t.shape,
   )
 
-  l = try put_ir(l, "stablehlo.reshape", [last(l)], [layer], try ir_type(t.shape, t.dtype))
+  l = try put_ir(l, "stablehlo.reshape", [last(l)], [layer], try Text.ir_type(t.shape, t.dtype))
   ok(l.defs)
 end
 
@@ -934,16 +919,16 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
   updates_shape = axes.map { |i| args[1].shape[i] }
   indices_shape = [args[2].shape[0], 1]
   entry = IR.block([
-    try ir_type(t.shape, t.dtype),
-    try ir_type(indices_shape, args[2].dtype),
-    try ir_type(updates_shape, t.dtype),
+    try Text.ir_type(t.shape, t.dtype),
+    try Text.ir_type(indices_shape, args[2].dtype),
+    try Text.ir_type(updates_shape, t.dtype),
   ])
 
   scalar = IR.TensorType(shape: [], element: entry.args[0].type.element)
   region = IR.block([scalar, scalar])
   ended = try IR.append(region, "stablehlo.return", [region.args[1]], [])
   dims = (
-    "update_window_dims = #{ints((1...rank).to_a)}, inserted_window_dims = [#{axis}], scatter_dims_to_operand_dims = [#{axis}], index_vector_dim = 1"
+    "update_window_dims = #{Text.ints((1...rank).to_a)}, inserted_window_dims = [#{axis}], scatter_dims_to_operand_dims = [#{axis}], index_vector_dim = 1"
   )
 
   attrs = [
@@ -965,21 +950,21 @@ def set_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: 
   safe = try clamped(a[2], args[2].shape, args[2].dtype, t.shape[axis], first)
   at = first + safe.size
   # rows of another dtype than the cache (`F32` rows into a `BF16` cache, ml#491) are rounded to it once, as written
-  rows = try ir_type(updates_shape, args[1].dtype)
+  rows = try Text.ir_type(updates_shape, args[1].dtype)
   lines = [
-    try ir_op(
+    try Text.ir_op(
       "stablehlo.reshape",
       [last_index(safe, a[2], first)],
-      [try ir_type(args[2].shape, args[2].dtype)],
+      [try Text.ir_type(args[2].shape, args[2].dtype)],
       entry.args[1].type,
       [],
       at,
     ),
-    try transpose_op(a[1], try ir_type(args[1].shape, args[1].dtype), rows, axes, at + 1),
+    try transpose_op(a[1], try Text.ir_type(args[1].shape, args[1].dtype), rows, axes, at + 1),
   ]
 
   if args[1].dtype != t.dtype
-    lines = lines.push(try ir_op("stablehlo.convert", ["%#{at + 1}"], [rows], entry.args[2].type, [], at + 2))
+    lines = lines.push(try Text.ir_op("stablehlo.convert", ["%#{at + 1}"], [rows], entry.args[2].type, [], at + 2))
   end
 
   names = (
@@ -1001,10 +986,10 @@ def slot_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first:
   axes = ShapeRules.slot_write_axes()
   window = (0...4).select { |i| !axes.include?(i) }
   updates_shape = [n] + window.map { |i| t.shape[i] }
-  cache = try ir_type(t.shape, t.dtype)
-  updates = try ir_type(updates_shape, t.dtype)
-  pairs = try ir_type(args[2].shape, args[2].dtype)
-  column = try ir_type([n, 1], args[2].dtype)
+  cache = try Text.ir_type(t.shape, t.dtype)
+  updates = try Text.ir_type(updates_shape, t.dtype)
+  pairs = try Text.ir_type(args[2].shape, args[2].dtype)
+  column = try Text.ir_type([n, 1], args[2].dtype)
   l = Lines(first: first, defs: [])
   columns: List[String] = []
   for c in 0...axes.size
@@ -1022,19 +1007,19 @@ def slot_rows(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first:
     l,
     "stablehlo.reshape",
     [a[1]],
-    [try ir_type(args[1].shape, args[1].dtype)],
-    try ir_type(updates_shape, args[1].dtype),
+    [try Text.ir_type(args[1].shape, args[1].dtype)],
+    try Text.ir_type(updates_shape, args[1].dtype),
   )
 
   if args[1].dtype != t.dtype
-    l = try put_ir(l, "stablehlo.convert", [last(l)], [try ir_type(updates_shape, args[1].dtype)], updates)
+    l = try put_ir(l, "stablehlo.convert", [last(l)], [try Text.ir_type(updates_shape, args[1].dtype)], updates)
   end
 
   scalar = IR.TensorType(shape: [], element: cache.element)
   region = IR.block([scalar, scalar])
   ended = try IR.append(region, "stablehlo.return", [region.args[1]], [])
   dims = (
-    "update_window_dims = #{ints((1..window.size).to_a)}, inserted_window_dims = #{ints(axes)}, scatter_dims_to_operand_dims = #{ints(axes)}, index_vector_dim = 1"
+    "update_window_dims = #{Text.ints((1..window.size).to_a)}, inserted_window_dims = #{Text.ints(axes)}, scatter_dims_to_operand_dims = #{Text.ints(axes)}, index_vector_dim = 1"
   )
 
   attrs = [
@@ -1051,10 +1036,10 @@ end
 # `update_slice`: StableHLO's `dynamic_update_slice`, its offsets the scalars of `starts`.
 def update_slice(t: Types.Tensor, args: List[Types.Tensor], a: List[String], first: Int) -> Result[List[String]]
   rank = t.shape.size
-  out = try ir_type(t.shape, t.dtype)
-  starts = try ir_type([rank], Types.Dtype.I32)
-  one = try ir_type([1], Types.Dtype.I32)
-  scalar = try ir_type([], Types.Dtype.I32)
+  out = try Text.ir_type(t.shape, t.dtype)
+  starts = try Text.ir_type([rank], Types.Dtype.I32)
+  one = try Text.ir_type([1], Types.Dtype.I32)
+  scalar = try Text.ir_type([], Types.Dtype.I32)
   l = Lines(first: first, defs: [])
   offsets: List[String] = []
   for i in 0...rank
@@ -1063,10 +1048,10 @@ def update_slice(t: Types.Tensor, args: List[Types.Tensor], a: List[String], fir
     offsets = offsets.push(last(l))
   end
 
-  part = try ir_type(args[1].shape, t.dtype)
+  part = try Text.ir_type(args[1].shape, t.dtype)
   name = a[1]
   if args[1].dtype != t.dtype
-    l = try put_ir(l, "stablehlo.convert", [name], [try ir_type(args[1].shape, args[1].dtype)], part)
+    l = try put_ir(l, "stablehlo.convert", [name], [try Text.ir_type(args[1].shape, args[1].dtype)], part)
     name = last(l)
   end
 
@@ -1081,23 +1066,6 @@ def update_slice(t: Types.Tensor, args: List[Types.Tensor], a: List[String], fir
   ok(l.defs)
 end
 
-def ir_type(shape: List[Int], dtype: Types.Dtype) -> Result[IR.TensorType]
-  case dtype
-    Types.Dtype.F8E4M3 -> ok(IR.TensorType(shape: shape, element: IR.Element.F8E4M3))
-    Types.Dtype.F16 -> ok(IR.TensorType(shape: shape, element: IR.Element.F16))
-    Types.Dtype.BF16 -> ok(IR.TensorType(shape: shape, element: IR.Element.BF16))
-    Types.Dtype.F32 -> ok(IR.TensorType(shape: shape, element: IR.Element.F32))
-    Types.Dtype.F64 -> ok(IR.TensorType(shape: shape, element: IR.Element.F64))
-    Types.Dtype.I8 -> ok(IR.TensorType(shape: shape, element: IR.Element.I8))
-    Types.Dtype.I16 -> ok(IR.TensorType(shape: shape, element: IR.Element.I16))
-    Types.Dtype.I32 -> ok(IR.TensorType(shape: shape, element: IR.Element.I32))
-    Types.Dtype.I64 -> ok(IR.TensorType(shape: shape, element: IR.Element.I64))
-    Types.Dtype.U8 -> ok(IR.TensorType(shape: shape, element: IR.Element.U8))
-    Types.Dtype.Bool -> ok(IR.TensorType(shape: shape, element: IR.Element.I1))
-    _ -> error("StableHLO has no element type for #{Types.dtype_name(dtype)}")
-  end
-end
-
 def put_ir(
   l: Lines,
   name: String,
@@ -1107,7 +1075,7 @@ def put_ir(
   attributes: List[IR.Attribute] = [],
   regions: List[IR.Block] = [],
 ) -> Result[Lines]
-  ok(put(l, try ir_op(name, sources, types, result, attributes, l.first + l.defs.size, regions)))
+  ok(put(l, try Text.ir_op(name, sources, types, result, attributes, l.first + l.defs.size, regions)))
 end
 
 def put_unary(l: Lines, op: String, x: String, t: IR.TensorType) -> Result[Lines]
@@ -1138,25 +1106,25 @@ def put_reduce(
 ) -> Result[Lines]
   entry = IR.block([x, IR.TensorType(shape: [], element: x.element)])
   built = try Reduce.reduce_op(entry, entry.args[0], entry.args[1], axes, combine)
-  lines = try ir_lines(built.block, [name, init], l.first + l.defs.size)
+  lines = try Text.ir_lines(built.block, [name, init], l.first + l.defs.size)
   ok(l.with(defs: l.defs + lines))
 end
 
 # Whether one of the indices `name` (the tensor `idx`) is outside `[0, rows)`: an `i1`, the last line. No lines when
 # the dtype of `idx` cannot hold such an index: a compare needs its bound in that dtype.
 def outside(idx: Types.Tensor, name: String, rows: Int, first: Int) -> Result[List[String]]
-  shape = try ir_type(idx.shape, idx.dtype)
-  flags = try ir_type(idx.shape, Types.Dtype.Bool)
+  shape = try Text.ir_type(idx.shape, idx.dtype)
+  flags = try Text.ir_type(idx.shape, Types.Dtype.Bool)
   l = Lines(first: first, defs: [])
   found: List[String] = []
   if idx.dtype != Types.Dtype.U8
-    l = put(l, try splat(Types.Values.Int(0), idx.shape, idx.dtype))
+    l = put(l, try Text.splat(Types.Values.Int(0), idx.shape, idx.dtype))
     l = try put_ir(l, "stablehlo.compare", [name, last(l)], [shape, shape], flags, compare_attrs("LT", idx.dtype))
     found = found.push(last(l))
   end
 
   if Types.check_int_range(rows, idx.dtype).ok?
-    l = put(l, try splat(Types.Values.Int(rows), idx.shape, idx.dtype))
+    l = put(l, try Text.splat(Types.Values.Int(rows), idx.shape, idx.dtype))
     l = try put_ir(l, "stablehlo.compare", [name, last(l)], [shape, shape], flags, compare_attrs("GE", idx.dtype))
     found = found.push(last(l))
   end
@@ -1168,7 +1136,7 @@ def outside(idx: Types.Tensor, name: String, rows: Int, first: Int) -> Result[Li
 
   return ok(l.defs) if idx.shape.empty?
   any = last(l)
-  l = put(l, try splat(Types.Values.Bool(false), [], Types.Dtype.Bool))
+  l = put(l, try Text.splat(Types.Values.Bool(false), [], Types.Dtype.Bool))
   l = try put_reduce(l, any, flags, last(l), (0...idx.shape.size).to_a, "or")
   ok(l.defs)
 end
@@ -1249,17 +1217,17 @@ def reshaped(
   parts: Int,
   first: Int,
 ) -> Result[String]
-  from = try ir_type(shape, dtype)
-  out = try ir_type(to, dtype)
+  from = try Text.ir_type(shape, dtype)
+  out = try Text.ir_type(to, dtype)
   at = -1
   if parts > 0 and split.some?
     at = ShapeRules.split_landing(shape, to, split.unwrap!, parts)
   end
 
-  return ir_op("stablehlo.reshape", [name], [from], out, [], first) if at < 0
+  return Text.ir_op("stablehlo.reshape", [name], [from], out, [], first) if at < 0
   axis = split.unwrap!
-  body = IR.block([try ir_type(shape.set(axis, shape[axis] / parts), dtype)])
-  local = try IR.append(body, "stablehlo.reshape", body.args, [try ir_type(to.set(at, to[at] / parts), dtype)])
+  body = IR.block([try Text.ir_type(shape.set(axis, shape[axis] / parts), dtype)])
+  local = try IR.append(body, "stablehlo.reshape", body.args, [try Text.ir_type(to.set(at, to[at] / parts), dtype)])
   done = try IR.append(local.block, "sdy.return", local.values, [])
   attrs = [
     IR.Attribute(key: "in_shardings", value: per_value(some(axis), shape.size)),
@@ -1267,7 +1235,7 @@ def reshaped(
     IR.Attribute(key: "manual_axes", value: IR.Attr.DialectEnum("sdy", "manual_axes", "{\"m\"}")),
   ]
 
-  ir_op("sdy.manual_computation", [name], [from], out, attrs, first, [done.block])
+  Text.ir_op("sdy.manual_computation", [name], [from], out, attrs, first, [done.block])
 end
 
 # The devices an attention folds its query heads on, each its own heads (`reshaped`): those of a split program when the
@@ -1279,7 +1247,7 @@ end
 
 # Shardy's sharding of one value of a `manual_computation`.
 def per_value(axis: Optional[Int], rank: Int) -> IR.Attr
-  IR.Attr.DialectAttr("sdy", "sharding_per_value", "[<#{lie(axis, rank)}>]")
+  IR.Attr.DialectAttr("sdy", "sharding_per_value", "[<#{Text.lie(axis, rank)}>]")
 end
 
 # The transpose a `matmul` `n` reads as its right operand when it is folded.
@@ -1299,9 +1267,9 @@ def dot(
   rhs: List[Int],
   first: Int,
 ) -> Result[List[String]]
-  types = [try ir_type(args[0].shape, args[0].dtype), try ir_type(args[1].shape, args[1].dtype)]
+  types = [try Text.ir_type(args[0].shape, args[0].dtype), try Text.ir_type(args[1].shape, args[1].dtype)]
   attrs = [dot_numbers(batch, batch, lhs, rhs)]
-  ok([try ir_op("stablehlo.dot_general", a, types, try ir_type(t.shape, t.dtype), attrs, first)])
+  ok([try Text.ir_op("stablehlo.dot_general", a, types, try Text.ir_type(t.shape, t.dtype), attrs, first)])
 end
 
 # The line `n` of the program for the text of a node: an op with two results (`TWO`) is `%n:2`, and its second
@@ -1319,15 +1287,15 @@ end
 def top_k(t: Types.Tensor, x: Types.Tensor, name: String, k: Int, first: Int) -> Result[List[String]]
   axis = x.shape.size - 1
   cut = x.shape.take(axis) + [k]
-  values = try tensor_type(cut, x.dtype)
-  ids = try ir_type(cut, Types.Dtype.I32)
-  whole = try ir_type(x.shape, x.dtype)
+  values = try Text.tensor_type(cut, x.dtype)
+  ids = try Text.ir_type(cut, Types.Dtype.I32)
+  whole = try Text.ir_type(x.shape, x.dtype)
   zeros: List[String] = []
   if Types.is_float_dtype(x.dtype)
-    flags = try ir_type(x.shape, Types.Dtype.Bool)
+    flags = try Text.ir_type(x.shape, Types.Dtype.Bool)
     zeros = [
-      try splat(Types.Values.Float(0.0), x.shape, x.dtype),
-      try ir_op(
+      try Text.splat(Types.Values.Float(0.0), x.shape, x.dtype),
+      try Text.ir_op(
         "stablehlo.compare",
         [name, "%#{first}"],
         [whole, whole],
@@ -1335,7 +1303,14 @@ def top_k(t: Types.Tensor, x: Types.Tensor, name: String, k: Int, first: Int) ->
         compare_attrs("EQ", x.dtype),
         first + 1,
       ),
-      try ir_op("stablehlo.select", ["%#{first + 1}", "%#{first}", name], [flags, whole, whole], whole, [], first + 2),
+      try Text.ir_op(
+        "stablehlo.select",
+        ["%#{first + 1}", "%#{first}", name],
+        [flags, whole, whole],
+        whole,
+        [],
+        first + 2,
+      ),
     ]
   end
 
@@ -1343,14 +1318,14 @@ def top_k(t: Types.Tensor, x: Types.Tensor, name: String, k: Int, first: Int) ->
   ok(
     zeros +
     [
-      "#{TWO}\"chlo.top_k\"(#{last_index(zeros, name, first)}) {k = #{k} : i64} : (#{try tensor_type(x.shape, x.dtype)}) -> (#{values}, #{IR.show_type(ids)})",
+      "#{TWO}\"chlo.top_k\"(#{last_index(zeros, name, first)}) {k = #{k} : i64} : (#{try Text.tensor_type(x.shape, x.dtype)}) -> (#{values}, #{IR.show_type(ids)})",
       try slice_op("%#{top}#1", ids, cut.map { |_| 0 }, cut, top + 1),
     ],
   )
 end
 
 def iota_op(t: IR.TensorType, dim: Int, first: Int) -> Result[String]
-  ir_op("stablehlo.iota", [], [], t, [IR.Attribute(key: "iota_dimension", value: IR.Attr.I64(dim))], first)
+  Text.ir_op("stablehlo.iota", [], [], t, [IR.Attribute(key: "iota_dimension", value: IR.Attr.I64(dim))], first)
 end
 
 def slice_op(name: String, x: IR.TensorType, starts: List[Int], ends: List[Int], first: Int) -> Result[String]
@@ -1361,7 +1336,7 @@ def slice_op(name: String, x: IR.TensorType, starts: List[Int], ends: List[Int],
     IR.Attribute(key: "strides", value: IR.Attr.I64Array(starts.map { |_| 1 })),
   ]
 
-  ir_op("stablehlo.slice", [name], [x], out, attrs, first)
+  Text.ir_op("stablehlo.slice", [name], [x], out, attrs, first)
 end
 
 def compare_attrs(direction: String, dtype: Types.Dtype) -> List[IR.Attribute]
@@ -1370,7 +1345,10 @@ def compare_attrs(direction: String, dtype: Types.Dtype) -> List[IR.Attribute]
       key: "comparison_direction",
       value: IR.Attr.DialectEnum("stablehlo", "comparison_direction", direction),
     ),
-    IR.Attribute(key: "compare_type", value: IR.Attr.DialectEnum("stablehlo", "comparison_type", compare_type(dtype))),
+    IR.Attribute(
+      key: "compare_type",
+      value: IR.Attr.DialectEnum("stablehlo", "comparison_type", Text.compare_type(dtype)),
+    ),
   ]
 end
 
@@ -1381,10 +1359,10 @@ def scatter_add(t: Types.Tensor, args: List[Types.Tensor], a: List[String], firs
   rest = t.shape.drop(1)
   fields = ["inserted_window_dims = [0]", "scatter_dims_to_operand_dims = [0]", "index_vector_dim = #{k}"]
   if !rest.empty?
-    fields = ["update_window_dims = #{ints((0...rest.size).to_a.map { |i| k + i })}"] + fields
+    fields = ["update_window_dims = #{Text.ints((0...rest.size).to_a.map { |i| k + i })}"] + fields
   end
 
-  out = try ir_type(t.shape, t.dtype)
+  out = try Text.ir_type(t.shape, t.dtype)
   scalar = IR.TensorType(shape: [], element: out.element)
   region = IR.block([scalar, scalar])
   total = try IR.append(region, "stablehlo.add", region.args, [scalar])
@@ -1398,14 +1376,14 @@ def scatter_add(t: Types.Tensor, args: List[Types.Tensor], a: List[String], firs
     IR.Attribute(key: "unique_indices", value: IR.Attr.Bool(false)),
   ]
 
-  types = [out, try ir_type(args[0].shape, args[0].dtype), try ir_type(args[1].shape, args[1].dtype)]
+  types = [out, try Text.ir_type(args[0].shape, args[0].dtype), try Text.ir_type(args[1].shape, args[1].dtype)]
   safe = try clamped(a[0], args[0].shape, args[0].dtype, t.shape[0], first)
   at = first + safe.size
   ok(
     safe +
     [
-      try fill(0.0, t),
-      try ir_op(
+      try Text.fill(0.0, t),
+      try Text.ir_op(
         "stablehlo.scatter",
         ["%#{at}", last_index(safe, a[0], first), a[1]],
         types,
@@ -1452,7 +1430,7 @@ def attention(
   end
 
   folded_shape = ShapeRules.gqa_folded_query(q.shape, kv_heads)
-  folded = try ir_type(folded_shape, q.dtype)
+  folded = try Text.ir_type(folded_shape, q.dtype)
   query = a[0]
   if group > 1
     l = put(
@@ -1474,17 +1452,17 @@ def attention(
   full = ShapeRules.gqa_full_scores(q.shape, args[1].shape[2])
   shape = ShapeRules.gqa_scores_shape(q.shape, kv_heads, args[1].shape[2])
   batch = ShapeRules.gqa_batch_dims()
-  scores = try ir_type(shape, q.dtype)
-  kt = try ir_type(args[1].shape, read)
-  vt = try ir_type(args[2].shape, read)
+  scores = try Text.ir_type(shape, q.dtype)
+  kt = try Text.ir_type(args[1].shape, read)
+  vt = try Text.ir_type(args[2].shape, read)
   if half
     l = try put_halves(l, query, folded_shape)
     l = try put_ir(
       l,
       "stablehlo.dot_general",
       [last(l), keys],
-      [try ir_type(stacked(folded_shape), read), kt],
-      try ir_type(stacked(shape), q.dtype),
+      [try Text.ir_type(stacked(folded_shape), read), kt],
+      try Text.ir_type(stacked(shape), q.dtype),
       [dot_numbers(batch, batch, [3], [3])],
     )
 
@@ -1501,20 +1479,20 @@ def attention(
   end
 
   product = last(l)
-  l = put(l, try splat(Types.Values.Float(scale), shape, q.dtype))
+  l = put(l, try Text.splat(Types.Values.Float(scale), shape, q.dtype))
   l = try put_ir(l, "stablehlo.multiply", [product, last(l)], [scores, scores], scores)
   if args.size == 4
     mask = args[3]
     scaled = last(l)
     masked = a[3]
-    whole = try ir_type(full, q.dtype)
+    whole = try Text.ir_type(full, q.dtype)
     if mask.shape != full
       spread = ShapeRules.broadcast_dims(mask.shape.size, full.size)
       l = try put_ir(
         l,
         "stablehlo.broadcast_in_dim",
         [a[3]],
-        [try ir_type(mask.shape, mask.dtype)],
+        [try Text.ir_type(mask.shape, mask.dtype)],
         whole,
         broadcast_dims(spread),
       )
@@ -1532,15 +1510,15 @@ def attention(
 
   l = try softmax_last(l, last(l), shape, q.dtype)
   context_shape = ShapeRules.gqa_context_shape(q.shape, kv_heads, args[2].shape[3])
-  context = try ir_type(context_shape, t.dtype)
+  context = try Text.ir_type(context_shape, t.dtype)
   if half
     l = try put_halves(l, last(l), shape)
     l = try put_ir(
       l,
       "stablehlo.dot_general",
       [last(l), values],
-      [try ir_type(stacked(shape), read), vt],
-      try ir_type(stacked(context_shape), t.dtype),
+      [try Text.ir_type(stacked(shape), read), vt],
+      try Text.ir_type(stacked(context_shape), t.dtype),
       [dot_numbers(batch, batch, [3], [2])],
     )
 
@@ -1580,9 +1558,9 @@ end
 # is a mask of the bits, not a round trip through `BF16`, which XLA folds to `x` (and the second part to 0) on Neuron's
 # plugin. An infinite `x` leaves a NaN part, as no finite query or softmax does.
 def put_halves(l: Lines, x: String, shape: List[Int]) -> Result[Lines]
-  wide = try ir_type(shape, Types.Dtype.F32)
-  word = try ir_type(shape, Types.Dtype.I32)
-  narrow = try ir_type(shape, Types.Dtype.BF16)
+  wide = try Text.ir_type(shape, Types.Dtype.F32)
+  word = try Text.ir_type(shape, Types.Dtype.I32)
+  narrow = try Text.ir_type(shape, Types.Dtype.BF16)
   l = try put_ir(l, "stablehlo.bitcast_convert", [x], [wide], word)
   # 0xFFFF0000: the sign, the exponent and the top 7 bits of the mantissa, which a `BF16` holds exactly
   l = try bits_with(l, "and", last(l), -65536, shape, word)
@@ -1597,18 +1575,18 @@ def put_halves(l: Lines, x: String, shape: List[Int]) -> Result[Lines]
     "stablehlo.concatenate",
     [high, last(l)],
     [narrow, narrow],
-    try ir_type(stacked(shape), Types.Dtype.BF16),
+    try Text.ir_type(stacked(shape), Types.Dtype.BF16),
     concat_dim(2),
   )
 end
 
 # The `F32` product `name` of `put_halves` rows, `shape` with its rows doubled, as `shape`: its two halves added.
 def put_summed(l: Lines, name: String, shape: List[Int]) -> Result[Lines]
-  both = try ir_type(stacked(shape), Types.Dtype.F32)
+  both = try Text.ir_type(stacked(shape), Types.Dtype.F32)
   l = try put_slice(l, name, both, [0, 0, 0, 0], shape)
   high = last(l)
   l = try put_slice(l, name, both, [0, 0, shape[2], 0], stacked(shape))
-  put_binary(l, "add", high, last(l), try ir_type(shape, Types.Dtype.F32))
+  put_binary(l, "add", high, last(l), try Text.ir_type(shape, Types.Dtype.F32))
 end
 
 def stacked(shape: List[Int]) -> List[Int] = shape.set(2, 2 * shape[2])
@@ -1616,23 +1594,30 @@ def stacked(shape: List[Int]) -> List[Int] = shape.set(2, 2 * shape[2])
 # `x` (the keys or the values) in the dtype of the query.
 def attention_side(l: Lines, x: Types.Tensor, q: Types.Tensor, name: String) -> Result[Side]
   return ok(Side(lines: l, name: name)) if x.dtype == q.dtype
-  l = try put_ir(l, "stablehlo.convert", [name], [try ir_type(x.shape, x.dtype)], try ir_type(x.shape, q.dtype))
+  l = try put_ir(
+    l,
+    "stablehlo.convert",
+    [name],
+    [try Text.ir_type(x.shape, x.dtype)],
+    try Text.ir_type(x.shape, q.dtype),
+  )
+
   ok(Side(lines: l, name: last(l)))
 end
 
 # The softmax over the last axis of `name` (of `shape`): `exp(x - max) / sum(exp(x - max))`. The last line.
 def softmax_last(l: Lines, name: String, shape: List[Int], dtype: Types.Dtype) -> Result[Lines]
   q = shape.size - 1
-  full = try ir_type(shape, dtype)
-  lead = try ir_type(shape.take(q), dtype)
+  full = try Text.ir_type(shape, dtype)
+  lead = try Text.ir_type(shape.take(q), dtype)
   dims = broadcast_dims((0...q).to_a)
-  l = put(l, try fill_scalar("maximum", dtype))
+  l = put(l, try Text.fill_scalar("maximum", dtype))
   l = try put_reduce(l, name, full, last(l), [q], "maximum")
   l = try put_ir(l, "stablehlo.broadcast_in_dim", [last(l)], [lead], full, dims)
   l = try put_ir(l, "stablehlo.subtract", [name, last(l)], [full, full], full)
   l = try put_ir(l, "stablehlo.exponential", [last(l)], [full], full)
   powers = last(l)
-  l = put(l, try fill_scalar("add", dtype))
+  l = put(l, try Text.fill_scalar("add", dtype))
   l = try put_reduce(l, powers, full, last(l), [q], "add")
   l = try put_ir(l, "stablehlo.broadcast_in_dim", [last(l)], [lead], full, dims)
   put_ir(l, "stablehlo.divide", [powers, last(l)], [full, full], full)
@@ -1640,15 +1625,15 @@ end
 
 # The exact GELU, `0.5 x (1 + erf(x / sqrt(2)))`, the form `Reference` computes: `erf` is CHLO's (XLA lowers it).
 def gelu_erf(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
-  out = try ir_type(t.shape, t.dtype)
-  l = put(Lines(first: first, defs: []), try fill(Reference.INV_SQRT2, t))
+  out = try Text.ir_type(t.shape, t.dtype)
+  l = put(Lines(first: first, defs: []), try Text.fill(Reference.INV_SQRT2, t))
   l = try put_binary(l, "multiply", x, last(l), out)
   l = try put_ir(l, "chlo.erf", [last(l)], [out], out)
   erf = last(l)
-  l = put(l, try fill(1.0, t))
+  l = put(l, try Text.fill(1.0, t))
   l = try put_binary(l, "add", last(l), erf, out)
   sum = last(l)
-  l = put(l, try fill(0.5, t))
+  l = put(l, try Text.fill(0.5, t))
   l = try put_binary(l, "multiply", last(l), x, out)
   l = try put_binary(l, "multiply", last(l), sum, out)
   ok(l.defs)
@@ -1658,10 +1643,10 @@ end
 # eps)`, where `centered` is `x - mean(x)` for the layer norm and `x` for the RMS norm, as
 # `Tensor.layer_norm_composed` and `rms_norm_composed` write them. The sums run in the dtype of `x`.
 def normalized(t: Types.Tensor, x: String, eps: Float, center: Bool, first: Int) -> Result[List[String]]
-  out = try ir_type(t.shape, t.dtype)
+  out = try Text.ir_type(t.shape, t.dtype)
   q = t.shape.size - 1
   dims = broadcast_dims((0...q).to_a)
-  lead = try ir_type(t.shape.take(q), t.dtype)
+  lead = try Text.ir_type(t.shape.take(q), t.dtype)
   l = Lines(first: first, defs: [])
   centered = x
   if center
@@ -1675,7 +1660,7 @@ def normalized(t: Types.Tensor, x: String, eps: Float, center: Bool, first: Int)
   l = try last_mean(l, last(l), t)
   l = try put_ir(l, "stablehlo.broadcast_in_dim", [last(l)], [lead], out, dims)
   var = last(l)
-  l = put(l, try fill(eps, t))
+  l = put(l, try Text.fill(eps, t))
   l = try put_binary(l, "add", var, last(l), out)
   l = try put_unary(l, "sqrt", last(l), out)
   l = try put_binary(l, "divide", centered, last(l), out)
@@ -1686,11 +1671,11 @@ end
 def last_mean(l: Lines, name: String, like: Types.Tensor) -> Result[Lines]
   q = like.shape.size - 1
   lead = like.shape.take(q)
-  l = put(l, try fill_scalar("add", like.dtype))
-  l = try put_reduce(l, name, try ir_type(like.shape, like.dtype), last(l), [q], "add")
+  l = put(l, try Text.fill_scalar("add", like.dtype))
+  l = try put_reduce(l, name, try Text.ir_type(like.shape, like.dtype), last(l), [q], "add")
   total = last(l)
-  l = put(l, try splat(Types.Values.Float(like.shape[q].to_f), lead, like.dtype))
-  put_binary(l, "divide", total, last(l), try ir_type(lead, like.dtype))
+  l = put(l, try Text.splat(Types.Values.Float(like.shape[q].to_f), lead, like.dtype))
+  put_binary(l, "divide", total, last(l), try Text.ir_type(lead, like.dtype))
 end
 
 # Rotary embedding of `x` `[..., seq, width]` by the integer `positions` `[seq]`. The cosines and sines of the
@@ -1712,15 +1697,15 @@ def rope(
   seq = x.shape[rank - 2]
   width = x.shape[rank - 1]
   half = dims / 2
-  grid = try ir_type([seq, half], x.dtype)
-  table = try ir_type([half], x.dtype)
-  line = try ir_type([seq], x.dtype)
+  grid = try Text.ir_type([seq, half], x.dtype)
+  table = try Text.ir_type([half], x.dtype)
+  line = try Text.ir_type([seq], x.dtype)
   l = Lines(first: first, defs: [])
-  l = try put_ir(l, "stablehlo.convert", [a[1]], [try ir_type(args[1].shape, args[1].dtype)], line)
+  l = try put_ir(l, "stablehlo.convert", [a[1]], [try Text.ir_type(args[1].shape, args[1].dtype)], line)
   l = try put_ir(l, "stablehlo.broadcast_in_dim", [last(l)], [line], grid, broadcast_dims([0]))
   positions = last(l)
-  turns = (0...half).map { |i| decimal(Math.exp(-((2.0 * i.to_f) / dims.to_f) * Math.log(base))) }
-  l = put(l, try constant_op("[#{turns.join(", ")}]", table))
+  turns = (0...half).map { |i| Text.decimal(Math.exp(-((2.0 * i.to_f) / dims.to_f) * Math.log(base))) }
+  l = put(l, try Text.constant_op("[#{turns.join(", ")}]", table))
   l = try put_ir(l, "stablehlo.broadcast_in_dim", [last(l)], [table], grid, broadcast_dims([1]))
   l = try put_binary(l, "multiply", positions, last(l), grid)
   angle = last(l)
@@ -1733,13 +1718,13 @@ def rope(
 
   sine = last(l)
   lead = x.shape.take(rank - 1)
-  pairs = try ir_type(lead + [half], x.dtype)
+  pairs = try Text.ir_type(lead + [half], x.dtype)
   spread = broadcast_dims([rank - 2, rank - 1])
   l = try put_ir(l, "stablehlo.broadcast_in_dim", [cosine], [grid], pairs, spread)
   cosine = last(l)
   l = try put_ir(l, "stablehlo.broadcast_in_dim", [sine], [grid], pairs, spread)
   sine = last(l)
-  full = try ir_type(lead + [dims], x.dtype)
+  full = try Text.ir_type(lead + [dims], x.dtype)
   parts: List[String] = []
   part_types: List[IR.TensorType] = []
   if neox
@@ -1761,8 +1746,8 @@ def rope(
     parts = parts.push(last(l))
     part_types = [pairs, pairs]
   else
-    twos = try ir_type(lead + [half, 2], x.dtype)
-    one = try ir_type(lead + [half, 1], x.dtype)
+    twos = try Text.ir_type(lead + [half, 2], x.dtype)
+    one = try Text.ir_type(lead + [half, 1], x.dtype)
     l = try put_columns(l, x, a[0], 0, dims)
     l = try put_ir(l, "stablehlo.reshape", [last(l)], [full], twos)
     folded = last(l)
@@ -1798,10 +1783,18 @@ def rope(
   if dims < width
     l = try put_columns(l, x, a[0], dims, width)
     parts = parts.push(last(l))
-    part_types = part_types.push(try ir_type(lead + [width - dims], x.dtype))
+    part_types = part_types.push(try Text.ir_type(lead + [width - dims], x.dtype))
   end
 
-  l = try put_ir(l, "stablehlo.concatenate", parts, part_types, try ir_type(t.shape, t.dtype), concat_dim(rank - 1))
+  l = try put_ir(
+    l,
+    "stablehlo.concatenate",
+    parts,
+    part_types,
+    try Text.ir_type(t.shape, t.dtype),
+    concat_dim(rank - 1),
+  )
+
   ok(l.defs)
 end
 
@@ -1809,7 +1802,7 @@ end
 def put_columns(l: Lines, x: Types.Tensor, name: String, from: Int, to: Int) -> Result[Lines]
   rank = x.shape.size
   starts = x.shape.map { |_| 0 }.take(rank - 1) + [from]
-  put_slice(l, name, try ir_type(x.shape, x.dtype), starts, x.shape.take(rank - 1) + [to])
+  put_slice(l, name, try Text.ir_type(x.shape, x.dtype), starts, x.shape.take(rank - 1) + [to])
 end
 
 # The batched product `[B..., m, k] . [B..., k, n]`: the leading axes are the batch, the rest is `matmul`.
@@ -1826,8 +1819,8 @@ end
 
 # `x` as another dtype: a conversion truncates a float to an integer, and a boolean is `x != 0`.
 def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int, by_bits: Bool) -> Result[List[String]]
-  from = try ir_type(x.shape, x.dtype)
-  to = try ir_type(t.shape, t.dtype)
+  from = try Text.ir_type(x.shape, x.dtype)
+  to = try Text.ir_type(t.shape, t.dtype)
   if t.dtype == Types.Dtype.Bool and x.dtype != Types.Dtype.Bool
     zero = Types.Values.Int(0)
     if Types.is_float_dtype(x.dtype)
@@ -1835,8 +1828,15 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int, by_bits:
     end
 
     return ok([
-      try splat(zero, x.shape, x.dtype),
-      try ir_op("stablehlo.compare", [name, "%#{first}"], [from, from], to, compare_attrs("NE", x.dtype), first + 1),
+      try Text.splat(zero, x.shape, x.dtype),
+      try Text.ir_op(
+        "stablehlo.compare",
+        [name, "%#{first}"],
+        [from, from],
+        to,
+        compare_attrs("NE", x.dtype),
+        first + 1,
+      ),
     ])
   end
 
@@ -1846,18 +1846,18 @@ def convert(t: Types.Tensor, x: Types.Tensor, name: String, first: Int, by_bits:
   end
 
   if Types.is_float_dtype(x.dtype) and !Types.is_float_dtype(t.dtype)
-    # `sign(x) * floor(|x|)` first, on every device (the CPU truncates anyway): a NeuronCore's convert rounds to
+    # `Text.sign(x) * floor(|x|)` first, on every device (the CPU truncates anyway): a NeuronCore's convert rounds to
     # nearest.
     return ok([
-      try ir_op("stablehlo.sign", [name], [from], from, [], first),
-      try ir_op("stablehlo.abs", [name], [from], from, [], first + 1),
-      try ir_op("stablehlo.floor", ["%#{first + 1}"], [from], from, [], first + 2),
-      try ir_op("stablehlo.multiply", ["%#{first}", "%#{first + 2}"], [from, from], from, [], first + 3),
-      try ir_op("stablehlo.convert", ["%#{first + 3}"], [from], to, [], first + 4),
+      try Text.ir_op("stablehlo.sign", [name], [from], from, [], first),
+      try Text.ir_op("stablehlo.abs", [name], [from], from, [], first + 1),
+      try Text.ir_op("stablehlo.floor", ["%#{first + 1}"], [from], from, [], first + 2),
+      try Text.ir_op("stablehlo.multiply", ["%#{first}", "%#{first + 2}"], [from, from], from, [], first + 3),
+      try Text.ir_op("stablehlo.convert", ["%#{first + 3}"], [from], to, [], first + 4),
     ])
   end
 
-  ok([try ir_op("stablehlo.convert", [name], [from], to, [], first)])
+  ok([try Text.ir_op("stablehlo.convert", [name], [from], to, [], first)])
 end
 
 # The indices `name` clamped into `0...rows`: an index outside the rows faults a NeuronCore, where XLA drops it. The
@@ -1867,20 +1867,27 @@ end
 # writes the nearest row there, where XLA would drop it.
 def clamped(name: String, shape: List[Int], dtype: Types.Dtype, rows: Int, first: Int) -> Result[List[String]]
   return ok([]) if rows < 1
-  index = try ir_type(shape, dtype)
+  index = try Text.ir_type(shape, dtype)
   if !Types.check_int_range(rows - 1, dtype).ok?
     return ok([]) if dtype == Types.Dtype.U8
     return ok([
-      try splat(Types.Values.Int(0), shape, dtype),
-      try ir_op("stablehlo.maximum", [name, "%#{first}"], [index, index], index, [], first + 1),
+      try Text.splat(Types.Values.Int(0), shape, dtype),
+      try Text.ir_op("stablehlo.maximum", [name, "%#{first}"], [index, index], index, [], first + 1),
     ])
   end
 
-  scalar = try ir_type([], dtype)
+  scalar = try Text.ir_type([], dtype)
   ok([
-    try splat(Types.Values.Int(0), [], dtype),
-    try splat(Types.Values.Int(rows - 1), [], dtype),
-    try ir_op("stablehlo.clamp", ["%#{first}", name, "%#{first + 1}"], [scalar, index, scalar], index, [], first + 2),
+    try Text.splat(Types.Values.Int(0), [], dtype),
+    try Text.splat(Types.Values.Int(rows - 1), [], dtype),
+    try Text.ir_op(
+      "stablehlo.clamp",
+      ["%#{first}", name, "%#{first + 1}"],
+      [scalar, index, scalar],
+      index,
+      [],
+      first + 2,
+    ),
   ])
 end
 
@@ -1892,11 +1899,11 @@ end
 
 # The tensors of `args` joined on a new `axis`: each gets a 1 there, and they are concatenated.
 def stack(t: Types.Tensor, args: List[Types.Tensor], a: List[String], axis: Int, first: Int) -> Result[List[String]]
-  layer = try ir_type(args[0].shape.take(axis) + [1] + args[0].shape.drop(axis), args[0].dtype)
+  layer = try Text.ir_type(args[0].shape.take(axis) + [1] + args[0].shape.drop(axis), args[0].dtype)
   l = Lines(first: first, defs: [])
   rows: List[String] = []
   for i in 0...args.size
-    l = try put_ir(l, "stablehlo.reshape", [a[i]], [try ir_type(args[i].shape, args[i].dtype)], layer)
+    l = try put_ir(l, "stablehlo.reshape", [a[i]], [try Text.ir_type(args[i].shape, args[i].dtype)], layer)
     rows = rows.push(last(l))
   end
 
@@ -1905,7 +1912,7 @@ def stack(t: Types.Tensor, args: List[Types.Tensor], a: List[String], axis: Int,
     "stablehlo.concatenate",
     rows,
     rows.map { |_| layer },
-    try ir_type(t.shape, t.dtype),
+    try Text.ir_type(t.shape, t.dtype),
     concat_dim(axis),
   )
 
@@ -1929,34 +1936,40 @@ def argmax(
   lead = kept.map { |i| x.shape[i] }
   flat = lead + [block]
   q = lead.size
-  permuted = try ir_type(order.map { |i| x.shape[i] }, x.dtype)
+  permuted = try Text.ir_type(order.map { |i| x.shape[i] }, x.dtype)
   l = Lines(first: first, defs: [])
   source = name
   if order != (0...x.shape.size).to_a
-    l = put(l, try transpose_op(source, try ir_type(x.shape, x.dtype), permuted, order, first + l.defs.size))
+    l = put(l, try transpose_op(source, try Text.ir_type(x.shape, x.dtype), permuted, order, first + l.defs.size))
     source = last(l)
   end
 
-  rows = try ir_type(flat, x.dtype)
+  rows = try Text.ir_type(flat, x.dtype)
   l = try put_ir(l, "stablehlo.reshape", [source], [permuted], rows)
   source = last(l)
-  top = try ir_type(lead, x.dtype)
-  l = put(l, try fill_scalar("maximum", x.dtype))
+  top = try Text.ir_type(lead, x.dtype)
+  l = put(l, try Text.fill_scalar("maximum", x.dtype))
   l = try put_reduce(l, source, rows, last(l), [q], "maximum")
   l = try put_ir(l, "stablehlo.broadcast_in_dim", [last(l)], [top], rows, broadcast_dims((0...q).to_a))
-  flags = try ir_type(flat, Types.Dtype.Bool)
+  flags = try Text.ir_type(flat, Types.Dtype.Bool)
   l = try put_ir(l, "stablehlo.compare", [source, last(l)], [rows, rows], flags, compare_attrs("EQ", x.dtype))
   hit = last(l)
-  positions = try ir_type(flat, t.dtype)
+  positions = try Text.ir_type(flat, t.dtype)
   l = put(l, try iota_op(positions, q, first + l.defs.size))
   index = last(l)
-  l = put(l, try splat(Types.Values.Int(block), flat, t.dtype))
+  l = put(l, try Text.splat(Types.Values.Int(block), flat, t.dtype))
   l = try put_ir(l, "stablehlo.select", [hit, index, last(l)], [flags, positions, positions], positions)
   chosen = last(l)
-  l = put(l, try splat(Types.Values.Int(block), [], t.dtype))
+  l = put(l, try Text.splat(Types.Values.Int(block), [], t.dtype))
   l = try put_reduce(l, chosen, positions, last(l), [q], "minimum")
   if keep_dims
-    l = try put_ir(l, "stablehlo.reshape", [last(l)], [try ir_type(lead, t.dtype)], try ir_type(t.shape, t.dtype))
+    l = try put_ir(
+      l,
+      "stablehlo.reshape",
+      [last(l)],
+      [try Text.ir_type(lead, t.dtype)],
+      try Text.ir_type(t.shape, t.dtype),
+    )
   end
 
   ok(l.defs)
@@ -1964,22 +1977,22 @@ end
 
 # `0.5 x (1 + tanh(c (x + k x^3)))`, the form `Reference` computes.
 def gelu(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
-  out = try ir_type(t.shape, t.dtype)
+  out = try Text.ir_type(t.shape, t.dtype)
   l = try put_binary(Lines(first: first, defs: []), "multiply", x, x, out)
   l = try put_binary(l, "multiply", last(l), x, out)
   cube = last(l)
-  l = put(l, try fill(Reference.GELU_C, t))
+  l = put(l, try Text.fill(Reference.GELU_C, t))
   l = try put_binary(l, "multiply", last(l), cube, out)
   l = try put_binary(l, "add", x, last(l), out)
   inner = last(l)
-  l = put(l, try fill(Reference.SQRT2_OVER_PI, t))
+  l = put(l, try Text.fill(Reference.SQRT2_OVER_PI, t))
   l = try put_binary(l, "multiply", last(l), inner, out)
   l = try put_unary(l, "tanh", last(l), out)
   curve = last(l)
-  l = put(l, try fill(1.0, t))
+  l = put(l, try Text.fill(1.0, t))
   l = try put_binary(l, "add", last(l), curve, out)
   sum = last(l)
-  l = put(l, try fill(0.5, t))
+  l = put(l, try Text.fill(0.5, t))
   l = try put_binary(l, "multiply", last(l), x, out)
   l = try put_binary(l, "multiply", last(l), sum, out)
   ok(l.defs)
@@ -1989,11 +2002,11 @@ end
 # operand after a `BF16` product that answers `F32`. In `F16`, `exp(-x)` overflows below about -11.1, so the
 # sigmoid there is 0 where it is under about 1.5e-5.
 def sigmoid(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
-  out = try ir_type(t.shape, t.dtype)
+  out = try Text.ir_type(t.shape, t.dtype)
   l = try put_unary(Lines(first: first, defs: []), "negate", x, out)
   l = try put_unary(l, "exponential", last(l), out)
   falling = last(l)
-  l = put(l, try fill(1.0, t))
+  l = put(l, try Text.fill(1.0, t))
   one = last(l)
   l = try put_binary(l, "add", one, falling, out)
   l = try put_binary(l, "divide", one, last(l), out)
@@ -2003,9 +2016,16 @@ end
 def broadcast(t: Types.Tensor, from: Types.Tensor, name: String, first: Int) -> Result[List[String]]
   return ok([]) if t.shape == from.shape
   dims = ShapeRules.broadcast_dims(from.shape.size, t.shape.size)
-  x = try ir_type(from.shape, from.dtype)
+  x = try Text.ir_type(from.shape, from.dtype)
   ok([
-    try ir_op("stablehlo.broadcast_in_dim", [name], [x], try ir_type(t.shape, t.dtype), broadcast_dims(dims), first),
+    try Text.ir_op(
+      "stablehlo.broadcast_in_dim",
+      [name],
+      [x],
+      try Text.ir_type(t.shape, t.dtype),
+      broadcast_dims(dims),
+      first,
+    ),
   ])
 end
 
@@ -2019,10 +2039,17 @@ def reduction(
   first: Int,
 ) -> Result[List[String]]
   dropped = Types.reduced_shape(x.shape, axes, false)
-  l = put(Lines(first: first, defs: []), try fill_scalar(combine, x.dtype))
-  l = try put_reduce(l, name, try ir_type(x.shape, x.dtype), last(l), axes, combine)
+  l = put(Lines(first: first, defs: []), try Text.fill_scalar(combine, x.dtype))
+  l = try put_reduce(l, name, try Text.ir_type(x.shape, x.dtype), last(l), axes, combine)
   return ok(l.defs) if !keep_dims
-  l = try put_ir(l, "stablehlo.reshape", [last(l)], [try ir_type(dropped, x.dtype)], try ir_type(t.shape, t.dtype))
+  l = try put_ir(
+    l,
+    "stablehlo.reshape",
+    [last(l)],
+    [try Text.ir_type(dropped, x.dtype)],
+    try Text.ir_type(t.shape, t.dtype),
+  )
+
   ok(l.defs)
 end
 
@@ -2035,185 +2062,30 @@ def mean(
   first: Int,
 ) -> Result[List[String]]
   dropped = Types.reduced_shape(x.shape, axes, false)
-  reduced = try ir_type(dropped, x.dtype)
+  reduced = try Text.ir_type(dropped, x.dtype)
   l = Lines(first: first, defs: try reduction(t, x, name, axes, false, "add", first))
   total = last(l)
-  l = put(l, try splat(Types.Values.Float(Types.reduced_count(x.shape, axes).to_f), dropped, x.dtype))
+  l = put(l, try Text.splat(Types.Values.Float(Types.reduced_count(x.shape, axes).to_f), dropped, x.dtype))
   l = try put_binary(l, "divide", total, last(l), reduced)
   return ok(l.defs) if !keep_dims
-  l = try put_ir(l, "stablehlo.reshape", [last(l)], [reduced], try ir_type(t.shape, t.dtype))
+  l = try put_ir(l, "stablehlo.reshape", [last(l)], [reduced], try Text.ir_type(t.shape, t.dtype))
   ok(l.defs)
 end
 
 def arange(t: Types.Tensor, start: Int, step: Int, first: Int) -> Result[List[String]]
-  out = try ir_type(t.shape, t.dtype)
+  out = try Text.ir_type(t.shape, t.dtype)
   l = put(Lines(first: first, defs: []), try iota_op(out, 0, first))
   if step != 1
     counted = last(l)
-    l = put(l, try splat(Types.Values.Int(step), t.shape, t.dtype))
+    l = put(l, try Text.splat(Types.Values.Int(step), t.shape, t.dtype))
     l = try put_binary(l, "multiply", counted, last(l), out)
   end
 
   if start != 0
     scaled = last(l)
-    l = put(l, try splat(Types.Values.Int(start), t.shape, t.dtype))
+    l = put(l, try Text.splat(Types.Values.Int(start), t.shape, t.dtype))
     l = try put_binary(l, "add", scaled, last(l), out)
   end
 
   ok(l.defs)
-end
-
-def fill(x: Float, like: Types.Tensor) -> Result[String] = splat(Types.Values.Float(x), like.shape, like.dtype)
-
-def fill_scalar(combine: String, dtype: Types.Dtype) -> Result[String]
-  return splat(Types.Values.Float(0.0), [], dtype) if combine == "add"
-  constant_op(try infinity(dtype, true), try ir_type([], dtype))
-end
-
-def splat(v: Types.Values, shape: List[Int], dtype: Types.Dtype) -> Result[String]
-  constant_op(try literal(v, dtype), try ir_type(shape, dtype))
-end
-
-def constant_op(payload: String, t: IR.TensorType) -> Result[String]
-  ir_op("stablehlo.constant", [], [], t, [IR.Attribute(key: "value", value: IR.Attr.DenseLiteral(payload, t))], 0)
-end
-
-# A float literal always has its decimal point in MLIR, and a NaN or an infinity is its bit pattern.
-def literal(v: Types.Values, dtype: Types.Dtype) -> Result[String]
-  case v
-    Types.Values.Float(x) ->
-      return nan(dtype) if x != x
-      return ok(try infinity(dtype, x < 0.0)) if !Types.is_finite(x)
-      ok(decimal(x))
-    Types.Values.Int(i) -> ok(i.to_s)
-    Types.Values.Bool(b) -> ok(b.to_s)
-  end
-end
-
-def decimal(x: Float) -> String
-  text = x.to_s
-  parts = text.split("e")
-  return text if parts[0].include?(".")
-  return "#{text}.0" if parts.size == 1
-  "#{parts[0]}.0e#{parts[1]}"
-end
-
-def nan(dtype: Types.Dtype) -> Result[String]
-  case dtype
-    Types.Dtype.F32 -> ok("0x7FC00000")
-    Types.Dtype.F16 -> ok("0x7E00")
-    Types.Dtype.BF16 -> ok("0x7FC0")
-    Types.Dtype.F8E4M3 -> ok("0x7C")
-    Types.Dtype.F64 -> ok("0x7FF8000000000000")
-    _ -> error("#{Types.dtype_name(dtype)} has no NaN")
-  end
-end
-
-def infinity(dtype: Types.Dtype, negative: Bool) -> Result[String]
-  case dtype
-    Types.Dtype.F32 -> ok(sign(negative, "0xFF800000", "0x7F800000"))
-    Types.Dtype.F16 -> ok(sign(negative, "0xFC00", "0x7C00"))
-    Types.Dtype.BF16 -> ok(sign(negative, "0xFF80", "0x7F80"))
-    Types.Dtype.F8E4M3 -> ok(sign(negative, "0xF8", "0x78"))
-    Types.Dtype.F64 -> ok(sign(negative, "0xFFF0000000000000", "0x7FF0000000000000"))
-    _ -> error("#{Types.dtype_name(dtype)} has no infinity")
-  end
-end
-
-def sign(negative: Bool, minus: String, plus: String) -> String
-  return minus if negative
-  plus
-end
-
-# `Bool` is a one-bit unsigned integer to `compare`.
-def compare_type(dtype: Types.Dtype) -> String
-  case dtype
-    Types.Dtype.F8E4M3 -> "FLOAT"
-    Types.Dtype.F32 -> "FLOAT"
-    Types.Dtype.F16 -> "FLOAT"
-    Types.Dtype.BF16 -> "FLOAT"
-    Types.Dtype.F64 -> "FLOAT"
-    Types.Dtype.Q8_0 -> "FLOAT"
-    Types.Dtype.Q4_K -> "FLOAT"
-    Types.Dtype.Q6_K -> "FLOAT"
-    Types.Dtype.I8 -> "SIGNED"
-    Types.Dtype.I16 -> "SIGNED"
-    Types.Dtype.I32 -> "SIGNED"
-    Types.Dtype.I64 -> "SIGNED"
-    Types.Dtype.U8 -> "UNSIGNED"
-    Types.Dtype.Bool -> "UNSIGNED"
-  end
-end
-
-def signature(args: List[Types.Tensor], out: String) -> Result[String]
-  types = try types_of(args)
-  ok("(#{types.join(", ")}) -> #{out}")
-end
-
-def types_of(ts: List[Types.Tensor]) -> Result[List[String]]
-  out: List[String] = []
-  for t in ts
-    out = out.push(try type_of(t))
-  end
-
-  ok(out)
-end
-
-def type_of(t: Types.Tensor) -> Result[String] = tensor_type(t.shape, t.dtype)
-
-def tensor_type(shape: List[Int], dtype: Types.Dtype) -> Result[String] = ok(IR.show_type(try ir_type(shape, dtype)))
-
-def ints(xs: List[Int]) -> String = "[#{xs.map { |x| x.to_s }.join(", ")}]"
-
-## The devices a program over arguments that lie as `lies` is split over: none when no argument is split, else those of
-## the split ones, which every argument must lie over.
-def mesh_of(lies: List[Optional[Types.Split]]) -> Result[List[Types.Device]]
-  mesh: List[Types.Device] = []
-  for l in lies
-    case l
-      some(s) ->
-        if mesh.empty?
-          mesh = s.devices
-        elsif s.devices != mesh
-          return error("emit: the split arguments lie over different devices")
-        end
-
-      none -> nil
-    end
-  end
-
-  return ok(mesh) if mesh.empty?
-  for i in 0...lies.size
-    return error("emit: argument #{i} is on one device, the others are split: split it too") if lies[i].none?
-  end
-
-  ok(mesh)
-end
-
-## The split of a constant: that of a split XLA tensor, none for any other.
-def split_of(t: Types.Tensor) -> Optional[Types.Split]
-  case t.handle
-    Types.Handle.XlaSplit(p) -> some(p.split)
-    _ -> none
-  end
-end
-
-## Shardy's annotation of a tensor of rank `rank` split along `axis` over the mesh, or whole on each device.
-def sharding(axis: Optional[Int], rank: Int) -> String = "sdy.sharding = #sdy.sharding<#{lie(axis, rank)}>"
-
-## The mesh and the dimensions of that annotation: `@mesh, [{}, {"m"}]`.
-def lie(axis: Optional[Int], rank: Int) -> String
-  dims = (0...rank).map { |d| if_split(axis, d) }
-  "@mesh, [#{dims.join(", ")}]"
-end
-
-def if_split(axis: Optional[Int], d: Int) -> String
-  return "{\"m\"}" if axis == some(d)
-  "{}"
-end
-
-## ` {a, b}` for the attributes `attrs`, or nothing for none.
-def attributes(attrs: List[String]) -> String
-  return "" if attrs.empty?
-  " {#{attrs.join(", ")}}"
 end
