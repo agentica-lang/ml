@@ -12,6 +12,8 @@ import Api from "../src/api"
 import Qwen3Inference from "../src/qwen3_inference"
 import CompileCache from "../src/compile_cache"
 import CompletionStream from "../src/completion_stream"
+import C from "clock_support"
+import Replicas from "replicas_support"
 import Server from "../src/server"
 import ReplicaRuntime from "../src/replica_runtime"
 import WarmupCoord from "../src/warmup_coord"
@@ -720,10 +722,14 @@ end
 ## stream or leaking queue capacity, and the next request uses the freed slot.
 def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
   limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10)
-  with_running(limits) do |live, _serving|
+  clock = try C.fake()
+  with_paced(limits, some(C.pace(clock))) do |live, serving|
     stream_a = try open_stream(live, "hi", 7)
     first_a = try read_until_content(stream_a, 1)
-    response_b = try post(live, request_body("hi", 2))
+    posted = Task.spawn do post(live, request_body("hi", 2)) end
+    try Replicas.waiting(serving, 1)
+    try C.advance(clock, 10)
+    response_b = try Task.await(posted)
     try Test.eq(response_b.status, 503)
     text_b = try HTTP.text(response_b.body, response_b.headers)
     try Test.assert(text_b.include?("queue wait expired"), "503 body #{text_b} did not mention queue wait expired")
@@ -895,8 +901,17 @@ end
 # The running server with `limits` instead of the defaults, and its scheduler: the body reads `Serving.stats` while the
 # run is idle, before the stop ends it.
 def with_running(limits: Serving.Limits, body: Fn[Live, Serving.Server, Result[Void]]) -> Result[Void]
+  with_paced(limits, none, body)
+end
+
+# `with_running` over the schedulers of `pace`.
+def with_paced(
+  limits: Serving.Limits,
+  pace: Optional[Serving.Pace],
+  body: Fn[Live, Serving.Server, Result[Void]],
+) -> Result[Void]
   with_chat do |dir|
-    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits)
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, pace: pace)
     result = body.call(Live(dir: dir, port: Server.local_port(running)), running.replicas[0].serving)
     try Server.stop(running)
     result

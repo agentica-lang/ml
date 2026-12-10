@@ -57,10 +57,10 @@ def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: Servin
 end
 
 ## Fails waiting requests whose queue deadline has passed before admission, freeing their pending slots.
-def expire(st: State) -> State
+def expire(a: Args, st: State) -> State
   return st if st.pending.empty?
 
-  now = Time.monotonic_ms()
+  now = a.now.call()
   kept: List[Queued] = []
   expired = 0
   for q in st.pending
@@ -83,7 +83,7 @@ def admit(a: Args, st: State) -> State
   active = st.active
   pending = st.pending
   stats = st.stats
-  now = Time.monotonic_ms()
+  now = a.now.call()
   while active.size < a.limits.max_active
     break if pending.empty?
 
@@ -172,7 +172,7 @@ def requested(
     return State(active: active, pending: pending, stopped: stopped, stats: next_stats)
   end
 
-  now = Time.monotonic_ms()
+  now = a.now.call()
   started = s.submitted_ms
   if started < 0
     started = now

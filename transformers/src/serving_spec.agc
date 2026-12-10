@@ -264,7 +264,7 @@ def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: ServingSta
   )
 
   before = counted_before(a)
-  t0 = Time.monotonic_ms()
+  t0 = a.now.call()
   stepped = Speculative.drafting_step(
     Generate.core(a.g),
     Generate.core(d.generator),
@@ -284,7 +284,7 @@ def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: ServingSta
   end
 
   after = stepped.unwrap!
-  t1 = Time.monotonic_ms()
+  t1 = a.now.call()
   given = after.out.drop(r.ids.size)
   next_stats = stats.with(
     decode_steps: stats.decode_steps + after.steps,

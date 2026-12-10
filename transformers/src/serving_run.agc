@@ -59,6 +59,12 @@ struct Limits
   debug: Bool = false
 end
 
+## What a caller may replace in a run, for a test: `clock` reads the time the scheduler (its queue deadlines, its step
+## timings and `submit`'s stamp) works by, in ms, as `Time.monotonic_ms` does when it is `none`.
+struct Pace
+  clock: Optional[Fn[Int]] = none
+end
+
 ## A draft model of the run (ml#603): a second generator of the same token ids, with a cache of its own per sequence,
 ## and the policy that picks its draft length (`SpecPolicy`). `start` lends it to the scheduler task with the target's.
 struct Draft
@@ -132,6 +138,8 @@ struct Args
   prepared: Channel[String]
   ## The draft model of the run (`start`), none without one.
   draft: Optional[Draft] = none
+  ## The time the run works by (`Pace.clock`, else `Time.monotonic_ms`).
+  now: Fn[Int]
 end
 
 ## A live sequence: what it asked, the cache after its last step (empty over a pool), its table of the pool (empty

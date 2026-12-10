@@ -5,6 +5,7 @@
 
 import Server from "../src/server"
 import ReplicaRuntime from "../src/replica_runtime"
+import C from "clock_support"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
@@ -17,7 +18,9 @@ WARM = 32
 def test_replicas_warm_at_once_and_serve_without_compiling() -> Result[Void]
   return ok() if !try two_devices()
   Replicas.with_chat do |dir|
-    with_server("#{dir}/chat", some(false)) do |running|
+    # a clock that counts its reads: the warm-ups' stamps are ticks, ordered by what happened, not by how fast
+    ticks = try C.fake(0, 1)
+    with_server("#{dir}/chat", some(false), WARM, some(C.pace(ticks))) do |running|
       first = running.replicas[0].warmup
       second = running.replicas[1].warmup
       try Test.assert(
@@ -145,6 +148,7 @@ def with_server(
   dir: String,
   on_demand: Optional[Bool],
   warm: Int = WARM,
+  pace: Optional[Serving.Pace] = none,
   body: Fn[Server.Running, Result[Void]],
 ) -> Result[Void]
   limits = Serving.Limits(max_active: 4, max_batch: 2, max_pending: 4)
@@ -158,6 +162,7 @@ def with_server(
     ReplicaRuntime.xla_backends(),
     warm: warm,
     compile_on_demand: on_demand,
+    pace: pace,
   )
 
   result = body.call(running)

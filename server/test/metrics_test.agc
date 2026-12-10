@@ -2,6 +2,8 @@
 ## across completion, queue expiration, and client disconnect, and non-blocking reads after `Server.stop`. Run from
 ## `server/`.
 
+import C from "clock_support"
+import Replicas from "replicas_support"
 import Server from "../src/server"
 import Serving from "pkg/transformers/serving"
 import HTTP from "std/http"
@@ -60,17 +62,23 @@ end
 def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result[Void]
   with_chat do |dir|
     limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10)
-    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits)
+    clock = try C.fake()
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, pace: some(C.pace(clock)))
     port = Server.local_port(running)
 
     stream_a = try open_stream(port, "hi", 5)
     first_a = try read_until_content(stream_a, 1)
-    response_b = try HTTP.post_response(
-      "http://127.0.0.1:#{port}/v1/chat/completions",
-      request_body("hi", 1).bytes,
-      [HTTP.Header(name: "Content-Type", value: "application/json")],
-    )
+    posted = Task.spawn do
+      HTTP.post_response(
+        "http://127.0.0.1:#{port}/v1/chat/completions",
+        request_body("hi", 1).bytes,
+        [HTTP.Header(name: "Content-Type", value: "application/json")],
+      )
+    end
 
+    try Replicas.waiting(running.replicas[0].serving, 1)
+    try C.advance(clock, 10)
+    response_b = try Task.await(posted)
     try Test.eq(response_b.status, 503)
     rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
     try Task.await(stream_a.done)

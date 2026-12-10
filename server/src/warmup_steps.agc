@@ -17,7 +17,7 @@ struct Warmup
   compiles: Int
   ## The plans that `--warm-context` compiled besides those of `widths` (`warm_grouped`), 0 without it.
   context_compiles: Int = 0
-  ## When the warm-up of the replica began and ended (`Time.monotonic_ms`): the replicas warm at once.
+  ## When the warm-up of the replica began and ended (the clock of the run, `Serving.clock`): the replicas warm at once.
   began_ms: Int = 0
   ended_ms: Int = 0
 end

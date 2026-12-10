@@ -52,6 +52,8 @@ struct Opened
   model: Qwen3.Qwen3
   generator: Generate.Generator
   backend: Tensor.Backend
+  ## The clock of the warm-up (`Serving.clock`).
+  pace: Optional[Serving.Pace] = none
 end
 
 ## A draft model to warm beside its target (ml#603): its model and generator, and its policy, which says what a draft
@@ -82,7 +84,8 @@ def warmed_into(
   at_once: Int = 1,
   draft: Optional[WarmDraft] = none,
 ) -> Result[Void]
-  began = Time.monotonic_ms
+  now = Serving.clock(o.pace)
+  began = now.call()
   before = Generate.counters(o.generator)
   w = case meeting
     some(m) -> try warm_grouped(o, limits, warm, i, m, at_once, draft)
@@ -108,7 +111,7 @@ def warmed_into(
       try warmup(o.generator, limits, i % 2 == 1)
   end
 
-  ended = Time.monotonic_ms
+  ended = now.call()
   after = Generate.counters(o.generator)
   puts(
     "warmed #{o.backend}: plans=#{after.compiles - before.compiles} compile_ms=#{after.compile_ms - before.compile_ms} wall_ms=#{ended - began}",
@@ -248,7 +251,8 @@ end
 ## jobs. The compiles are logged in one line, not counted.
 def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> Void
   return if at_once < 2 or jobs.size < 2 or !Generate.shape_plans?(o.generator)
-  began = Time.monotonic_ms
+  now = Serving.clock(o.pace)
+  began = now.call()
   done = Task.map(jobs, at_once, MEET_MS) do |job|
     g = try Generate.open(o.model, o.generator.usable, o.generator.kv)
     ran = precompile_job(g, job)
@@ -261,9 +265,7 @@ def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) ->
     IO.warn("precompiling #{device}: #{label(jobs[k])}: #{done[k].message}")
   end
 
-  puts(
-    "precompiled #{device}: jobs=#{jobs.size} failed=#{failed.size} tasks=#{at_once} wall_ms=#{Time.monotonic_ms - began}",
-  )
+  puts("precompiled #{device}: jobs=#{jobs.size} failed=#{failed.size} tasks=#{at_once} wall_ms=#{now.call() - began}")
 
   IO.flush()
 end
