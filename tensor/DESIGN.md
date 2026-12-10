@@ -1139,7 +1139,7 @@ The price:
   gives (a NaN): the reference refuses these with an error, and only the index
   of a `gather` or a `scatter_add` is checked (`checked`). The backward rules
   of `pow`, `clamp`, `batch_matmul` and `to_dtype` do not exist yet
-  (`trace.agc`), so a gradient does not pass through them on any backend; the
+  (`grad_rules.agc`), so a gradient does not pass through them on any backend; the
   backward of `attention` is written with `batch_matmul`, which it uses forward
   only. The quantized dtypes have no MLIR element type; `Bool` is `i1`, `U8` is
   `ui8`.

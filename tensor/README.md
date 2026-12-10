@@ -31,6 +31,8 @@ answers whether this machine has it, and the dispatch arm answers
   shapes, and run it many times.
   `src/graph.agc` is the recording side the `Trace` arms call; it also holds the shared graph analysis (`walk`, the
   in-place donors) that `lower`, `stablehlo` and `trace` use.
+- `src/trace_eval.agc` — runs a traced graph on a backend node by node through the public API (`Trace.evaluate`);
+  `src/trace_diff.agc` — `Trace.diff`, the first node where two backends disagree.
 - `src/grad_rules.agc` — the backward rule of each op (`vjp`), built with `Tensor.*` on traced tensors; `Trace.gradients`
   calls it.
 - `src/stablehlo.agc` — `Trace.stablehlo`: the traced graph as StableHLO text for XLA and IREE; the goldens are
