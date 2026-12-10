@@ -63,14 +63,15 @@ import {
   State,
   Submit,
   COMMAND_WAIT_MS,
+  bucket,
   draft_ended,
+  graph_width,
+  opened_slots,
   sampled?,
+  step_width,
 } from "serving_run"
-import {admit, expire, given_back, halt, ingest} from "serving_admission"
-import {
-  bucket, counted_before, fail_row, graph_width, lost, noted, note, opened_slots, reclaim, settle_row,
-  slot_lane_closed, step_width,
-} from "serving_settle"
+import {admit, expire, halt, ingest} from "serving_admission"
+import {counted_before, fail_row, lost, noted, note, reclaim, settle_row, slot_lane_closed} from "serving_settle"
 import ServingSettle from "serving_settle"
 import ServingRun from "serving_run"
 import ServingStats from "serving_stats"
@@ -155,7 +156,7 @@ def start(
     try prepared.send("", COMMAND_WAIT_MS)
   end
 
-  # a bad `AGENTICA_ML_LANE_DEPTH` fails the start, as it fails `generate`, where lanes run
+  # a bad `AGENTICA_ML_LANE_DEPTH`, as the generator read it when it opened, fails the start, as it fails `generate`
   depth = limits.lane_depth
   if depth == 0 and Generate.lanes?(g)
     depth = try Stepping.lane_depth(g.switches.lane_depth.to_result("unset"))

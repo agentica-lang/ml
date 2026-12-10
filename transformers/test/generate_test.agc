@@ -2008,7 +2008,7 @@ def test_an_xla_lane_gives_the_ids_of_the_waiting_loop_at_each_depth() -> Result
 end
 
 ## A generator keeps the switches it read when it opened, and a copy with others obeys them with no environment: no
-## lane when `lane` is off, and the error of a depth that is not a positive integer when a lane runs.
+## lane when `lane` is off, and the error of a depth that is not a positive integer when a lane runs or a server starts.
 def test_a_generator_obeys_the_switches_it_holds() -> Result[Void]
   with_peer do |dir|
     for backend in try S.xla_backends()
@@ -2022,6 +2022,9 @@ def test_a_generator_obeys_the_switches_it_holds() -> Result[Void]
       got = Generate.generate(bad, [1, 5, 2], 4)
       try Test.error?(got)
       try Test.assert(got.message.include?("AGENTICA_ML_LANE_DEPTH"), got.message)
+      refused = Serving.start(bad, Serving.Limits())
+      try Test.error?(refused)
+      try Test.assert(refused.message.include?("AGENTICA_ML_LANE_DEPTH"), refused.message)
       Generate.close(g)
       Qwen3.close_model(m)
     end

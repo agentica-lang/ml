@@ -8,7 +8,8 @@ import {given_back} from "serving_admission"
 import ServingStats from "serving_stats"
 import Stepping from "stepping"
 import {
-  Args, COMMAND_WAIT_MS, Cause, Ended, Event, Live, Moved, Settled, State, draft_ended, release, sampled?,
+  Args, COMMAND_WAIT_MS, Cause, Ended, Event, Live, Moved, Settled, State, draft_ended, opened_slots, release,
+  sampled?, step_width,
 } from "serving_run"
 
 ## How many of the last step times the p50 and p95 of `Stats` come from.
@@ -100,12 +101,6 @@ def lost(a: Args, st: State, why: String) -> State
         broken: some("serving: the pool is lost: #{e.message}"),
       )
   end
-end
-
-## The empty slot cache of a run that is `slotted?` (`batch_width` slots of `Limits.slot_room` rows), none otherwise.
-def opened_slots(a: Args) -> Result[Optional[Generate.Slots]]
-  return ok(none) if !a.slotted
-  ok(some(try Generate.open_slots(a.batch_width, a.limits.slot_room)))
 end
 
 ## Settles the row `r` at `i` with the pick `k` of the step `m`: a stop id ends the sequence without ever becoming a
@@ -237,30 +232,6 @@ end
 def fail_row(r: Live, message: String, i: Int, active: List[Live]) -> List[Live]
   _ = r.want.reply.send(Event.Failed(stepped_cause(message), message), 0)
   active.take(i) + active.drop(i + 1)
-end
-
-## The rows of the graph of the step `m` of `n` rows: its own width over slots, else `graph_width`.
-def step_width(a: Args, m: Moved, n: Int) -> Int
-  return m.width if m.width > 0
-  graph_width(a, n)
-end
-
-## The rows of the graph that `n` rows of a contiguous-cache batch take: `bucket` where the backend pads its batches
-## (`Generate.buckets?`), else `n`.
-def graph_width(a: Args, n: Int) -> Int
-  return n if not Generate.buckets?(a.g)
-  bucket(n, a.batch_width)
-end
-
-## The width of the batch graph that `n` decode-ready rows take: the next power of two, at most `widest` (the batch
-## width of the run), so that the plans of a run are one per bucket and room.
-def bucket(n: Int, widest: Int) -> Int
-  w = 1
-  while w < n
-    w *= 2
-  end
-
-  [w, [widest, n].max.unwrap!].min.unwrap!
 end
 
 ## The `StepNote` of a step of `kind` over `rows` that moved them as `m`. Over a pool the KV room of a row is the

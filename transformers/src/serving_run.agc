@@ -1,6 +1,6 @@
 ## The types a scheduler run is made of and the few functions that read them: the limits of a run, what a request hears
 ## and says (`Event`, `Submit`, `Command`), and the state the scheduler task keeps (`Args`, `Live`, `State` and the
-## values a step hands back). `serving.agc` re-exports the public ones and holds the scheduler; the modules that split
+## values a step hands back), with the slot cache and the graph widths a run takes (`opened_slots`, `bucket`). `serving.agc` re-exports the public ones and holds the scheduler; the modules that split
 ## it import these. No scheduler code lives here; the helpers call only `Generate`.
 
 import Generate from "generate"
@@ -45,8 +45,9 @@ struct Limits
   ## grows them as the sequences do.
   slot_room: Int = 0
   ## How many steps a lane keeps in flight (a lone sequence's, `laned_start`, or the slots', `slot_laned`): 0 takes
-  ## `AGENTICA_ML_LANE_DEPTH`, 2 when it is not set. A depth at or above the ids a sequence still needs issues every step
-  ## at once, and then a lone sequence's lane cannot be handed back (`Generate.lane_suspendable?`).
+  ## the depth the generator read from `AGENTICA_ML_LANE_DEPTH` when it opened, 2 when it was not set. A depth at or
+  ## above the ids a sequence still needs issues every step at once, and then a lone sequence's lane cannot be handed
+  ## back (`Generate.lane_suspendable?`).
   lane_depth: Int = 0
   ## One line per step on standard output (`step_line`): what ran, on which device, and where its time went.
   debug: Bool = false
@@ -118,7 +119,7 @@ struct Args
   ## The decode steps of a slotted run (`slotted`) keep their state on the device and their steps in flight in a slot
   ## lane (`slot_laned`): the backend has lanes.
   slot_lane: Bool = false
-  ## How many steps a lane keeps in flight (`Limits.lane_depth`, else the variable), checked by `start`.
+  ## How many steps a lane keeps in flight (`Limits.lane_depth`, else the one the generator read when it opened), checked by `start`.
   lane_depth: Int = 2
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
   prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none
@@ -272,4 +273,34 @@ def drawing?(s: Submit) -> Bool
     some(drawing) -> drawing.temperature > 0.0
     none -> false
   end
+end
+
+## The empty slot cache of a run that is `slotted?` (`batch_width` slots of `Limits.slot_room` rows), none otherwise.
+def opened_slots(a: Args) -> Result[Optional[Generate.Slots]]
+  return ok(none) if !a.slotted
+  ok(some(try Generate.open_slots(a.batch_width, a.limits.slot_room)))
+end
+
+## The rows of the graph of the step `m` of `n` rows: its own width over slots, else `graph_width`.
+def step_width(a: Args, m: Moved, n: Int) -> Int
+  return m.width if m.width > 0
+  graph_width(a, n)
+end
+
+## The rows of the graph that `n` rows of a contiguous-cache batch take: `bucket` where the backend pads its batches
+## (`Generate.buckets?`), else `n`.
+def graph_width(a: Args, n: Int) -> Int
+  return n if not Generate.buckets?(a.g)
+  bucket(n, a.batch_width)
+end
+
+## The width of the batch graph that `n` decode-ready rows take: the next power of two, at most `widest` (the batch
+## width of the run), so that the plans of a run are one per bucket and room.
+def bucket(n: Int, widest: Int) -> Int
+  w = 1
+  while w < n
+    w *= 2
+  end
+
+  [w, [widest, n].max.unwrap!].min.unwrap!
 end
