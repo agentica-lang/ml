@@ -7,67 +7,25 @@
 ## (`mel.agc`), the encoder and greedy decoding (`greedy.agc`) on audio of any
 ## length, in windows of 30 s that seek. Inference only. On `Ggml` each stage
 ## and each step is one compiled graph of the model's tensors as trace
-## constants.
+## constants. `Config`, `Model` and `load` are defined in `model.agc` and
+## exported here.
 
 import Greedy from "greedy"
-import Hub from "pkg/hub/hub"
-import Load from "pkg/hub/load"
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
 import Mel from "mel"
+import Whisper from "model"
 import Tensor from "pkg/tensor/tensor"
 import Tokenizer from "tokenizer"
 import Trace from "pkg/tensor/trace"
 
-## Whisper's layer norms use PyTorch's default.
-EPS = 0.00001
-
-## The prefix of every tensor `WhisperForConditionalGeneration` stores.
-PREFIX = "model."
-
-## The fields of Hugging Face's `config.json` the forward needs.
-struct Config
-  d_model: Int
-  encoder_layers: Int
-  decoder_layers: Int
-  encoder_attention_heads: Int
-  decoder_attention_heads: Int
-  num_mel_bins: Int
-  vocab_size: Int
-  max_source_positions: Int
-  max_target_positions: Int
-  ## The ids greedy decoding never emits, and those it does not emit first;
-  ## `Greedy.rules` has the defaults.
-  suppress_tokens: Optional[List[Int]] = none
-  begin_suppress_tokens: Optional[List[Int]] = none
-  ## `gelu` (the exact form, as Whisper's checkpoints say) or `gelu_new` (the
-  ## tanh approximation).
-  activation_function: String = "gelu"
-end
-
-struct Model
-  config: Config
-  ## The GELU of `config.activation_function`, in the conv stem and the MLPs.
-  activation: Nn.Activation
-  conv1: Nn.Conv1d
-  conv2: Nn.Conv1d
-  encoder_positions: Nn.Embedding
-  encoder: List[Nn.EncoderBlock]
-  encoder_norm: Nn.LayerNorm
-  tokens: Nn.Embedding
-  decoder_positions: Nn.Embedding
-  decoder: List[Nn.DecoderBlock]
-  decoder_norm: Nn.LayerNorm
-  ## The output projection, tied to `tokens`: its table as `[out, in]`, no bias.
-  logits: Nn.Dense
-  ## The compiled functions of this model that its transcriptions share (`planned`): a channel of one value, the map,
-  ## which a task takes to read or change it and puts back at once.
-  plans: Channel[Map[String, Trace.Compiled]]
-  ## On `Ggml`, the compiled log-mel graph (`compile_mel`), made once by `load`: its constants and its pin belong to the
-  ## task that opened the model. A plain field and not an entry of `plans`, because a lost map would lose a plan that
-  ## no transcription's task can build again.
-  mel: Optional[Trace.Compiled] = none
-end
+export Whisper.EPS
+export Whisper.PREFIX
+export Whisper.Config
+export Whisper.Model
+export Whisper.config
+export Whisper.open
+export Whisper.load
 
 ## One attention's keys and values, `[1, keys, d_model]` each: `keys` is the
 ## tokens so far, or on `Ggml` the cache's padded capacity.
@@ -188,82 +146,11 @@ struct Transcript
   truncated: Bool = false
 end
 
-## Hugging Face's `config.json` at `path`.
-def config(path: String) -> Result[Config] = within(path, JSON.decode(try File.read_text(path), Config))
-
-## The checkpoint at `path` (a `.safetensors` file or the `.index.json` of a
-## sharded one) with the `config.json` of its folder.
-def open(path: String, backend: Tensor.Backend, weights: Tensor.Dtype = Tensor.Dtype.F32) -> Result[Model]
-  parts = path.split("/")
-  config_path = parts.take(parts.size - 1).push("config.json").join("/")
-  load(try Hub.open(path), try config(config_path), backend, weights)
-end
-
-## The model from an open checkpoint, its shapes checked against `config`.
-def load(
-  c: Hub.Checkpoint,
-  config: Config,
-  backend: Tensor.Backend,
-  weights: Tensor.Dtype = Tensor.Dtype.F32,
-) -> Result[Model]
-  e = "#{PREFIX}encoder."
-  d = "#{PREFIX}decoder."
-  width = config.d_model
-  activation = try activation_of(config.activation_function)
-  try expect_heads("encoder", width, config.encoder_attention_heads)
-  try expect_heads("decoder", width, config.decoder_attention_heads)
-  conv1 = try Load.conv1d(c, "#{e}conv1", 1, 1, backend)
-  try expect_shape("#{e}conv1.weight", conv1.weight, [width, config.num_mel_bins, 3])
-  conv2 = try Load.conv1d(c, "#{e}conv2", 2, 1, backend)
-  try expect_shape("#{e}conv2.weight", conv2.weight, [width, width, 3])
-  encoder_positions = try Load.embedding(c, "#{e}embed_positions.weight", backend)
-  try expect_shape("#{e}embed_positions.weight", encoder_positions.table, [config.max_source_positions, width])
-  tokens = try Load.embedding(c, "#{d}embed_tokens.weight", backend, weights)
-  try expect_shape("#{d}embed_tokens.weight", tokens.table, [config.vocab_size, width])
-  decoder_positions = try Load.embedding(c, "#{d}embed_positions.weight", backend)
-  try expect_shape("#{d}embed_positions.weight", decoder_positions.table, [config.max_target_positions, width])
-
-  encoder: List[Nn.EncoderBlock] = []
-  for i in 0...config.encoder_layers
-    names = encoder_names("#{e}layers.#{i}.")
-    encoder = encoder.push(
-      try Load.encoder_block(c, names, config.encoder_attention_heads, activation, EPS, backend, weights),
-    )
-  end
-
-  decoder: List[Nn.DecoderBlock] = []
-  for i in 0...config.decoder_layers
-    names = decoder_names("#{d}layers.#{i}.")
-    decoder = decoder.push(
-      try Load.decoder_block(c, names, config.decoder_attention_heads, activation, EPS, backend, weights),
-    )
-  end
-
-  m = Model(
-    config: config,
-    activation: activation,
-    conv1: conv1,
-    conv2: conv2,
-    encoder_positions: encoder_positions,
-    encoder: encoder,
-    encoder_norm: try Load.layer_norm(c, "#{e}layer_norm", EPS, backend),
-    tokens: tokens,
-    decoder_positions: decoder_positions,
-    decoder: decoder,
-    decoder_norm: try Load.layer_norm(c, "#{d}layer_norm", EPS, backend),
-    logits: Nn.Dense(w: tokens.table, b: none, out_in: true),
-    plans: try shared_plans(),
-    mel: try compile_mel(config, backend),
-  )
-
-  ok(m)
-end
-
 ## The log-mel features of `pcm` as `[1, num_mel_bins, frames]` on the model's backend (`Mel.features`), which the
 ## caller closes. On `Ggml` they run the graph that `load` compiled; on XLA
 ## they trace the graph for each call, on libtorch they run its ops, and on
 ## `Reference` the exact CPU implementation.
-def features(m: Model, pcm: List[Float32], frames: Int) -> Result[Tensor.Tensor]
+def features(m: Whisper.Model, pcm: List[Float32], frames: Int) -> Result[Tensor.Tensor]
   Mel.features(pcm, m.config.num_mel_bins, frames, Tensor.backend(m.tokens.table), m.mel)
 end
 
@@ -271,7 +158,7 @@ end
 ## `[batch, num_mel_bins, frames]`: two gelu convolutions (the second halves
 ## the frames), the positional table, the blocks and a final layer norm.
 ## `ceil(frames / 2)` may not pass `max_source_positions`.
-def encode(m: Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
+def encode(m: Whisper.Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
   shape = Tensor.shape(mel)
   if shape.size != 3 or shape[1] != m.config.num_mel_bins
     return error("encode needs [batch, #{m.config.num_mel_bins}, frames], got #{shape}")
@@ -283,7 +170,7 @@ def encode(m: Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
   blocks: Optional[Trace.Compiled] = none
   for i in 0...m.encoder.size
     fresh = h
-    if compiled(Tensor.backend(h))
+    if Whisper.compiled(Tensor.backend(h))
       # The blocks have one shape: the weights are inputs, so one traced and
       # planned graph runs every block.
       if i == 0
@@ -306,14 +193,14 @@ def encode(m: Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
           return error(e)
       end
     else
-      fresh = try staged(m, h, ->(model: Model, x: Tensor.Tensor) { Nn.encoder_block(model.encoder[i], x) })
+      fresh = try staged(m, h, ->(model: Whisper.Model, x: Tensor.Tensor) { Nn.encoder_block(model.encoder[i], x) })
     end
 
     close([h])
     h = fresh
   end
 
-  normed = staged(m, h, ->(model: Model, x: Tensor.Tensor) { Nn.layer_norm(model.encoder_norm, x) })
+  normed = staged(m, h, ->(model: Whisper.Model, x: Tensor.Tensor) { Nn.layer_norm(model.encoder_norm, x) })
   close([h])
   case blocks
     some(b) -> Trace.close(b)
@@ -326,7 +213,7 @@ end
 ## The logits `[batch, t, vocab_size]` of the integer token ids `[batch, t]`
 ## over `audio`, the output of `encode`. Every position is recomputed: no KV
 ## cache. `t` may not pass `max_target_positions`.
-def decode(m: Model, tokens: Tensor.Tensor, audio: Tensor.Tensor) -> Result[Tensor.Tensor]
+def decode(m: Whisper.Model, tokens: Tensor.Tensor, audio: Tensor.Tensor) -> Result[Tensor.Tensor]
   shape = Tensor.shape(tokens)
   return error("decode needs token ids [batch, t], got #{shape}") if shape.size != 2
   heard = Tensor.shape(audio)
@@ -347,7 +234,7 @@ end
 ## and the log-mel plan with its constants. Nothing may use `m` afterwards, nor a cache made from it: a call that does
 ## is an error, never a read of freed memory. The other compiled functions `m` shares are not closed (their pins belong
 ## to the tasks that compiled them).
-def close_model(m: Model) -> Void
+def close_model(m: Whisper.Model) -> Void
   case m.mel
     some(plan) -> Trace.close_constants(plan)
     none -> nil
@@ -358,7 +245,7 @@ end
 
 ## The empty cache over `audio`, the `[1, frames, d_model]` output of
 ## `encode`: the cross-attention keys and values of every decoder block.
-def listen(m: Model, audio: Tensor.Tensor) -> Result[Cache]
+def listen(m: Whisper.Model, audio: Tensor.Tensor) -> Result[Cache]
   heard = Tensor.shape(audio)
   if heard.size != 3 or heard[0] != 1 or heard[2] != m.config.d_model
     return error("listen needs audio [1, frames, #{m.config.d_model}] from encode, got #{heard}")
@@ -366,7 +253,7 @@ def listen(m: Model, audio: Tensor.Tensor) -> Result[Cache]
 
   cross: List[Heard] = []
   for i in 0...m.decoder.size
-    case run(m, [audio], ->(model: Model, xs: List[Tensor.Tensor]) { split_heads(model.decoder[i], xs[0]) })
+    case run(m, [audio], ->(model: Whisper.Model, xs: List[Tensor.Tensor]) { split_heads(model.decoder[i], xs[0]) })
       ok(kv) -> cross = cross.push(Heard(key: kv[0], value: kv[1]))
       error(e) ->
         close(cross.flat_map { |h| [h.key, h.value] })
@@ -386,10 +273,10 @@ end
 ## `spare` are the keys and values (`kept`) of a cache the caller is done with, that the step takes over: on `Ggml`, when
 ## they have the shape of the new ones, it writes them there instead of making new tensors, and otherwise it closes
 ## them. They must not be part of `cache`.
-def step(m: Model, cache: Cache, ids: List[Int], spare: List[Tensor.Tensor] = []) -> Result[Stepped]
+def step(m: Whisper.Model, cache: Cache, ids: List[Int], spare: List[Tensor.Tensor] = []) -> Result[Stepped]
   try guard(checked(m, cache, ids), spare)
   backend = Tensor.backend(m.tokens.table)
-  if compiled(backend)
+  if Whisper.compiled(backend)
     a = try advance(m, cache, ids, none, spare, none)
     read = System.Profile.measure("ml.readback") do floats(a.first) end
     close([a.first])
@@ -424,7 +311,7 @@ end
 ## not the logits. With `stamps` the timestamp rules are applied too (`Greedy.allowed` with `timestamps`), in the graph.
 ## `spare` is as for `step`.
 def step_pick(
-  m: Model,
+  m: Whisper.Model,
   cache: Cache,
   ids: List[Int],
   mask: Tensor.Tensor,
@@ -453,7 +340,7 @@ def step_pick(
     none -> nil
   end
 
-  if compiled(backend)
+  if Whisper.compiled(backend)
     a = try advance(m, cache, ids, some(mask), spare, stamps)
     read = System.Profile.measure("ml.readback") do floats(a.first) end
     close([a.first])
@@ -503,7 +390,7 @@ end
 ## decoded alone, with no previous text in its prompt, and the language is the
 ## one of the first window. It needs `options.timestamps`.
 def transcribe(
-  m: Model,
+  m: Whisper.Model,
   tok: Tokenizer.Tokenizer,
   pcm: List[Float32],
   options: Options = Options(),
@@ -660,29 +547,10 @@ struct Spoken
   decided: Decided
 end
 
-## On `Ggml`, the log-mel graph compiled for the model's window. It runs in the task that opens the model, which is why
-## it is made here: a transcription's task closes what it opens, and the DFT basis and the mel filters are constants of
-## the graph. The plan keeps its pin, so the graph stays in ggml's cache and is not built again from its program on
-## every transcription; the pin belongs to this task and lives as long as the model does. `load` pays about 35 ms of
-## Agentica to make the basis, plus the upload of the constants.
-def compile_mel(config: Config, backend: Tensor.Backend) -> Result[Optional[Trace.Compiled]]
-  return ok(none) if !compiled(backend)
-  mels = config.num_mel_bins
-  frames = 2 * config.max_source_positions
-  ok(
-    some(
-      try Trace.compile(
-        Mel.specs(frames, backend),
-        ->(xs: List[Tensor.Tensor]) { Mel.graph(xs, mels, frames, backend) },
-      ),
-    ),
-  )
-end
-
 ## `transcribe` of up to one window, once its arguments are checked. Each step's self-attention keys and values are
 ## closed once the next step replaced them, so a call holds one cache at a time.
 def decoded(
-  m: Model,
+  m: Whisper.Model,
   tok: Tokenizer.Tokenizer,
   pcm: List[Float32],
   options: Options,
@@ -712,7 +580,13 @@ end
 ## frames: the next 30 s of it, padded with zeros when fewer remain (Hugging Face pads the features, not the audio),
 ## decoded as `decoded` does, and `seek` moves on as `Greedy.window` says, for at most the budget of windows. The language
 ## is detected in the first window and kept; the segments' times are the window's plus its start.
-def sought(m: Model, tok: Tokenizer.Tokenizer, pcm: List[Float32], options: Options, frames: Int) -> Result[Transcript]
+def sought(
+  m: Whisper.Model,
+  tok: Tokenizer.Tokenizer,
+  pcm: List[Float32],
+  options: Options,
+  frames: Int,
+) -> Result[Transcript]
   total = pcm.size / HOP
   everything = try Mel.features(pcm, m.config.num_mel_bins, total, Tensor.backend(m.tokens.table), none)
   known = options.language
@@ -768,7 +642,9 @@ end
 ## The window `[1, mels, frames]` of the log-mel `everything` `[1, mels, total]` from frame `seek`, `size` frames of it,
 ## then zeros up to `frames`. On `Ggml` a graph of its own, which is not kept: it differs for every `seek`.
 def cut(everything: Tensor.Tensor, seek: Int, size: Int, frames: Int) -> Result[Tensor.Tensor]
-  return Native.arena do windowed(everything, seek, size, frames) end if not compiled(Tensor.backend(everything))
+  if not Whisper.compiled(Tensor.backend(everything))
+    return Native.arena do windowed(everything, seek, size, frames) end
+  end
 
   out = try Trace.eval_many(
     [everything],
@@ -797,7 +673,7 @@ end
 ## which it closes). `known` is the language, none to detect it. `read` is whether to read the step after `sot` alone
 ## (the language and `no_speech_prob`): only the first window of a clip does.
 def speak(
-  m: Model,
+  m: Whisper.Model,
   tok: Tokenizer.Tokenizer,
   audio: Tensor.Tensor,
   options: Options,
@@ -840,7 +716,7 @@ end
 ## included, is made in each step's graph (`step_pick`), and only an id and a log-probability leave the device;
 ## elsewhere the logits come back to `Greedy`.
 def decide(
-  m: Model,
+  m: Whisper.Model,
   tok: Tokenizer.Tokenizer,
   rules: Greedy.Rules,
   cache: Cache,
@@ -851,7 +727,7 @@ def decide(
   emitted: List[Int] = []
   logprob = 0.0
   spent: List[Tensor.Tensor] = []
-  if compiled(backend)
+  if Whisper.compiled(backend)
     size = m.config.vocab_size
     first = try masked(Greedy.mask(rules, size, true), backend)
     rest = try masked(Greedy.mask(rules, size, false), backend)
@@ -906,7 +782,7 @@ end
 
 ## `step_pick` with the timestamp rules of `rules`, if it has them, over the tokens `emitted` so far.
 def pick_next(
-  m: Model,
+  m: Whisper.Model,
   rules: Greedy.Rules,
   cache: Cache,
   ids: List[Int],
@@ -966,23 +842,14 @@ def close(ts: List[Tensor.Tensor]) -> Void
   end
 end
 
-## Whether `backend` runs model computation through whole traced graphs (`Ggml` and XLA).
-def compiled(backend: Tensor.Backend) -> Bool
-  case backend
-    Tensor.Backend.Ggml(_) -> true
-    Tensor.Backend.Xla(_) -> true
-    _ -> false
-  end
-end
-
 ## `f` of the model and `args`; on graph backends one compiled graph of the traced
 ## model.
 def run(
-  m: Model,
+  m: Whisper.Model,
   args: List[Tensor.Tensor],
-  f: Fn[Model, List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
+  f: Fn[Whisper.Model, List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
 ) -> Result[List[Tensor.Tensor]]
-  if compiled(Tensor.backend(args[0]))
+  if Whisper.compiled(Tensor.backend(args[0]))
     return Trace.eval_many(args, ->(xs: List[Tensor.Tensor]) { f.call(traced(m), xs) })
   end
 
@@ -992,14 +859,21 @@ end
 ## `f` of the model and `x`. On a graph backend it is one compiled graph; elsewhere it
 ## runs in an arena that keeps the result alone (the libtorch ops are
 ## `AN_FRESH`), so its intermediates die with the arena.
-def staged(m: Model, x: Tensor.Tensor, f: Fn[Model, Tensor.Tensor, Result[Tensor.Tensor]]) -> Result[Tensor.Tensor]
-  return Trace.eval([x], ->(xs: List[Tensor.Tensor]) { f.call(traced(m), xs[0]) }) if compiled(Tensor.backend(x))
+def staged(
+  m: Whisper.Model,
+  x: Tensor.Tensor,
+  f: Fn[Whisper.Model, Tensor.Tensor, Result[Tensor.Tensor]],
+) -> Result[Tensor.Tensor]
+  if Whisper.compiled(Tensor.backend(x))
+    return Trace.eval([x], ->(xs: List[Tensor.Tensor]) { f.call(traced(m), xs[0]) })
+  end
+
   Native.arena do f.call(m, x) end
 end
 
 ## The conv stem of the encoder over a log-mel batch, with the positions
 ## added: two gelu convolutions, the second halving the frames.
-def stem(m: Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
+def stem(m: Whisper.Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
   shape = Tensor.shape(mel)
   items: List[Tensor.Tensor] = []
   for b in 0...shape[0]
@@ -1027,7 +901,12 @@ end
 ## The forward of the integer ids `ids` (`[n]`) after the tokens of `cache`.
 ## With `slots`, the cache is padded (`Ggml`): the new rows are written at
 ## their positions, and the mask hides the later positions and the padding.
-def forward(m: Model, cache: Cache, ids: Tensor.Tensor, slots: Optional[Padded.Slots] = none) -> Result[Forward]
+def forward(
+  m: Whisper.Model,
+  cache: Cache,
+  ids: Tensor.Tensor,
+  slots: Optional[Padded.Slots] = none,
+) -> Result[Forward]
   n = Tensor.shape(ids)[0]
   d = m.config.d_model
   rows = try Nn.embedding(m.tokens, ids)
@@ -1103,7 +982,7 @@ end
 ## A step as one graph: the logits (or, when `picking`, the pick of `xs[2]`'s mask, with the timestamp rules `stamps`
 ## over `xs[3]`'s state), then the keys of every block, then the values.
 def stepped_graph(
-  m: Model,
+  m: Whisper.Model,
   cache: Cache,
   xs: List[Tensor.Tensor],
   room: Int,
@@ -1126,7 +1005,7 @@ def stepped_graph(
 end
 
 ## `m` with every tensor a constant of the current trace.
-def traced(m: Model) -> Model
+def traced(m: Whisper.Model) -> Whisper.Model
   m.with(
     conv1: m.conv1.with(weight: Trace.constant(m.conv1.weight), bias: lifted(m.conv1.bias)),
     conv2: m.conv2.with(weight: Trace.constant(m.conv2.weight), bias: lifted(m.conv2.bias)),
@@ -1195,7 +1074,7 @@ def chosen_id(found: Float, size: Int) -> Result[Int]
 end
 
 ## An error unless `ids` may follow `cache`.
-def checked(m: Model, cache: Cache, ids: List[Int]) -> Result[Void]
+def checked(m: Whisper.Model, cache: Cache, ids: List[Int]) -> Result[Void]
   n = ids.size
   return error("step needs ids") if n == 0
   return error("step takes one id after the first call, got #{n}") if n > 1 and cache.length > 0
@@ -1214,7 +1093,7 @@ end
 ## of the new cache. A one-token step after the first runs a graph compiled for its cache rows and capacity
 ## (`Cache.graphs`), the prompt traces its own.
 def advance(
-  m: Model,
+  m: Whisper.Model,
   cache: Cache,
   ids: List[Int],
   mask: Optional[Tensor.Tensor],
@@ -1324,13 +1203,6 @@ def fits(spare: List[Tensor.Tensor], cache: Cache, room: Int) -> Bool
   }
 end
 
-def shared_plans() -> Result[Channel[Map[String, Trace.Compiled]]]
-  cell: Channel[Map[String, Trace.Compiled]] = Channel.new(1)
-  empty: Map[String, Trace.Compiled] = {}
-  try cell.send(empty, 1000)
-  ok(cell)
-end
-
 ## The function `key` of `m` for `specs` (the key and the shapes and dtypes of the inputs name it), compiled with `f` on a
 ## miss and put in the model's map, so that later transcriptions, in any task, find it. The copy kept has no pin, which
 ## stays with the task that compiled; a run of it builds the graph again if the cache has lost it. Two tasks that miss the
@@ -1340,7 +1212,7 @@ end
 ## its entries to the new map (`put_plans`); when another task is waiting, the two maps pass between tasks until a later
 ## put finds the channel full and merges them. No entry is lost either way (ml#539).
 def planned(
-  m: Model,
+  m: Whisper.Model,
   key: String,
   specs: List[Trace.Spec],
   f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
@@ -1364,7 +1236,7 @@ end
 
 ## The model's map, whose token the caller must put back. When it cannot be taken in time, an empty map is put in the
 ## channel in its place (see `planned`) and the answer is `none`; when the holder put it back just then, it is taken.
-def take_plans(m: Model) -> Optional[Map[String, Trace.Compiled]]
+def take_plans(m: Whisper.Model) -> Optional[Map[String, Trace.Compiled]]
   taken = m.plans.recv(PLANS_WAIT_MS)
   return some(taken.unwrap!) if taken.ok?
 
@@ -1377,7 +1249,7 @@ end
 
 ## Puts `plans` back in the model's channel. When a new map took its place meanwhile (`take_plans`), that map is taken
 ## and the entries of both go back as one, again until a send finds room.
-def put_plans(m: Model, plans: Map[String, Trace.Compiled]) -> Void
+def put_plans(m: Whisper.Model, plans: Map[String, Trace.Compiled]) -> Void
   held = plans
   for _ in 0...PUT_TRIES
     return if m.plans.send(held, 0).ok?
@@ -1421,7 +1293,7 @@ def state_at(state: Tensor.Tensor, k: Int, v: Int) -> Result[Tensor.Tensor]
 end
 
 ## Every tensor of `m`.
-def weights(m: Model) -> List[Tensor.Tensor]
+def weights(m: Whisper.Model) -> List[Tensor.Tensor]
   out: List[Tensor.Tensor] = []
   for c in [m.conv1, m.conv2]
     out = out + [c.weight] + c.bias.map { |b| [b] }.unwrap_or([])
@@ -1516,65 +1388,4 @@ def floats(t: Tensor.Tensor) -> Result[List[Float]]
   end
 
   ok(out)
-end
-
-## Whisper's names for encoder block `p` (`model.encoder.layers.N.`).
-def encoder_names(p: String) -> Load.BlockNames
-  Load.BlockNames(
-    norm1: "#{p}self_attn_layer_norm",
-    query: "#{p}self_attn.q_proj",
-    key: "#{p}self_attn.k_proj",
-    value: "#{p}self_attn.v_proj",
-    output: "#{p}self_attn.out_proj",
-    norm2: "#{p}final_layer_norm",
-    up: "#{p}fc1",
-    down: "#{p}fc2",
-  )
-end
-
-## Whisper's names for decoder block `p` (`model.decoder.layers.N.`).
-def decoder_names(p: String) -> Load.DecoderBlockNames
-  Load.DecoderBlockNames(
-    norm1: "#{p}self_attn_layer_norm",
-    query: "#{p}self_attn.q_proj",
-    key: "#{p}self_attn.k_proj",
-    value: "#{p}self_attn.v_proj",
-    output: "#{p}self_attn.out_proj",
-    norm2: "#{p}encoder_attn_layer_norm",
-    cross_query: "#{p}encoder_attn.q_proj",
-    cross_key: "#{p}encoder_attn.k_proj",
-    cross_value: "#{p}encoder_attn.v_proj",
-    cross_output: "#{p}encoder_attn.out_proj",
-    norm3: "#{p}final_layer_norm",
-    up: "#{p}fc1",
-    down: "#{p}fc2",
-  )
-end
-
-## The activation `config.json` names.
-def activation_of(name: String) -> Result[Nn.Activation]
-  return ok(Nn.Activation.GeluErf) if name == "gelu"
-  return ok(Nn.Activation.Gelu) if name == "gelu_new"
-  error("the activation #{name} is not gelu or gelu_new")
-end
-
-def expect_heads(stack: String, width: Int, heads: Int) -> Result[Void]
-  if heads < 1 or width % heads != 0
-    return error("the #{stack} needs heads >= 1 dividing d_model #{width}, got #{heads}")
-  end
-
-  ok()
-end
-
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: the config needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
-end
-
-## `r`, with `prefix: ` before its error.
-def within[T](prefix: String, r: Result[T]) -> Result[T]
-  case r
-    ok(v) -> ok(v)
-    error(e) -> error("#{prefix}: #{e.message}")
-  end
 end
