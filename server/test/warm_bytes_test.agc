@@ -1,4 +1,5 @@
-import Server from "../src/server"
+import WarmupCoord from "../src/warmup_coord"
+import WarmupSteps from "../src/warmup_steps"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
@@ -11,7 +12,7 @@ BOUND_GROUPED = 30_000
 
 ## Runs `warm` on a replica of the chat model on XLA, which must leave the buffers it began with and hold at most
 ## `bound` bytes above them at its peak: the warm-up holds one slot cache at a time.
-def warmed_within(bound: Int, warm: Fn[Server.Opened, Result[Void]]) -> Result[Void]
+def warmed_within(bound: Int, warm: Fn[WarmupCoord.Opened, Result[Void]]) -> Result[Void]
   device = Tensor.xla_device()
   return ok() if !try Replicas.xla_present(device)
   Replicas.with_chat do |dir|
@@ -19,7 +20,7 @@ def warmed_within(bound: Int, warm: Fn[Server.Opened, Result[Void]]) -> Result[V
     model = try Qwen3.open("#{dir}/chat", backend)
     g = try Generate.open(model)
     before = Xla.buffer_bytes()
-    result = warm.call(Server.Opened(model: model, generator: g, backend: backend))
+    result = warm.call(WarmupCoord.Opened(model: model, generator: g, backend: backend))
     after = Xla.buffer_bytes()
     Generate.close(g)
     Qwen3.close_model(model)
@@ -33,13 +34,13 @@ end
 ## Four jobs, compiled four at once and run one after the other, each over a slot cache of its own that it closes as it
 ## ends: the peak is one cache of 4 slots of 64 rows, not four.
 def test_one_slot_cache_at_a_time() -> Result[Void]
-  jobs = [1, 2, 3, 4].map { |w| Server.WarmJob.SlotDecode(w, 4, 64) }
-  warmed_within(BOUND_ONE_CACHE) do |o| Server.warm_jobs(o, "cpu", jobs, 4) end
+  jobs = [1, 2, 3, 4].map { |w| WarmupSteps.WarmJob.SlotDecode(w, 4, 64) }
+  warmed_within(BOUND_ONE_CACHE) do |o| WarmupCoord.warm_jobs(o, "cpu", jobs, 4) end
 end
 
 ## A job that fails (a prefill of more prompts than the slots) closes the slot cache it opened.
 def test_a_failing_job_leaves_no_bytes() -> Result[Void]
-  jobs = [Server.WarmJob.SlotPrefill(3, 4, 2, 64)]
+  jobs = [WarmupSteps.WarmJob.SlotPrefill(3, 4, 2, 64)]
   device = Tensor.xla_device()
   return ok() if !try Replicas.xla_present(device)
   Replicas.with_chat do |dir|
@@ -47,7 +48,7 @@ def test_a_failing_job_leaves_no_bytes() -> Result[Void]
     model = try Qwen3.open("#{dir}/chat", backend)
     g = try Generate.open(model)
     before = Xla.buffer_bytes()
-    ran = Server.run_job(g, jobs[0])
+    ran = WarmupSteps.run_job(g, jobs[0])
     after = Xla.buffer_bytes()
     Generate.close(g)
     Qwen3.close_model(model)
@@ -60,7 +61,7 @@ end
 def test_the_grouped_warm_up_holds_one_slot_cache() -> Result[Void]
   limits = Serving.Limits(max_active: 4, max_batch: 4, slot_room: 32)
   warmed_within(BOUND_GROUPED) do |o|
-    w = Server.warm_grouped(o, limits, 32, 0, Server.meeting_of(1), 4)
+    w = WarmupCoord.warm_grouped(o, limits, 32, 0, WarmupCoord.meeting_of(1), 4)
     return error(w.message) if !w.ok?
     ok()
   end
@@ -75,10 +76,10 @@ def test_a_sealed_server_fills_its_first_prompt_into_empty_slots() -> Result[Voi
     backend = Tensor.Backend.Xla(device)
     model = try Qwen3.open("#{dir}/chat", backend)
     g = try Generate.open(model)
-    o = Server.Opened(model: model, generator: g, backend: backend)
-    jobs = [Server.WarmJob.Prefill(1), Server.WarmJob.Prefill(20)]
-    jobs = jobs + [Server.WarmJob.SlotFill(1, 4, 64), Server.WarmJob.SlotFill(20, 4, 64)]
-    warmed = Server.warm_jobs(o, "cpu", jobs, 1)
+    o = WarmupCoord.Opened(model: model, generator: g, backend: backend)
+    jobs = [WarmupSteps.WarmJob.Prefill(1), WarmupSteps.WarmJob.Prefill(20)]
+    jobs = jobs + [WarmupSteps.WarmJob.SlotFill(1, 4, 64), WarmupSteps.WarmJob.SlotFill(20, 4, 64)]
+    warmed = WarmupCoord.warm_jobs(o, "cpu", jobs, 1)
     sealed = Generate.seal(g)
     prompt = Generate.step(g, Generate.start(), List.repeat(0, 20))
     filled: Result[Generate.Slots] = error("no prompt")
@@ -101,14 +102,14 @@ def test_a_sealed_server_fills_its_first_prompt_into_empty_slots() -> Result[Voi
   end
 end
 
-## What `Server.precompile_job` compiles from shapes on one generator and what the same jobs compile by running on
+## What `WarmupCoord.precompile_job` compiles from shapes on one generator and what the same jobs compile by running on
 ## another: the same plans under the same keys, with the same StableHLO. This does not depend on xla.c's cache of
 ## programs, which the whole process shares. The runs then compile nothing, as long as the cache still holds the
 ## programs (32 of them, so a group is small).
-def matches(jobs: List[Server.WarmJob], model: Qwen3.Qwen3, held: Bool) -> Result[Void]
+def matches(jobs: List[WarmupSteps.WarmJob], model: Qwen3.Qwen3, held: Bool) -> Result[Void]
   from_shapes = try Generate.open(model)
   for job in jobs
-    try Server.precompile_job(from_shapes, job)
+    try WarmupCoord.precompile_job(from_shapes, job)
   end
 
   wanted = try Generate.plan_texts(from_shapes)
@@ -118,7 +119,7 @@ def matches(jobs: List[Server.WarmJob], model: Qwen3.Qwen3, held: Bool) -> Resul
   result: Result[Void] = ok()
   for job in jobs
     if result.ok?
-      result = Server.run_job(ran, job)
+      result = WarmupSteps.run_job(ran, job)
     end
   end
 
@@ -156,11 +157,11 @@ end
 
 def prompts_agree(tokens: Int) -> Result[Void]
   agree do |model, room|
-    fills = [Server.WarmJob.Prefill(tokens), Server.WarmJob.SlotFill(tokens, 5, room)]
-    prefills = (2..5).map { |w| Server.WarmJob.SlotPrefill(w, tokens, 5, room) }
+    fills = [WarmupSteps.WarmJob.Prefill(tokens), WarmupSteps.WarmJob.SlotFill(tokens, 5, room)]
+    prefills = (2..5).map { |w| WarmupSteps.WarmJob.SlotPrefill(w, tokens, 5, room) }
     try matches(fills + prefills, model, true)
-    grown = [Server.WarmJob.Prefill(tokens), Server.WarmJob.Grow(tokens, room)]
-    matches(grown + (1..5).map { |w| Server.WarmJob.Decode(w, tokens, 8) }, model, false)
+    grown = [WarmupSteps.WarmJob.Prefill(tokens), WarmupSteps.WarmJob.Grow(tokens, room)]
+    matches(grown + (1..5).map { |w| WarmupSteps.WarmJob.Decode(w, tokens, 8) }, model, false)
   end
 end
 
@@ -177,8 +178,8 @@ def test_shape_only_plans_match_execution_for_20_tokens() -> Result[Void] = prom
 
 def test_shape_only_plans_match_execution_for_every_width() -> Result[Void]
   agree do |model, room|
-    basics = [Server.WarmJob.Prefill(1), Server.WarmJob.SlotFill(1, 5, room)]
-    matches(basics + (1..5).map { |w| Server.WarmJob.SlotDecode(w, 5, room) }, model, true)
+    basics = [WarmupSteps.WarmJob.Prefill(1), WarmupSteps.WarmJob.SlotFill(1, 5, room)]
+    matches(basics + (1..5).map { |w| WarmupSteps.WarmJob.SlotDecode(w, 5, room) }, model, true)
   end
 end
 
@@ -186,14 +187,14 @@ end
 ## to the next room, and the read of a sequence out of the slots.
 def test_shape_only_plans_match_execution_for_draft_rounds() -> Result[Void]
   agree do |model, room|
-    jobs = Server.drafted_jobs([room / 2, room], [3, 5]) + [Server.WarmJob.SlotRead(room, 2, room)]
+    jobs = WarmupSteps.drafted_jobs([room / 2, room], [3, 5]) + [WarmupSteps.WarmJob.SlotRead(room, 2, room)]
     matches(jobs, model, true)
   end
 end
 
 ## The steps of a sampled sequence (ml#636): a prompt and the step of one id of each room, with the `top K` head.
 def test_shape_only_plans_match_execution_for_sampled_steps() -> Result[Void]
-  agree do |model, room| matches(Server.drawn_jobs([room / 2, room]), model, true) end
+  agree do |model, room| matches(WarmupSteps.drawn_jobs([room / 2, room]), model, true) end
 end
 
 def test_shape_only_plans_match_split_execution() -> Result[Void]
@@ -212,20 +213,20 @@ def test_shape_only_plans_match_split_execution() -> Result[Void]
     try Generate.precompile_slot_fill(g, 1, 4, 32)
     try Generate.precompile_slot_decode(g, 4, 4, 32)
     before = Xla.compiles()
-    result = Server.run_job(g, Server.WarmJob.SlotDecode(4, 4, 32))
+    result = WarmupSteps.run_job(g, WarmupSteps.WarmJob.SlotDecode(4, 4, 32))
     after = Xla.compiles()
     try Generate.precompile_prompt(g, 7)
     try Generate.precompile_slot_fill(g, 7, 4, 32)
     try Generate.precompile_slot_prefill(g, 4, 7, 4, 32)
     before_prefill = Xla.compiles()
-    prefilled = Server.run_job(g, Server.WarmJob.SlotPrefill(4, 7, 4, 32))
+    prefilled = WarmupSteps.run_job(g, WarmupSteps.WarmJob.SlotPrefill(4, 7, 4, 32))
     after_prefill = Xla.compiles()
     try Generate.precompile_growth(g, 7, 16)
     try Generate.precompile_decode(g, 1, 7)
     try Generate.precompile_decode(g, 2, 7)
     before_decode = Xla.compiles()
-    one = Server.run_job(g, Server.WarmJob.Decode(1, 7, 8))
-    batch = Server.run_job(g, Server.WarmJob.Decode(2, 7, 8))
+    one = WarmupSteps.run_job(g, WarmupSteps.WarmJob.Decode(1, 7, 8))
+    batch = WarmupSteps.run_job(g, WarmupSteps.WarmJob.Decode(2, 7, 8))
     after_decode = Xla.compiles()
     Generate.close(g)
     Qwen3.close_model(model)

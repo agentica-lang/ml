@@ -2,6 +2,7 @@
 ## replicas and what each answered (`replicas_test.agc`). Run from `server/`, with the plugin's environment.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import Types from "pkg/tensor/types"
@@ -15,7 +16,7 @@ end
 
 def probe(dir: String) -> Result[List[String]]
   limits = Serving.Limits(max_active: 1, max_batch: 1)
-  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), Server.xla_backends())
+  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), ReplicaRuntime.xla_backends())
   lines = served(running)
   stop = Server.stop(running)
   out = try lines
