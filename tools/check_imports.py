@@ -73,7 +73,7 @@ BANDS = {
     "server": {
         "completion_stream": 0, "completion": 0, "tool_calls": 0, "metrics": 0,
         "inference": 1, "chat_request": 1,
-        "anthropic": 2, "auth": 2, "api": 2,
+        "anthropic": 2, "auth": 2, "api": 2, "answer": 2,
         "qwen3_inference": 3, "s3": 3,
         "compile_cache": 4, "warmup_steps": 4, "warmup_coord": 4, "replica_runtime": 4,
         "server": 5,
