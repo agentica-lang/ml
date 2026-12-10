@@ -1,17 +1,19 @@
-## Shape arithmetic of the libtorch backend: the element count, the axis
-## checks and the shape a reduction leaves (`tensor/DESIGN.md` §9 asks the
-## wrapper to validate eagerly, before dispatch; the native side re-checks as a
-## backstop and is never the only check).
-##
-## These mirror the reference (`src/types.agc`, `src/reference.agc`) without
-## importing it: the backend computes the shape of the tensor it is about to
-## hand back, so a metadata mismatch cannot hide behind a valid native buffer.
+## Shape arithmetic, pure and importing nothing: the element count, the axis
+## checks and the shape an op leaves (`tensor/DESIGN.md` §9 asks the wrapper to
+## validate eagerly, before dispatch; the native side re-checks as a backstop
+## and is never the only check). The wrapper, the reference, the recorder and
+## the libtorch backend all compute shapes here, so the rules cannot drift.
 
 ## The number of elements `shape` names: `1` for `[]`, the product otherwise.
 def volume(shape: List[Int]) -> Result[Int]
-  total = 1
   for d in shape
     return error("a shape holds no negative dimension, got #{shape}") if d < 0
+  end
+
+  return ok(0) if shape.include?(0)
+  total = 1
+  for d in shape
+    return error("a shape of #{shape} holds more elements than an Int counts") if total > 9223372036854775807 / d
     total = total * d
   end
 

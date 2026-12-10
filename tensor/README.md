@@ -39,9 +39,10 @@ answers whether this machine has it, and the dispatch arm answers
 - `src/native.agc` — the FFI boundary and nothing else: `resource
   TensorHandle` and the `compute def` calls. The generated header
   `native/torch_native.h` comes from this file (native-gen).
-- `src/torch_dtypes.agc`, `src/torch_shapes.agc` — the dtype codes that cross
-  to C, the conversions between a storage double and a `Values`, and the shape
-  arithmetic a reduction needs.
+- `src/torch_dtypes.agc` — the dtype codes that cross to C and the conversions
+  between a storage double and a `Values`.
+- `src/shapes.agc` — the shape arithmetic every backend shares (element count,
+  axis checks, the shape an op leaves); pure, it imports nothing.
 - `native/torch.c` — the thin C++ layer: one libtorch call per function, the
   checks that keep libtorch's implicit behaviour (broadcasting, wrapping) from
   leaking, and the `error` text. libtorch has no C API, so this is C++ in a
