@@ -34,6 +34,8 @@ struct Generator
   plans: Channel[Stepping.Plans]
   usable: Int
   whole: Bool
+  ## See `KvDecoder.Core`.
+  switches: KvDecoder.Switches
 end
 
 type Cache = KvDecoder.Cache
@@ -43,7 +45,7 @@ type Scored = KvDecoder.Scored
 ## The generator of `m`. `usable` is how many ids it may answer; the whole vocabulary when it is 0.
 def open(m: Qwen4Exp.Qwen4Exp, usable: Int = 0) -> Result[Generator]
   c = try KvDecoder.open(m, stepper(m), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false))
+  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches))
 end
 
 ## How many steps `g` has compiled.
@@ -114,7 +116,14 @@ struct Answered
 end
 
 def core(g: Generator) -> KvDecoder.Core[Qwen4Exp.Qwen4Exp]
-  KvDecoder.Core(model: g.model, stepper: stepper(g.model), plans: g.plans, usable: g.usable, whole: g.whole)
+  KvDecoder.Core(
+    model: g.model,
+    stepper: stepper(g.model),
+    plans: g.plans,
+    usable: g.usable,
+    whole: g.whole,
+    switches: g.switches,
+  )
 end
 
 def full?(l: Qwen4Exp.Layer) -> Bool

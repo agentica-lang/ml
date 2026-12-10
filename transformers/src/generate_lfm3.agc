@@ -25,6 +25,8 @@ struct Generator
   ## See `KvDecoder.Core`.
   usable: Int
   whole: Bool
+  ## See `KvDecoder.Core`.
+  switches: KvDecoder.Switches
 end
 
 ## The keys and values of the attention layers (in the order of the layers) and the states of the convolution layers.
@@ -37,7 +39,7 @@ type Scored = KvDecoder.Scored
 ## ids in between have no text: pass `tok.pieces.size` to keep the sampler to ids that `Bpe.decode` accepts.
 def open(m: Lfm3.Lfm3, usable: Int = 0) -> Result[Generator]
   c = try KvDecoder.open(m, stepper(m), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false))
+  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches))
 end
 
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
@@ -89,7 +91,14 @@ end
 private
 
 def core(g: Generator) -> KvDecoder.Core[Lfm3.Lfm3]
-  KvDecoder.Core(model: g.model, stepper: stepper(g.model), plans: g.plans, usable: g.usable, whole: g.whole)
+  KvDecoder.Core(
+    model: g.model,
+    stepper: stepper(g.model),
+    plans: g.plans,
+    usable: g.usable,
+    whole: g.whole,
+    switches: g.switches,
+  )
 end
 
 def conv_of(mixer: Lfm3.Mixer) -> Optional[ShortConv.ShortConv]

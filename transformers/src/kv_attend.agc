@@ -115,7 +115,7 @@ struct Stepper[M]
   ## that has no paged cache.
   kv_shape: List[Int] = []
   ## Whether a compiled step on XLA keeps the cache in `BF16` (`cache_dtype`): a model of `BF16` weights, unless
-  ## `AGENTICA_ML_KV_F32=1` when the stepper is made (ml#491).
+  ## `Switches.kv_f32` (ml#491).
   half_kv: Bool = false
   ## More inputs of a step that the host makes from token ids (Qwen4-Exp's hashed n-grams): called with the ids fed
   ## before (`Cache.fed`), the ids of the step and its width (a prompt is padded to it), its tensors go after the ids,
@@ -123,6 +123,20 @@ struct Stepper[M]
   inputs: Optional[Fn[List[Int], List[Int], Int, Tensor.Backend, Result[List[Tensor.Tensor]]]] = none
   traced: Fn[M, M]
   stepped: Fn[M, Request, Result[List[Tensor.Tensor]]]
+end
+
+## The environment switches of the decoder, read once when a generator opens (`KvDecoder.switches`) and carried by its
+## `Core`: `read_behind` is `AGENTICA_ML_READ_BEHIND` not being `0` (each id is read one step behind), `lane` is
+## `AGENTICA_ML_LANE` not being `0`, `host_draw` is `AGENTICA_ML_HOST_DRAW=1` (a sampled id is drawn on the host), `kv_f32`
+## is `AGENTICA_ML_KV_F32=1` (the cache stays `F32` for half weights, ml#491) and `lane_depth` is the value of
+## `AGENTICA_ML_LANE_DEPTH` (checked by `Stepping.lane_depth` when a lane runs). The defaults are those of a process with
+## none of them set.
+struct Switches
+  read_behind: Bool = true
+  lane: Bool = true
+  host_draw: Bool = false
+  kv_f32: Bool = false
+  lane_depth: Optional[String] = none
 end
 
 ## What a generator of a model is for the decoder: the model, its `Stepper`, and the compiled steps it has run (on
@@ -141,6 +155,8 @@ struct Core[M]
   ## Every step reads the whole capacity of the cache, not only the rows in use. The tests set it to have the logits of
   ## the other way of reading the same cache.
   whole: Bool
+  ## The environment switches read when the generator opened.
+  switches: Switches
 end
 
 ## The cache `t` a step without `in_place` wrote, as the step answers it: on a group of XLA devices already in the dtype
