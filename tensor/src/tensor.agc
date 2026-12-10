@@ -5,9 +5,9 @@
 ## mismatches are validated eagerly in these wrappers, before dispatch.
 ## Dispatch is by value (`t.backend`) through an exhaustive `case` over all
 ## five `Backend` arms (`tensor/DESIGN.md` §7): `Reference` runs in Agentica,
-## `Torch` runs on libtorch through `src/torch.agc` and `src/native.agc`,
+## `Torch` runs on libtorch through `src/torch.agc` and `src/torch/native.agc`,
 ## `Trace` records a node of a traced graph after the same checks
-## (`src/graph.agc`, `trace.agc`, §10), and `Ggml` creates and reads back
+## (`src/trace/graph.agc`, `trace.agc`, §10), and `Ggml` creates and reads back
 ## tensors on ggml (`src/ggml.agc`) and answers `compiled_only` for every other
 ## op, as `Xla` does on XLA (`src/xla.agc`). With a native module absent (all
 ## are `optional`) its arm answers `error("backend not available")`, and `available/1` says so before a call
@@ -69,7 +69,7 @@
 ##   backend").
 
 import Ggml from "ggml"
-import Graph from "graph"
+import Graph from "trace/graph"
 import Reference from "reference"
 import ShapeRules from "shape_rules"
 import Shapes from "shapes"

@@ -2,8 +2,8 @@
 ## walk and the input helpers that `Trace` and `TraceDiff` share. `Lower` runs a graph on ggml as one graph of its own,
 ## and `XlaEmit` compiles it as one program on XLA; every other backend comes through `compute`.
 
-import Graph from "../graph"
-import Lower from "../lower"
+import Graph from "graph"
+import Lower from "../ggml/lower"
 import Tensor from "../tensor"
 import Types from "../types"
 import Xla from "../xla"

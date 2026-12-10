@@ -10,12 +10,12 @@ import Feed from "../src/feed"
 import Generate from "../src/generate"
 import Lift from "../src/lift"
 import Ggml from "pkg/tensor/ggml"
-import GgmlRaw from "pkg/tensor/ggml_native"
+import GgmlRaw from "pkg/tensor/ggml/native"
 import Gguf from "pkg/hub/gguf"
 import Hub from "pkg/hub/hub"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
-import XlaDevice from "pkg/tensor/xla_device"
+import XlaDevice from "pkg/tensor/xla/device"
 
 ## The reference computes in doubles, as the peer does.
 ABS = 0.000000001

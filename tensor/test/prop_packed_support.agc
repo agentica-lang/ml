@@ -229,7 +229,7 @@ BLOCK_STEP = 1.0 / 254.0 + 0.00048828125
 SCALES = [0x3000, 0x2C00, 0x3400]
 VALUES = [0.125, 0.0625, 0.25]
 ## What ggml says when it refuses a trace over a packed weight (`half_operands` and `not_half_weight` of
-## `src/lower.agc`, `packed_misuse` of `native/ggml_graph.c`), and the checks of `Tensor.*` on the dtypes of its
+## `src/ggml/lower.agc`, `packed_misuse` of `native/ggml_graph.c`), and the checks of `Tensor.*` on the dtypes of its
 ## operands.
 FAIL_CLOSED = [
   "a packed weight goes only into",

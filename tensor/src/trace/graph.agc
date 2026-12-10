@@ -9,8 +9,8 @@
 ## The analysis of a recorded graph that every compiler shares sits here too: the walk
 ## from outputs to inputs and which inputs an `adam_step` or a `set_rows` may write in place.
 
-import Shapes from "shapes"
-import Types from "types"
+import Shapes from "../shapes"
+import Types from "../types"
 
 ## The id no node has, for a tensor that is not traced.
 UNTRACED: Ref = Ref.new()

@@ -12,8 +12,8 @@
 ## - An average pool is a convolution of every plane with a kernel of `1 / kernel^2`.
 
 import Graph from "graph"
-import Tensor from "tensor"
-import Types from "types"
+import Tensor from "../tensor"
+import Types from "../types"
 
 NEGATIVE_INFINITY = -1.0e308 * 10.0
 

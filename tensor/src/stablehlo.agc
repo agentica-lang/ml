@@ -1,5 +1,5 @@
 ## A traced graph as StableHLO text (`tensor/DESIGN.md` §12): one `func.func @main` that takes the inputs, then the
-## lifted constants, and returns the outputs. It is the second lowering of a trace, beside `lower.agc`, and it knows no
+## lifted constants, and returns the outputs. It is the second lowering of a trace, beside `ggml/lower.agc`, and it knows no
 ## backend or runtime: the text is what XLA (PJRT) and IREE read.
 ##
 ## Shapes are static and every elementwise op takes operands of one shape, as the `Tensor.*` wrappers check, so the
@@ -7,15 +7,15 @@
 ## An op the emitter does not know is an error naming it.
 
 import IR from "pkg/agc-ir/ir"
-import Conv from "stablehlo_conv"
-import Graph from "graph"
+import Conv from "stablehlo/conv"
+import Graph from "trace/graph"
 import Reference from "reference"
-import Pool from "stablehlo_pool"
+import Pool from "stablehlo/pool"
 import Attention from "stablehlo/attention"
 import Emit from "stablehlo/lines"
 import Text from "stablehlo/text"
 import ShapeRules from "shape_rules"
-import Delta from "stablehlo_delta"
+import Delta from "stablehlo/delta"
 import Types from "types"
 
 ## Starts the text of a node that has two results.

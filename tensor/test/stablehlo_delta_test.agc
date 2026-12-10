@@ -1,4 +1,4 @@
-import Delta from "../src/stablehlo_delta"
+import Delta from "../src/stablehlo/delta"
 import IR from "pkg/agc-ir/ir"
 
 private

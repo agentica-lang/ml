@@ -1,13 +1,13 @@
 ## The ggml backend of `tensor/`: tensors on ggml's CPU backend or on a Vulkan
 ## device, called from the `Backend.Ggml(device)` arms of `tensor.agc`
 ## (`tensor/DESIGN.md` §2, §7, §8). It lives inside `tensor/` for the reason
-## `src/torch.agc` does: `Handle.Ggml` names the resource of `ggml_native.agc`.
+## `src/torch.agc` does: `Handle.Ggml` names the resource of `ggml/native.agc`.
 ##
 ## It creates tensors, uploads them, reads them back and copies them between
 ## devices (`to_device`). ggml is fast when a whole computation is one
 ## compiled graph (a Vulkan dispatch costs about 2 ms,
 ## https://github.com/agentica-lang/ml/blob/bb056e75b3004706cffb7c851fa94b5e8a3b9253/spike/ggml-graph/README.md), so ops run only there, from a traced graph
-## (`Trace`, `src/lower.agc`). Eagerly, every other primitive answers
+## (`Trace`, `src/ggml/lower.agc`). Eagerly, every other primitive answers
 ## `compiled_only(op)`: an error naming the op, never a wrong number and
 ## never a slow op-by-op path (§7).
 ##
@@ -19,7 +19,7 @@
 ## Lifetimes (§8): one `Native.arena` per call, as in `src/torch.agc`.
 
 import FileRange from "file_range"
-import GgmlRaw from "ggml_native"
+import GgmlRaw from "ggml/native"
 import Types from "types"
 
 ## True when `device` can hold ggml tensors here: the module is built and, for

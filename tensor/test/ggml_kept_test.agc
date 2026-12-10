@@ -5,8 +5,8 @@
 ## Without the ggml module the checks pass by asserting nothing, unless `TENSOR_REQUIRE_GGML` is set.
 
 import Ggml from "../src/ggml"
-import GgmlRaw from "../src/ggml_native"
-import Lower from "../src/lower"
+import GgmlRaw from "../src/ggml/native"
+import Lower from "../src/ggml/lower"
 import Support from "support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"

@@ -23,8 +23,8 @@ FLOOR = 80.0
 EXCLUDED = {
     "tensor": {
         "src/torch.agc": ("libtorch", "the libtorch backend: the `packages` job does not install libtorch"),
-        "src/torch_dtypes.agc": ("libtorch", "the dtype tables of the libtorch backend, used only by src/torch.agc"),
-        "src/native.agc": ("libtorch", "the FFI boundary of native/torch.c, which needs libtorch to build"),
+        "src/torch/dtypes.agc": ("libtorch", "the dtype tables of the libtorch backend, used only by src/torch.agc"),
+        "src/torch/native.agc": ("libtorch", "the FFI boundary of native/torch.c, which needs libtorch to build"),
         "test/vulkan_mlp.agc": ("vulkan", "the helper program of the Vulkan tests: CI has no Vulkan device"),
     },
     "vision": {

@@ -1,4 +1,4 @@
-import Conv from "../src/stablehlo_conv"
+import Conv from "../src/stablehlo/conv"
 import IR from "pkg/agc-ir/ir"
 
 private

@@ -2,14 +2,14 @@
 ## refuses. The numbers are checked by the goldens of `train/` (IREE's outputs).
 
 import Support from "support"
-import Graph from "../src/graph"
+import Graph from "../src/trace/graph"
 import Emitter from "../src/stablehlo"
 import Stablehlo from "../src/xla/emit"
-import StablehloAudit from "../src/stablehlo_audit"
+import StablehloAudit from "../src/stablehlo/audit"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 import Types from "../src/types"
-import XlaDevice from "../src/xla_device"
+import XlaDevice from "../src/xla/device"
 
 private
 

@@ -5,7 +5,7 @@
 
 import IR from "pkg/agc-ir/ir"
 import ShapeRules from "../shape_rules"
-import Reduce from "../stablehlo_reduce"
+import Reduce from "reduce"
 import Text from "text"
 import Types from "../types"
 

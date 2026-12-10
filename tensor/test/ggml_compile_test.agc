@@ -1,4 +1,4 @@
-## `Trace.evaluate` on `Backend.Ggml` (`src/lower.agc`, `native/ggml_graph.c`):
+## `Trace.evaluate` on `Backend.Ggml` (`src/ggml/lower.agc`, `native/ggml_graph.c`):
 ## a small MLP and a cross-entropy, forward and gradients, against the
 ## reference; the structural cache; the refusals; and the same parity on
 ## Vulkan device 0 when there is one.
@@ -8,7 +8,7 @@
 ## Vulkan device the Vulkan checks pass the same way (note.md §5), unless
 ## `TENSOR_REQUIRE_VULKAN` is set.
 
-import Lower from "../src/lower"
+import Lower from "../src/ggml/lower"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 

@@ -1,7 +1,7 @@
 ## The device `Backend.Xla` serves in this process, from `AGENTICA_ML_NEURON_PLUGIN`. Shared by the backend
 ## (`xla.agc`) and the lowering (`stablehlo.agc`), so a traced `to_device` and an eager one agree.
 
-import Types from "types"
+import Types from "../types"
 
 ## The variable that names the PJRT plugin of AWS Neuron (`libneuronpjrt.so`), loaded in place of our CPU plugin.
 PLUGIN_ENV = "AGENTICA_ML_NEURON_PLUGIN"

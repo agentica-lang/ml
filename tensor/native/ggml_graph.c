@@ -1,7 +1,7 @@
-/* The compiled graphs of the ggml backend (`src/lower.agc`): ONE ggml graph
+/* The compiled graphs of the ggml backend (`src/ggml/lower.agc`): ONE ggml graph
    per traced evaluation, built once per structure and cached for the process.
 
-   A graph is built node by node in the order `lower.agc` sends (a topological
+   A graph is built node by node in the order `ggml/lower.agc` sends (a topological
    order); `compile` makes the cgraph, gives the fills, the finiteness checks
    and the index checks of `gather` one small buffer, and checks every node
    against the backend. The leaves (inputs, constants) and the outputs own no
@@ -44,7 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The op codes `lower.agc` sends; keep both lists in one order. */
+/* The op codes `ggml/lower.agc` sends; keep both lists in one order. */
 enum {
   OP_LEAF = 0, /* an input or a constant, bound per run */
   OP_FULL,     /* a fill: one element, lazy; ints: [zero] */
@@ -859,7 +859,7 @@ static struct ggml_tensor *attention(struct entry *p, const struct gnode *q, con
   return ggml_mul_mat(p->ctx, rows, weights); /* [Dv, Sq, H, B] */
 }
 
-/* The double whose bits `lower.agc` sent as an int. */
+/* The double whose bits `ggml/lower.agc` sent as an int. */
 static double from_bits(int64_t bits) {
   double x;
 
