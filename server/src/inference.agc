@@ -69,6 +69,8 @@ struct Inference
   max_max_tokens: Int
   ## The sealed-plan code a request past the warmed tokens names (`Stepping.NOT_WARMED` for the scheduler).
   not_warmed: String
+  ## Whether the text of a `Failed` or of a `submit` error is a capacity refusal (a 503), not a failure of the request.
+  capacity: Fn[String, Bool]
   apply: Fn[List[Turn], List[Tool], Result[String]]
   encode: Fn[String, Result[List[Int]]]
   decode: Fn[List[Int], Result[String]]

@@ -52,6 +52,7 @@ def from_servers(
     default_max_tokens: default_max_tokens,
     max_max_tokens: max_max_tokens,
     not_warmed: Stepping.NOT_WARMED,
+    capacity: ->(message: String) { Serving.capacity?(message) or message.include?(Stepping.NOT_WARMED) },
     apply: ->(turns: List[Inference.Turn], tools: List[Inference.Tool]) {
       messages = turns.map do |t|
         Chat.Message(
