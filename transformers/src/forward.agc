@@ -42,7 +42,8 @@ def ids_of(rows: List[List[Int]], seq: Int, vocab_size: Int, device: Tensor.Back
 end
 
 ## The logits of the ids `ids` (`I32`, `[batch, seq]`) of the model `m`, as its `graph` gives them over its lifted
-## tensors (`lift`). `batch` and `seq` need 1 or more, and `seq` at most `max_positions`.
+## tensors (`lift`). `ids` needs the shape `[batch, seq]`, `batch` and `seq` 1 or more, and `seq` at most
+## `max_positions`.
 def logits[M](
   m: M,
   ids: Tensor.Tensor,
