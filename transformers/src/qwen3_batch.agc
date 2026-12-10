@@ -12,10 +12,10 @@ import Feed from "feed"
 import KvDecoder from "kv_decoder"
 import Qwen3 from "qwen3"
 
-## The traced step of `step_slots` over `xs` (`slot_inputs`, then the slots' keys and values per layer): one forward
-## over the rows, each layer writing the rows' keys and values into the slots (`Tensor.slot_rows`) and attending over
-## the first `width` slots of what it wrote. The outputs are the pick `[1]` of each row, then the written keys and
-## values, which XLA aliases to the slots given.
+## The traced step of `step_slots` over `xs` (the inputs `GenerateSlots` makes, then the slots' keys and values per
+## layer): one forward over the rows, each layer writing the rows' keys and values into the slots (`Tensor.slot_rows`)
+## and attending over the first `width` slots of what it wrote. The outputs are the pick `[1]` of each row, then the
+## written keys and values, which XLA aliases to the slots given.
 def slot_batch(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], layers: Int, usable: Int) -> Result[List[Tensor.Tensor]]
   forward = try slot_forward(m, xs, layers, usable)
   ok(try split_rows(forward.picks) + forward.keys + forward.values)

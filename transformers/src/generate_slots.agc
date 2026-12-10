@@ -1,14 +1,17 @@
 ## The slot cache of the Qwen3 generator on XLA (ml#557): `Slots`, the keys and values of many sequences held on the
 ## device, one sequence a slot, and the steps over them: `open_slots`, `fill_slot` (a prompt's cache into a slot),
-## `step_slots` (one token for each of some slots), `slot_cache` (a slot as the cache of a sequence), `free_slot`,
-## `release_slot` and `close_slots`. They take the `KvDecoder.Core` of the generator, and `generate.agc` re-exports them
-## (those that take a generator, with `core` applied). The plans these steps ask for are public here for the warm-up
-## (`slot_decode_plan`, `slot_fill_plan`, `slot_read_plan`, `fill_room`).
+## `step_slots` (one token for each of some slots), `prefill_slots` (many prompts in one graph), `slot_cache` (a slot as
+## the cache of a sequence), `free_slot`, `release_slot` and `close_slots`. They take the `KvDecoder.Core` of the
+## generator, and `generate.agc` re-exports them (those that take a generator, with `core` applied). The plans these
+## steps ask for are public here for the warm-up (`slot_decode_plan`, `slot_fill_plan`, `slot_prefill_plan`,
+## `slot_read_plan`, `fill_room`, `prefill_rows`).
 
 import Padded from "pkg/nn/kv"
+import Nn from "pkg/nn/nn"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
+import Feed from "feed"
 import KvDecoder from "kv_decoder"
 import Lift from "lift"
 import Qwen3 from "qwen3"
@@ -36,6 +39,12 @@ end
 struct SlotRow
   slot: Int
   id: Int
+end
+
+## A prompt of a batch of prompts (`prefill_slots`): the free slot it goes into and its ids.
+struct SlotPrompt
+  slot: Int
+  ids: List[Int]
 end
 
 ## What `step_slots` gives: the id picked for each row, in row order, and the slots after the step.
@@ -211,6 +220,112 @@ def step_slots(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, rows: List[SlotRow]
   ok(SlotStep(ids: picks, slots: next_slots))
 end
 
+## The prompts `prompts` run in one graph on XLA and written into their free slots of `slots` (ml#587): as many
+## `step`s of each prompt followed by `fill_slot`, in one program instead of one per prompt. The prompts are padded to
+## one length (`Padded.capacity` of the longest); each prompt starts at position 0 and attends causally over its own
+## tokens, so a padded token after a prompt changes none of its answers, and the rows it writes past the prompt are
+## rows no step reads before the slot's own next step writes them. The ids are those `step` gives each prompt alone. A
+## refusal before the step (a backend without slots, a slot that is not free or given twice, a prompt with no room for
+## its answer, slots that hold caches with fewer rows than the prompts need: they never grow here) leaves `slots` with
+## the caller; from the building of its inputs on they are consumed, even when the step fails.
+def prefill_slots(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, prompts: List[SlotPrompt]) -> Result[SlotStep]
+  s = c.stepper
+  return error("prefill_slots runs on XLA only, for a model without states: this #{s.backend}") if !slots?(c)
+  return error("prefill_slots takes at least one prompt") if prompts.empty?
+  seen: List[Int] = []
+  for p in prompts
+    if p.slot < 0 or p.slot >= slots.lengths.size or slots.lengths[p.slot] >= 0 or seen.include?(p.slot)
+      return error("prefill_slots needs distinct free slots, got slot #{p.slot}")
+    end
+
+    seen = seen.push(p.slot)
+    try Stepping.check_ids(s.limit, s.vocab, 0, p.ids)
+    try Stepping.check_ids(s.limit, s.vocab, p.ids.size, [0])
+  end
+
+  longest = prompts.map { |p| p.ids.size }.max.unwrap!
+  span = prompt_span(c, longest)
+  room = prefill_room(c, slots, longest)
+  if grows?(slots, room)
+    return error("prefill_slots: the slots hold #{slot_room(slots)} rows, the prompts need #{room}")
+  end
+
+  ready = slots
+  fed = prompt_inputs(prompts, span, s.backend)
+  if not fed.ok?
+    close_slots(ready)
+    return error(fed.message)
+  end
+
+  args = fed.unwrap! + ready.keys + ready.values
+  plan = slot_prefill_plan(
+    c,
+    prompts.size,
+    span,
+    room,
+    ready.lengths.size,
+    ready.keys.empty?,
+    args.map { |t| Trace.spec_of(t) },
+  )
+
+  outs = case plan
+    ok(p) -> Stepping.run_plan(c.plans, p, args)
+    error(e) -> error(e.message)
+  end
+
+  Lift.close(fed.unwrap! + ready.keys + ready.values)
+  all = try outs
+  picks: List[Int] = []
+  for r in 0...prompts.size
+    chosen = case Tensor.to_list(all[r])
+      ok(p) -> Stepping.chosen(p, c.usable)
+      error(e) -> error(e.message)
+    end
+
+    if not chosen.ok?
+      Lift.close(all)
+      return error(chosen.message)
+    end
+
+    picks = picks.push(chosen.unwrap!)
+  end
+
+  Lift.close(all.take(prompts.size))
+  kept = all.drop(prompts.size)
+  lengths = ready.lengths
+  for p in prompts
+    lengths = lengths.set(p.slot, p.ids.size)
+  end
+
+  next_slots = ready.with(keys: kept.take(s.layers), values: kept.drop(s.layers), lengths: lengths, positions: lengths)
+  ok(SlotStep(ids: picks, slots: next_slots))
+end
+
+## The length `prefill_slots` pads prompts of at most `longest` ids to (`Padded.capacity`): one plan per span.
+def prompt_span(c: KvDecoder.Core[Qwen3.Qwen3], longest: Int) -> Int = Padded.capacity(longest, c.stepper.limit)
+
+## Whether `prefill_slots(c, slots, prompts)` would run its graph now: slots too short for the prompts, a sealed
+## generator without its plan, or plans busy past the lookup's wait refuse it, and a caller then runs the prompts
+## alone instead of losing `slots`.
+def prefill_ready?(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, prompts: List[SlotPrompt]) -> Bool
+  return false if prompts.empty?
+  return false if grows?(slots, prefill_room(c, slots, prompts.map { |p| p.ids.size }.max.unwrap!))
+  Stepping.ready?(c.plans, prefill_key(c, slots, prompts))
+end
+
+def grows?(slots: Slots, room: Int) -> Bool = !slots.keys.empty? and slot_room(slots) < room
+
+## The rows of every slot after `prefill_slots` of prompts of at most `longest` ids into `slots`.
+def prefill_room(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, longest: Int) -> Int
+  prefill_rows(c.stepper.limit, longest, slots.reserve, slot_room(slots))
+end
+
+def prefill_key(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, prompts: List[SlotPrompt]) -> String
+  longest = prompts.map { |p| p.ids.size }.max.unwrap!
+  span = prompt_span(c, longest)
+  slot_prefill_key(prompts.size, span, prefill_room(c, slots, longest), slots.lengths.size, slots.keys.empty?)
+end
+
 ## Closes the tensors of `slots`: every sequence of it ends.
 def close_slots(slots: Slots) -> Void
   Lift.close(slots.keys + slots.values)
@@ -282,6 +397,12 @@ def fill_room(limit: Int, length: Int, rows: Int, reserve: Int) -> Int
   [Padded.capacity(length + 1, limit), rows, reserve].max.unwrap!
 end
 
+## The rows of every slot after `prefill_slots` of prompts of at most `longest` ids into slots that reserve `reserve`
+## rows and hold `held`.
+def prefill_rows(limit: Int, longest: Int, reserve: Int, held: Int) -> Int
+  [Padded.capacity(longest + 1, limit), Padded.capacity(longest, limit), reserve, held].max.unwrap!
+end
+
 ## The plan of a step of `width` slots over `capacity` slots of `room` rows, for inputs of `specs` (the ids, the
 ## positions, the picks, the writes, then the keys and the values): compiled, or found in the plans of `c`. The step
 ## asks it of the tensors it holds and a warm-up from shapes of the specs it would have (the plans below do the same).
@@ -327,7 +448,48 @@ def slot_fill_plan(
   )
 end
 
+## The plan that prefills `count` prompts padded to `span` into slots of `capacity` slots of `room` rows, for inputs of
+## `specs` (the ids, the one-hots, the writes, then the slots' tensors, none when `fresh`).
+def slot_prefill_plan(
+  c: KvDecoder.Core[Qwen3.Qwen3],
+  count: Int,
+  span: Int,
+  room: Int,
+  capacity: Int,
+  fresh: Bool,
+  specs: List[Trace.Spec],
+) -> Result[Trace.Compiled]
+  s = c.stepper
+  slab = Slab(
+    capacity: capacity,
+    room: room,
+    dtype: KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32),
+    split: KvDecoder.grouped?(s.backend),
+    fresh: fresh,
+  )
+
+  Stepping.planned(
+    c.plans,
+    slot_prefill_key(count, span, room, capacity, fresh),
+    [],
+    [],
+    specs,
+    ->(xs: List[Tensor.Tensor]) { prompt_batch(s.traced.call(c.model), xs, s.layers, c.usable, slab) },
+    Trace.Phase.Prompt,
+  )
+end
+
 private
+
+## The slot tensors a prompt batch writes into: made of zeros `[capacity, kv_heads, room, head_dim]` of `dtype` when
+## `fresh` (kept split by heads on a group with `split`), else the inputs.
+struct Slab
+  capacity: Int
+  room: Int
+  dtype: Tensor.Dtype
+  split: Bool
+  fresh: Bool
+end
 
 ## The key of the plan of a step of `width` slots over `capacity` slots of `room` rows (`step_slots`).
 def slot_decode_key(width: Int, room: Int, capacity: Int) -> String = "slots #{width} #{room} #{capacity}"
@@ -336,6 +498,12 @@ def slot_decode_key(width: Int, room: Int, capacity: Int) -> String = "slots #{w
 ## (`slots_filled`); `fresh` when the slots hold no tensors yet.
 def slot_fill_key(rows: Int, room: Int, capacity: Int, fresh: Bool) -> String
   "slots fill #{rows} #{room} #{capacity} #{fresh}"
+end
+
+## The key of the plan that prefills `count` prompts padded to `span` into slots of `capacity` slots of `room` rows
+## (`prefill_slots`).
+def slot_prefill_key(count: Int, span: Int, room: Int, capacity: Int, fresh: Bool) -> String
+  "slots prefill #{count} #{span} #{room} #{capacity} #{fresh}"
 end
 
 ## Why `rows` cannot step over `slots`, none when they can: each row names a distinct live slot and an id that may
@@ -474,6 +642,106 @@ def read_slot(xs: List[Tensor.Tensor], rows: Int, split: Bool) -> Result[List[Te
   end
 
   ok(out)
+end
+
+## The inputs of `prefill_slots`: the ids `[n, span]` (padded with 0), the one-hot `[n, span]` of each prompt's last
+## token, and the `[slot, position]` of every token of every row (`ShapeRules.slot_write_index`), `[n * span, 2]`.
+def prompt_inputs(prompts: List[SlotPrompt], span: Int, backend: Tensor.Backend) -> Result[List[Tensor.Tensor]]
+  n = prompts.size
+  ids: List[Tensor.Values] = []
+  picks: List[Tensor.Values] = []
+  pairs: List[Tensor.Values] = []
+  for p in prompts
+    for t in 0...span
+      id = 0
+      if t < p.ids.size
+        id = p.ids[t]
+      end
+
+      ids = ids.push(Tensor.Values.Int(id))
+      last = 0.0
+      if t == p.ids.size - 1
+        last = 1.0
+      end
+
+      picks = picks.push(Tensor.Values.Float(last))
+      pairs = pairs + ShapeRules.slot_write_index(p.slot, t).map { |v| Tensor.Values.Int(v) }
+    end
+  end
+
+  made: List[Tensor.Tensor] = []
+  for t in [
+    Tensor.from_list(ids, [n, span], Tensor.Dtype.I32, backend),
+    Tensor.from_list(picks, [n, span], Tensor.Dtype.F32, backend),
+    Tensor.from_list(pairs, [n * span, 2], Tensor.Dtype.I32, backend),
+  ]
+    if not t.ok?
+      Lift.close(made)
+      return error(t.message)
+    end
+
+    made = made.push(t.unwrap!)
+  end
+
+  ok(made)
+end
+
+## The traced step of `prefill_slots` over `xs` (`prompt_inputs`, then the slots' keys and values per layer, none when
+## `slab.fresh`): one forward over the prompts `[n, span]`, each layer writing every token's key and value into its
+## slot (`Tensor.slot_rows`) and attending causally over the prompt's own keys. The outputs are the pick `[1]` of each
+## prompt, then the written keys and values.
+def prompt_batch(
+  m: Qwen3.Qwen3,
+  xs: List[Tensor.Tensor],
+  layers: Int,
+  usable: Int,
+  slab: Slab,
+) -> Result[List[Tensor.Tensor]]
+  shape = Tensor.shape(xs[0])
+  n = shape[0]
+  span = shape[1]
+  pairs = xs[2]
+  flat = try Tensor.reshape(xs[0], [n * span])
+  h = try Tensor.reshape(try Nn.embedding(m.tokens, flat), [n, span, m.config.hidden_size])
+  keys: List[Tensor.Tensor] = []
+  values: List[Tensor.Tensor] = []
+  for i in 0...layers
+    b = m.stack.blocks[i]
+    x = try Nn.layer_norm(b.norm1, h)
+    heads = try Nn.project(b.attention, x, x)
+    old_key = try slab_of(xs, 3 + i, heads.key, slab)
+    old_value = try slab_of(xs, 3 + layers + i, heads.value, slab)
+    key = try Tensor.slot_rows(old_key, try KvDecoder.kept(try token_rows(heads.key), slab.split), pairs)
+    value = try Tensor.slot_rows(old_value, try KvDecoder.kept(try token_rows(heads.value), slab.split), pairs)
+    if slab.fresh
+      key = try KvDecoder.kept(key, slab.split)
+      value = try KvDecoder.kept(value, slab.split)
+    end
+
+    keys = keys.push(key)
+    values = values.push(value)
+    seen = try Nn.attend(b.attention, heads.query, heads.key, heads.value, causal: true)
+    mid = try Tensor.add(h, seen)
+    h = try Tensor.add(mid, try Feed.feed(b.feed, try Nn.layer_norm(b.norm2, mid)))
+  end
+
+  heads = try Qwen3Batch.batch_head(m, h, xs[1], usable)
+  ok(heads + keys + values)
+end
+
+## The slot tensor `xs[at]`, or zeros for every slot when the slab is fresh (`like` gives the heads and head width).
+def slab_of(xs: List[Tensor.Tensor], at: Int, like: Tensor.Tensor, slab: Slab) -> Result[Tensor.Tensor]
+  return ok(xs[at]) if !slab.fresh
+  shape = Tensor.shape(like)
+  zeros = try Tensor.zeros([slab.capacity, shape[1], slab.room, shape[3]], slab.dtype, Tensor.backend(like))
+  KvDecoder.kept(zeros, slab.split)
+end
+
+## The heads `[n, kv_heads, span, head_dim]` as one row per token, `[n * span, kv_heads, 1, head_dim]`, in the order of
+## the pairs of `prompt_inputs`.
+def token_rows(t: Tensor.Tensor) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(t)
+  Tensor.reshape(try Tensor.permute(t, [0, 2, 1, 3]), [shape[0] * shape[2], shape[1], 1, shape[3]])
 end
 
 ## The inputs of a step over slots, row `r` being slot `r`: the ids `[width]`, the positions `[width]`, the picks
