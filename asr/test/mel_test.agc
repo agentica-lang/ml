@@ -144,6 +144,9 @@ def backends() -> Result[List[Tensor.Backend]]
   out: List[Tensor.Backend] = []
   if Tensor.available(TORCH)
     out = out.push(TORCH)
+  else
+    flag = System.env("TENSOR_REQUIRE_TORCH")
+    return error("libtorch required but not built (TENSOR_REQUIRE_TORCH is set)") if flag.ok? and try flag != ""
   end
 
   if !Tensor.available(GGML)

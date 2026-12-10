@@ -4,6 +4,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- `asr` frees its tensors through `Tensor.close`: on XLA, `Asr.close_model` now frees the weights (their buffers stayed open) and the log-mel, step and cache tensors are closed inside the call; on libtorch the log-mel inputs and outputs are closed inside the call too; the transcript is unchanged (ml#668).
 - **Breaking:** `Server` no longer re-exports the names of `ReplicaRuntime`, `WarmupCoord` and `WarmupSteps` (65 of them: `boot`, `warmed_into`, `run_job`, `Replica`, `WarmJob`, ...); import `replica_runtime`, `warmup_coord` or `warmup_steps` and call them there (ml#668).
 - **Breaking:** `KvDecoder.Core` and every model `Generator` carry a `switches` field read once at `open` (`KvDecoder.switches()`); a hand-built `Core` must pass it (ml#668).
 - **Breaking:** `Serving.Event.Failed` carries a `Serving.Cause` (`Capacity | NotWarmed | Other`) before its message; patterns `Failed(message)` become `Failed(_, message)`. The server answers 503 or 500 from the cause, not from the words of the message (ml#668).

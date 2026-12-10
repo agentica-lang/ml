@@ -75,9 +75,10 @@ the decoding loop), and `mel.agc`, `tokenizer.agc` and `greedy.agc`
   `scale_embedding` is false (true of the released Whisper checkpoints;
   `config.json` is not checked for it). The tied
   output projection is the vocab table itself (`Dense.out_in`).
-- **Reference, libtorch and ggml**: the model runs on all three. The tiny
+- **Reference, libtorch, ggml and XLA**: the model runs on all four. The tiny
   test model matches the peer within 1e-5 on libtorch and on ggml, which
-  compute in F32. On `Ggml` (the CPU or Vulkan) each encoder stage, each
+  compute in F32, and on XLA (CPU) a transcription of it gives the
+  reference's tokens (`test/model_test.agc`). On `Ggml` (the CPU or Vulkan) each encoder stage, each
   decoder block of `listen` and each
   `step` is one compiled graph, with the model's tensors and the cache as
   trace constants. There the self-attention cache is padded with zero rows
