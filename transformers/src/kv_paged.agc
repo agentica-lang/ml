@@ -10,9 +10,6 @@ import Paged from "pkg/nn/paged"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Lift from "lift"
-import {
-  Cache, Sight, buckets?, cache_rows, room_for, finish, start, grown, phase_of, growable?, grouped?,
-} from "kv_cache"
 import {Request, Pages, Stepper, Core} from "kv_attend"
 import {cache_dtype, counted, floats_of} from "kv_step"
 import Placement from "placement"
