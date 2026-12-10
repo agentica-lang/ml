@@ -63,11 +63,22 @@ def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result
   with_chat do |dir|
     limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10)
     clock = try C.fake()
-    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, pace: some(C.pace(clock)))
+    gate = C.gate()
+    running = try Server.start(
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      limits,
+      pace: some(C.held(gate, some(clock))),
+    )
+
     port = Server.local_port(running)
 
-    stream_a = try open_stream(port, "hi", 5)
-    first_a = try read_until_content(stream_a, 1)
+    # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it.
+    streaming = Task.spawn do open_stream(port, "hi", 5) end
+    try Replicas.active(running.replicas[0].serving, 1)
+    reads = C.reads(clock)
     posted = Task.spawn do
       HTTP.post_response(
         "http://127.0.0.1:#{port}/v1/chat/completions",
@@ -76,9 +87,12 @@ def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result
       )
     end
 
-    try Replicas.waiting(running.replicas[0].serving, 1)
+    try C.read_by(clock, reads + 1)
     try C.advance(clock, 10)
+    C.open(gate)
     response_b = try Task.await(posted)
+    stream_a = try Task.await(streaming)
+    first_a = try read_until_content(stream_a, 1)
     try Test.eq(response_b.status, 503)
     rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
     try Task.await(stream_a.done)

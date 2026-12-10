@@ -17,12 +17,6 @@ import Xla from "pkg/tensor/xla"
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.
 TIMEOUT_MS = 30000
 
-## How many tokens a request asks for when a case needs it to be live while the test makes its checks: about 27 rounds
-## in which the later submits are drained, which is long in practice but not a guarantee (the scheduler never waits for
-## a reader, so it runs at its own speed). The case cancels it once the checks are in, so that it costs no more steps
-## than those (the tiny model holds 32 positions: the prompt and `HOLD` ids fit).
-HOLD = 28
-
 ## The refusal of a plan that was not compiled before serving is told by the code of `Stepping`, whole or inside the
 ## text a scheduler wraps it in, and no other step failure is.
 def test_a_refused_plan_is_told_by_its_code() -> Result[Void]
@@ -764,19 +758,23 @@ def test_expired_pending_request_fails_without_affecting_active_or_leaking_capac
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 1, max_pending: 1, max_batch: 1, max_queue_wait_ms: 10)
     clock = try C.fake()
-    server = try Serving.start(g, limits, pace: some(C.pace(clock)))
+    gate = C.gate()
+    server = try Serving.start(g, limits, pace: some(C.held(gate, some(clock))))
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     d_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 5, 2], 15, [], a_ch)
+    # Two rounds are let through, short of the 6 ids of A: it is active for all of what follows.
+    try Serving.submit(server, [1, 5, 2], 6, [], a_ch)
+    try C.release(gate)
     first_a = try expect_token(a_ch)
-    # No saturated check here: B may expire before a third request arrives (the 10_000 ms case below checks it).
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 4, [], b_ch)
     try C.advance(clock, 10)
+    try C.release(gate)
     try expect_failed(b_ch, "queue wait expired", Serving.Cause.Capacity)
     # Pending slot is free again while A is still stepping: a new request is not refused as saturated.
     e_ch: Channel[Serving.Event] = Channel.new(32)
     try Serving.submit(server, [1, 2, 3], 2, [], e_ch)
+    C.open(gate)
     got_a = [first_a] + try collect(a_ch)
     # Wait for e_ch to settle (either completed or expired) before submitting D into the freed active slot.
     try settle_or_expire(e_ch)
@@ -785,7 +783,7 @@ def test_expired_pending_request_fails_without_affecting_active_or_leaking_capac
     try Serving.stop(server)
     Generate.close(g)
     Qwen3.close_model(m)
-    try Test.eq(got_a.size, 15)
+    try Test.eq(got_a.size, 6)
     Test.eq(got_d.size, 3)
   end
 end
@@ -798,17 +796,20 @@ def test_pending_request_admitted_before_deadline_completes() -> Result[Void]
     m = try Qwen3.open("#{dir}/tiny", S.REF)
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 1, max_pending: 1, max_batch: 1, max_queue_wait_ms: 10_000)
-    server = try Serving.start(g, limits)
-    a_ch: Channel[Serving.Event] = Channel.new(HOLD + 8)
+    gate = C.gate()
+    server = try Serving.start(g, limits, pace: some(C.held(gate)))
+    a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     c_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 5, 2], HOLD, [], a_ch)
+    try Serving.submit(server, [1, 5, 2], want_a.size, [], a_ch)
+    try C.release(gate)
     first_a = try expect_token(a_ch)
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 3, [], b_ch)
-    try expect_rejected(server, [1, 2, 3], 2, c_ch)
-    got_a = [first_a] + try take_tokens(a_ch, want_a.size - 1)
-    try Serving.cancel(server, a_ch)
-    try expect_failed(a_ch, "cancelled")
+    sent_c = Serving.submit(server, [1, 2, 3], 2, [], c_ch)
+    try C.release(gate)
+    try refused(sent_c, c_ch)
+    C.open(gate)
+    got_a = [first_a] + try collect(a_ch)
     got_b = try collect(b_ch)
     try Serving.stop(server)
     Generate.close(g)
@@ -826,40 +827,32 @@ def test_expired_pending_slot_accepts_new_request_without_false_saturation() -> 
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 1, max_pending: 1, max_batch: 1, max_queue_wait_ms: 10)
     clock = try C.fake()
-    server = try Serving.start(g, limits, pace: some(C.pace(clock)))
+    gate = C.gate()
+    server = try Serving.start(g, limits, pace: some(C.held(gate, some(clock))))
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     c_ch: Channel[Serving.Event] = Channel.new(32)
-    try Serving.submit(server, [1, 5, 2], 15, [], a_ch)
+    try Serving.submit(server, [1, 5, 2], 6, [], a_ch)
+    try C.release(gate)
     first_a = try expect_token(a_ch)
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 2, [], b_ch)
+    try C.release(gate)
+    # B waits in the full queue, past its deadline; C arrives before the round that expires it.
     try C.advance(clock, 10)
-    try expired(server, 1)
     try Serving.submit(server, [1, 2, 3], 2, [], c_ch)
+    try C.release(gate)
     try expect_failed(b_ch, "queue wait expired", Serving.Cause.Capacity)
+    C.open(gate)
     try settle_or_expire(c_ch)
     got_a = [first_a] + try collect(a_ch)
     try Serving.stop(server)
     Generate.close(g)
     Qwen3.close_model(m)
-    Test.eq(got_a.size, 15)
+    Test.eq(got_a.size, 6)
   end
 end
 
 private
-
-## Waits until the scheduler has expired `n` queued requests (its published stats); `TIMEOUT_MS` only bounds a stuck run.
-def expired(server: Serving.Server, n: Int) -> Result[Void]
-  deadline = Time.monotonic_ms() + TIMEOUT_MS
-  while true
-    return ok() if (try Serving.stats(server)).expired_requests >= n
-    return error("the scheduler did not expire #{n} requests in #{TIMEOUT_MS}ms") if Time.monotonic_ms() > deadline
-    pause: Channel[Int] = Channel.new(1)
-    _ = pause.recv(5)
-  end
-
-  error("unreachable")
-end
 
 def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
   S.with_fixtures("test/qwen_peer.py", "agentica-qwen-", body)
@@ -1326,23 +1319,26 @@ def saturated(dir: String) -> Result[Void]
   want_a = try standalone(dir, [1, 5, 2], 8)
   want_b = try standalone(dir, [4, 4, 9], 5)
   g = try Generate.open(m)
-  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1))
-  a_ch: Channel[Serving.Event] = Channel.new(HOLD + 8)
+  gate = C.gate()
+  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1), pace: some(C.held(gate)))
+  a_ch: Channel[Serving.Event] = Channel.new(16)
   b_ch: Channel[Serving.Event] = Channel.new(32)
   c_ch: Channel[Serving.Event] = Channel.new(8)
   d_ch: Channel[Serving.Event] = Channel.new(8)
-  try Serving.submit(server, [1, 5, 2], HOLD, [], a_ch)
+  try Serving.submit(server, [1, 5, 2], want_a.size, [], a_ch)
+  try C.release(gate)
   first_a = try expect_token(a_ch)
-  # B waits while A steps; C arrives with every slot taken and is refused on its own channel. A asks for `HOLD`
-  # ids, so it is live for all of that in practice (not by construction), and it is cancelled once the refusals are in.
+  # B waits while A steps (the gate holds A: only two rounds are let through, short of its ids); C arrives with every
+  # slot taken and is refused on its own channel.
   try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
-  try Serving.submit(server, [2, 7, 1], 5, [], c_ch)
-  try expect_failed(c_ch, "saturated", Serving.Cause.Capacity)
+  sent_c = Serving.submit(server, [2, 7, 1], 5, [], c_ch)
   # D is refused either at the queue or on its own channel, whichever fills first.
-  try expect_rejected(server, [1, 2, 3], 6, d_ch)
-  got_a = [first_a] + try take_tokens(a_ch, want_a.size - 1)
-  try Serving.cancel(server, a_ch)
-  try expect_failed(a_ch, "cancelled")
+  sent_d = Serving.submit(server, [1, 2, 3], 6, [], d_ch)
+  try C.release(gate)
+  try refused(sent_c, c_ch)
+  try refused(sent_d, d_ch)
+  C.open(gate)
+  got_a = [first_a] + try collect(a_ch)
   got_b = try collect(b_ch)
   try Serving.stop(server)
   Generate.close(g)
@@ -1354,14 +1350,17 @@ end
 def shutdown(dir: String) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", S.REF)
   g = try Generate.open(m)
-  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1))
-  a_ch: Channel[Serving.Event] = Channel.new(HOLD + 8)
+  gate = C.gate()
+  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1), pace: some(C.held(gate)))
+  a_ch: Channel[Serving.Event] = Channel.new(32)
   b_ch: Channel[Serving.Event] = Channel.new(8)
-  try Serving.submit(server, [1, 5, 2], HOLD, [], a_ch)
+  try Serving.submit(server, [1, 5, 2], 20, [], a_ch)
+  try C.release(gate)
   _ = try expect_token(a_ch)
-  # B waits while A steps; the stop fails them both and ends the task.
+  # B waits while A steps (A asks for 20 ids and the gate lets a few rounds through); the stop fails them both and
+  # ends the task.
   try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
-  try Serving.stop(server)
+  try C.stopped(gate, server)
   try expect_failed(a_ch, "the server is stopped", Serving.Cause.Capacity)
   try expect_failed(b_ch, "the server is stopped", Serving.Cause.Capacity)
   # The sequential orderings around the stop, not a true race: a submit buffered before the stop hears the stop,
@@ -1397,16 +1396,6 @@ def expect_token(reply: Channel[Serving.Event]) -> Result[Int]
 
     error(e) -> error("no token in #{TIMEOUT_MS}ms: #{e.message}")
   end
-end
-
-## The next `n` tokens on `reply`, within `TIMEOUT_MS` each.
-def take_tokens(reply: Channel[Serving.Event], n: Int) -> Result[List[Int]]
-  seen: List[Int] = []
-  while seen.size < n
-    seen = seen.push(try expect_token(reply))
-  end
-
-  ok(seen)
 end
 
 ## A failure holding `needle`, of the cause `cause` (`Other` unless a capacity refusal), arrives on `reply`, after any
@@ -1470,9 +1459,10 @@ def available(reply: Channel[Serving.Event]) -> Result[List[Serving.Event]]
   ok(out)
 end
 
-## A submission the server must refuse: either fail-fast at the queue or a failure on its own channel.
-def expect_rejected(s: Serving.Server, prompt: List[Int], max_new: Int, reply: Channel[Serving.Event]) -> Result[Void]
-  case Serving.submit(s, prompt, max_new, [], reply)
+## The request sent as `sent` was refused as `saturated`: at the queue (an error) or on its own channel `reply`, once the
+## scheduler has read it.
+def refused(sent: Result[Void], reply: Channel[Serving.Event]) -> Result[Void]
+  case sent
     ok(_) -> expect_failed(reply, "saturated", Serving.Cause.Capacity)
     error(e) -> Test.assert(e.message.include?("saturated"), "the refusal #{e.message} does not say saturated")
   end

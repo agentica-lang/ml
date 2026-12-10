@@ -128,7 +128,7 @@ end
 ## with `kv_blocks` the pool is opened next (on a backend that batches, `Generate.pairs`), and the scheduler closes it
 ## when it ends. `prepare` (a warm-up) runs in the scheduler's task before it serves, so the plans it compiles live as
 ## long as the scheduler: a plan compiled in a task that ends is closed with it. `ready` waits for it; when it fails the
-## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix (the clock).
+## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix: the clock, and the rounds (`before_round` holds each until the test lets it go).
 def start(
   g: Generate.Generator,
   limits: Limits,
@@ -190,6 +190,7 @@ def start(
           prepared: prepared,
           draft: draft,
           now: clock(pace),
+          before_round: gate(pace),
         ),
       ),
       limits: limits,
@@ -214,6 +215,12 @@ def clock(pace: Optional[Pace]) -> Fn[Int]
   end
 
   -> { Time.monotonic_ms() }
+end
+
+## The `before_round` of `pace`, none without one.
+def gate(pace: Optional[Pace]) -> Optional[Fn[Int, Void]]
+  return none if pace.none?
+  pace.unwrap!.before_round
 end
 
 ## Waits until the `prepare` of `start` ended: its error when it failed, once the scheduler's task has ended (`g` is
@@ -445,6 +452,7 @@ def serve(a: Args) -> Result[Void]
     slot_lane: Generate.lanes?(a.g) and a.slotted,
   )
 
+  rounds = 0
   while true
     if not st.pending.empty?
       st = expire(a, st)
@@ -488,6 +496,16 @@ def serve(a: Args) -> Result[Void]
       st = sync_counts(st)
       publish_stats(a, st.stats)
       next
+    end
+
+    case a.before_round
+      some(wait) ->
+        if not st.active.empty?
+          rounds += 1
+          wait.call(rounds)
+        end
+
+      none -> nil
     end
 
     st = reclaim(a, round(a, st))

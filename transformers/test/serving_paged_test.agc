@@ -4,6 +4,7 @@
 ## one the pool could never hold fails, and a bad request fails alone. On the reference backend and ggml's CPU engine;
 ## `vulkan_paged_test.agc` serves on a Vulkan device. Run from `transformers/`.
 
+import C from "clock_support"
 import Generate from "../src/generate"
 import Nn from "pkg/nn/nn"
 import Padded from "pkg/nn/kv"
@@ -173,13 +174,22 @@ def test_a_cancel_gives_its_blocks_to_a_waiting_request() -> Result[Void]
       m = try Qwen3.open("#{dir}/tiny", try cheapest())
       g = try Generate.open(m)
       try Test.eq(Generate.paged_blocks(g, 3, 6, SIZE), 3)
-      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 6, kv_block_size: SIZE))
+      gate = C.gate()
+      server = try Serving.start(
+        g,
+        Serving.Limits(max_active: 2, kv_blocks: 6, kv_block_size: SIZE),
+        pace: some(C.held(gate)),
+      )
+
       a: Channel[Serving.Event] = Channel.new(16)
       b: Channel[Serving.Event] = Channel.new(8)
       try Serving.submit(server, [1, 5, 2], 14, [], a)
+      try C.release(gate)
       _ = try token(a)
       try Serving.submit(server, [2, 7, 1], 6, [], b)
       try Serving.cancel(server, a)
+      try C.release(gate)
+      C.open(gate)
       got = try collect(b)
       try Serving.stop(server)
       stats = try Serving.stats(server)
@@ -202,13 +212,22 @@ def test_a_gone_consumer_gives_its_blocks_to_a_waiting_request() -> Result[Void]
     ->(dir: String) {
       m = try Qwen3.open("#{dir}/tiny", try cheapest())
       g = try Generate.open(m)
-      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 6, kv_block_size: SIZE))
+      gate = C.gate()
+      server = try Serving.start(
+        g,
+        Serving.Limits(max_active: 2, kv_blocks: 6, kv_block_size: SIZE),
+        pace: some(C.held(gate)),
+      )
+
       a: Channel[Serving.Event] = Channel.new(16)
       b: Channel[Serving.Event] = Channel.new(8)
       try Serving.submit(server, [1, 5, 2], 14, [], a)
+      try C.release(gate)
       _ = try token(a)
       try Serving.submit(server, [2, 7, 1], 6, [], b)
       a.close
+      try C.release(gate)
+      C.open(gate)
       got = try collect(b)
       try Serving.stop(server)
       stats = try Serving.stats(server)
@@ -233,15 +252,25 @@ def test_a_step_that_fails_after_it_ran_loses_the_pool_and_a_new_one_serves() ->
     ->(dir: String) {
       m = try Qwen3.open("#{dir}/tiny", try cheapest())
       g = try Generate.open(try cut_table(m, 7), usable: 7)
-      server = try Serving.start(g, Serving.Limits(max_active: 2, kv_blocks: 24, kv_block_size: SIZE))
+      gate = C.gate()
+      server = try Serving.start(
+        g,
+        Serving.Limits(max_active: 2, kv_blocks: 24, kv_block_size: SIZE),
+        pace: some(C.held(gate)),
+      )
+
       a: Channel[Serving.Event] = Channel.new(32)
       b: Channel[Serving.Event] = Channel.new(16)
       c: Channel[Serving.Event] = Channel.new(16)
-      try Serving.submit(server, [1, 5, 2], 28, [], a)
+      try Serving.submit(server, [1, 5, 2], 10, [], a)
+      try C.release(gate)
       _ = try token(a)
       try Serving.submit(server, [1, 2, 7], 4, [], b)
+      # The round that reads B, and the one that runs its prompt: A asks for more ids than the two let through.
+      try C.release(gate, 2)
       _ = try failure(b)
       _ = try failure(a)
+      C.open(gate)
       try Serving.submit(server, [1, 5, 2], 3, [], c)
       got = try collect(c)
       try Serving.stop(server)

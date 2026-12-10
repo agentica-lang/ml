@@ -723,13 +723,20 @@ end
 def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
   limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10)
   clock = try C.fake()
-  with_paced(limits, some(C.pace(clock))) do |live, serving|
-    stream_a = try open_stream(live, "hi", 7)
-    first_a = try read_until_content(stream_a, 1)
+  gate = C.gate()
+  with_paced(limits, some(C.held(gate, some(clock)))) do |live, serving|
+    # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it: B's submit is
+    # the next read of the clock, then the deadline passes and the rounds go on.
+    streaming = Task.spawn do open_stream(live, "hi", 7) end
+    try Replicas.active(serving, 1)
+    reads = C.reads(clock)
     posted = Task.spawn do post(live, request_body("hi", 2)) end
-    try Replicas.waiting(serving, 1)
+    try C.read_by(clock, reads + 1)
     try C.advance(clock, 10)
+    C.open(gate)
     response_b = try Task.await(posted)
+    stream_a = try Task.await(streaming)
+    first_a = try read_until_content(stream_a, 1)
     try Test.eq(response_b.status, 503)
     text_b = try HTTP.text(response_b.body, response_b.headers)
     try Test.assert(text_b.include?("queue wait expired"), "503 body #{text_b} did not mention queue wait expired")

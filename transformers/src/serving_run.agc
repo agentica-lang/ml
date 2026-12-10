@@ -60,9 +60,13 @@ struct Limits
 end
 
 ## What a caller may replace in a run, for a test: `clock` reads the time the scheduler (its queue deadlines, its step
-## timings and `submit`'s stamp) works by, in ms, as `Time.monotonic_ms` does when it is `none`.
+## timings and `submit`'s stamp) works by, in ms, as `Time.monotonic_ms` does when it is `none`; `before_round` is
+## called with the number of the round (from 1) before each round that has an active sequence steps, and the round
+## waits for it: a test holds the scheduler there (a receive on a channel it owns) and a closed channel lets it go.
+## None calls nothing.
 struct Pace
   clock: Optional[Fn[Int]] = none
+  before_round: Optional[Fn[Int, Void]] = none
 end
 
 ## A draft model of the run (ml#603): a second generator of the same token ids, with a cache of its own per sequence,
@@ -140,6 +144,8 @@ struct Args
   draft: Optional[Draft] = none
   ## The time the run works by (`Pace.clock`, else `Time.monotonic_ms`).
   now: Fn[Int]
+  ## Awaited before each round with an active sequence (`Pace.before_round`).
+  before_round: Optional[Fn[Int, Void]] = none
 end
 
 ## A live sequence: what it asked, the cache after its last step (empty over a pool), its table of the pool (empty
