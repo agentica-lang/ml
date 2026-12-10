@@ -1,5 +1,5 @@
-import WarmupCoord from "../src/warmup_coord"
-import WarmupSteps from "../src/warmup_steps"
+import WarmupCoord from "../src/replica/warmup_coord"
+import WarmupSteps from "../src/replica/warmup_steps"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"

@@ -10,7 +10,7 @@
 ## `auto` (or absent) or `none` (no tool is offered); anything that forces a call (`required`, or a named function) is
 ## refused, since nothing forces the model.
 
-import Inference from "inference"
+import Inference from "../inference"
 
 ## The turns of the `messages` of `body`.
 def turns(body: JSON.Value) -> Result[List[Inference.Turn]]

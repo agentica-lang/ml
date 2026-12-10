@@ -19,7 +19,7 @@
 ## still become a tag or whitespace before one: the tag never leaks as text, across token boundaries or not, and the
 ## partial tag is found by the same `CompletionStream.stop_prefix` that holds back a stop string.
 
-import CompletionStream from "completion_stream"
+import CompletionStream from "stream"
 
 ## The opening and the closing tag of a call.
 OPEN = "<tool_call>"

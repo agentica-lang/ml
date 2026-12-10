@@ -8,7 +8,7 @@
 ## The stop words of a chat answer are the added tokens of the tokenizer: the end of the assistant's turn, and the end
 ## of the text. Absent tokens are absent stops.
 
-import Inference from "inference"
+import Inference from "../inference"
 import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 import Stepping from "pkg/transformers/decode/stepping"

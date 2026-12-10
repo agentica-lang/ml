@@ -9,7 +9,7 @@
 ## - `Folder(path)` (`file:///path`): a folder, for a shared mount.
 ## - `S3(bucket)` (`s3://BUCKET/PREFIX`): an S3 bucket (`S3`), its credentials from the environment.
 
-import S3 from "s3"
+import S3 from "compile_cache/s3"
 
 ## Neuron's local compile cache when `NEURON_COMPILE_CACHE_URL` does not name another folder.
 DEFAULT_ROOT = "/var/tmp/neuron-compile-cache"

@@ -16,8 +16,8 @@
 ## public Messages API reference; `ping` events are not sent, and `anthropic-version` and the other headers are
 ## ignored.
 
-import Inference from "inference"
-import ToolCalls from "tool_calls"
+import Inference from "../inference"
+import ToolCalls from "../completion/tool_calls"
 import Bond from "pkg/bond/bond"
 
 ## The fields this server cannot honour, each a 400 that names it (a field that is `null` counts as absent).
