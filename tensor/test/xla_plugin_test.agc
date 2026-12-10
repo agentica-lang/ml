@@ -24,6 +24,16 @@ def test_a_plugin_override_serves_cuda_and_loads_that_file() -> Result[Void]
   Test.assert(out[1].include?("AGENTICA_ML_CUDA_PLUGIN"), out[1])
 end
 
+## Neuron wins when both name a plugin (`XlaDevice.device`), as `plugin_path` does.
+def test_neuron_wins_when_both_plugins_are_named() -> Result[Void]
+  out = try probe({
+    "AGENTICA_ML_NEURON_PLUGIN": "/nonexistent/libneuronpjrt.so",
+    "AGENTICA_ML_CUDA_PLUGIN": "/nonexistent/xla_cuda_plugin.so",
+  })
+
+  Test.eq(out[0], "Neuron(0)")
+end
+
 def test_without_an_override_the_device_is_the_cpu() -> Result[Void]
   out = try probe({"AGENTICA_ML_NEURON_PLUGIN": "", "AGENTICA_ML_CUDA_PLUGIN": ""})
   Test.eq(out[0], "Cpu")

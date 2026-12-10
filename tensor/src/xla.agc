@@ -1168,6 +1168,10 @@ def index_of(device: Types.Device, op: String) -> Result[Int]
       end
 
     Types.Device.Cuda(i) ->
+      if neuron
+        return error("#{op}: #{XlaDevice.PLUGIN_ENV} is set, so the XLA backend serves NeuronCores, not Cuda GPUs")
+      end
+
       if !cuda
         return error(
           "#{op}: Cuda(#{i}) needs #{XlaDevice.CUDA_PLUGIN_ENV}, the path of the CUDA plugin (xla_cuda_plugin.so)",

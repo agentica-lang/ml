@@ -11,7 +11,8 @@ TOL = 0.000001
 
 ## The gap allowed on a CUDA GPU (ml#249): an F32 matmul there runs on TF32 tensor cores (10 mantissa bits,
 ## Ampere and later; a Turing GPU has none and meets `TOL`), so a dot differs from the reference by about
-## 2^-11 relative per product, accumulated over its terms.
+## 2^-11 relative per product, accumulated over its terms. It applies to every `Xla(Cuda)` comparison in
+## this step, exact ops included, so a small regression there hides under it on a GPU run.
 CUDA_TOL = 0.004
 
 ## `Backend.Xla` on the first device the plugin serves: `Cpu`, `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN`, or
