@@ -92,7 +92,6 @@ SERVER_TRANSFORMERS = {
 # (package, module, import) edges that go against a layer today, each with the PR that removes it. An import is a
 # module of its package ("graph") or the whole `pkg/...` string.
 DEBT = {
-    ("tensor", "stablehlo", "lower"): "the XLA emitter uses the ggml lowering's graph walk (ml#668 graph.agc)",
     ("tensor", "stablehlo", "xla_device"): "the emitter reads the XLA device (ml#668 pure emitter)",
     ("server", "api", "qwen3_inference"): "api builds the adapter for two test-only delegates (ml#668 server F1)",
     ("server", "api", "pkg/transformers/tokenizer/bpe"): "same two delegates (ml#668 server F1)",

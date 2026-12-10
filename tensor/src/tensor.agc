@@ -1131,7 +1131,7 @@ end
 ## head_dim]`, its key or value written at `at[i]`, an `I32` `[n, 2]` of `[slot, position]` pairs
 ## (`ShapeRules.slot_write_index`, ml#557): one scatter on the axes `ShapeRules.slot_write_axes`. The pairs must be
 ## distinct (a repeat is unspecified); a pair outside the cache is clamped into it, with no error. Only in a trace: `Trace.run` on XLA writes the cache in place when it is an input
-## read by nothing else and the result an output (`Lower.row_donors`), as `set_rows` does. `F32` rows go into a `BF16`
+## read by nothing else and the result an output (`Graph.row_donors`), as `set_rows` does. `F32` rows go into a `BF16`
 ## or `F16` cache rounded once. No gradient.
 def slot_rows(cache: Types.Tensor, fresh: Types.Tensor, at: Types.Tensor) -> Result[Types.Tensor]
   _ = try same_backend(cache, fresh, "slot_rows")

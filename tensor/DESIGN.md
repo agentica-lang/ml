@@ -805,9 +805,9 @@ end
   each call, compiles a retraced function once, and `Trace.close` lets go of
   the program as it ends a ggml pin: a run afterwards finds it in the cache or
   compiles it again. The moments that an `adam_step` updates in place (the
-  rule of ggml's `adam_donors`), and the cache of a `set_rows` that is an
+  rule of `Graph.adam_donors`), and the cache of a `set_rows` that is an
   input no other node reads, not an output, with the `set_rows` listed once
-  among the outputs (`Lower.row_donors`), are aliased to their outputs
+  among the outputs (`Graph.row_donors`), are aliased to their outputs
   (`tf.aliasing_output`), so XLA writes them over the old ones: the run
   consumes those inputs and answers new tensors (`Trace.donated` is false), and
   every other input is kept. A cache that fails the rule is copied, as

@@ -9,7 +9,6 @@
 import IR from "pkg/agc-ir/ir"
 import Conv from "stablehlo_conv"
 import Graph from "graph"
-import Lower from "lower"
 import Reference from "reference"
 import Pool from "stablehlo_pool"
 import Reduce from "stablehlo_reduce"
@@ -39,8 +38,8 @@ struct Module
 end
 
 ## The module of the traced tensors `outs` over the input nodes `inputs` (traced `Input` tensors, in argument order).
-## With `donate`, the moments an `adam_step` updates in place (`Lower.adam_moments`) and the caches a `set_rows` writes
-## in place (`Lower.row_donors`) are aliased to their outputs (`tf.aliasing_output`), so XLA writes the new moment or
+## With `donate`, the moments an `adam_step` updates in place (`Graph.adam_moments`) and the caches a `set_rows` writes
+## in place (`Graph.row_donors`) are aliased to their outputs (`tf.aliasing_output`), so XLA writes the new moment or
 ## rows over the old tensor: a run consumes those inputs. With `checked`,
 ## a program with a `gather` or a `scatter_add` also answers whether one of its indices is outside the rows
 ## (`Module.checked`), which XLA would clamp or drop: the caller makes that the error the other backends give. The
@@ -78,8 +77,8 @@ def emit(
 
   aliased: Map[Int, Int] = {}
   if donate
-    moments = try Lower.adam_moments(outs, positions)
-    caches = try Lower.row_donors(outs, positions)
+    moments = try Graph.adam_moments(outs, positions)
+    caches = try Graph.row_donors(outs, positions)
     for j in 0...outs.size
       if moments[j] >= 0
         aliased = aliased.put(moments[j], j)
@@ -93,7 +92,7 @@ def emit(
     return error("emit: #{splits.size} splits for #{inputs.size} inputs")
   end
 
-  nodes = try Lower.walk(outs, positions)
+  nodes = try Graph.walk(outs, positions)
   # every argument's split, the inputs' then the constants', in argument order
   lies = splits
   if lies.empty?
