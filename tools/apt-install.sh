@@ -12,13 +12,17 @@
 # at about 90 s each; they resume the partial downloads. A healthy install (the slowest green runs took about 180 s) is
 # not cut. The script always ends inside the budget, so inside the step's `timeout-minutes`.
 #
+# Some runners of the ubuntu-26.04 image 20261207.23 come up with an empty /etc/apt/sources.list.d/ubuntu.sources
+# (actions/runner-images#15501), so `apt-get update` reads only packages.microsoft.com and no Ubuntu package has a
+# candidate. When no Ubuntu archive or mirror source is configured, the script writes one for the running release first.
+#
 # A killed apt can leave dpkg half done, so before a retry `dpkg --configure -a` finishes what it began (what apt itself
 # tells to run after an interrupted install). `timeout` runs as root, under sudo, so its KILL can reach apt-get.
 #
 #   sh tools/apt-install.sh PACKAGE...
 #
-# The caps are APT_UPDATE_CAP (180) and APT_INSTALL_CAP (240); APT_MIN_ATTEMPT, APT_RETRY_PAUSE and APT_KILL_GRACE exist
-# for the test.
+# The caps are APT_UPDATE_CAP (180) and APT_INSTALL_CAP (240); APT_MIN_ATTEMPT, APT_RETRY_PAUSE, APT_KILL_GRACE, APT_ETC
+# and APT_OS_RELEASE exist for the test.
 set -eu
 
 opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=60"
@@ -28,9 +32,32 @@ install_cap=${APT_INSTALL_CAP:-240}
 min_attempt=${APT_MIN_ATTEMPT:-120}
 pause=${APT_RETRY_PAUSE:-15}
 grace=${APT_KILL_GRACE:-10}
+etc=${APT_ETC:-/etc/apt}
+os_release=${APT_OS_RELEASE:-/etc/os-release}
 start=$(date +%s)
 
 left() { echo $((budget - ($(date +%s) - start))); }
+
+# ensure_archive: writes a deb822 source for the running release unless an Ubuntu archive or mirror list is configured.
+ensure_archive() {
+  if grep -Ehs '(archive|ports|security)\.ubuntu\.com|apt-mirrors' "$etc/sources.list" "$etc"/sources.list.d/* |
+    grep -vq '^[[:space:]]*#'; then
+    return 0
+  fi
+  codename=$(. "$os_release" && echo "${VERSION_CODENAME:-}")
+  if [ -z "$codename" ]; then
+    echo "apt-install: no Ubuntu archive source and no VERSION_CODENAME in $os_release" >&2
+    return 0
+  fi
+  case $(uname -m) in
+    x86_64) uri=http://archive.ubuntu.com/ubuntu ;;
+    *) uri=http://ports.ubuntu.com/ubuntu-ports ;;
+  esac
+  echo "apt-install: no Ubuntu archive source configured, adding $uri $codename"
+  printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: %s\n' \
+    "$uri" "$codename" "$codename" "$codename" /usr/share/keyrings/ubuntu-archive-keyring.gpg |
+    sudo tee "$etc/sources.list.d/ubuntu-archive.sources" >/dev/null
+}
 
 # capped SECONDS COMMAND...: the command as root, with no questions from dpkg, under root's `timeout` (a user's `timeout`
 # cannot signal what sudo started); the cap and the grace for the KILL never go past `deadline`.
@@ -42,6 +69,8 @@ capped() {
   if [ "$cap" -gt "$room" ]; then cap=$room; fi
   sudo env DEBIAN_FRONTEND=noninteractive timeout -k "$grace" "$cap" "$@"
 }
+
+ensure_archive
 
 for attempt in 1 2 3; do
   if [ "$attempt" -gt 1 ]; then
