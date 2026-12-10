@@ -40,6 +40,11 @@ class AptInstall(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
+        self.etc = self.dir / "etc"
+        (self.etc / "sources.list.d").mkdir(parents=True)
+        (self.etc / "sources.list.d" / "ubuntu.sources").write_text("URIs: mirror+file:///etc/apt/apt-mirrors.txt\n")
+        self.os_release = self.dir / "os-release"
+        self.os_release.write_text('NAME="Ubuntu"\nVERSION_CODENAME=resolute\n')
         for name, body in (("sudo", SUDO), ("apt-get", APT_GET), ("dpkg", DPKG)):
             path = self.dir / name
             path.write_text(body)
@@ -61,6 +66,8 @@ class AptInstall(unittest.TestCase):
             "APT_RETRY_PAUSE": "0",
             "APT_KILL_GRACE": "1",
             "APT_INSTALL_BUDGET": "60",
+            "APT_ETC": str(self.etc),
+            "APT_OS_RELEASE": str(self.os_release),
         }
         settings.update(env)
         began = time.monotonic()
@@ -126,6 +133,26 @@ class AptInstall(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(lines, [])
         self.assertIn("no time left", done.stderr)
+
+    def test_an_empty_ubuntu_sources_gets_the_archive_added_before_the_update(self):
+        # actions/runner-images#15501: only packages.microsoft.com is left, so no Ubuntu package has a candidate.
+        (self.etc / "sources.list.d" / "ubuntu.sources").write_text("")
+        microsoft = "deb [arch=amd64] https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n"
+        (self.etc / "sources.list.d" / "microsoft.list").write_text(microsoft)
+        done, lines, _ = self.run_script(hang=0)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("adding", done.stdout)
+        added = (self.etc / "sources.list.d" / "ubuntu-archive.sources").read_text()
+        self.assertIn("Suites: resolute resolute-updates resolute-security\n", added)
+        self.assertIn("Components: main universe\n", added)
+        self.assertRegex(added, r"URIs: http://(archive\.ubuntu\.com/ubuntu|ports\.ubuntu\.com/ubuntu-ports)\n")
+        self.assertEqual([x.split()[0] for x in lines], ["update", "install"])
+
+    def test_a_configured_ubuntu_mirror_is_left_alone(self):
+        done, _, _ = self.run_script(hang=0)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("adding", done.stdout)
+        self.assertEqual([p.name for p in (self.etc / "sources.list.d").iterdir()], ["ubuntu.sources"])
 
 
 if __name__ == "__main__":
