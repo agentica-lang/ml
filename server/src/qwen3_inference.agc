@@ -44,6 +44,7 @@ def from_servers(
   stop: Optional[List[Int]] = none,
 ) -> Inference.Inference
   ends = stop.unwrap_or(stop_ids(tok))
+  not_warmed = Stepping.NOT_WARMED
   placed: ATS[String, Int] = ATS.new()
   Inference.Inference(
     model_name: model_name,
@@ -51,7 +52,8 @@ def from_servers(
     max_positions: max_positions,
     default_max_tokens: default_max_tokens,
     max_max_tokens: max_max_tokens,
-    not_warmed: Stepping.NOT_WARMED,
+    not_warmed: not_warmed,
+    capacity: ->(message: String) { Serving.capacity?(message) or message.include?(not_warmed) },
     apply: ->(turns: List[Inference.Turn], tools: List[Inference.Tool]) {
       messages = turns.map do |t|
         Chat.Message(

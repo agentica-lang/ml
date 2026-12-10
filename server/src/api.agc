@@ -302,8 +302,8 @@ struct Pump
   ident: Ident
   include_usage: Bool
   max_tokens: Int
-  ## The text of `Inference.not_warmed`, which `failure_status` counts as a capacity refusal.
-  not_warmed: String
+  ## `Inference.capacity`, which tells a capacity refusal (a 503) from a failure (a 500).
+  capacity: Fn[String, Bool]
   ## The strings that end the answer where they first appear.
   stop: List[String] = []
   settled: Bool = false
@@ -923,12 +923,11 @@ def identified(api: Api, ident: Ident) -> Ident
 end
 
 # The status of a sequence that the scheduler failed with `message`: a 503 for a capacity refusal, a 500 otherwise.
-def failure_status(api: Api, message: String) -> Int = status_of(message, api.inference.not_warmed)
+def failure_status(api: Api, message: String) -> Int = status_of(message, api.inference.capacity)
 
-# `failure_status` from the text of the `not_warmed` refusal, for the pump, which holds no `Api`.
-def status_of(message: String, not_warmed: String) -> Int
-  capacity = ["saturated", "stopped", "queue wait expired", "blocks, the pool has", not_warmed]
-  return 503 if capacity.any? { |c| message.include?(c) }
+# `failure_status` from the classifier of the port, for the pump, which holds no `Api`.
+def status_of(message: String, capacity: Fn[String, Bool]) -> Int
+  return 503 if capacity.call(message)
 
   500
 end
@@ -985,7 +984,7 @@ def stream_answer(
         max_tokens: max_tokens,
         stop: stop,
         responses: api.responses,
-        not_warmed: api.inference.not_warmed,
+        capacity: api.inference.capacity,
       )
 
       # Owning: the task owns `reply` and `events`, so a crash of the pump closes them and the response ends.
@@ -1148,7 +1147,7 @@ def relay(pump: Pump) -> Void
 
           Inference.Event.Failed(message) ->
             # The head went out as a 200: all that is left is an error event, and no `[DONE]`.
-            send_error(pump, message, status_of(message, pump.not_warmed))
+            send_error(pump, message, status_of(message, pump.capacity))
             return
         end
 

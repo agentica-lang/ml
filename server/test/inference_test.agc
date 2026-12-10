@@ -56,6 +56,26 @@ def test_adapter_matches_the_concrete_pieces() -> Result[Void]
   end
 end
 
+## The port tells a capacity refusal by the scheduler's own texts, which stay byte for byte, and by the sealed-plan code.
+def test_the_port_tells_capacity_refusals_from_failures() -> Result[Void]
+  with_chat do |dir|
+    tok = try Bpe.open("#{dir}/chat/tokenizer.json")
+    capacity = Qwen3Inference.from_servers([], tok, "chat-test", "qwen3", 64, 128, 512).capacity
+    for message in [
+      "serving: saturated, no room for another request",
+      "serving: the server is stopped",
+      "serving: queue wait expired",
+      "serving: the request may hold 5 blocks, the pool has 3",
+      "plan_not_warmed: the prompt of 25 tokens",
+    ]
+      try Test.assert(capacity.call(message), "#{message} is not a capacity refusal")
+    end
+
+    try Test.assert(!capacity.call("serving: cancelled"), "a cancel is a capacity refusal")
+    ok()
+  end
+end
+
 ## A pool with no replica refuses with the no-replica reason, and its snapshots are empty: the route turns the first
 ## into a 503 with that message, and the second into an empty sum.
 def test_an_empty_pool_refuses_and_snapshots_empty() -> Result[Void]
