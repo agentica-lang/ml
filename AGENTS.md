@@ -10,6 +10,11 @@
 
 - Place package source modules in `<package>/src/` and tests in `<package>/test/` (#302). Agentica 0.40.0 resolves `pkg/NAME/PATH` to `NAME/src/PATH.agc` when the package has `src/`, so `pkg/...` imports stay unchanged; every package keeps its modules there.
 
+## Import direction
+
+- `tools/check_imports.py` (the "Check the import direction" step of the plan job) fails an import in `<package>/src` that goes against the layers: the package order, the tensor modules other packages may use, and the bands of `tensor`, `transformers` and `server`, where a module imports its own band or a lower one.
+- A PR that adds a `src` module adds one line to `BANDS` in that script; a PR that removes an import listed in `DEBT` deletes its entry (the check fails while a stale entry stays).
+
 ## Repository layout
 
 ```text
