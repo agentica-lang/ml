@@ -1,4 +1,4 @@
-## Runs a decode on a device with the scheduler of `decode_core.agc`: the core says what to do, the `Device` does it and
+## Runs a decode on a device with the scheduler of `decode/core.agc`: the core says what to do, the `Device` does it and
 ## answers, the sink takes the ids of each step: a vector with one id per row of the batch the step runs (one for a
 ## sequence, one per slot for a lane over a slot cache). The loop is only glue: it runs the core's actions in order, then asks the core what
 ## to wait for and feeds it the answer.
@@ -8,7 +8,7 @@
 ## that was started and `R` of a readback. The ggml backend, which runs a graph before it answers, fits the same
 ## port: its `execute` runs the step and its `executed` and `read` have nothing left to wait for.
 
-import DecodeCore from "decode_core"
+import DecodeCore from "core"
 
 ## What a started step gives: its head and carry, which may not be ready yet, and the handle to wait for its run.
 struct Started[H, C, E]

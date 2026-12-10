@@ -17,11 +17,11 @@ import Tensor from "pkg/tensor/tensor"
 import Feed from "feed"
 import Forward from "forward"
 import Lift from "lift"
-import Named from "named"
+import Named from "checkpoint/named"
 import Placement from "placement"
-import Qwen3Moe from "qwen3_moe"
+import Qwen3Moe from "qwen3/moe"
 import Source from "tokenizer/source"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 
 ## The fields of `config.json` that the model reads.
 struct Config

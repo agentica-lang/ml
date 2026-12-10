@@ -10,8 +10,8 @@ import Moe from "pkg/nn/moe"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Lift from "lift"
-import Placement from "placement"
+import Lift from "../lift"
+import Placement from "../placement"
 
 ## The sizes of the experts of one layer: `count` experts of `inner` units over a hidden size of `width`, `per_token`
 ## picked for each token, their gates summing to 1 when `normalize` (`norm_topk_prob`).

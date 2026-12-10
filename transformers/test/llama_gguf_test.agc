@@ -6,9 +6,9 @@
 import GgufWrite from "pkg/hub/gguf_write"
 import Hub from "pkg/hub/hub"
 import Tensor from "pkg/tensor/tensor"
-import GenerateLlama from "../src/generate_llama"
+import GenerateLlama from "../src/generate/llama"
 import Llama from "../src/llama"
-import LlamaGguf from "../src/llama_gguf"
+import LlamaGguf from "../src/llama/gguf"
 import S from "support"
 
 ABS = 0.00001

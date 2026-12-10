@@ -8,9 +8,9 @@ import GgufWrite from "pkg/hub/gguf_write"
 import Hub from "pkg/hub/hub"
 import Write from "pkg/hub/safetensors_write"
 import Tensor from "pkg/tensor/tensor"
-import Generate from "../src/generate_qwen4_exp"
+import Generate from "../src/generate/qwen4_exp"
 import Qwen4Exp from "../src/qwen4_exp"
-import Qwen4Gguf from "../src/qwen4_gguf"
+import Qwen4Gguf from "../src/qwen4/gguf"
 import S from "support"
 
 ABS = 0.0001

@@ -3,7 +3,7 @@
 ## and LFM3 only). The text goes through the tokenizer, which knows `<|im_start|>` and `<|im_end|>`.
 
 import Unicode from "tokenizer/unicode"
-import Pyjson from "pyjson"
+import Pyjson from "chat/pyjson"
 
 ## What the Qwen3.5 template writes for an image of a message: put it in the `content` where the image goes. The
 ## tokenizer makes three ids of it (`<|vision_start|>`, `<|image_pad|>`, `<|vision_end|>`), and `Mrope.expand` gives

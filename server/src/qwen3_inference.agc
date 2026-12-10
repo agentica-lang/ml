@@ -11,7 +11,7 @@
 import Inference from "inference"
 import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
-import Stepping from "pkg/transformers/stepping"
+import Stepping from "pkg/transformers/decode/stepping"
 import Chat from "pkg/transformers/chat"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 

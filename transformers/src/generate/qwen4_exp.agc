@@ -22,10 +22,10 @@ import Nn from "pkg/nn/nn"
 import Ple from "pkg/nn/ple"
 import Qsa from "pkg/nn/qsa"
 import Tensor from "pkg/tensor/tensor"
-import KvDecoder from "kv_decoder"
-import Lift from "lift"
-import Stepping from "stepping"
-import Qwen4Exp from "qwen4_exp"
+import KvDecoder from "../kv_decoder"
+import Lift from "../lift"
+import Stepping from "../decode/stepping"
+import Qwen4Exp from "../qwen4_exp"
 
 export KvDecoder.compiles
 export KvDecoder.close

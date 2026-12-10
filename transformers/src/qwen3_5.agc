@@ -2,7 +2,7 @@
 ## decoder layers that are either linear attention (Gated DeltaNet, `Delta.gated_delta_net`) or full attention with
 ## an output gate and rotary positions on part of each head (`Nn.Attention` with `gate`), each followed by a SwiGLU
 ## MLP, the final norm and the output head, tied to the embedding table when the config says so. This is the forward
-## over whole sequences, with no cache (the rotary positions of an image prompt are in `generate_qwen35.agc`). The
+## over whole sequences, with no cache (the rotary positions of an image prompt are in `generate/qwen35.agc`). The
 ## vision tower and the multi-token-prediction head of the checkpoint are not read. The norms of Qwen3.5 scale by `1
 ## + weight`: the loader adds the 1.
 ##
@@ -17,7 +17,7 @@ import Forward from "forward"
 import Lift from "lift"
 import Placement from "placement"
 import Source from "tokenizer/source"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 
 ## The prefix of the text weights.
 PREFIX = "model.language_model."

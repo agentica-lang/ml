@@ -18,9 +18,9 @@ import Padded from "pkg/nn/kv"
 import Delta from "pkg/nn/delta"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
-import KvDecoder from "kv_decoder"
-import Qwen3_5 from "qwen3_5"
-import Stepping from "stepping"
+import KvDecoder from "../kv_decoder"
+import Qwen3_5 from "../qwen3_5"
+import Stepping from "../decode/stepping"
 
 export KvDecoder.compiles
 export KvDecoder.close

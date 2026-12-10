@@ -2,7 +2,7 @@
 ## sizes that do not divide (7 experts, 10%), and the edges (no lookups, one expert, a cache of every expert). Run from
 ## `transformers/`.
 
-import RoutingSkew from "../src/routing_skew"
+import RoutingSkew from "../src/qwen3/routing_skew"
 
 def domain(name: String, uses: List[List[Int]], top_k: Int, tokens: Int) -> RoutingSkew.Domain
   c = counts(uses, top_k, tokens)

@@ -21,7 +21,7 @@ import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
 import Sample from "../src/sample"
 import Serving from "../src/serving"
-import Stepping from "../src/stepping"
+import Stepping from "../src/decode/stepping"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
 

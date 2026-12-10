@@ -32,10 +32,10 @@ import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Forward from "forward"
 import Lift from "lift"
-import Qwen4Load from "qwen4_load"
-import Qwen4Types from "qwen4_types"
+import Qwen4Load from "qwen4/load"
+import Qwen4Types from "qwen4/types"
 import Source from "tokenizer/source"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 import {
   Text,
   Rotary,
@@ -53,7 +53,7 @@ import {
   rotary_dims,
   ple_ids,
   ple_width,
-} from "qwen4_types"
+} from "qwen4/types"
 import {
   layer,
   sf_hyper,
@@ -67,7 +67,7 @@ import {
   build_indexed,
   build_experts,
   build_ple_of,
-} from "qwen4_load"
+} from "qwen4/load"
 
 export Qwen4Types.Text
 export Qwen4Types.Rotary

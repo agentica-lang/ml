@@ -10,7 +10,7 @@ import Gguf from "pkg/hub/gguf"
 import Tensor from "pkg/tensor/tensor"
 import Lift from "../src/lift"
 import Qwen4Exp from "../src/qwen4_exp"
-import Qwen4Gguf from "../src/qwen4_gguf"
+import Qwen4Gguf from "../src/qwen4/gguf"
 
 PROMPT_IDS = [814, 20139, 3069, 279, 12515, 369, 6105, 303, 799, 11316, 13]
 PEER_ABS = 0.15

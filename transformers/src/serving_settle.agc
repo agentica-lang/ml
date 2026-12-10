@@ -6,7 +6,7 @@ import Generate from "generate"
 import KvDecoder from "kv_decoder"
 import {given_back} from "serving_admission"
 import ServingStats from "serving_stats"
-import Stepping from "stepping"
+import Stepping from "decode/stepping"
 import {
   Args, COMMAND_WAIT_MS, Cause, Ended, Event, Live, Moved, Settled, State, draft_ended, opened_slots, release,
   sampled?, step_width,

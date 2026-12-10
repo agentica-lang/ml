@@ -1,6 +1,6 @@
 ## The draft length of draft-model speculative decoding (ml#603): k among `Config.widths` (0 is a plain step) from the
 ## decayed acceptance of each draft position and the streams decoding, with hysteresis. A pure function over plain data,
-## like `decode_core.agc`; `transformers/DESIGN.md`, "Draft-model speculation", has the rules.
+## like `decode/core.agc`; `transformers/DESIGN.md`, "Draft-model speculation", has the rules.
 
 FINITE_MAX = 1.0e308
 

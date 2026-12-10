@@ -10,11 +10,11 @@ import Gguf from "pkg/hub/gguf"
 import GgufWrite from "pkg/hub/gguf_write"
 import Hub from "pkg/hub/hub"
 import Tensor from "pkg/tensor/tensor"
-import Added from "tokenizer/added"
-import Bpe from "tokenizer/bpe"
-import Qwen3 from "qwen3"
-import Source from "tokenizer/source"
-import Weights from "weights"
+import Added from "../tokenizer/added"
+import Bpe from "../tokenizer/bpe"
+import Qwen3 from "../qwen3"
+import Source from "../tokenizer/source"
+import Weights from "../checkpoint/weights"
 
 ## The type of a token in a GGUF: a normal token, a control one (special, or written `<|...|>`), a user defined one
 ## and a padding id that no token has.

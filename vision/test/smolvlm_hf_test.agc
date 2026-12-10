@@ -11,7 +11,7 @@
 import Hf from "hf"
 import Image from "pkg/image/image"
 import Lift from "pkg/transformers/lift"
-import SmolVlmVision from "pkg/transformers/smolvlm_vision"
+import SmolVlmVision from "pkg/transformers/smolvlm/vision"
 import Tensor from "pkg/tensor/tensor"
 import Vision from "../src/vision"
 

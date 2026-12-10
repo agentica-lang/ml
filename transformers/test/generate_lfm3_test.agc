@@ -1,11 +1,11 @@
-## `Generate` of `generate_lfm3.agc` against the official `Lfm3ForCausalLM` on the tiny random model of `lfm3_golden.py`
+## `Generate` of `generate/lfm3.agc` against the official `Lfm3ForCausalLM` on the tiny random model of `lfm3_golden.py`
 ## (`fixtures/lfm3_golden.json`; a window of 4, so the sliding layer drops keys): the logits of a prompt fed in one
 ## padded step and then one token at a time equal those of the whole forward (the cache, the states of the
 ## convolutions and the window are right, and the padding changes nothing), and a greedy generation from a prompt of 7
 ## ids, 14 new ones, crossing the capacities 8, 16 and 32, gives the official ids and logits. Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Generate from "../src/generate_lfm3"
+import Generate from "../src/generate/lfm3"
 import Lfm3 from "../src/lfm3"
 import S from "support"
 import Sample from "../src/sample"

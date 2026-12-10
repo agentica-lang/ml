@@ -12,9 +12,9 @@
 ## alone). `VULKAN_FP16=0` is the default of the check. On a shared machine run it under a memory cap
 ## (`systemd-run --user --scope -q -p MemoryMax=4G agentica ...`).
 
-import GenerateLlama from "../src/generate_llama"
+import GenerateLlama from "../src/generate/llama"
 import Llama from "../src/llama"
-import LlamaGguf from "../src/llama_gguf"
+import LlamaGguf from "../src/llama/gguf"
 import Load from "pkg/hub/load"
 import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
