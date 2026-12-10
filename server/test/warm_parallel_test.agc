@@ -8,6 +8,7 @@ import ReplicaRuntime from "../src/replica_runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
+import Trace from "pkg/tensor/trace"
 import HTTP from "std/http"
 
 # The chat fixture has 64 positions; its chat template makes "hi" about 25 tokens.
@@ -41,7 +42,10 @@ def test_replicas_warm_at_once_and_serve_without_compiling() -> Result[Void]
         plans = try r.generator.plans.recv(1000)
         try r.generator.plans.send(plans, 0)
         for key in plans.graphs.keys
-          try Test.assert(!Native.closed?(plans.graphs[key].xla.unwrap!.program), "the plan #{key} is closed")
+          try Test.assert(
+            !Native.closed?(Trace.xla_program(plans.graphs[key]).unwrap!.program),
+            "the plan #{key} is closed",
+          )
         end
       end
 

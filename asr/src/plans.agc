@@ -29,7 +29,7 @@ def planned(
 
   compiled = try Trace.compile(specs, f)
   case take_plans(m)
-    some(kept) -> put_plans(m, kept.put(named, compiled.with(pin: none)))
+    some(kept) -> put_plans(m, kept.put(named, Trace.unpinned(compiled)))
     none -> nil
   end
 

@@ -1106,7 +1106,7 @@ def test_xla_decode_steps_write_the_cache_in_place() -> Result[Void]
       plans = try g.plans.recv(1000)
       try g.plans.send(plans, 0)
       for key in plans.graphs.keys
-        donated = plans.graphs[key].xla.unwrap!.donated.size
+        donated = Trace.xla_program(plans.graphs[key]).unwrap!.donated.size
         words = key.split(" ")
         want = 0
         if words[0] == "batch"

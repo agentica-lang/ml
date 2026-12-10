@@ -49,6 +49,20 @@ def test_value_and_grad_on_xla_matches_the_reference() -> Result[Void]
   Support.close([got.value] + got.grads, [want.value] + want.grads)
 end
 
+## The program text of a function compiled on XLA is `Trace.plan_text`, the same as its program's `text`; the pin-less
+## copy (`Trace.unpinned`) is the function itself on XLA and runs the same.
+def test_the_plan_text_of_an_xla_function_is_its_program_text() -> Result[Void]
+  return ok() if !try Support.present()
+  args = try mlp_args(Support.xla())
+  f = try Trace.compile(args.map { |t| Trace.spec_of(t) }, ->(xs: List[Tensor.Tensor]) { ok([try forward(xs)]) })
+  text = try Trace.plan_text(f).to_result("no plan text on XLA")
+  try Test.eq(text, Trace.xla_program(f).unwrap!.text)
+  try Test.assert(text.include?("stablehlo"), "the plan text is not StableHLO")
+  try Test.assert(Trace.ggml_program(f).none?, "an XLA function has a ggml program")
+  try Support.close(try Trace.run(Trace.unpinned(f), args), try Trace.run(f, args))
+  ok()
+end
+
 ## Steps that close what they replace keep the number of live buffers flat: a run keeps nothing of its inputs.
 def test_steps_that_close_old_tensors_keep_no_buffer_alive() -> Result[Void]
   return ok() if !try Support.present()
@@ -209,7 +223,7 @@ def test_a_set_rows_cache_is_written_in_place_and_consumed() -> Result[Void]
   return ok() if !try Support.present()
   args = try rows_args(Support.xla())
   f = try Trace.compile(args.map { |t| Trace.spec_of(t) }, &written_and_read)
-  try Test.eq(f.xla.unwrap!.donated, [0])
+  try Test.eq(Trace.xla_program(f).unwrap!.donated, [0])
   got = try Trace.run(f, args)
   try Test.assert(!Tensor.to_list(args[0]).ok?, "the cache was not consumed")
   try Test.assert(Tensor.to_list(args[1]).ok?, "the rows were consumed")
@@ -233,7 +247,7 @@ def test_a_set_rows_cache_that_is_read_elsewhere_is_copied() -> Result[Void]
   for i in 0...others.size
     args = try rows_args(Support.xla())
     f = try Trace.compile(args.map { |t| Trace.spec_of(t) }, others[i])
-    try Test.eq(f.xla.unwrap!.donated, [])
+    try Test.eq(Trace.xla_program(f).unwrap!.donated, [])
     got = try Trace.run(f, args)
     try Test.assert(Tensor.to_list(args[0]).ok?, "case #{i}: the cache was consumed")
     want = try Trace.eval_many(try rows_args(Support.REF), others[i])
@@ -248,7 +262,7 @@ def test_a_set_rows_cache_passed_twice_is_kept() -> Result[Void]
   return ok() if !try Support.present()
   args = try rows_args(Support.xla())
   f = try Trace.compile((args + [args[0]]).map { |t| Trace.spec_of(t) }, &written_and_summed)
-  try Test.eq(f.xla.unwrap!.donated, [0])
+  try Test.eq(Trace.xla_program(f).unwrap!.donated, [0])
   got = try Trace.run(f, args + [args[0]])
   try Test.assert(Tensor.to_list(args[0]).ok?, "the cache was consumed")
   want_args = try rows_args(Support.REF)
@@ -276,9 +290,9 @@ def test_slot_writes_change_only_their_own_rows_in_place() -> Result[Void]
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.slot_rows(xs[0], xs[1], xs[2])]) },
   )
 
-  try Test.eq(f.xla.unwrap!.donated, [0])
+  try Test.eq(Trace.xla_program(f).unwrap!.donated, [0])
   # each column of the pairs is clamped into its axis, as a NeuronCore faults on an index outside the cache
-  try Test.eq(f.xla.unwrap!.text.split("stablehlo.clamp").size - 1, 2)
+  try Test.eq(Trace.xla_program(f).unwrap!.text.split("stablehlo.clamp").size - 1, 2)
   got = try Support.values((try Trace.run(f, args))[0])
   try Test.assert(!Tensor.to_list(args[0]).ok?, "the cache was not consumed")
   want = old
@@ -304,7 +318,7 @@ def test_slot_writes_change_only_their_own_rows_in_place() -> Result[Void]
     ->(xs: List[Tensor.Tensor]) { ok([try Tensor.update_slice(xs[0], xs[1], xs[2])]) },
   )
 
-  try Test.eq(g.xla.unwrap!.donated, [0])
+  try Test.eq(Trace.xla_program(g).unwrap!.donated, [0])
   filled = try Support.values((try Trace.run(g, args))[0])
   want = old
   for h in 0...2

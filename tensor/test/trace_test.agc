@@ -667,3 +667,16 @@ def gen_floats(seed: Int, count: Int) -> List[Float]
 
   out
 end
+
+## A function compiled on the reference runs its traced graph: it has no program text and no ggml or XLA program, and
+## its pin-less copy (`Trace.unpinned`) is the function itself.
+def test_a_reference_function_has_no_plan_text_and_unpinned_is_itself() -> Result[Void]
+  x = try Support.f32([1.0, 2.0, 3.0], [3])
+  f = try Trace.compile([Trace.spec_of(x)], ->(xs: List[Tensor.Tensor]) { ok([try Tensor.add(xs[0], xs[0])]) })
+  try Test.assert(Trace.plan_text(f).none?, "the reference has a plan text")
+  try Test.assert(Trace.xla_program(f).none? and Trace.ggml_program(f).none?, "the reference has a program")
+  same = try Trace.run(Trace.unpinned(f), [x])
+  try Test.eq(try Support.floats_of(same[0]), [2.0, 4.0, 6.0])
+  got = try Trace.run(f, [x])
+  Test.eq(try Support.floats_of(got[0]), [2.0, 4.0, 6.0])
+end

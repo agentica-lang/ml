@@ -100,7 +100,7 @@ def test_a_started_run_over_a_consumed_argument_fails() -> Result[Void]
     checked: false,
   )
 
-  try Test.eq(written.xla.unwrap!.donated, [0])
+  try Test.eq(Trace.xla_program(written).unwrap!.donated, [0])
   before = Xla.buffers()
   first = try Trace.start(written, args)
   try Trace.finish(first)

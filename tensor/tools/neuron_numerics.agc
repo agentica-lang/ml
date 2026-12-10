@@ -70,7 +70,7 @@ def run(inputs: List[Tensor.Tensor], f: Fn[List[Tensor.Tensor], Result[Tensor.Te
     },
   )
 
-  text = try compiled.xla.map { |p| p.text }.to_result("the function was not compiled on XLA")
+  text = try Trace.plan_text(compiled).to_result("the function was not compiled on XLA")
   got = try values((try Trace.run(compiled, inputs))[0])
   ok(Ran(values: got, bits: text.split("stablehlo.bitcast_convert").size - 1))
 end

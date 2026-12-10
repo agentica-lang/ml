@@ -8,6 +8,7 @@ import ReplicaRuntime from "../src/replica_runtime"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
+import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
 
 def main() -> Void
@@ -50,7 +51,11 @@ def served(running: Server.Running, peak: Int, misses: Int, count: Int) -> Resul
   r = running.replicas[0]
   plans = try r.generator.plans.recv(1000)
   try r.generator.plans.send(plans, 0)
-  open = !plans.graphs.empty? and plans.graphs.keys.all? { |k| !Native.closed?(plans.graphs[k].xla.unwrap!.program) }
+  open = (
+    !plans.graphs.empty? and
+    plans.graphs.keys.all? { |k| !Native.closed?(Trace.xla_program(plans.graphs[k]).unwrap!.program) }
+  )
+
   answer = try Replicas.answer(Server.local_port(running))
   ok(["peak #{peak}", "compiled #{misses} for #{count} plans", "plans open #{open}", "answered #{!answer.empty?}"])
 end

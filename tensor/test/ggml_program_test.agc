@@ -390,7 +390,7 @@ def test_a_tensor_closed_after_the_bind_still_serves_the_run() -> Result[Void]
   args = try pair(CPU, 1, 12)
   compiled = try Trace.compile(specs_of(args), counted("raw"))
   want = try values((try Trace.run(compiled, args))[0])
-  p = compiled.program.unwrap!
+  p = Trace.ggml_program(compiled).unwrap!
   got: Result[List[Float]] = Native.arena do
     code = try Ggml.code_of(p.device, "test")
     lease = try GgmlRaw.acquire(code, p.key, p.nodes.size + 1, p.keep)
@@ -424,7 +424,7 @@ def test_an_i32_output_into_a_closed_tensor_does_not_crash() -> Result[Void]
   x = try Tensor.from_list((0...6).map { |i| Tensor.Values.Int(i) }, [6], Tensor.Dtype.I32, CPU)
   compiled = try Trace.compile(specs_of([x]), ->(a: List[Tensor.Tensor]) { ok([try Tensor.reshape(a[0], [2, 3])]) })
 
-  p = compiled.program.unwrap!
+  p = Trace.ggml_program(compiled).unwrap!
   target = try Tensor.zeros([2, 3], Tensor.Dtype.I32, CPU)
   run: Result[Void] = Native.arena do
     code = try Ggml.code_of(p.device, "test")
