@@ -26,14 +26,16 @@ export KvDecoder.compiles
 export KvDecoder.close
 export KvDecoder.start
 export KvDecoder.step
-export KvDecoder.step_picks
 export KvDecoder.step_logits
 export KvDecoder.step_top
 export KvDecoder.finish
 export KvDecoder.generate
 
-## The generator of a `Qwen3_5`: its `KvDecoder.Core`, the compiled steps every sequence of the model shares (`close` ends
-## them before the weights they read are freed). The functions above are those of `kv_decoder.agc`.
+## The generator of a `Qwen3_5`: its `KvDecoder.Core`, the compiled steps every sequence of the model shares, and the
+## functions above are those of `kv_decoder.agc`. Call `close` before `Qwen3_5.close_model(g.model)`. `step_top` takes
+## a `k` at most the usable ids (`Core.usable`). `start(sight)` is the cache of a prompt with images
+## (`KvDecoder.start`): the ids of the prompt hold an image token for each row of `sight.features`, where
+## `Mrope.layout` says; `generate` takes the `sight` too.
 type Generator = KvDecoder.Core[Qwen3_5.Qwen3_5]
 
 ## The keys and values of the full-attention layers (in the order of the layers) and the two states of each
@@ -45,9 +47,6 @@ type Scored = KvDecoder.Scored
 ## The generator of `m`. `usable` is how many ids it may answer (see `KvDecoder.Core.usable`); the whole vocabulary when
 ## it is 0.
 def open(m: Qwen3_5.Qwen3_5, usable: Int = 0) -> Result[Generator] = KvDecoder.open(m, stepper(m), usable)
-
-## Rolls `cache` back to `length` valid tokens (`KvDecoder.rollback`).
-def rollback(g: Generator, cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(g.plans, cache, length)
 
 private
 

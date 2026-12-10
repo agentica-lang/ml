@@ -202,8 +202,10 @@ def check_generate(
   m = try Llama.open("#{dir}/#{folder}", backend)
   g = try GenerateLlama.open(m)
   got = try GenerateLlama.generate(g, prompt, steps)
+  spec = try GenerateLlama.generate_speculative(g, prompt, steps)
   GenerateLlama.close(g)
   Llama.close_model(m)
+  try Test.eq(spec.ids, got)
   Test.eq(got, want)
 end
 

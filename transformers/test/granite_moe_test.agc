@@ -8,6 +8,7 @@
 
 import Write from "pkg/hub/safetensors_write"
 import Generate from "../src/generate_granite_moe"
+import KvDecoder from "../src/kv_decoder"
 import GraniteMoe from "../src/granite_moe"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
@@ -128,6 +129,7 @@ def greedy_matches(g: Golden, backend: Tensor.Backend) -> Result[Void]
     gen = try Generate.open(m)
     prompt = g.rows[0]
     try Test.eq(try Generate.generate(gen, prompt, g.generated.size), g.generated)
+    try Test.eq((try Generate.generate_speculative(gen, prompt, g.generated.size)).ids, g.generated)
     cache = Generate.start()
     feed = prompt
     for i in 0...g.generated.size
@@ -170,6 +172,21 @@ def test_the_ids_from_usable_on_are_never_answered() -> Result[Void]
     gen = try Generate.open(m, 8)
     made = try Generate.generate(gen, g.rows[0], 6)
     try Test.assert(made.all? { |id| id < 8 }, "an id of 8 or more was answered: #{made}")
+    Generate.close(gen)
+    GraniteMoe.close_model(m)
+    ok()
+  end
+end
+
+## A model that reads no images refuses the `sight` that `start` and `generate` take from `KvDecoder`.
+def test_a_sight_is_refused_by_a_model_that_reads_no_images() -> Result[Void]
+  g = try golden()
+  with_model(g, g.config) do |dir|
+    m = try GraniteMoe.open(dir, S.REF)
+    gen = try Generate.open(m)
+    ids = g.rows[0]
+    sight = KvDecoder.plain_sight(try S.f32([0.0], [1, 1]), ids[0], ids)
+    try S.expect_error(Generate.generate(gen, ids, 2, sight: some(sight)), "reads no images")
     Generate.close(gen)
     GraniteMoe.close_model(m)
     ok()

@@ -31,14 +31,15 @@ export KvDecoder.compiles
 export KvDecoder.close
 export KvDecoder.start
 export KvDecoder.step
-export KvDecoder.step_picks
 export KvDecoder.step_logits
 export KvDecoder.step_top
 export KvDecoder.finish
 export KvDecoder.generate
 
-## The generator of a `Qwen4Exp`: its `KvDecoder.Core`, the compiled steps every sequence of the model shares (`close` ends
-## them before the weights they read are freed). The functions above are those of `kv_decoder.agc`.
+## The generator of a `Qwen4Exp`: its `KvDecoder.Core`, the compiled steps every sequence of the model shares, and the
+## functions above are those of `kv_decoder.agc`. Call `close` before `Qwen4Exp.close_model(g.model)`. `step_top` takes
+## a `k` at most the usable ids (`Core.usable`). `start` and `generate` take a `sight` that this model refuses (it
+## reads no images).
 type Generator = KvDecoder.Core[Qwen4Exp.Qwen4Exp]
 
 type Cache = KvDecoder.Cache
@@ -47,9 +48,6 @@ type Scored = KvDecoder.Scored
 
 ## The generator of `m`. `usable` is how many ids it may answer; the whole vocabulary when it is 0.
 def open(m: Qwen4Exp.Qwen4Exp, usable: Int = 0) -> Result[Generator] = KvDecoder.open(m, stepper(m), usable)
-
-## Rolls `cache` back to `length` valid tokens (`KvDecoder.rollback`).
-def rollback(g: Generator, cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(g.plans, cache, length)
 
 private
 
