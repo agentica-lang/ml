@@ -723,31 +723,34 @@ def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
   limits = Serving.Limits(max_active: 1, max_batch: 1, max_pending: 1, max_queue_wait_ms: 10)
   clock = try C.fake()
   gate = C.gate()
-  with_paced(limits, some(C.held(gate, some(clock)))) do |live, serving|
-    # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it: the rounds
-    # let through read B, then the deadline passes and the next round expires it.
-    streaming = Task.spawn do open_stream(live, "hi", 7) end
-    _ = try C.at(gate)
-    posted = Task.spawn do post(live, request_body("hi", 2)) end
-    try C.queued(gate, serving, 1)
-    try C.advance(clock, 10)
-    try C.step(gate)
-    C.open(gate)
-    response_b = try Task.await(posted)
-    stream_a = try Task.await(streaming)
-    first_a = try read_until_content(stream_a, 1)
-    try Test.eq(response_b.status, 503)
-    text_b = try HTTP.text(response_b.body, response_b.headers)
-    try Test.assert(text_b.include?("queue wait expired"), "503 body #{text_b} did not mention queue wait expired")
-    rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
-    try Task.await(stream_a.done)
-    try Test.eq(rest_a.last, "[DONE]")
-    chunks_a = try decode_chunks(Streamed(payloads: rest_a))
-    try Test.eq(last_finish(chunks_a), some("length"))
-    streamed_c = try complete(live, "hi", 1)
-    try Test.eq(streamed_c.payloads.last, "[DONE]")
-    got_c = try join_text(try decode_chunks(streamed_c))
-    Test.eq(got_c, try standalone(live.dir, "hi", 1))
+  with_paced(limits, some(C.held(gate, some(clock)))) do |live, _serving|
+    C.guarded(gate) do
+      # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it: B's request
+      # is in the inbox when the gate has counted its command, the deadline passes, and the one round let through
+      # reads B and expires it.
+      streaming = Task.spawn do open_stream(live, "hi", 7) end
+      _ = try C.at(gate)
+      posted = Task.spawn do post(live, request_body("hi", 2)) end
+      try C.sent(gate, 2)
+      try C.advance(clock, 10)
+      try C.step(gate)
+      C.open(gate)
+      response_b = try Task.await(posted)
+      stream_a = try Task.await(streaming)
+      first_a = try read_until_content(stream_a, 1)
+      try Test.eq(response_b.status, 503)
+      text_b = try HTTP.text(response_b.body, response_b.headers)
+      try Test.assert(text_b.include?("queue wait expired"), "503 body #{text_b} did not mention queue wait expired")
+      rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
+      try Task.await(stream_a.done)
+      try Test.eq(rest_a.last, "[DONE]")
+      chunks_a = try decode_chunks(Streamed(payloads: rest_a))
+      try Test.eq(last_finish(chunks_a), some("length"))
+      streamed_c = try complete(live, "hi", 1)
+      try Test.eq(streamed_c.payloads.last, "[DONE]")
+      got_c = try join_text(try decode_chunks(streamed_c))
+      Test.eq(got_c, try standalone(live.dir, "hi", 1))
+    end
   end
 end
 

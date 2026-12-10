@@ -81,8 +81,9 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
     m = try Qwen3.open("#{dir}/roomy", S.REF)
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 1, max_pending: 2, max_batch: 1, max_queue_wait_ms: 10_000)
+    clock = try C.fake()
     gate = C.gate()
-    server = try Serving.start(g, limits, pace: some(C.held(gate)))
+    server = try Serving.start(g, limits, pace: some(C.held(gate, some(clock))))
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     c_ch: Channel[Serving.Event] = Channel.new(32)
@@ -141,11 +142,12 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
     try Test.eq(mid.completed_requests, 2)
     try Test.eq(mid.admitted_requests, 4)
     try Test.eq(mid.prefill_requests, 4)
-    # The steps and tokens of A and E after the cancel and the disconnect depend on the scheduler's own order of
-    # rounds: the rounds the case let through are the lower bound.
-    try Test.assert(mid.decode_steps >= 4, "expected >= 4 decode steps, got #{mid.decode_steps}")
+    # A round prefills its new rows and decodes every ready row, the fresh ones too. A ran three rounds (a prefill and
+    # three decodes: four tokens), C, E and F one each (a prefill and a decode: two tokens), and the round of F decoded
+    # E once more, whose channel was closed, without a token: seven decodes and ten tokens.
     try Test.eq(mid.first_token_requests, 4)
-    try Test.assert(mid.generated_tokens >= 8, "expected >= 8 generated tokens, got #{mid.generated_tokens}")
+    try Test.eq(mid.decode_steps, 7)
+    try Test.eq(mid.generated_tokens, 10)
     try Test.assert(mid.total_queue_wait_ms >= 0, "negative total_queue_wait_ms")
     try Test.assert(mid.total_prefill_ms >= 0, "negative total_prefill_ms")
     try Test.assert(mid.total_decode_ms >= 0, "negative total_decode_ms")
@@ -162,9 +164,9 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
       C.stopped(gate, server)
     end
 
+    try halted
     Generate.close(g)
     Qwen3.close_model(m)
-    try halted
 
     stopped_stats = try Serving.stats(server)
     try Test.eq(stopped_stats.pending_requests, 0)
@@ -182,8 +184,9 @@ def test_serving_submit_fast_fail_saturation_counts_rejected_requests() -> Resul
     m = try Qwen3.open("#{dir}/roomy", S.REF)
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 1, max_pending: 0, max_batch: 1, max_queue_wait_ms: 10_000)
+    clock = try C.fake()
     gate = C.gate()
-    server = try Serving.start(g, limits, pace: some(C.held(gate)))
+    server = try Serving.start(g, limits, pace: some(C.held(gate, some(clock))))
 
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)

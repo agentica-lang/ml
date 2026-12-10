@@ -2,22 +2,27 @@
 ## when the test says so (`advance`) or by `step` ms at each read, never with the speed of the machine. A gate before
 ## each round: the scheduler tells the test that it reached the gate (`at`) and steps the round only when the test lets
 ## it through (`release`, or `step`, which also waits for the next gate). Commands (a submit, a cancel, a stop) are read
-## between rounds, so one sent while the run is held is heard in the round after the next `release`. A wait that nothing
-## answers within `WAIT_MS` fails the test; it is never how a round is let through.
+## between rounds, so one sent while the run is held is heard in the round after the next `release`; the gate counts the
+## commands put in the inbox (`sent`), also those of other tasks. A wait that nothing answers within `WAIT_MS` fails the
+## test; it is never how a round is let through.
 
 import Serving from "pkg/transformers/serving"
 
 WAIT_MS = 30_000
 
-## The time of the clock sits in `cell`, taken for a read and put back, so that tasks read it one at a time.
+## The time of the clock sits in `cell`, taken for a read and put back, so that tasks read it one at a time; a read that
+## cannot take it is kept in `failed`.
 struct Fake
   cell: Channel[Int]
+  failed: Channel[String]
   step: Int
 end
 
 ## The gate of a run. `reached` hears the number of each round the run holds at, `tickets` the rounds let through, `free`
-## says whether every round goes through (`open`), and `failed` keeps what went wrong inside the run's task.
+## says whether every round goes through (`open`), `failed` keeps what went wrong inside the run's task, and `count`
+## holds how many commands were put in its inbox.
 struct Gate
+  count: Channel[Int]
   reached: Channel[Int]
   tickets: Channel[Int]
   free: Channel[Bool]
@@ -28,25 +33,28 @@ end
 def fake(from: Int = 1000, step: Int = 0) -> Result[Fake]
   cell: Channel[Int] = Channel.new(1)
   try cell.send(from, WAIT_MS)
-  ok(Fake(cell: cell, step: step))
+  ok(Fake(cell: cell, failed: Channel.new(8), step: step))
 end
 
 ## The pace that makes a run read `f`.
-def pace(f: Fake) -> Serving.Pace = Serving.Pace(clock: some(-> { read(f) }))
+def pace(f: Fake) -> Serving.Pace = Serving.Pace(clock: some(-> { read(f, none) }))
 
 ## A gate that holds every round.
 def gate() -> Gate
   free: Channel[Bool] = Channel.new(1)
   _ = free.send(false, WAIT_MS)
-  Gate(reached: Channel.new(1024), tickets: Channel.new(1024), free: free, failed: Channel.new(8))
+  count: Channel[Int] = Channel.new(1)
+  _ = count.send(0, WAIT_MS)
+  Gate(count: count, reached: Channel.new(1024), tickets: Channel.new(1024), free: free, failed: Channel.new(8))
 end
 
 ## The pace that holds a run before each round until `g` lets it through, with the clock `f` when given.
 def held(g: Gate, f: Optional[Fake] = none) -> Serving.Pace
   wait = ->(n: Int) { await(g, n) }
+  told = -> { counted(g) }
   case f
-    some(c) -> Serving.Pace(clock: some(-> { read(c) }), before_round: some(wait))
-    none -> Serving.Pace(before_round: some(wait))
+    some(c) -> Serving.Pace(clock: some(-> { read(c, some(g)) }), before_round: some(wait), enqueued: some(told))
+    none -> Serving.Pace(before_round: some(wait), enqueued: some(told))
   end
 end
 
@@ -98,17 +106,31 @@ def step(g: Gate, n: Int = 1) -> Result[Void]
   ok()
 end
 
-## Steps the held run until its published stats show `n` waiting requests, at most `rounds` times, and fails when they do
-## not: a request sent from another task is read in the round after it arrives.
-def queued(g: Gate, server: Serving.Server, n: Int, rounds: Int = 4) -> Result[Void]
-  for _i in 0...rounds
-    return ok() if (try Serving.stats(server)).pending_requests == n
-    try step(g)
+## How many commands (submits, cancels, stops) were put in the inbox of the run so far, from any task.
+def commands(g: Gate) -> Int
+  case g.count.recv(WAIT_MS)
+    ok(n) ->
+      _ = g.count.send(n, WAIT_MS)
+      n
+    error(_) -> -1
+  end
+end
+
+## Waits until `n` commands were put in the inbox of the run: a request sent from another task has arrived, and a held
+## run reads it in the next round. Fails, and opens the gate, when they are not there within `WAIT_MS`.
+def sent(g: Gate, n: Int) -> Result[Void]
+  deadline = Time.monotonic_ms() + WAIT_MS
+  while commands(g) < n
+    if Time.monotonic_ms() > deadline
+      open(g)
+      return error("the inbox did not get #{n} commands in #{WAIT_MS}ms")
+    end
+
+    pause: Channel[Int] = Channel.new(1)
+    _ = pause.recv(2)
   end
 
-  return ok() if (try Serving.stats(server)).pending_requests == n
-  open(g)
-  error("the run did not hold #{n} waiting requests in #{rounds} rounds")
+  ok()
 end
 
 ## Lets every round through from now on, the one it holds now too.
@@ -133,29 +155,49 @@ def hold(g: Gate) -> Void
   _ = g.free.send(false, WAIT_MS)
 end
 
-## Stops `server` (from a task of its own, as the stop waits for the scheduler) while it is held at a round: lets one round
-## through at a time until the stop is heard, at most `rounds`, and fails when it is not. The stop ends the run, which
-## tells the gate by a -1 in place of a round.
-def stopped(g: Gate, server: Serving.Server, rounds: Int = 8) -> Result[Void]
+## Stops `server` (from a task of its own, as the stop waits for the scheduler) while it is held at a round: waits for
+## the stop to be in the inbox, lets one round through, and the run ends in it, which tells the gate by a -1 in place of
+## a round. An error when the run holds at another round instead.
+def stopped(g: Gate, server: Serving.Server) -> Result[Void]
+  before = commands(g)
   stopper = Task.spawn do
     done = Serving.stop(server)
     _ = g.reached.send(-1, 0)
     done
   end
 
-  for _i in 0...rounds
-    try release(g)
-    return Task.await(stopper) if try at(g) < 0
+  try sent(g, before + 1)
+  try release(g)
+  if try at(g) >= 0
+    open(g)
+    return error("the stop was in the inbox and the run did not end in the next round")
   end
 
-  open(g)
-  error("the stop was not heard in #{rounds} rounds")
+  Task.await(stopper)
 end
 
 ## Moves the clock on by `ms`.
 def advance(f: Fake, ms: Int) -> Result[Void]
+  try clock_ok(f)
   now = try f.cell.recv(WAIT_MS)
   f.cell.send(now + ms, WAIT_MS)
+end
+
+## An error when a read of the clock could not take its time.
+def clock_ok(f: Fake) -> Result[Void]
+  case f.failed.recv(0)
+    ok(why) ->
+      _ = f.failed.send(why, 0)
+      error(why)
+    error(_) -> ok()
+  end
+end
+
+def counted(g: Gate) -> Void
+  case g.count.recv(WAIT_MS)
+    ok(n) -> _ = g.count.send(n + 1, WAIT_MS)
+    error(_) -> nil
+  end
 end
 
 def await(g: Gate, n: Int) -> Void
@@ -182,11 +224,20 @@ def failure(g: Gate) -> Result[Void]
   end
 end
 
-def read(f: Fake) -> Int
+## The time, and the clock moved on by its step. A read that cannot take the time records the failure on the gate `g`
+## (or on the clock) and gives -1.
+def read(f: Fake, g: Optional[Gate]) -> Int
   case f.cell.recv(WAIT_MS)
     ok(now) ->
       _ = f.cell.send(now + f.step, WAIT_MS)
       now
-    error(_) -> -1
+    error(_) ->
+      why = "the clock could not be read in #{WAIT_MS}ms"
+      case g
+        some(gate) -> _ = gate.failed.send(why, 0)
+        none -> _ = f.failed.send(why, 0)
+      end
+
+      -1
   end
 end

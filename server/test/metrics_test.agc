@@ -73,30 +73,35 @@ def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result
     )
 
     port = Server.local_port(running)
+    ran = C.guarded(gate) do
+      # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it: B's request
+      # is in the inbox when the gate has counted its command, the deadline passes, and the one round let through
+      # reads B and expires it.
+      streaming = Task.spawn do open_stream(port, "hi", 5) end
+      _ = try C.at(gate)
+      posted = Task.spawn do
+        HTTP.post_response(
+          "http://127.0.0.1:#{port}/v1/chat/completions",
+          request_body("hi", 1).bytes,
+          [HTTP.Header(name: "Content-Type", value: "application/json")],
+        )
+      end
 
-    # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it.
-    streaming = Task.spawn do open_stream(port, "hi", 5) end
-    _ = try C.at(gate)
-    posted = Task.spawn do
-      HTTP.post_response(
-        "http://127.0.0.1:#{port}/v1/chat/completions",
-        request_body("hi", 1).bytes,
-        [HTTP.Header(name: "Content-Type", value: "application/json")],
-      )
+      try C.sent(gate, 2)
+      try C.advance(clock, 10)
+      try C.step(gate)
+      C.open(gate)
+      response_b = try Task.await(posted)
+      stream_a = try Task.await(streaming)
+      first_a = try read_until_content(stream_a, 1)
+      try Test.eq(response_b.status, 503)
+      rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
+      try Task.await(stream_a.done)
+      try Test.eq(rest_a.last, "[DONE]")
+      ok()
     end
 
-    try C.queued(gate, running.replicas[0].serving, 1)
-    try C.advance(clock, 10)
-    try C.step(gate)
-    C.open(gate)
-    response_b = try Task.await(posted)
-    stream_a = try Task.await(streaming)
-    first_a = try read_until_content(stream_a, 1)
-    try Test.eq(response_b.status, 503)
-    rest_a = try drain(stream_a, first_a.rest, first_a.payloads)
-    try Task.await(stream_a.done)
-    try Test.eq(rest_a.last, "[DONE]")
-
+    try ran
     after = try settled(port, 1)
     try Test.eq(after.pending_requests, 0)
     try Test.eq(after.active_requests, 0)

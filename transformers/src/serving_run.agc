@@ -63,10 +63,12 @@ end
 ## timings and `submit`'s stamp) works by, in ms, as `Time.monotonic_ms` does when it is `none`; `before_round` is
 ## called with the number of the round (from 1) before each round that has an active sequence steps, and the round
 ## waits for it: a test holds the scheduler there (a receive on a channel it owns) and a closed channel lets it go.
-## None calls nothing.
+## `enqueued` is called by `submit`, `cancel` and `stop`, in the caller's task, once their command is in the inbox: a
+## test that holds the scheduler learns that a command sent from another task has arrived. None calls nothing.
 struct Pace
   clock: Optional[Fn[Int]] = none
   before_round: Optional[Fn[Int, Void]] = none
+  enqueued: Optional[Fn[Void]] = none
 end
 
 ## A draft model of the run (ml#603): a second generator of the same token ids, with a cache of its own per sequence,

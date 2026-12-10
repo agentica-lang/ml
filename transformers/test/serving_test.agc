@@ -1333,8 +1333,9 @@ def saturated(dir: String) -> Result[Void]
   want_a = try standalone(dir, [1, 5, 2], 8)
   want_b = try standalone(dir, [4, 4, 9], 5)
   g = try Generate.open(m)
+  clock = try C.fake()
   gate = C.gate()
-  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1), pace: some(C.held(gate)))
+  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1), pace: some(C.held(gate, some(clock))))
   a_ch: Channel[Serving.Event] = Channel.new(16)
   b_ch: Channel[Serving.Event] = Channel.new(32)
   c_ch: Channel[Serving.Event] = Channel.new(8)
@@ -1367,8 +1368,9 @@ end
 def shutdown(dir: String) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", S.REF)
   g = try Generate.open(m)
+  clock = try C.fake()
   gate = C.gate()
-  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1), pace: some(C.held(gate)))
+  server = try Serving.start(g, Serving.Limits(max_active: 1, max_pending: 1), pace: some(C.held(gate, some(clock))))
   a_ch: Channel[Serving.Event] = Channel.new(32)
   b_ch: Channel[Serving.Event] = Channel.new(8)
   got = C.guarded(gate) do
