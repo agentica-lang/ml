@@ -39,7 +39,8 @@ answers whether this machine has it, and the dispatch arm answers
   in `train/test/fixtures/stablehlo/` (`DESIGN.md` §12). It takes its device, flags and half-weight policy as a
   `Target`; `src/xla_emit.agc` builds that from the process's environment (`XlaDevice`) for `Trace` and the tests.
 - `src/stablehlo_text.agc` — the part of the StableHLO text that depends on no op: element and tensor types, an op line, the
-  literals of a constant, the types of a signature and the sharding of a split program.
+  literals of a constant, the types of a signature, the sharding of a split program and the `Lines` builders the
+  op emitters chain.
 - `src/reference.agc` — the reference backend, pure Agentica over
   `List[Float]`; the oracle every other backend is checked against.
 - `src/torch.agc` — the libtorch backend: the §3.1 primitives libtorch
