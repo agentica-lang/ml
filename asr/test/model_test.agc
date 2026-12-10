@@ -718,9 +718,11 @@ def test_transcribe_takes_options_and_refuses_bad_input() -> Result[Void]
   end
 end
 
-## On XLA the tensors `Asr` frees are XLA buffers: a transcription over several windows (the log-mel inputs and graph
-## outputs, the encoder output, each step's cache and ids) gives back every buffer it took once the plans are warm, and `close_model` frees
-## the weights (`Xla.buffers()` is back to its start), with the same tokens as the reference.
+## On XLA the tensors `Asr` frees are XLA buffers. This proves that `close_model` frees the weights (`Xla.buffers()` is
+## back to its start, which on `main` it was not), and that the closes of a transcription over several windows (the
+## log-mel inputs and graph outputs, the encoder output, each step's cache and ids) never touch a tensor still in use:
+## the tokens are the reference's twice over the same model, and the buffer count is the same after each. The count
+## matched on `main` too, as the task of a call frees its buffers at its end.
 def test_xla_a_transcription_frees_the_buffers_it_took() -> Result[Void]
   with_fixtures do |dir|
     tok = try Tokenizer.open("test/fixtures/tokenizer.json")
