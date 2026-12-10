@@ -13,8 +13,8 @@ import ShortConv from "pkg/nn/short_conv"
 import Tensor from "pkg/tensor/tensor"
 import Lift from "lift"
 import Placement from "placement"
-import Qwen3 from "qwen3"
 import Source from "tokenizer/source"
+import Weights from "weights"
 
 ## The rotary part of one kind of attention layer.
 struct Rotary
@@ -90,7 +90,7 @@ def open(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   layers_on_device: Optional[Int] = none,
 ) -> Result[Lfm3]
-  load(try Qwen3.checkpoint(dir), try read_config(dir), backend, weights, layers_on_device)
+  load(try Weights.checkpoint(dir), try read_config(dir), backend, weights, layers_on_device)
 end
 
 ## The config of the model folder `dir`, with its `head_dim` filled in when the file leaves it out.
@@ -158,7 +158,7 @@ def load(
     side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
     table = "model.embed_tokens.weight"
     tokens = try Load.embedding(c, table, side.table, weights)
-    try expect_shape(table, tokens.table, [config.vocab_size, width])
+    try Weights.expect_shape(table, tokens.table, [config.vocab_size, width])
     layers: List[Layer] = []
     for i in 0...config.num_hidden_layers
       on = Placement.layer_backend(backend, i, layers_on_device)
@@ -178,7 +178,7 @@ def load(
         config: config,
         tokens: tokens,
         layers: layers,
-        final_norm: try rms(c, "model.embedding_norm", config.norm_eps, side.head),
+        final_norm: try Weights.rms(c, "model.embedding_norm", config.norm_eps, side.head),
         head: head,
         device: backend,
       ),
@@ -271,11 +271,6 @@ def traced_layer(l: Layer) -> Layer
   )
 end
 
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
-end
-
 ## The values of a float tensor as a list.
 def values_of(t: Tensor.Tensor) -> Result[List[Float]]
   out: List[Float] = []
@@ -287,19 +282,6 @@ def values_of(t: Tensor.Tensor) -> Result[List[Float]]
   end
 
   ok(out)
-end
-
-## An RMS norm of `{prefix}.weight` (a plain scale): `beta` is unused, so zeros stand in.
-def rms(c: Hub.Checkpoint, prefix: String, eps: Float, backend: Tensor.Backend) -> Result[Nn.LayerNorm]
-  gamma = try Load.weight(c, "#{prefix}.weight", 1, backend)
-  ok(
-    Nn.LayerNorm(
-      gamma: gamma,
-      beta: try Tensor.zeros(Tensor.shape(gamma), Tensor.Dtype.F32, backend),
-      eps: eps,
-      rms: true,
-    ),
-  )
 end
 
 ## The rotary of the attention layers of `kind`: `rope_theta`, and `zero_tail` for a `partial_rotary_factor` below 1.
@@ -344,12 +326,12 @@ def layer(
   try Load.expect_dense("#{f}w2.weight", mlp.down, [width, config.intermediate_size])
   ok(
     Layer(
-      operator_norm: try rms(c, "#{p}operator_norm", eps, backend),
+      operator_norm: try Weights.rms(c, "#{p}operator_norm", eps, backend),
       mixer: try mixer_of(c, p, kind, config, backend, weights),
-      post_operator_norm: try rms(c, "#{p}post_operator_norm", eps, backend),
-      ffn_norm: try rms(c, "#{p}ffn_norm", eps, backend),
+      post_operator_norm: try Weights.rms(c, "#{p}post_operator_norm", eps, backend),
+      ffn_norm: try Weights.rms(c, "#{p}ffn_norm", eps, backend),
       mlp: mlp,
-      post_ffn_norm: try rms(c, "#{p}post_ffn_norm", eps, backend),
+      post_ffn_norm: try Weights.rms(c, "#{p}post_ffn_norm", eps, backend),
     ),
   )
 end
@@ -380,7 +362,7 @@ def short_conv(
   width = config.hidden_size
   taps = config.conv_L_cache
   stored = try Load.weight(c, "#{a}conv.weight", 3, Tensor.Backend.Reference)
-  try expect_shape("#{a}conv.weight", stored, [width, 1, taps])
+  try Weights.expect_shape("#{a}conv.weight", stored, [width, 1, taps])
   p = ShortConv.ShortConv(
     input: try Load.dense(c, "#{a}in_proj", backend, weights),
     conv: try Tensor.floats(try values_of(stored), [width, taps], backend),
@@ -413,8 +395,8 @@ def attention_of(
     heads: heads,
     kv_heads: some(config.num_key_value_heads),
     rope: some(try rope_of(config, kind)),
-    query_norm: some(try rms(c, "#{a}q_norm", config.norm_eps, backend)),
-    key_norm: some(try rms(c, "#{a}k_norm", config.norm_eps, backend)),
+    query_norm: some(try Weights.rms(c, "#{a}q_norm", config.norm_eps, backend)),
+    key_norm: some(try Weights.rms(c, "#{a}k_norm", config.norm_eps, backend)),
     head_gate: some(try Load.dense(c, "#{a}gate_proj", backend, weights)),
   )
 
@@ -423,8 +405,8 @@ def attention_of(
   try Load.expect_dense("#{a}v_proj.weight", attention.value, [kv_width, width])
   try Load.expect_dense("#{a}o_proj.weight", attention.output, [width, q_width])
   try Load.expect_dense("#{a}gate_proj.weight", attention.head_gate.unwrap!, [heads, width])
-  try expect_shape("#{a}q_norm.weight", attention.query_norm.unwrap!.gamma, [config.head_dim])
-  try expect_shape("#{a}k_norm.weight", attention.key_norm.unwrap!.gamma, [config.head_dim])
+  try Weights.expect_shape("#{a}q_norm.weight", attention.query_norm.unwrap!.gamma, [config.head_dim])
+  try Weights.expect_shape("#{a}k_norm.weight", attention.key_norm.unwrap!.gamma, [config.head_dim])
   ok(attention)
 end
 

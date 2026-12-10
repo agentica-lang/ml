@@ -14,6 +14,7 @@ import Added from "tokenizer/added"
 import Bpe from "tokenizer/bpe"
 import Qwen3 from "qwen3"
 import Source from "tokenizer/source"
+import Weights from "weights"
 
 ## The type of a token in a GGUF: a normal token, a control one (special, or written `<|...|>`), a user defined one
 ## and a padding id that no token has.
@@ -45,7 +46,7 @@ def convert(dir: String, out: String, format: Tensor.FloatFormat) -> Result[Void
   config = try Qwen3.with_head_dim(try Qwen3.read_config(dir))
   try Qwen3.check_config(config)
   return error("the model type is #{config.model_type}: only qwen3 is written") if config.model_type != "qwen3"
-  c = try Qwen3.checkpoint(dir)
+  c = try Weights.checkpoint(dir)
   tok = try Bpe.open("#{dir}/tokenizer.json")
   fields = config_fields(config, format)
   fields = fields.concat(try tokenizer_fields(dir, config, tok))

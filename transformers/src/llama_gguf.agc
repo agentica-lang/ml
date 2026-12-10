@@ -196,11 +196,6 @@ def rope_of(c: Hub.Checkpoint, config: Llama.Config) -> Result[Nn.Rope]
   ok(plain.with(inv_freq: some(freqs)))
 end
 
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
-end
-
 def load_rms(c: Hub.Checkpoint, name: String, width: Int, eps: Float, backend: Tensor.Backend) -> Result[Nn.LayerNorm]
   gamma = try Load.weight(c, name, 1, backend)
   if Tensor.shape(gamma) != [width]

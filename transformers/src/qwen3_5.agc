@@ -15,8 +15,8 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Lift from "lift"
 import Placement from "placement"
-import Qwen3 from "qwen3"
 import Source from "tokenizer/source"
+import Weights from "weights"
 
 ## The prefix of the text weights.
 PREFIX = "model.language_model."
@@ -115,7 +115,7 @@ def open(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   layers_on_device: Optional[Int] = none,
 ) -> Result[Qwen3_5]
-  load(try Qwen3.checkpoint(dir), try read_config(dir), backend, weights, layers_on_device)
+  load(try Weights.checkpoint(dir), try read_config(dir), backend, weights, layers_on_device)
 end
 
 ## The text config of the model folder `dir`, with `tie_word_embeddings` of the file (the top level first) when it has
@@ -236,7 +236,7 @@ def load(
     side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
     table = "#{PREFIX}embed_tokens.weight"
     tokens = try Load.embedding(c, table, side.table, weights)
-    try expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
+    try Weights.expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
     layers: List[Layer] = []
     for i in 0...config.num_hidden_layers
       on = Placement.layer_backend(backend, i, layers_on_device)
@@ -340,11 +340,6 @@ def traced_layer(l: Layer) -> Layer
   l.with(norm1: Lift.norm(l.norm1), mixer: mixer, norm2: Lift.norm(l.norm2), mlp: Lift.mlp(l.mlp))
 end
 
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
-end
-
 ## The values of a float tensor as a list.
 def values_of(t: Tensor.Tensor) -> Result[List[Float]]
   out: List[Float] = []
@@ -370,7 +365,7 @@ end
 ## A vector `{name}` as it is stored, on `backend`, of `[size]`.
 def vector(c: Hub.Checkpoint, name: String, size: Int, backend: Tensor.Backend) -> Result[Tensor.Tensor]
   t = try Load.weight(c, name, 1, backend)
-  try expect_shape(name, t, [size])
+  try Weights.expect_shape(name, t, [size])
   ok(t)
 end
 
@@ -436,7 +431,7 @@ def linear(
   channels = 2 * keys + values
   taps = config.linear_conv_kernel_dim
   stored = try Load.weight(c, "#{a}conv1d.weight", 3, Tensor.Backend.Reference)
-  try expect_shape("#{a}conv1d.weight", stored, [channels, 1, taps])
+  try Weights.expect_shape("#{a}conv1d.weight", stored, [channels, 1, taps])
   p = Delta.GatedDeltaNet(
     qkv: try Load.dense(c, "#{a}in_proj_qkv", backend, weights),
     z: try Load.dense(c, "#{a}in_proj_z", backend, weights),
@@ -497,8 +492,8 @@ def full(
   try Load.expect_dense("#{a}k_proj.weight", attention.key, [kv_width, width])
   try Load.expect_dense("#{a}v_proj.weight", attention.value, [kv_width, width])
   try Load.expect_dense("#{a}o_proj.weight", attention.output, [width, q_width])
-  try expect_shape("#{a}q_norm.weight", attention.query_norm.unwrap!.gamma, [config.head_dim])
-  try expect_shape("#{a}k_norm.weight", attention.key_norm.unwrap!.gamma, [config.head_dim])
+  try Weights.expect_shape("#{a}q_norm.weight", attention.query_norm.unwrap!.gamma, [config.head_dim])
+  try Weights.expect_shape("#{a}k_norm.weight", attention.key_norm.unwrap!.gamma, [config.head_dim])
   ok(attention)
 end
 

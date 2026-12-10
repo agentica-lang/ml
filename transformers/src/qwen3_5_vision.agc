@@ -13,7 +13,6 @@ import Hub from "pkg/hub/hub"
 import Lift from "lift"
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
-import Qwen3 from "qwen3"
 import Source from "tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 import Weights from "weights"
@@ -73,7 +72,7 @@ def open(dir: String, backend: Tensor.Backend) -> Result[Vision]
   text = try Source.within("#{dir}/config.json", Source.read_text("#{dir}/config.json"))
   file = try Source.within("#{dir}/config.json", JSON.decode(text, Document))
   return error("model_type is #{file.model_type}, not qwen3_5") if file.model_type != "qwen3_5"
-  load(try Qwen3.checkpoint(dir), file.vision_config, backend)
+  load(try Weights.checkpoint(dir), file.vision_config, backend)
 end
 
 ## The vision tower of an open checkpoint. The names and shapes of its tensors are checked against `config` before any

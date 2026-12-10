@@ -14,7 +14,6 @@ import Hub from "pkg/hub/hub"
 import Lift from "lift"
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
-import Qwen3 from "qwen3"
 import Source from "tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
@@ -56,7 +55,7 @@ def open(dir: String, backend: Tensor.Backend) -> Result[Vision]
   text = try Source.within("#{dir}/config.json", Source.read_text("#{dir}/config.json"))
   file = try Source.within("#{dir}/config.json", JSON.decode(text, Document))
   return error("model_type is #{file.model_type}, not idefics3") if file.model_type != "idefics3"
-  load(try Qwen3.checkpoint(dir), file.vision_config, file.scale_factor, file.text_config.hidden_size, backend)
+  load(try Weights.checkpoint(dir), file.vision_config, file.scale_factor, file.text_config.hidden_size, backend)
 end
 
 ## The tower of an open checkpoint, with the connector to `text_width`. The names and shapes of its tensors are checked

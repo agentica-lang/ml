@@ -14,8 +14,8 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Lift from "lift"
 import Placement from "placement"
-import Qwen3 from "qwen3"
 import Source from "tokenizer/source"
+import Weights from "weights"
 
 ## The fields of `config.json` that the model reads. The four multipliers default to 1.0 and `tie_word_embeddings` to false, as
 ## in Hugging Face's `GraniteMoeConfig`; the other fields are required.
@@ -75,7 +75,7 @@ def open(
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   layers_on_device: Optional[Int] = none,
 ) -> Result[GraniteMoe]
-  load(try Qwen3.checkpoint(dir), try read_config(dir), backend, weights, layers_on_device)
+  load(try Weights.checkpoint(dir), try read_config(dir), backend, weights, layers_on_device)
 end
 
 ## The `config.json` of the model folder `dir`.
@@ -130,7 +130,7 @@ def load(
     side = Placement.placement(backend, config.num_hidden_layers, layers_on_device)
     table = "model.embed_tokens.weight"
     tokens = try Load.embedding(c, table, side.table, weights)
-    try expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
+    try Weights.expect_shape(table, tokens.table, [config.vocab_size, config.hidden_size])
     layers: List[Layer] = []
     for i in 0...config.num_hidden_layers
       on = Placement.layer_backend(backend, i, layers_on_device)
@@ -150,7 +150,7 @@ def load(
         config: config,
         tokens: tokens,
         layers: layers,
-        final_norm: try rms(c, "model.norm", config.rms_norm_eps, side.head),
+        final_norm: try Weights.rms(c, "model.norm", config.rms_norm_eps, side.head),
         head: head,
         device: backend,
       ),
@@ -247,28 +247,10 @@ end
 
 private
 
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
-end
-
-## An RMS norm of `{prefix}.weight`: `beta` is unused, so zeros stand in.
-def rms(c: Hub.Checkpoint, prefix: String, eps: Float, backend: Tensor.Backend) -> Result[Nn.LayerNorm]
-  gamma = try Load.weight(c, "#{prefix}.weight", 1, backend)
-  ok(
-    Nn.LayerNorm(
-      gamma: gamma,
-      beta: try Tensor.zeros(Tensor.shape(gamma), Tensor.Dtype.F32, backend),
-      eps: eps,
-      rms: true,
-    ),
-  )
-end
-
 ## A weight of `{name}` of `shape`, as the checkpoint stores it.
 def stacked(c: Hub.Checkpoint, name: String, shape: List[Int], backend: Tensor.Backend) -> Result[Tensor.Tensor]
   t = try Load.weight(c, name, shape.size, backend)
-  try expect_shape(name, t, shape)
+  try Weights.expect_shape(name, t, shape)
   ok(t)
 end
 
@@ -312,9 +294,9 @@ def layer(
 
   ok(
     Layer(
-      norm1: try rms(c, "#{p}input_layernorm", eps, backend),
+      norm1: try Weights.rms(c, "#{p}input_layernorm", eps, backend),
       attention: attention,
-      norm2: try rms(c, "#{p}post_attention_layernorm", eps, backend),
+      norm2: try Weights.rms(c, "#{p}post_attention_layernorm", eps, backend),
       moe: moe,
     ),
   )

@@ -16,9 +16,11 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Feed from "feed"
 import Lift from "lift"
+import Named from "named"
 import Placement from "placement"
 import Qwen3Moe from "qwen3_moe"
 import Source from "tokenizer/source"
+import Weights from "weights"
 
 ## The fields of `config.json` that the model reads.
 struct Config
@@ -228,15 +230,8 @@ def image_token(dir: String) -> Result[Int]
   ok((try Source.within("#{dir}/config.json", JSON.decode(text, ImageToken))).image_token_id)
 end
 
-## The weights of the model folder `dir`: its `model.safetensors`, or the `model.safetensors.index.json` of a sharded one.
-def checkpoint(dir: String) -> Result[Hub.Checkpoint]
-  file = "#{dir}/model.safetensors"
-  if not Path.real(file).ok?
-    file = "#{dir}/model.safetensors.index.json"
-  end
-
-  Hub.open(file)
-end
+## The weights of the model folder `dir` (`Weights.checkpoint`).
+def checkpoint(dir: String) -> Result[Hub.Checkpoint] = Weights.checkpoint(dir)
 
 ## The config of a `qwen3` or `qwen3moe` GGUF, from the key-values that llama.cpp's converter writes. The output head is
 ## the file's `output.weight` when there is one (llama.cpp writes it even for a tied model), else the embedding table.
@@ -553,30 +548,30 @@ def embeddings(_m: Qwen3) -> List[String] = ["model.embed_tokens.weight"]
 def weights(m: Qwen3) -> Result[Map[String, Tensor.Tensor]]
   out = {"model.embed_tokens.weight": m.tokens.table}
   if not m.config.tie_word_embeddings
-    out = try dense_weights(out, "lm_head", m.head)
+    out = try Named.dense_weights(out, "lm_head", m.head)
   end
 
   for i in 0...m.stack.blocks.size
     b = m.stack.blocks[i]
     p = "model.layers.#{i}."
-    out = try dense_weights(out, "#{p}self_attn.q_proj", b.attention.query)
-    out = try dense_weights(out, "#{p}self_attn.k_proj", b.attention.key)
-    out = try dense_weights(out, "#{p}self_attn.v_proj", b.attention.value)
-    out = try dense_weights(out, "#{p}self_attn.o_proj", b.attention.output)
-    out = norm_weights(out, "#{p}self_attn.q_norm", b.attention.query_norm)
-    out = norm_weights(out, "#{p}self_attn.k_norm", b.attention.key_norm)
-    out = norm_weights(out, "#{p}input_layernorm", some(b.norm1))
-    out = norm_weights(out, "#{p}post_attention_layernorm", some(b.norm2))
+    out = try Named.dense_weights(out, "#{p}self_attn.q_proj", b.attention.query)
+    out = try Named.dense_weights(out, "#{p}self_attn.k_proj", b.attention.key)
+    out = try Named.dense_weights(out, "#{p}self_attn.v_proj", b.attention.value)
+    out = try Named.dense_weights(out, "#{p}self_attn.o_proj", b.attention.output)
+    out = Named.norm_weights(out, "#{p}self_attn.q_norm", b.attention.query_norm)
+    out = Named.norm_weights(out, "#{p}self_attn.k_norm", b.attention.key_norm)
+    out = Named.norm_weights(out, "#{p}input_layernorm", some(b.norm1))
+    out = Named.norm_weights(out, "#{p}post_attention_layernorm", some(b.norm2))
     mlp = try Feed.mlp(b.feed)
-    out = try dense_weights(out, "#{p}mlp.up_proj", mlp.up)
-    out = try dense_weights(out, "#{p}mlp.down_proj", mlp.down)
+    out = try Named.dense_weights(out, "#{p}mlp.up_proj", mlp.up)
+    out = try Named.dense_weights(out, "#{p}mlp.down_proj", mlp.down)
     case mlp.gate
-      some(g) -> out = try dense_weights(out, "#{p}mlp.gate_proj", g)
+      some(g) -> out = try Named.dense_weights(out, "#{p}mlp.gate_proj", g)
       none -> nil
     end
   end
 
-  ok(norm_weights(out, "model.norm", m.stack.final_norm))
+  ok(Named.norm_weights(out, "model.norm", m.stack.final_norm))
 end
 
 ## `m` with the tensors of `weights` in place of its own: the names must be those of `weights(m)`, no more and no
@@ -585,10 +580,10 @@ end
 ## of the trace.
 def with_weights(m: Qwen3, weights: Map[String, Tensor.Tensor]) -> Result[Qwen3]
   try fitting(m, weights)
-  tokens = Nn.Embedding(table: try named(weights, "model.embed_tokens.weight"))
+  tokens = Nn.Embedding(table: try Named.get(weights, "model.embed_tokens.weight"))
   head = Nn.Dense(w: tokens.table, b: none, out_in: true)
   if not m.config.tie_word_embeddings
-    head = try with_dense(weights, "lm_head", m.head)
+    head = try Named.dense_with(weights, "lm_head", m.head)
   end
 
   blocks: List[Block] = []
@@ -598,36 +593,36 @@ def with_weights(m: Qwen3, weights: Map[String, Tensor.Tensor]) -> Result[Qwen3]
     old = try Feed.mlp(b.feed)
     gate: Optional[Nn.Dense] = none
     case old.gate
-      some(g) -> gate = some(try with_dense(weights, "#{p}mlp.gate_proj", g))
+      some(g) -> gate = some(try Named.dense_with(weights, "#{p}mlp.gate_proj", g))
       none -> nil
     end
 
     attention = b.attention.with(
-      query: try with_dense(weights, "#{p}self_attn.q_proj", b.attention.query),
-      key: try with_dense(weights, "#{p}self_attn.k_proj", b.attention.key),
-      value: try with_dense(weights, "#{p}self_attn.v_proj", b.attention.value),
-      output: try with_dense(weights, "#{p}self_attn.o_proj", b.attention.output),
-      query_norm: try with_norm(weights, "#{p}self_attn.q_norm", b.attention.query_norm),
-      key_norm: try with_norm(weights, "#{p}self_attn.k_norm", b.attention.key_norm),
+      query: try Named.dense_with(weights, "#{p}self_attn.q_proj", b.attention.query),
+      key: try Named.dense_with(weights, "#{p}self_attn.k_proj", b.attention.key),
+      value: try Named.dense_with(weights, "#{p}self_attn.v_proj", b.attention.value),
+      output: try Named.dense_with(weights, "#{p}self_attn.o_proj", b.attention.output),
+      query_norm: try Named.norm_with(weights, "#{p}self_attn.q_norm", b.attention.query_norm),
+      key_norm: try Named.norm_with(weights, "#{p}self_attn.k_norm", b.attention.key_norm),
     )
 
     mlp = old.with(
-      up: try with_dense(weights, "#{p}mlp.up_proj", old.up),
-      down: try with_dense(weights, "#{p}mlp.down_proj", old.down),
+      up: try Named.dense_with(weights, "#{p}mlp.up_proj", old.up),
+      down: try Named.dense_with(weights, "#{p}mlp.down_proj", old.down),
       gate: gate,
     )
 
     blocks = blocks.push(
       b.with(
-        norm1: (try with_norm(weights, "#{p}input_layernorm", some(b.norm1))).unwrap!,
+        norm1: (try Named.norm_with(weights, "#{p}input_layernorm", some(b.norm1))).unwrap!,
         attention: attention,
-        norm2: (try with_norm(weights, "#{p}post_attention_layernorm", some(b.norm2))).unwrap!,
+        norm2: (try Named.norm_with(weights, "#{p}post_attention_layernorm", some(b.norm2))).unwrap!,
         feed: Feed.Feed.Dense(mlp),
       ),
     )
   end
 
-  final_norm = try with_norm(weights, "model.norm", m.stack.final_norm)
+  final_norm = try Named.norm_with(weights, "model.norm", m.stack.final_norm)
   ok(m.with(tokens: tokens, stack: Stack(blocks: blocks, final_norm: final_norm), head: head))
 end
 
@@ -668,7 +663,7 @@ def loaded_weights(
   end
 
   tokens = try Load.embedding(c, table, side.table, outer)
-  try expect_shape(table, tokens.table, [config.vocab_size, width])
+  try Weights.expect_shape(table, tokens.table, [config.vocab_size, width])
   blocks: List[Block] = []
   for i in 0...config.num_hidden_layers
     layer = Placement.layer_backend(backend, i, layers_on_device)
@@ -679,7 +674,7 @@ def loaded_weights(
   m = Qwen3(
     config: config,
     tokens: tokens,
-    stack: Stack(blocks: blocks, final_norm: some(try rms(c, "#{root}.norm", config.rms_norm_eps, side.head))),
+    stack: Stack(blocks: blocks, final_norm: some(try Weights.rms(c, "#{root}.norm", config.rms_norm_eps, side.head))),
     head: head,
     device: backend,
   )
@@ -738,65 +733,7 @@ def opened(dir: String) -> Result[Opened]
 end
 
 ## An error when `given` has a name `m` lacks or a tensor of another shape than the model's.
-def fitting(m: Qwen3, given: Map[String, Tensor.Tensor]) -> Result[Void]
-  own = try weights(m)
-  for name in given.keys.sort
-    old = try own.get(name).to_result("the model has no weight #{name}")
-    if Tensor.shape(given[name]) != Tensor.shape(old)
-      return error("#{name}: the model holds #{Tensor.shape(old)}, got #{Tensor.shape(given[name])}")
-    end
-  end
-
-  ok()
-end
-
-def dense_weights(out: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense) -> Result[Map[String, Tensor.Tensor]]
-  named = out.put("#{prefix}.weight", try Load.checkpoint_weight("#{prefix}.weight", d))
-  case d.b
-    some(b) -> ok(named.put("#{prefix}.bias", b))
-    none -> ok(named)
-  end
-end
-
-## An RMS norm has one weight; its `beta` is not used.
-def norm_weights(
-  out: Map[String, Tensor.Tensor],
-  prefix: String,
-  n: Optional[Nn.LayerNorm],
-) -> Map[String, Tensor.Tensor]
-  case n
-    some(p) -> out.put("#{prefix}.weight", p.gamma)
-    none -> out
-  end
-end
-
-def named(weights: Map[String, Tensor.Tensor], name: String) -> Result[Tensor.Tensor]
-  weights.get(name).to_result("the weights have no #{name}")
-end
-
-def with_dense(weights: Map[String, Tensor.Tensor], prefix: String, d: Nn.Dense) -> Result[Nn.Dense]
-  w = try named(weights, "#{prefix}.weight")
-  case d.b
-    some(_) -> ok(d.with(w: w, b: some(try named(weights, "#{prefix}.bias"))))
-    none -> ok(d.with(w: w))
-  end
-end
-
-def with_norm(
-  weights: Map[String, Tensor.Tensor],
-  prefix: String,
-  n: Optional[Nn.LayerNorm],
-) -> Result[Optional[Nn.LayerNorm]]
-  case n
-    some(p) -> ok(some(p.with(gamma: try named(weights, "#{prefix}.weight"))))
-    none -> ok(none)
-  end
-end
-
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
-end
+def fitting(m: Qwen3, given: Map[String, Tensor.Tensor]) -> Result[Void] = Named.fitting(try weights(m), given)
 
 ## The output head on `backend`: the embedding table when the config ties them and it is there (else a copy of it on
 ## `backend`; the file's `lm_head.weight`, if any, is then ignored), else `lm_head`, split by the vocabulary over a
@@ -832,19 +769,6 @@ def vocab_split(config: Config, backend: Tensor.Backend) -> Optional[Int]
   end
 end
 
-## An RMS norm of `{prefix}.weight`: `beta` is unused, so zeros stand in.
-def rms(c: Hub.Checkpoint, prefix: String, eps: Float, backend: Tensor.Backend) -> Result[Nn.LayerNorm]
-  gamma = try Load.weight(c, "#{prefix}.weight", 1, backend)
-  ok(
-    Nn.LayerNorm(
-      gamma: gamma,
-      beta: try Tensor.zeros(Tensor.shape(gamma), Tensor.Dtype.F32, backend),
-      eps: eps,
-      rms: true,
-    ),
-  )
-end
-
 ## One decoder block under `p` (`model.layers.N.`).
 def block(
   c: Hub.Checkpoint,
@@ -864,10 +788,10 @@ def block(
   query_norm: Optional[Nn.LayerNorm] = none
   key_norm: Optional[Nn.LayerNorm] = none
   if config.model_type == "qwen3" or config.model_type == "qwen3_moe"
-    query_norm = some(try rms(c, "#{a}q_norm", eps, backend))
-    key_norm = some(try rms(c, "#{a}k_norm", eps, backend))
-    try expect_shape("#{a}q_norm.weight", query_norm.unwrap!.gamma, [config.head_dim])
-    try expect_shape("#{a}k_norm.weight", key_norm.unwrap!.gamma, [config.head_dim])
+    query_norm = some(try Weights.rms(c, "#{a}q_norm", eps, backend))
+    key_norm = some(try Weights.rms(c, "#{a}k_norm", eps, backend))
+    try Weights.expect_shape("#{a}q_norm.weight", query_norm.unwrap!.gamma, [config.head_dim])
+    try Weights.expect_shape("#{a}k_norm.weight", key_norm.unwrap!.gamma, [config.head_dim])
   end
 
   attention = Nn.Attention(
@@ -888,9 +812,9 @@ def block(
   try Load.expect_dense("#{a}o_proj.weight", attention.output, [width, q_width])
   ok(
     Block(
-      norm1: try rms(c, "#{p}input_layernorm", eps, backend),
+      norm1: try Weights.rms(c, "#{p}input_layernorm", eps, backend),
       attention: attention,
-      norm2: try rms(c, "#{p}post_attention_layernorm", eps, backend),
+      norm2: try Weights.rms(c, "#{p}post_attention_layernorm", eps, backend),
       feed: try feed_of(c, "#{p}mlp.", layer, config, backend, weights, fp8_compute, residency),
     ),
   )
