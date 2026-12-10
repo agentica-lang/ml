@@ -718,13 +718,13 @@ def test_transcribe_takes_options_and_refuses_bad_input() -> Result[Void]
   end
 end
 
-## On XLA the tensors `Asr` frees are XLA buffers: a transcription (the log-mel inputs and graph outputs, the encoder
-## output, each step's cache and ids) gives back every buffer it took once the plans are warm, and `close_model` frees
+## On XLA the tensors `Asr` frees are XLA buffers: a transcription over several windows (the log-mel inputs and graph
+## outputs, the encoder output, each step's cache and ids) gives back every buffer it took once the plans are warm, and `close_model` frees
 ## the weights (`Xla.buffers()` is back to its start), with the same tokens as the reference.
 def test_xla_a_transcription_frees_the_buffers_it_took() -> Result[Void]
   with_fixtures do |dir|
     tok = try Tokenizer.open("test/fixtures/tokenizer.json")
-    pcm = (0...960).map { |i| ((i % 37).to_f / 37.0 - 0.5).to_float32 }
+    pcm = (0...3000).map { |i| ((i % 37).to_f / 37.0 - 0.5).to_float32 }
     want = try Asr.transcribe(try Asr.open("#{dir}/speech/model.safetensors", REF), tok, pcm)
     for backend in try xla_backends()
       start = Xla.buffers()
@@ -900,9 +900,6 @@ def kv_steps(m: Asr.Model, dir: String, backend: Tensor.Backend, abs: Float, rel
   expect_close(fourth.logits, logits.drop(21), abs, rel, "fourth")
 end
 
-## The ggml backends this machine has: its CPU backend when the module is
-## built, and Vulkan device 0 when ggml sees one. With `TENSOR_REQUIRE_GGML`
-## set to anything but "" (CI sets it) a missing module is an error.
 ## `[XLA]` when the plugin is there, none when it is not, an error when it is required (`TENSOR_REQUIRE_XLA`) and missing.
 def xla_backends() -> Result[List[Tensor.Backend]]
   return ok([XLA]) if Tensor.available(XLA)
@@ -911,6 +908,9 @@ def xla_backends() -> Result[List[Tensor.Backend]]
   ok([])
 end
 
+## The ggml backends this machine has: its CPU backend when the module is
+## built, and Vulkan device 0 when ggml sees one. With `TENSOR_REQUIRE_GGML`
+## set to anything but "" (CI sets it) a missing module is an error.
 def ggml_backends() -> Result[List[Tensor.Backend]]
   try Tensor.vulkan_fp16(false)
   if !Tensor.available(GGML)

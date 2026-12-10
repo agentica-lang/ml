@@ -109,7 +109,5 @@ end
 
 ## Closes the self-attention keys and values of `cache`, as `Asr.transcribe` does once a step replaced them.
 def release(cache: Asr.Cache) -> Void
-  for kv in cache.own
-    Backend.close([kv.key, kv.value])
-  end
+  Backend.close(cache.own.flat_map { |kv| [kv.key, kv.value] })
 end

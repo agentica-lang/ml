@@ -431,6 +431,17 @@ jobs:
           TENSOR_REQUIRE_XLA: '1'
         run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc test/xla_load_test.agc test/xla_fp8_test.agc test/serving_test.agc test/serving_sampled_test.agc test/serving_draft_test.agc test/speculative_test.agc test/smolvlm_vision_test.agc test/generate_qwen35_image_test.agc test/qwen3_moe_batch_test.agc
 
+      # asr/ on XLA: a transcription gives back the buffers it took and close_model frees the weights.
+      - name: Install the locked dependencies of asr
+        working-directory: asr
+        run: agentica install
+
+      - name: Test asr on XLA
+        working-directory: asr
+        env:
+          TENSOR_REQUIRE_XLA: '1'
+        run: agentica test --max-steps 200000000 --only xla test/model_test.agc
+
       # The cases that loop over every backend this machine has, XLA among them, with no backend in their name.
       # llama_gguf_test.agc is not here: reading GGUF needs the ggml module, which this job does not build.
       - name: Test the backend loops of transformers on XLA
@@ -617,6 +628,15 @@ jobs:
             [ "${#files[@]}" -gt 0 ]
             agentica test --max-steps 10000000 "${files[@]}"
           done
+
+      # asr/'s log-mel frontend on libtorch (it closes its own inputs and outputs).
+      - name: Test the log-mel frontend of asr on libtorch
+        working-directory: asr
+        env:
+          TENSOR_REQUIRE_TORCH: '1'
+        run: |
+          agentica install
+          agentica test --max-steps 10000000 test/mel_test.agc
 
       - name: Coverage of the torch files
         run: python3 ../tools/coverage_check.py coverage/lcov.info --package tensor --only libtorch

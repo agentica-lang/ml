@@ -14,10 +14,10 @@ from pathlib import Path
 
 # The packages whose tests each extra job runs.
 EXTRA_JOBS = {
-    # The xla job also runs the XLA cases of transformers/ and the server replicas (ci.yml).
-    "xla": {"tensor", "train", "transformers", "server"},
-    # The torch job also runs the libtorch cases of nn/, train/ and transformers/ (ci.yml).
-    "torch": {"tensor", "nn", "train", "transformers"},
+    # The xla job also runs the XLA cases of asr/, transformers/ and the server replicas (ci.yml).
+    "xla": {"tensor", "train", "asr", "transformers", "server"},
+    # The torch job also runs the libtorch cases of nn/, train/, asr/ and transformers/ (ci.yml).
+    "torch": {"tensor", "nn", "train", "asr", "transformers"},
     "ggml_arm64": {"tensor", "transformers"},
     # The software Vulkan job runs the Vulkan cases of tensor/ and transformers/.
     "vulkan": {"tensor", "transformers"},
