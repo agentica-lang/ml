@@ -2156,7 +2156,7 @@ def counted_batch(s: KvDecoder.Stepper[Qwen3.Qwen3], outs: List[Tensor.Tensor], 
 end
 
 ## The keys and values of one row of a batch step in the memory `Stepper.kv` says: a tensor that is somewhere else
-## is copied and the copy replaces it (the old one is closed), as `KvDecoder.hosted` keeps the one row of one step.
+## is copied and the copy replaces it (the old one is closed), as `hosted` of `kv_step.agc` keeps the one row of one step.
 def hosted_batch(s: KvDecoder.Stepper[Qwen3.Qwen3], outs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   kept: List[Tensor.Tensor] = []
   for i in 0...outs.size
