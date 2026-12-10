@@ -12,6 +12,7 @@ its Llama 3.x chat template, and KV-cached generation (ml#303).
 Qwen4-Exp (`src/qwen4_exp.agc`, `src/qwen4_gguf.agc`, `src/generate_qwen4_exp.agc`, the text model of
 Qwen3.8-Flash-Next and Qwen4 MoE, from safetensors or GGUF) has its forward and generation with a cache (ml#436, ml#576).
 Its config and model types (`Text`, `Qwen4Exp`, `Layer`, `PleTable`, ...) are `src/qwen4_types.agc`, which `qwen4_exp.agc` re-exports.
+The loader helpers both loaders share (the 13 `build_*` and `host`) are `src/qwen4_load.agc`, which `qwen4_gguf.agc` imports; `qwen4_exp.agc` re-exports the 13 `build_*`, not `host`, which is public there only while the `sf_*` helpers are in `qwen4_exp.agc`.
 
 ## Generation
 

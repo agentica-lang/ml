@@ -24,6 +24,7 @@ import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Lift from "lift"
 import Qwen4Exp from "qwen4_exp"
+import Qwen4Load from "qwen4_load"
 
 ## The `Qwen4Exp.Qwen4Exp` model in the GGUF file at `path`, loaded on `backend` (`weights: F32`, `Q8_0`, or `Q4_K` on
 ## ggml; quantized rank-2/rank-3 weights stay as blocks on ggml and the PLE n-gram table stays file-backed).
@@ -166,7 +167,7 @@ def load(
     h = try c.gguf.to_result("the checkpoint is not a GGUF file")
     config = try read_config(h)
     tokens = try Load.embedding(c, "token_embd.weight", backend, weights)
-    try Qwen4Exp.build_expect_shape("token_embd.weight", tokens.table, [config.vocab_size, config.hidden_size])
+    try Qwen4Load.build_expect_shape("token_embd.weight", tokens.table, [config.vocab_size, config.hidden_size])
     ples = config.ple_layer_ids.unwrap_or([]).uniq.sort
     return error("#{h.path}: GGUF holds at most 1 PLE layer, got #{ples.size}") if ples.size > 1
 
@@ -188,7 +189,7 @@ def load(
         layers: layers,
         mixer: try load_hyper(c, "", "output_hc_", config, false, backend),
         tied: tied,
-        head: try Qwen4Exp.build_head(c, "output", tokens, tied, config, backend, weights),
+        head: try Qwen4Load.build_head(c, "output", tokens, tied, config, backend, weights),
         device: backend,
       ),
     )
@@ -548,7 +549,7 @@ def load_hyper(
   lowrank = config.hc_lowrank
   merged_name = "#{p}#{prefix}down_inject.weight"
   if inject and Hub.has?(c, merged_name)
-    norm = try Qwen4Exp.build_rms(
+    norm = try Qwen4Load.build_rms(
       c,
       "#{p}#{prefix}norm.weight",
       stream,
@@ -558,7 +559,7 @@ def load_hyper(
       false,
     )
 
-    up = try Qwen4Exp.build_dense(c, "#{p}#{prefix}up", [stream, lowrank], backend)
+    up = try Qwen4Load.build_dense(c, "#{p}#{prefix}up", [stream, lowrank], backend)
     raw = try Load.weight(c, merged_name, 2, backend)
     splits = ShapeRules.hc_down_inject_splits(Tensor.shape(raw), width, lowrank, config.hc_count)
     if splits.empty?
@@ -570,7 +571,7 @@ def load_hyper(
     pair = try parts
     down = Nn.Dense(w: pair[0], b: none, out_in: true)
     injected = some(Nn.Dense(w: pair[1], b: none, out_in: true))
-    return ok(Qwen4Exp.build_hyper(norm, down, up, injected, config))
+    return ok(Qwen4Load.build_hyper(norm, down, up, injected, config))
   end
 
   inject_prefix: Optional[String] = none
@@ -578,7 +579,7 @@ def load_hyper(
     inject_prefix = some("#{p}#{prefix}inject")
   end
 
-  Qwen4Exp.build_load_hyper(
+  Qwen4Load.build_load_hyper(
     c,
     "#{p}#{prefix}norm.weight",
     "#{p}#{prefix}down",
@@ -601,14 +602,14 @@ def load_qkv_gate(
 ) -> Result[QkvGate]
   merged = "#{p}attn_qkv_gate"
   if Hub.has?(c, "#{merged}.weight")
-    qg = try Qwen4Exp.build_dense(c, merged, [channels + values, width], backend, weights)
+    qg = try Qwen4Load.build_dense(c, merged, [channels + values, width], backend, weights)
     return ok(QkvGate(qkv: qg, z: qg, qkv_gate: some(qg)))
   end
 
   ok(
     QkvGate(
-      qkv: try Qwen4Exp.build_dense(c, "#{p}attn_qkv", [channels, width], backend, weights),
-      z: try Qwen4Exp.build_dense(c, "#{p}attn_gate", [values, width], backend, weights),
+      qkv: try Qwen4Load.build_dense(c, "#{p}attn_qkv", [channels, width], backend, weights),
+      z: try Qwen4Load.build_dense(c, "#{p}attn_gate", [values, width], backend, weights),
       qkv_gate: none,
     ),
   )
@@ -635,8 +636,8 @@ def load_beta_alpha(
     pair = try parts
   else
     pair = [
-      try Qwen4Exp.build_weight(c, "#{p}ssm_beta.weight", [v_heads, width], backend),
-      try Qwen4Exp.build_weight(c, "#{p}ssm_alpha.weight", [v_heads, width], backend),
+      try Qwen4Load.build_weight(c, "#{p}ssm_beta.weight", [v_heads, width], backend),
+      try Qwen4Load.build_weight(c, "#{p}ssm_alpha.weight", [v_heads, width], backend),
     ]
   end
 
@@ -644,7 +645,7 @@ def load_beta_alpha(
 end
 
 def load_ssm_a_log(c: Hub.Checkpoint, name: String, v_heads: Int, backend: Tensor.Backend) -> Result[Tensor.Tensor]
-  raw = try Qwen4Exp.build_values_of(try Qwen4Exp.build_weight(c, name, [v_heads], Tensor.Backend.Reference))
+  raw = try Qwen4Load.build_values_of(try Qwen4Load.build_weight(c, name, [v_heads], Tensor.Backend.Reference))
   out: List[Float] = []
   for h in 0...v_heads
     x = raw[h]
@@ -677,12 +678,12 @@ def load_delta(
   qkv_gate = try load_qkv_gate(c, p, channels, values, width, backend, weights)
   ba = try load_beta_alpha(c, p, config, backend)
   conv = try load_conv2d(c, "#{p}ssm_conv1d.weight", channels, config.linear_conv_kernel_dim, backend)
-  dt_bias = try Qwen4Exp.build_weight(c, "#{p}ssm_dt.bias", [v_heads], backend)
-  out_d = try Qwen4Exp.build_dense(c, "#{p}ssm_out", [width, values], backend, weights)
+  dt_bias = try Qwen4Load.build_weight(c, "#{p}ssm_dt.bias", [v_heads], backend)
+  out_d = try Qwen4Load.build_dense(c, "#{p}ssm_out", [width, values], backend, weights)
   a_log = try load_ssm_a_log(c, "#{p}ssm_a", v_heads, backend)
-  norm = try Qwen4Exp.build_weight(c, "#{p}ssm_norm.weight", [v_dim], backend)
+  norm = try Qwen4Load.build_weight(c, "#{p}ssm_norm.weight", [v_dim], backend)
   ok(
-    Qwen4Exp.build_delta(
+    Qwen4Load.build_delta(
       qkv_gate.qkv,
       qkv_gate.z,
       ba[0],
@@ -710,7 +711,7 @@ def load_indexed(
   index_heads = config.indexer_n_heads.unwrap!
   index_width = config.indexer_head_dim.unwrap!
   load_index = ->(b: Tensor.Backend) { load_indexer_qk(c, p, index_heads, index_width, width, b) }
-  Qwen4Exp.build_indexed(c, p, GGUF_INDEXED, load_index, config, backend, weights)
+  Qwen4Load.build_indexed(c, p, GGUF_INDEXED, load_index, config, backend, weights)
 end
 
 def load_indexer_qk(
@@ -721,8 +722,8 @@ def load_indexer_qk(
   width: Int,
   backend: Tensor.Backend,
 ) -> Result[Nn.Dense]
-  iq = try Qwen4Exp.build_weight(c, "#{p}indexer.q_proj.weight", [index_heads * index_width, width], backend)
-  ik = try Qwen4Exp.build_weight(c, "#{p}indexer.k_proj.weight", [index_width, width], backend)
+  iq = try Qwen4Load.build_weight(c, "#{p}indexer.q_proj.weight", [index_heads * index_width, width], backend)
+  ik = try Qwen4Load.build_weight(c, "#{p}indexer.k_proj.weight", [index_width, width], backend)
   iqk_res = eval_many_once([iq, ik], ->(xs: List[Tensor.Tensor]) { ok([try Tensor.concat(xs, 0)]) })
   Lift.close([iq, ik])
   ok(Nn.Dense(w: (try iqk_res)[0], b: none, out_in: true))
@@ -740,7 +741,7 @@ def load_experts(
   inner = config.moe_intermediate_size
   load_shared = ->(b: Tensor.Backend) { load_shared_gate(c, "#{p}ffn_gate_inp_shexp.weight", width, b) }
   load_exps = ->(b: Tensor.Backend) { load_expert_weights(c, p, count, inner, width, b, weights) }
-  Qwen4Exp.build_experts(c, p, GGUF_EXPERTS, load_shared, load_exps, config, backend, weights)
+  Qwen4Load.build_experts(c, p, GGUF_EXPERTS, load_shared, load_exps, config, backend, weights)
 end
 
 def load_expert_weights(
@@ -754,14 +755,14 @@ def load_expert_weights(
 ) -> Result[List[Tensor.Tensor]]
   fused_name = "#{p}ffn_gate_up_exps.weight"
   if Hub.has?(c, fused_name)
-    gate_up = try Qwen4Exp.build_weight(c, fused_name, [count, 2 * inner, width], backend, weights)
-    down = try Qwen4Exp.build_weight(c, "#{p}ffn_down_exps.weight", [count, width, inner], backend, weights)
+    gate_up = try Qwen4Load.build_weight(c, fused_name, [count, 2 * inner, width], backend, weights)
+    down = try Qwen4Load.build_weight(c, "#{p}ffn_down_exps.weight", [count, width, inner], backend, weights)
     return ok([gate_up, down])
   end
 
-  ge = try Qwen4Exp.build_weight(c, "#{p}ffn_gate_exps.weight", [count, inner, width], backend, weights)
-  ue = try Qwen4Exp.build_weight(c, "#{p}ffn_up_exps.weight", [count, inner, width], backend, weights)
-  down = try Qwen4Exp.build_weight(c, "#{p}ffn_down_exps.weight", [count, width, inner], backend, weights)
+  ge = try Qwen4Load.build_weight(c, "#{p}ffn_gate_exps.weight", [count, inner, width], backend, weights)
+  ue = try Qwen4Load.build_weight(c, "#{p}ffn_up_exps.weight", [count, inner, width], backend, weights)
+  down = try Qwen4Load.build_weight(c, "#{p}ffn_down_exps.weight", [count, width, inner], backend, weights)
   ok([ge, ue, down])
 end
 
@@ -798,7 +799,7 @@ def load_layer(
     }
 
     ple = some(
-      try Qwen4Exp.build_ple_of(
+      try Qwen4Load.build_ple_of(
         c,
         p,
         GGUF_PLE,
