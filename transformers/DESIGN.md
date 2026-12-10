@@ -24,7 +24,8 @@ from `KvDecoder` (only Llama's has `step_picks` and `rollback`); Qwen3's `Genera
 warm-up. The cache of one sequence (`Cache`), the rules over it and its growth and rollback are
 `kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls (`attend_cached`) are `kv_attend.agc`;
 the step over a contiguous cache (`advance`, the compiled or eager graph of one step) and the `step*` functions are
-`kv_step.agc`; the decode lanes are `kv_lane.agc`; the paged pool and its steps are `kv_paged.agc`; `KvDecoder`
+`kv_step.agc`; the decode lanes are `kv_lane.agc`; the paged pool and its steps are `kv_paged.agc`; the batched forwards of Qwen3 (`batched`, `batch_in_place`,
+`paged_batch_over`, `slot_batch`, `slot_lane_batch`) are `qwen3_batch.agc`; `KvDecoder`
 re-exports them all and keeps its entry points (`open`, `close`, `generate`, `decoder`) and the switches and counters.
 `Request.half` tells `stepped` the dtype a traced step keeps its cache in (`KvDecoder.cache_dtype`): `F16` on ggml,
 `BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE keeps `F32` always. `Generate.open(m)` is the
@@ -992,10 +993,10 @@ A slot cache (`Serving.slotted?`, the default with two rows or more, `--max-batc
 (`Generate.slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`, `slot_lane_close`, ml#604), after the persistent batch of
 vLLM's model runner: the state of every slot stays on the device and a steady round uploads nothing and reads back one small
 vector. The state is one `F32` tensor `[3, width]`, the head of the core: the id last picked, the position and the last
-position (`end`) of each slot, with the keys and values of the slots as the carry. A step (`Generate.slot_lane_batch`, the plan
+position (`end`) of each slot, with the keys and values of the slots as the carry. A step (`Qwen3Batch.slot_lane_batch` of `qwen3_batch.agc`, the plan
 `slots WIDTH ROOM CAPACITY lane`, a decode plan like the lane step of a sequence, compiled with no flag) derives in the graph the
 ids, the positions and the `[slot, position]` pairs of the writes from the state, runs the forward of `step_slots`
-(`slot_forward`), and answers the next state: a slot whose position is short of its `end` takes its pick and moves one on, any
+(`slot_forward` of the same file), and answers the next state: a slot whose position is short of its `end` takes its pick and moves one on, any
 other keeps its id and position, so a sequence that ended, or one that the host has not yet noticed ended, costs the same graph
 and nothing else, and a free slot is a row of zeros. The host reads the state back (3 * width floats) and takes the ids of the
 first row, one round behind the steps in flight (`AGENTICA_ML_LANE_DEPTH`, 2). Stop ids, `max_new` and the consumers stay on the
