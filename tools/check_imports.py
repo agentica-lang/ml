@@ -1,20 +1,22 @@
-"""Import-direction check over the source of every package (the `imports` step of the plan job of .github/workflows/ci.yml).
+"""Import-direction check over the source of every package (the "Check the import direction" step of the plan job of
+.github/workflows/ci.yml).
 
     python3 tools/check_imports.py [ROOT]
 
 Reads the `import ... from "..."` lines of <package>/src/**/*.agc and fails when an import goes against the layers:
 
-  - package: a package imports only the packages PACKAGES lists for it (agc-ir <- tensor <- nn <- hub <- {train, asr} <-
-    transformers <- server; vision and whisper are leaves);
+  - package: a package imports only the packages PACKAGES lists for it (agc-ir <- tensor <- nn <- hub <-
+    {train, asr} <- transformers <- server; vision and whisper are leaves);
   - tensor surface: other packages import only the tensor modules in TENSOR_SURFACE;
-  - tensor: each module imports only what TENSOR lists for it (the layers of tensor/DESIGN.md);
-  - transformers: a module imports only modules of its own band or a lower one (BANDS);
-  - server: each module imports only what SERVER lists for it (the inbound modules never reach the model).
+  - band: in tensor, transformers and server every module has a band (BANDS) and imports only modules of its own band
+    or a lower one; a server module also reaches `pkg/transformers/...` only as far as SERVER_TRANSFORMERS lets its band.
 
-A module a table does not list is an error: add it with the layer it belongs to. DEBT holds the edges that go against a
-layer today; each is allowed, and the check fails when one is gone, so the PR that removes the edge removes the entry.
+A module that BANDS does not list is an error: a PR that adds a source module adds one line there. DEBT holds the edges
+that go against a layer today; each is allowed, and the check fails when one is gone, so the PR that removes the edge
+removes the entry.
 """
 
+import posixpath
 import re
 import sys
 from fnmatch import fnmatch
@@ -35,92 +37,60 @@ PACKAGES = {
 
 TENSOR_SURFACE = {"tensor", "trace", "xla", "stablehlo_audit", "shape_rules"}
 
-# Module -> the modules of its own package it may import.
-TENSOR = {
-    "native": set(),
-    "ggml_native": set(),
-    "xla_native": set(),
-    "file_range": set(),
-    "shape_rules": set(),
-    "torch_shapes": set(),
-    "stablehlo_audit": set(),
-    "stablehlo_conv": {"pkg/agc-ir/ir"},
-    "stablehlo_delta": {"pkg/agc-ir/ir"},
-    "stablehlo_pool": {"pkg/agc-ir/ir"},
-    "stablehlo_reduce": {"pkg/agc-ir/ir"},
-    "types": {"native", "ggml_native", "xla_native"},
-    "xla_device": {"types"},
-    "torch_dtypes": {"types"},
-    "reference": {"file_range", "shape_rules", "types"},
-    "ggml": {"file_range", "ggml_native", "types"},
-    "torch": {"file_range", "native", "torch_dtypes", "torch_shapes", "types"},
-    "xla": {"file_range", "reference", "types", "xla_device", "xla_native"},
-    "graph": {"types"},
-    "lower": {"ggml", "ggml_native", "graph", "types"},
-    "stablehlo": {
-        "stablehlo_conv", "stablehlo_delta", "stablehlo_pool", "stablehlo_reduce",
-        "graph", "reference", "shape_rules", "types", "pkg/agc-ir/ir",
-    },
-    "tensor": {"ggml", "graph", "reference", "shape_rules", "torch", "types", "xla"},
-    "windows": {"graph", "tensor", "types"},
-    "trace": {"ggml_native", "graph", "lower", "stablehlo", "stablehlo_audit", "tensor", "types", "windows", "xla"},
-    "xla_install": {"xla"},
-}
-
-# A module imports its own band or a lower one: tokenizer and pure leaves, shared parts, models, the decoder core,
-# the generators, `generate`, `serving`.
 BANDS = {
-    "tokenizer/*": 0,
-    "sample": 0, "spec_policy": 0, "decode_core": 0, "mrope": 0, "pyjson": 0, "routing_skew": 0, "smolvlm_prompt": 0,
-    "chat": 1, "feed": 1, "placement": 1, "named": 1, "weights": 1, "decode_lane": 1, "classify": 1, "sentence": 1,
-    "lift": 1,
-    "bert": 2, "clip": 2, "distilbert": 2, "vit": 2, "resnet": 2,
-    "qwen3": 2, "qwen3_moe": 2, "qwen3_gguf": 2, "qwen3_5": 2, "qwen3_5_vision": 2,
-    "qwen4_exp": 2, "qwen4_gguf": 2, "llama": 2, "llama_gguf": 2, "granite_moe": 2, "lfm3": 2, "smolvlm_vision": 2,
-    "stepping": 3, "kv_cache": 3, "kv_decoder": 3, "speculative": 3,
-    "generate_granite_moe": 4, "generate_lfm3": 4, "generate_llama": 4, "generate_qwen35": 4, "generate_qwen4_exp": 4,
-    "generate": 5,
-    "serving": 6,
-}
-
-# Module -> the local modules and `pkg/<package>/<path>` imports it may have; fnmatch patterns.
-SERVER = {
-    "completion_stream": set(),
-    "completion": {"pkg/transformers/sample"},
-    "tool_calls": {"completion_stream"},
-    "chat_request": {"inference"},
-    "inference": {"pkg/transformers/sample", "pkg/transformers/serving"},
-    "anthropic": {"inference", "tool_calls"},
-    "api": {
-        "anthropic", "chat_request", "completion", "completion_stream", "inference", "tool_calls",
-        "pkg/transformers/sample",
+    # 0 natives and pure leaves, 1 types, 2 backend-neutral (recorder, reference semantics, StableHLO emitter),
+    # 3 backends and their helpers, 4 ggml lowering, 5 the facade, 6 windows, 7 trace.
+    "tensor": {
+        "native": 0, "ggml_native": 0, "xla_native": 0, "file_range": 0, "shape_rules": 0, "stablehlo_audit": 0,
+        "stablehlo_conv": 0, "stablehlo_delta": 0, "stablehlo_pool": 0, "stablehlo_reduce": 0,
+        "types": 1,
+        "reference": 2, "graph": 2, "stablehlo": 2,
+        "ggml": 3, "torch": 3, "torch_dtypes": 3, "torch_shapes": 3, "xla": 3, "xla_device": 3,
+        "lower": 4, "xla_install": 4,
+        "tensor": 5,
+        "windows": 6,
+        "trace": 7,
     },
-    "qwen3_inference": {
-        "inference", "pkg/transformers/sample", "pkg/transformers/serving", "pkg/transformers/stepping",
-        "pkg/transformers/chat", "pkg/transformers/tokenizer/bpe",
+    # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators, 5 generate, 6 serving.
+    "transformers": {
+        "tokenizer/*": 0,
+        "sample": 0, "spec_policy": 0, "decode_core": 0, "mrope": 0, "pyjson": 0, "routing_skew": 0,
+        "smolvlm_prompt": 0,
+        "chat": 1, "feed": 1, "placement": 1, "named": 1, "weights": 1, "decode_lane": 1, "classify": 1,
+        "sentence": 1, "lift": 1,
+        "bert": 2, "clip": 2, "distilbert": 2, "vit": 2, "resnet": 2,
+        "qwen3": 2, "qwen3_moe": 2, "qwen3_gguf": 2, "qwen3_5": 2, "qwen3_5_vision": 2,
+        "qwen4_exp": 2, "qwen4_gguf": 2, "llama": 2, "llama_gguf": 2, "granite_moe": 2, "lfm3": 2,
+        "smolvlm_vision": 2,
+        "stepping": 3, "kv_cache": 3, "kv_decoder": 3, "speculative": 3,
+        "generate_granite_moe": 4, "generate_lfm3": 4, "generate_llama": 4, "generate_qwen35": 4,
+        "generate_qwen4_exp": 4,
+        "generate": 5,
+        "serving": 6,
     },
-    "s3": set(),
-    "compile_cache": {"s3"},
-    "warmup_steps": {
-        "pkg/transformers/generate", "pkg/transformers/sample", "pkg/transformers/serving",
-        "pkg/transformers/speculative", "pkg/transformers/spec_policy",
-    },
-    "warmup_coord": {
-        "warmup_steps", "pkg/transformers/generate", "pkg/transformers/qwen3", "pkg/transformers/serving",
-        "pkg/transformers/spec_policy", "pkg/tensor/*",
-    },
-    "replica_runtime": {
-        "compile_cache", "warmup_steps", "warmup_coord", "pkg/transformers/generate", "pkg/transformers/qwen3",
-        "pkg/transformers/serving", "pkg/transformers/spec_policy", "pkg/tensor/*",
-    },
+    # 0 pure policy, 1 the Inference port, 2 inbound HTTP, 3 adapters (model, S3), 4 runtime, 5 composition.
     "server": {
-        "api", "qwen3_inference", "compile_cache", "replica_runtime", "warmup_steps", "warmup_coord",
-        "pkg/transformers/tokenizer/bpe", "pkg/transformers/generate", "pkg/transformers/serving",
-        "pkg/transformers/spec_policy", "pkg/tensor/*",
+        "completion_stream": 0, "completion": 0, "tool_calls": 0,
+        "inference": 1, "chat_request": 1,
+        "anthropic": 2, "api": 2,
+        "qwen3_inference": 3, "s3": 3,
+        "compile_cache": 4, "warmup_steps": 4, "warmup_coord": 4, "replica_runtime": 4,
+        "server": 5,
     },
 }
 
-# (package, module, import) edges that go against a layer today, each with the PR that removes it.
+# The transformers modules a server module may import, by its band.
+SERVER_TRANSFORMERS = {
+    0: ["sample"],
+    1: ["sample", "serving"],
+    2: ["sample"],
+    3: ["*"],
+    4: ["*"],
+    5: ["*"],
+}
+
+# (package, module, import) edges that go against a layer today, each with the PR that removes it. An import is a
+# module of its package ("graph") or the whole `pkg/...` string.
 DEBT = {
     ("tensor", "graph", "torch_shapes"): "graph uses libtorch's shape file (ml#668 tensor shapes.agc)",
     ("tensor", "stablehlo", "lower"): "the XLA emitter uses the ggml lowering's graph walk (ml#668 graph.agc)",
@@ -129,31 +99,64 @@ DEBT = {
     ("server", "api", "pkg/transformers/tokenizer/bpe"): "same two delegates (ml#668 server F1)",
 }
 
-IMPORT = re.compile(r'^[ \t]*import\b[^"#]*?from\s+"([^"]+)"', re.M)
+IMPORT = re.compile(r'^[ \t]*import\b[^"]*?from\s+"([^"]+)"', re.M)
 
 
-def sources(root, package):
+def strip_comments(text: str) -> str:
+    """The text without its `#` comments; a `#` inside a string literal stays."""
+    lines = []
+    for line in text.splitlines():
+        quoted = escaped = False
+        for index, char in enumerate(line):
+            if quoted and escaped:
+                escaped = False
+            elif quoted and char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = not quoted
+            elif char == "#" and not quoted:
+                line = line[:index]
+                break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def sources(root: Path, package: str) -> dict[str, list[str]]:
     """Module name (path under src/, no extension) -> the targets it imports."""
     src = Path(root) / package / "src"
     return {
-        str(path.relative_to(src).with_suffix("")): IMPORT.findall(path.read_text())
+        str(path.relative_to(src).with_suffix("")): IMPORT.findall(strip_comments(path.read_text(encoding="utf-8")))
         for path in sorted(src.rglob("*.agc"))
     }
 
 
-def package_of(target):
+def package_of(target: str) -> str | None:
     parts = target.split("/")
     return parts[1] if parts[0] == "pkg" and len(parts) > 2 else None
 
 
-def allowed(target, patterns):
-    return any(fnmatch(target, pattern) for pattern in patterns)
+def resolve(package: str, module: str, target: str) -> str | None:
+    """The module of `package` that `target` names, as written in `module`; None for another package or std."""
+    if target.startswith("std/"):
+        return None
+    if target.startswith("pkg/"):
+        if package_of(target) != package:
+            return None
+        return posixpath.normpath(target.split("/", 2)[2])
+    return posixpath.normpath(posixpath.join(posixpath.dirname(module), target))
 
 
-def check_packages(package, modules, members):
-    problems = []
+def band_of(package: str, module: str) -> int | None:
+    for pattern, band in BANDS[package].items():
+        if fnmatch(module, pattern):
+            return band
+    return None
+
+
+def check_packages(package: str, modules: dict[str, list[str]], members: set[str]) -> list[str]:
     if package not in PACKAGES:
-        return [f"{package}: not in PACKAGES, add it with the packages it may import"]
+        return [f"{package}: not in PACKAGES of tools/check_imports.py, add it with the packages it may import"]
+    problems = []
     for module, targets in modules.items():
         for target in targets:
             other = package_of(target)
@@ -166,64 +169,57 @@ def check_packages(package, modules, members):
     return problems
 
 
-def check_table(package, modules, table):
+def check_local(package: str, module: str, band: int, target: str, local: str, modules: dict) -> list[str]:
+    if local not in modules:
+        return [f"{package}/src/{module}: imports {target}, which is no module of {package}/src"]
+    if (package, module, local) in DEBT:
+        return []
+    higher = band_of(package, local)
+    if higher is None or higher <= band:
+        return []
+    return [f"{package}/src/{module}: imports {local} (band {higher}), above its band {band}"]
+
+
+def check_bands(package: str, modules: dict[str, list[str]]) -> list[str]:
     problems = []
     for module, targets in modules.items():
-        if module not in table:
-            problems.append(f"{package}/src/{module}: not in the {package} table of tools/check_imports.py, add it")
-            continue
-        for target in targets:
-            if target.startswith("std/") or (target.startswith("pkg/") and package_of(target) not in PACKAGES):
-                continue
-            if (package, module, target) in DEBT or allowed(target, table[module]):
-                continue
-            problems.append(f"{package}/src/{module}: imports {target}, against the {package} layers")
-    return problems
-
-
-def band_of(module):
-    for pattern, band in BANDS.items():
-        if fnmatch(module, pattern):
-            return band
-    return None
-
-
-def check_bands(modules):
-    problems = []
-    for module, targets in modules.items():
-        band = band_of(module)
+        band = band_of(package, module)
         if band is None:
-            problems.append(f"transformers/src/{module}: not in BANDS of tools/check_imports.py, add it")
+            problems.append(f"{package}/src/{module}: not in BANDS of tools/check_imports.py, add it")
             continue
         for target in targets:
-            lower = band_of(target)
-            if target.startswith(("std/", "pkg/")) or lower is None or lower <= band:
-                continue
-            problems.append(f"transformers/src/{module}: imports {target} (band {lower}), above its band {band}")
+            local = resolve(package, module, target)
+            if local is not None:
+                problems += check_local(package, module, band, target, local, modules)
+            elif package == "server" and package_of(target) == "transformers" and (package, module, target) not in DEBT:
+                path = target.split("/", 2)[2]
+                if not any(fnmatch(path, pattern) for pattern in SERVER_TRANSFORMERS[band]):
+                    problems.append(f"{package}/src/{module}: imports {target}, which band {band} may not reach")
     return problems
 
 
-def check(root):
-    members = sorted(p.parent.name for p in Path(root).glob("*/agentica.toml") if (p.parent / "src").is_dir())
+def check_debt(found: dict[str, dict[str, list[str]]]) -> list[str]:
     problems = []
-    found = {}
-    for package in members:
-        modules = sources(root, package)
-        found[package] = modules
-        problems += check_packages(package, modules, set(members))
-        if package == "tensor":
-            problems += check_table(package, modules, TENSOR)
-        elif package == "server":
-            problems += check_table(package, modules, SERVER)
-        elif package == "transformers":
-            problems += check_bands(modules)
     for (package, module, target), why in DEBT.items():
-        if target not in found.get(package, {}).get(module, []):
+        targets = found.get(package, {}).get(module, [])
+        if target not in {resolve(package, module, t) or t for t in targets}:
             problems.append(f"{package}/src/{module}: no longer imports {target}, remove it from DEBT ({why})")
     return problems
 
 
-def main():
+def check(root: Path) -> list[str]:
+    members = sorted(p.parent.name for p in Path(root).glob("*/agentica.toml") if (p.parent / "src").is_dir())
+    problems = []
+    found = {}
+    for package in members:
+        found[package] = sources(root, package)
+        problems += check_packages(package, found[package], set(members))
+        if package in BANDS:
+            problems += check_bands(package, found[package])
+    return problems + check_debt(found)
+
+
+def main() -> int:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
     problems = check(root)
     for problem in problems:
