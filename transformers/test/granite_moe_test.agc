@@ -9,8 +9,10 @@
 import Write from "pkg/hub/safetensors_write"
 import Generate from "../src/generate_granite_moe"
 import KvDecoder from "../src/kv_decoder"
+import Lift from "../src/lift"
 import GraniteMoe from "../src/granite_moe"
 import S from "support"
+import Speculative from "../src/speculative"
 import Tensor from "pkg/tensor/tensor"
 
 ## The golden is in `float32`, the reference in doubles.
@@ -129,7 +131,10 @@ def greedy_matches(g: Golden, backend: Tensor.Backend) -> Result[Void]
     gen = try Generate.open(m)
     prompt = g.rows[0]
     try Test.eq(try Generate.generate(gen, prompt, g.generated.size), g.generated)
-    try Test.eq((try Generate.generate_speculative(gen, prompt, g.generated.size)).ids, g.generated)
+    rep = [1, 2, 3, 1, 2, 3]
+    spec = try Generate.generate_speculative(gen, rep, 12, options: Speculative.Options(draft_tokens: 4))
+    try Test.eq(spec.ids, try Generate.generate(gen, rep, 12))
+    try Test.assert(spec.stats.drafted > 0, "no draft on a repetitive prompt")
     cache = Generate.start()
     feed = prompt
     for i in 0...g.generated.size
@@ -185,8 +190,10 @@ def test_a_sight_is_refused_by_a_model_that_reads_no_images() -> Result[Void]
     m = try GraniteMoe.open(dir, S.REF)
     gen = try Generate.open(m)
     ids = g.rows[0]
-    sight = KvDecoder.plain_sight(try S.f32([0.0], [1, 1]), ids[0], ids)
+    features = try S.f32([0.0], [1, 1])
+    sight = KvDecoder.plain_sight(features, ids[0], ids)
     try S.expect_error(Generate.generate(gen, ids, 2, sight: some(sight)), "reads no images")
+    Lift.close([features])
     Generate.close(gen)
     GraniteMoe.close_model(m)
     ok()

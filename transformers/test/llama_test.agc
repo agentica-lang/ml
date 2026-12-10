@@ -6,6 +6,7 @@
 import GenerateLlama from "../src/generate_llama"
 import Llama from "../src/llama"
 import Qwen3 from "../src/qwen3"
+import Speculative from "../src/speculative"
 import Write from "pkg/hub/safetensors_write"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
@@ -98,6 +99,8 @@ def test_llama_kv_decoder_generation_matches_peer_across_backends() -> Result[Vo
       try check_step_and_picks(dir, "llama3_tied", backend, prompt, want_llama3, want_step_logits)
     end
 
+    try check_speculative(dir, "llama3_tied")
+
     ok()
   end
 end
@@ -189,6 +192,18 @@ def matches_peer(dir: String, folder: String, backend: Tensor.Backend, abs: Floa
   try S.expect_close(try S.floats_of(out), try S.flat(try JSON.get(try peer_expected(dir), folder)), abs, rel, folder)
   Llama.close_model(m)
   ok()
+end
+
+def check_speculative(dir: String, folder: String) -> Result[Void]
+  m = try Llama.open("#{dir}/#{folder}", S.REF)
+  g = try GenerateLlama.open(m)
+  rep = [1, 2, 3, 1, 2, 3]
+  want = try GenerateLlama.generate(g, rep, 12)
+  spec = try GenerateLlama.generate_speculative(g, rep, 12, options: Speculative.Options(draft_tokens: 4))
+  GenerateLlama.close(g)
+  Llama.close_model(m)
+  try Test.eq(spec.ids, want)
+  Test.assert(spec.stats.drafted > 0, "no draft on a repetitive prompt")
 end
 
 def check_generate(

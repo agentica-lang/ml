@@ -19,10 +19,9 @@ export KvDecoder.step_top
 export KvDecoder.finish
 export KvDecoder.generate
 
-## The generator of a `Llama`: its `KvDecoder.Core`, the compiled steps every sequence of the model shares, and the
-## functions above are those of `kv_decoder.agc`. Call `close` before `Llama.close_model(g.model)`. `step_top` takes a
-## `k` at most the usable ids (`Core.usable`). The `kv` of `open` is `g.stepper.kv`. `start` and `generate` take a
-## `sight` that this model refuses (it reads no images).
+## A `Generator` is the `KvDecoder.Core` of a `Llama`, with the functions above from `kv_decoder.agc` (its `kv` is
+## `g.stepper.kv`): `step_top` takes a `k` of at most the usable ids, and `start` and `generate` take a `sight`, which
+## this model refuses. Call `close` before `Llama.close_model(g.model)`.
 type Generator = KvDecoder.Core[Llama.Llama]
 
 type Cache = KvDecoder.Cache

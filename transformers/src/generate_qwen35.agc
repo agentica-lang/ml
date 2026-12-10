@@ -31,11 +31,9 @@ export KvDecoder.step_top
 export KvDecoder.finish
 export KvDecoder.generate
 
-## The generator of a `Qwen3_5`: its `KvDecoder.Core`, the compiled steps every sequence of the model shares, and the
-## functions above are those of `kv_decoder.agc`. Call `close` before `Qwen3_5.close_model(g.model)`. `step_top` takes
-## a `k` at most the usable ids (`Core.usable`). `start(sight)` is the cache of a prompt with images
-## (`KvDecoder.start`): the ids of the prompt hold an image token for each row of `sight.features`, where
-## `Mrope.layout` says; `generate` takes the `sight` too.
+## A `Generator` is the `KvDecoder.Core` of a `Qwen3_5`, with the functions above from `kv_decoder.agc`: `step_top`
+## takes a `k` of at most the usable ids, `start(sight)` is the cache of a prompt with images and `generate` takes the
+## `sight` too. Call `close` before `Qwen3_5.close_model(g.model)`.
 type Generator = KvDecoder.Core[Qwen3_5.Qwen3_5]
 
 ## The keys and values of the full-attention layers (in the order of the layers) and the two states of each
@@ -45,7 +43,8 @@ type Cache = KvDecoder.Cache
 type Scored = KvDecoder.Scored
 
 ## The generator of `m`. `usable` is how many ids it may answer (see `KvDecoder.Core.usable`); the whole vocabulary when
-## it is 0.
+## it is 0. The embedding of Qwen3.5 has 248,320 rows and its tokenizer 248,070 tokens: pass `tok.pieces.size` to keep the
+## sampler to ids that `Bpe.decode` accepts.
 def open(m: Qwen3_5.Qwen3_5, usable: Int = 0) -> Result[Generator] = KvDecoder.open(m, stepper(m), usable)
 
 private

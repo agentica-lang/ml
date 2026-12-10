@@ -24,10 +24,9 @@ export KvDecoder.step_top
 export KvDecoder.finish
 export KvDecoder.generate
 
-## The generator of a `GraniteMoe`: its `KvDecoder.Core`, the compiled steps every sequence of the model shares, and
-## the functions above are those of `kv_decoder.agc`. Call `close` before `GraniteMoe.close_model(g.model)`. `step_top`
-## takes a `k` at most the usable ids (`Core.usable`). `start` and `generate` take a `sight` that this model refuses
-## (it reads no images).
+## A `Generator` is the `KvDecoder.Core` of a `GraniteMoe`, with the functions above from `kv_decoder.agc`: `step_top`
+## takes a `k` of at most the usable ids, and `start` and `generate` take a `sight`, which this model refuses. Call
+## `close` before `GraniteMoe.close_model(g.model)`.
 type Generator = KvDecoder.Core[GraniteMoe.GraniteMoe]
 
 type Cache = KvDecoder.Cache

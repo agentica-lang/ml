@@ -19,8 +19,8 @@ own forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: th
 `generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper`
 (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their `stepped` and
 `layer`. The `Generator` of every model but Qwen3 is the `KvDecoder.Core` of its model (`type Generator =
-KvDecoder.Core[Model]`), and the files re-export `step`, `step_picks`, `step_logits`, `step_top`, `generate` and the rest
-from `KvDecoder`; Qwen3's `Generator` stays its own struct in `generate.agc`, which also has the slots, batches and
+KvDecoder.Core[Model]`), and the files re-export `step`, `step_logits`, `step_top`, `generate` and the rest
+from `KvDecoder` (only Llama's has `step_picks` and `rollback`); Qwen3's `Generator` stays its own struct in `generate.agc`, which also has the slots, batches and
 warm-up. The cache of one sequence (`Cache`), the rules over it and its growth and rollback are
 `kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls (`attend_cached`) are `kv_attend.agc`;
 the step over a contiguous cache (`advance`, the compiled or eager graph of one step) and the `step*` functions are
