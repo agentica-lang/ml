@@ -70,9 +70,9 @@ BANDS = {
     },
     # 0 pure policy, 1 the Inference port, 2 inbound HTTP, 3 adapters (model, S3), 4 runtime, 5 composition.
     "server": {
-        "completion_stream": 0, "completion": 0, "tool_calls": 0,
+        "completion_stream": 0, "completion": 0, "tool_calls": 0, "metrics": 0,
         "inference": 1, "chat_request": 1,
-        "anthropic": 2, "api": 2,
+        "anthropic": 2, "auth": 2, "api": 2,
         "qwen3_inference": 3, "s3": 3,
         "compile_cache": 4, "warmup_steps": 4, "warmup_coord": 4, "replica_runtime": 4,
         "server": 5,
@@ -94,8 +94,6 @@ SERVER_TRANSFORMERS = {
 DEBT = {
     ("tensor", "stablehlo", "lower"): "the XLA emitter uses the ggml lowering's graph walk (ml#668 graph.agc)",
     ("tensor", "stablehlo", "xla_device"): "the emitter reads the XLA device (ml#668 pure emitter)",
-    ("server", "api", "qwen3_inference"): "api builds the adapter for two test-only delegates (ml#668 server F1)",
-    ("server", "api", "pkg/transformers/tokenizer/bpe"): "same two delegates (ml#668 server F1)",
 }
 
 IMPORT = re.compile(r'^[ \t]*import\b[^"]*?from\s+"([^"]+)"', re.M)

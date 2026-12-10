@@ -49,16 +49,14 @@
 ##   chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`, with no wait for an event that never comes.
 
 import Anthropic from "anthropic"
+import Auth from "auth"
 import ChatRequestWire from "chat_request"
 import Completion from "completion"
 import CompletionStream from "completion_stream"
 import Inference from "inference"
-import Qwen3Inference from "qwen3_inference"
+import Metrics from "metrics"
 import ToolCalls from "tool_calls"
 import Bond from "pkg/bond/bond"
-# `Bpe` names the tokenizer only in the compatibility delegates below, which serve callers that already hold it;
-# the execution path (routes, relay, pump) runs through the inference boundary and never names it.
-import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
 import Sample from "pkg/transformers/sample"
 
@@ -85,10 +83,6 @@ STALLED = "the scheduler did not answer"
 ## The bytes the store of responses may hold, keys and tokens counted as `Cache.memory` counts them.
 RESPONSES_BYTES = 16 * 1024 * 1024
 
-## The text that closes the assistant turn of a stored response before the turns of its continuation: the stop id
-## never becomes a token, so the stored answer has no end of its own.
-TURN_END = "<|im_end|>\n"
-
 ## The fields of the Responses API that this server cannot honour: each is a 400 that names it, never ignored (a field
 ## that is `null` counts as absent, as stock OpenAI clients send it).
 UNSUPPORTED = [
@@ -109,9 +103,6 @@ UNSUPPORTED = [
 ROLES = ["system", "user", "assistant"]
 TEXT_PARTS = ["input_text", "output_text"]
 
-# The stop words of a chat answer live with the adapter (`Qwen3Inference.STOP_WORDS`); the routes read the stop ids
-# off the inference boundary, never off the tokenizer.
-
 ## What the routes share: the inference boundary (template, tokenizer, replica submission and status in one
 ## strategy), and the bounds. The counters name the streamed answers and the warmed refusals; placement of the next
 ## request is the adapter's own.
@@ -125,25 +116,13 @@ struct Api
   warmed_tokens: Int = 0
 end
 
-## What the next delta owes the stream: the text to emit now, the text sent so far (holding back the trailing run of
-## replacement characters that the next tokens may still complete), and how many tokens the answer holds.
-struct Owed
-  emit: String
-  sent: String
-  count: Int
-end
-
-## The stop ids of `tok`: a narrow compatibility delegate for callers that already hold the tokenizer (the
-## execution path reads them off the inference boundary). The adapter owns the invariant.
-def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int] = Qwen3Inference.stop_ids(tok)
-
 ## The routes: `GET /health`, `GET /metrics`, and `POST /v1/chat/completions`, `POST /v1/responses` and
 ## `POST /v1/messages` (an event stream with `stream: true`, else one JSON body), and `POST /v1/messages/count_tokens`;
 ## with `api_key`, each behind the check of `authorized` (a bearer token, or `x-api-key`).
 def app(api: Api) -> Bond.App
   routes = Bond.app()
   if api.api_key.some?
-    routes = Bond.before(routes, ->(conn) { authorized(api, conn) })
+    routes = Bond.before(routes, ->(conn) { Auth.authorized(api.api_key, conn) })
   end
 
   routes
@@ -153,16 +132,6 @@ def app(api: Api) -> Bond.App
     |> Bond.post("/v1/responses", ->(conn) { responses(api, conn) })
     |> Bond.post("/v1/messages", ->(conn) { messages(api, conn) })
     |> Bond.post("/v1/messages/count_tokens", ->(conn) { count_tokens(api, conn) })
-end
-
-## The text the decoded `generated` adds after `sent`: a narrow compatibility delegate for callers that already
-## hold the tokenizer, over the shared `CompletionStream` core. The relay itself decodes through the inference
-## boundary's `decode`, never through this.
-def emit_text(tok: Bpe.ByteLevelBpe, sent: String, generated: List[Int], final: Bool) -> Result[Owed]
-  case CompletionStream.emit_with(->(ids: List[Int]) { Bpe.decode(tok, ids) }, REPLACEMENT, sent, generated, final)
-    ok(owed) -> ok(Owed(emit: owed.emit, sent: owed.sent, count: owed.count))
-    error(e) -> error(e.message)
-  end
 end
 
 private
@@ -371,96 +340,6 @@ enum Admitted
   Refused(Int, String)
 end
 
-# The request goes on when it carries `Authorization: Bearer <key>` (the scheme in any case) or, on every route, the
-# same key in `x-api-key`; otherwise a 401 that asks for a bearer token (in Anthropic's error shape on `/v1/messages`).
-# The digests of the two keys are compared, in constant time, so neither the time nor the length tells the key.
-def authorized(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
-  header = Bond.request_header(conn, "authorization").unwrap_or("")
-  given = ""
-  if header.length > 7 and header.slice(0, 7).downcase == "bearer "
-    given = header.slice(7, header.length - 7)
-  end
-
-  # Anthropic's clients send the key in `x-api-key`
-  if given.empty?
-    given = Bond.request_header(conn, "x-api-key").unwrap_or("")
-  end
-
-  want = api.api_key.unwrap_or("")
-  same = OpenSSL.HMAC.secure_compare(OpenSSL.Digest.sha256(given.bytes), OpenSSL.Digest.sha256(want.bytes))
-  return ok(conn) if same and not given.empty?
-
-  if conn.path.start_with?("/v1/messages")
-    return ok(
-      Bond.halt_json(
-        Bond.header(conn, "WWW-Authenticate", "Bearer"),
-        401,
-        Anthropic.error_body("authentication_error", "a valid API key is needed: x-api-key, or Authorization: Bearer"),
-      ),
-    )
-  end
-
-  failure = JSON.from({
-    "error": {
-      "message": "a valid API key is needed: Authorization: Bearer <key>", "type": "invalid_request_error",
-      "code": "invalid_api_key",
-    },
-  })
-
-  ok(Bond.halt_json(Bond.header(conn, "WWW-Authenticate", "Bearer"), 401, failure))
-end
-
-## The members of the objects `each` added up, key by key: an `Int` and a `Float` sum, anything else keeps the first.
-## A percentile of the step time (`step_ms_p50`, `step_ms_p95`) is the slowest replica's, since it does not add up.
-def summed(each: List[JSON.Value]) -> Map[String, JSON.Value]
-  out: Map[String, JSON.Value] = {}
-  for v in each
-    case v.node
-      JSON.Node.Object(members) ->
-        for key in members.keys
-          if key.start_with?("step_ms_p")
-            out = out.put(key, slowest(out.get(key), members[key]))
-          else
-            out = out.put(key, added(out.get(key), members[key]))
-          end
-        end
-
-      _ -> nil
-    end
-  end
-
-  out
-end
-
-## `out` with the rates of a draft model (ml#603) made again from the summed counts, since rates do not add up: the
-## drafts accepted per draft, and the target steps per token of the rounds that drafted.
-def rated(out: Map[String, JSON.Value]) -> Map[String, JSON.Value]
-  return out if out.get("spec_drafted").none?
-  out.put("spec_accept_rate", JSON.from(ratio(out, "spec_accepted", "spec_drafted")))
-    .put("spec_steps_per_token", JSON.from(ratio(out, "spec_target_steps", "spec_tokens")))
-end
-
-def ratio(out: Map[String, JSON.Value], part: String, whole: String) -> Float
-  of = ->(key: String) { out.get(key).map { |v| v.int.unwrap_or(0) }.unwrap_or(0) }
-  return 0.0 if of.call(whole) <= 0
-  of.call(part).to_f / of.call(whole).to_f
-end
-
-def slowest(most: Optional[JSON.Value], x: JSON.Value) -> JSON.Value
-  return x if most.none?
-  JSON.from([most.unwrap!.int.unwrap_or(0), x.int.unwrap_or(0)].max.unwrap!)
-end
-
-def added(sum: Optional[JSON.Value], x: JSON.Value) -> JSON.Value
-  return x if sum.none?
-  s = sum.unwrap!
-  case s.node
-    JSON.Node.Int(a) -> JSON.from(a + x.int.unwrap_or(0))
-    JSON.Node.Float(a) -> JSON.from(a + x.float.unwrap_or(0.0))
-    _ -> s
-  end
-end
-
 def health(conn: Bond.Conn) -> Result[Bond.Conn] = ok(Bond.json(conn, 200, JSON.from({"status": "ok"})))
 
 ## The counts of every replica summed, as one scheduler's stats, with each replica's own under `replicas`. A
@@ -472,7 +351,7 @@ def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     error(e) -> return ok(Bond.halt(conn, 503, e.message))
   end
 
-  out = rated(summed(each)).put("not_warmed_requests", JSON.from(api.counters.get("not_warmed").unwrap_or(0)))
+  out = Metrics.combined(each).put("not_warmed_requests", JSON.from(api.counters.get("not_warmed").unwrap_or(0)))
   ok(Bond.json(conn, 200, JSON.object(out.put("replicas", JSON.array(each)))))
 end
 
@@ -567,7 +446,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   closing = ""
   case body.previous_response_id
     some(id) ->
-      if api.inference.model_type != "qwen3" and api.inference.model_type != "qwen3_moe"
+      if api.inference.turn_end.empty?
         return Bond.bad_request(
           "previous_response_id needs the qwen3 template, the model is #{api.inference.model_type}",
         )
@@ -578,7 +457,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
         none -> return ok(Bond.halt(conn, 404, "previous_response_id names no response of this client"))
       end
 
-      closing = TURN_END
+      closing = api.inference.turn_end
     none -> nil
   end
 
