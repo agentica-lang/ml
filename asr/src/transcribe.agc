@@ -2,11 +2,11 @@
 ## decoding (`greedy.agc`) over windows of 30 s that seek, with `Options` and the `Transcript` it returns.
 
 import Backend from "backend"
-import Decoder from "decoder"
-import StepCache from "step_cache"
+import Decoder from "decode/step"
+import StepCache from "decode/cache"
 import Greedy from "greedy"
 import Mel from "mel"
-import Stages from "stages"
+import Stages from "compiled/stages"
 import Whisper from "model"
 import Tensor from "pkg/tensor/tensor"
 import Tokenizer from "tokenizer"

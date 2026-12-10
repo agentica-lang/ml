@@ -3,7 +3,7 @@
 
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Whisper from "model"
+import Whisper from "../model"
 
 ## The function `key` of `m` for `specs` (the key and the shapes and dtypes of the inputs name it), compiled with `f` on a
 ## miss and put in the model's map, so that later transcriptions, in any task, find it. The copy kept has no pin, which

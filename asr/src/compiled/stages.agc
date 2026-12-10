@@ -2,12 +2,12 @@
 ## `close_model`, which frees the model; and the helpers that run a function of the model as one compiled graph on
 ## `Ggml` and XLA (`staged` for the stages, `run`, which `listen` shares).
 
-import Backend from "backend"
+import Backend from "../backend"
 import Lifted from "lifted"
-import Mel from "mel"
+import Mel from "../mel"
 import Nn from "pkg/nn/nn"
 import Plans from "plans"
-import Whisper from "model"
+import Whisper from "../model"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 

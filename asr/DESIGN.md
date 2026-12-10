@@ -45,11 +45,11 @@ padding 1) → gelu → `+ embed_positions` → blocks → `layer_norm`. Decoder
 `asr.agc` is the public facade: it defines nothing and exports the names
 below from their modules. The others import only lower ones: `backend.agc`
 (whether a backend runs whole graphs, closing tensors), `model.agc`
-(`Config`, `Model`, loading), `lifted.agc` (the model's tensors as trace
-constants, and as lists), `plans.agc` (the model's map of compiled
-functions), `step_cache.agc` (`Cache` and the values of a step),
-`stages.agc` (features, encoder, decoder, `close_model`), `pick.agc` (the
-score and pick graph of `step_pick`), `decoder.agc` (`listen`, `step`,
+(`Config`, `Model`, loading), `compiled/lifted.agc` (the model's tensors as trace
+constants, and as lists), `compiled/plans.agc` (the model's map of compiled
+functions), `decode/cache.agc` (`Cache` and the values of a step),
+`compiled/stages.agc` (features, encoder, decoder, `close_model`), `decode/pick.agc` (the
+score and pick graph of `step_pick`), `decode/step.agc` (`listen`, `step`,
 `step_pick`: the eager and the compiled step), `transcribe.agc`
 (`transcribe`, `Options`, `Transcript`: windows that seek, language and
 the decoding loop), and `mel.agc`, `tokenizer.agc` and `greedy.agc`
@@ -91,7 +91,7 @@ the decoding loop), and `mel.agc`, `tokenizer.agc` and `greedy.agc`
   of one value, the map, which a task takes and puts back at once), named by
   their kind and the shapes and dtypes of their inputs, so every
   transcription of the model, from any task, finds them (`planned`, in
-  `plans.agc`). Two tasks that miss the same name both compile, and one
+  `compiled/plans.agc`). Two tasks that miss the same name both compile, and one
   copy is kept, without its pin (that stays with the task that compiled; a
   run of it builds the graph again if the cache lost it). The map has no
   bound: a caller that sends many shapes through `encode` adds an entry
@@ -99,7 +99,7 @@ the decoding loop), and `mel.agc`, `tokenizer.agc` and `greedy.agc`
   caller whose take times out (10 s) puts a new, empty map back, which
   costs one round of compiles. A holder that was only slow then adds its
   entries to that new map when it finds the channel full; otherwise the
-  two maps are merged by a later put (`put_plans`, also in `plans.agc`). A
+  two maps are merged by a later put (`put_plans`, also in `compiled/plans.agc`). A
   closed channel makes every call compile. The token ids and positions are
   I32, which ggml holds.
 
