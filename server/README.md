@@ -27,6 +27,12 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
   `chat.completion.chunk` events (or, on the Anthropic routes, the events of a message); `src/anthropic.agc` — the
   Anthropic wire: the request read as turns and a draw, and the message, the stream events and the errors.
+- `src/metrics.agc` — what `/metrics` reports: the status of every replica made into one (the counts added, the slowest
+  replica's step percentile, the draft rates made again from the sums); `src/auth.agc` — the check of the API key
+  (`Authorization: Bearer` or `x-api-key`) in constant time, and the 401 in each wire's shape.
+- `src/completion.agc`, `src/completion_stream.agc`, `src/chat_request.agc` and `src/tool_calls.agc` — the pure policy
+  of the routes with no HTTP: the budget and admission, the incremental decoding of a stream with its stop strings, the
+  turns of a chat request, and the `<tool_call>` blocks of a reply read as calls.
 - `src/inference.agc` — the narrow outbound inference boundary the routes run through (turns, events, the reply
   handle and the strategy), and `src/qwen3_inference.agc` — that boundary over the Qwen3 template, the byte-level
   BPE tokenizer and the transformers scheduler replicas.
