@@ -13,7 +13,7 @@ import StablehloAudit from "pkg/tensor/stablehlo_audit"
 import Trace from "pkg/tensor/trace"
 import Feed from "feed"
 import GenerateBatch from "generate_batch"
-import {Paired, BatchRow, Row, batch_plan} from "generate_batch"
+import {Paired, BatchRow, PagedRow, PagedBatch, Row, batch_plan} from "generate_batch"
 import GenerateSlotLane from "generate_slot_lane"
 import GenerateSlots from "generate_slots"
 import {
@@ -35,10 +35,8 @@ import {
 } from "generate_slots"
 import {LaneRow, SlotLane, slot_lane_plan} from "generate_slot_lane"
 import KvDecoder from "kv_decoder"
-import Lift from "lift"
 import Placement from "placement"
 import Qwen3 from "qwen3"
-import Qwen3Batch from "qwen3_batch"
 import Sample from "sample"
 import SpecPolicy from "spec_policy"
 import Speculative from "speculative"
@@ -69,6 +67,8 @@ export GenerateSlotLane.slot_lane_key
 export GenerateBatch.MAX_HOST_BATCH
 export GenerateBatch.Paired
 export GenerateBatch.BatchRow
+export GenerateBatch.PagedRow
+export GenerateBatch.PagedBatch
 export GenerateBatch.pairable
 export GenerateBatch.batch_width
 
@@ -95,20 +95,6 @@ type Pool = KvDecoder.Pool
 type Sampled = KvDecoder.Sampled
 
 type Table = Paged.Table
-
-## A row of a paged batch: a sequence of the pool that holds a prompt already, and the id to feed after it.
-struct PagedRow
-  table: Paged.Table
-  id: Int
-end
-
-## What `step_batch_paged` gives: the id picked for each row, in row order, the pool after the step and each row's
-## table after it.
-struct PagedBatch
-  ids: List[Int]
-  pool: Pool
-  tables: List[Paged.Table]
-end
 
 ## The generator of `m`. `usable` is how many ids it may answer (see `Generator.usable`); the whole vocabulary when it
 ## is 0.
@@ -559,104 +545,20 @@ def check_ids(g: Generator, length: Int, ids: List[Int]) -> Result[Void]
   Stepping.check_ids(s.limit, s.vocab, length, ids)
 end
 
-## The most blocks of `size` tokens a sequence of a `prompt`-token prompt and `max_new` new ids holds in a pool of `g`:
-## the padded capacity of its prompt while the prompt runs, then its tokens, within the positions of the model.
+## The most blocks of `size` tokens a sequence of a `prompt`-token prompt and `max_new` new ids holds in a pool of `g`
+## (`GenerateBatch.paged_blocks`).
 def paged_blocks(g: Generator, prompt: Int, max_new: Int, size: Int) -> Int
-  limit = core(g).stepper.limit
-  tokens = [Padded.capacity(prompt, limit), [prompt + max_new, limit].min.unwrap!].max.unwrap!
-  Paged.blocks_for(tokens, size)
+  GenerateBatch.paged_blocks(core(g), prompt, max_new, size)
 end
 
-## `step_batch` over a paged cache: one greedy decode step of the sequences `rows` of `pool` in one graph, on the
-## backends of the paged cache (ggml and the reference backend). Each row writes its new key and value into its own slot
-## of the pool, and its attention reads its own tokens through its table, the zero block up to the room of the batch:
-## the same rows, in the same dtype, as `step_batch` reads from the caches of the same sequences, so the ids are those
-## of `step_batch`. A last block that is shared or named and not full is copied first (`KvDecoder.batch_pages`). An
-## error before the step runs (bad ids, an empty table, out of blocks, a batch too wide) leaves `pool` as it was; once
-## the step runs the pool given is dead, even when it fails: use the one the step gives.
+## `step_batch` over a paged cache (`GenerateBatch.step_batch_paged`). An error before the step runs leaves `pool` as it
+## was; once the step runs the pool given is dead, even when it fails: use the one the step gives.
 def step_batch_paged(g: Generator, pool: Pool, rows: List[PagedRow]) -> Result[PagedBatch]
-  c = core(g)
-  s = c.stepper
-  width = batch_limit(g)
-  if width < 1
-    return error("step_batch_paged batches on a real execution backend only: this #{s.backend} steps its rows alone")
-  end
-
-  return error("step_batch_paged batches at most #{width} rows on this backend, got #{rows.size}") if rows.size > width
-
-  return error("step_batch_paged steps at least one decode") if rows.empty?
-
-  for r in rows
-    try Stepping.check_ids(s.limit, s.vocab, r.table.length, [r.id])
-  end
-
-  rooms = rows.map { |r| Padded.capacity(r.table.length + 1, s.limit) }
-  fed: List[Tensor.Tensor] = []
-  for i in 0...rows.size
-    made = Stepping.inputs([rows[i].id], rows[i].table.length, 1, rooms[i], s.backend)
-    if not made.ok?
-      Lift.close(fed)
-      return error(made.message)
-    end
-
-    fed = fed + made.unwrap!
-  end
-
-  paged = KvDecoder.batch_pages(c, pool, rows.map { |r| r.table })
-  if not paged.ok?
-    Lift.close(fed)
-    return error(paged.message)
-  end
-
-  p = paged.unwrap!
-  n = rows.size
-  layers = s.layers
-  args = fed + p.pool.keys + p.pool.values + [p.slots, p.rows]
-  outs = case s.backend
-    Tensor.Backend.Ggml(_) -> compiled_batch_paged(c, args, n, p.room)
-    _ ->
-      ran: Result[List[Tensor.Tensor]] = Native.arena do
-        Qwen3Batch.paged_batch_over(c.model, args, n, layers, c.usable, false)
-      end
-
-      ran
-  end
-
-  Lift.close(fed + [p.slots, p.rows])
-  # On ggml the step writes the pool's own tensors, which are the ones it gives; elsewhere it gives new ones.
-  written = case s.backend
-    Tensor.Backend.Ggml(_) -> true
-    _ -> false
-  end
-
-  if not written or not outs.ok?
-    KvDecoder.close_pool(p.pool)
-  end
-
-  found = try outs
-  kept = p.pool.with(keys: found.drop(n).take(layers), values: found.drop(n + layers).take(layers))
-  ids: List[Int] = []
-  for r in 0...n
-    head = Tensor.to_list(found[r])
-    id = case head
-      ok(h) -> Stepping.chosen(h, c.usable)
-      error(e) -> error(e.message)
-    end
-
-    if not id.ok?
-      Lift.close(found.take(n))
-      KvDecoder.close_pool(kept)
-      return error(id.message)
-    end
-
-    ids = ids.push(id.unwrap!)
-  end
-
-  Lift.close(found.take(n))
-  ok(PagedBatch(ids: ids, pool: kept, tables: p.tables))
+  GenerateBatch.step_batch_paged(core(g), pool, rows)
 end
 
-## One greedy decode step for two sequences in one graph: `step_batch` of the two `BatchRow`s (`GenerateBatch.step_pair`).
+## One greedy decode step for two sequences in one graph: `step_batch` of the two `BatchRow`s
+## (`GenerateBatch.step_pair`).
 def step_pair(g: Generator, a: Cache, a_id: Int, b: Cache, b_id: Int) -> Result[Paired]
   GenerateBatch.step_pair(core(g), a, a_id, b, b_id)
 end
@@ -826,29 +728,4 @@ def layer(
   mid = try Tensor.add(h, kept.answer)
   out = try Tensor.add(mid, try Feed.feed(b.feed, try Nn.layer_norm(b.norm2, mid)))
   ok(KvDecoder.Layer(hidden: out, key: kept.key, value: kept.value))
-end
-
-## One paged batch step on ggml: one compiled graph over the rows' inputs, the pool and the pages, kept in the plans of
-## `c`. The rows' rooms change only the rows read, so the graph is one per batch width, room of the batch and pool.
-def compiled_batch_paged(
-  c: KvDecoder.Core[Qwen3.Qwen3],
-  args: List[Tensor.Tensor],
-  n: Int,
-  room: Int,
-) -> Result[List[Tensor.Tensor]]
-  s = c.stepper
-  pool_rows = Tensor.shape(args[3 * n])[0]
-  plan = try Stepping.planned(
-    c.plans,
-    "paged batch #{n} #{room} #{pool_rows}",
-    [],
-    [],
-    args.map { |t| Trace.spec_of(t) },
-    ->(xs: List[Tensor.Tensor]) {
-      Qwen3Batch.paged_batch_over(s.traced.call(c.model), xs, n, s.layers, c.usable, true)
-    },
-    Trace.Phase.Decode,
-  )
-
-  Stepping.run_plan(c.plans, plan, args)
 end
