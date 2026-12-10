@@ -19,7 +19,7 @@ def evaluate(
   outs: List[Types.Tensor],
   env: Map[Ref, Types.Tensor],
   backend: Types.Backend,
-  keep: Bool = true,
+  keep: Bool,
 ) -> Result[List[Types.Tensor]]
   case backend
     Types.Backend.Ggml(device) -> return Lower.evaluate(outs, env, device, keep)

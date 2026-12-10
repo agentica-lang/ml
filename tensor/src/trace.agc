@@ -469,7 +469,11 @@ def grad(args: List[Types.Tensor], f: Fn[List[Types.Tensor], Result[Types.Tensor
   ok(both.grads)
 end
 
-## Runs `f` on `args` on the backends `a` and `b` and compares every node it computes (`TraceDiff.diff`).
+## Runs `f` on `args` (any backend that computes) and compares the value of every node it computes on the backends `a`
+## and `b`; the answer lists the first node, in graph order, whose output is outside the tolerance while its inputs are
+## within, and the nodes with the largest errors. A float element agrees when `|a - b| <= atol + rtol * max(|a|, |b|)`,
+## an integer or `Bool` one only when equal, and a non-finite one only when the other side has the same. The rest is in
+## `src/trace_diff.agc`.
 def diff(
   args: List[Types.Tensor],
   a: Types.Backend,

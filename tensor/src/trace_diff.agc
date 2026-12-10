@@ -56,8 +56,8 @@ def diff(
   args: List[Types.Tensor],
   a: Types.Backend,
   b: Types.Backend,
-  rtol: Float = 0.0001,
-  atol: Float = 0.000001,
+  rtol: Float,
+  atol: Float,
   f: Fn[List[Types.Tensor], Result[Types.Tensor]],
 ) -> Result[Diff]
   if !Types.is_finite(rtol) or !Types.is_finite(atol) or rtol < 0.0 or atol < 0.0

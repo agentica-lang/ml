@@ -16,13 +16,14 @@ def test_diff_names_the_precision_cast_that_libtorch_rounds() -> Result[Void]
   return Conform.absent() if !Conform.available()
 
   args = [try Support.f32([0.1, 0.2], [2]), try Support.f32([0.0, 0.0], [2])]
-  d = try Trace.diff(args, REF, Conform.TORCH) do |xs|
+  d: Trace.Diff = try Trace.diff(args, REF, Conform.TORCH) do |xs|
     sum = try Tensor.add(xs[0], xs[1])
     Tensor.to_dtype(try Tensor.to_dtype(sum, Tensor.Dtype.F16), Tensor.Dtype.F32)
   end
 
   try Test.eq(d.nodes, 3)
-  case d.first
+  first: Optional[Trace.NodeDiff] = d.first
+  case first
     some(node) ->
       try Test.eq(node.op, "to_dtype")
       try Test.eq(node.shape, [2])
