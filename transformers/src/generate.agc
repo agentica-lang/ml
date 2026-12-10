@@ -31,7 +31,7 @@ import {
   slot_prefill_plan,
   prefill_rows,
 } from "generate_slots"
-import {LaneRow, SlotLane, SlotLanePulled, SlotLaneBack, slot_lane_plan} from "generate_slot_lane"
+import {LaneRow, SlotLane, slot_lane_plan} from "generate_slot_lane"
 import KvDecoder from "kv_decoder"
 import Lift from "lift"
 import Placement from "placement"
