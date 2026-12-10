@@ -300,17 +300,6 @@ def graph_width(a: Args, n: Int) -> Int
   bucket(n, a.batch_width)
 end
 
-## The width of the batch graph that `n` decode-ready rows take: the next power of two, at most `widest` (the batch
-## width of the run), so that the plans of a run are one per bucket and room.
-def bucket(n: Int, widest: Int) -> Int
-  w = 1
-  while w < n
-    w *= 2
-  end
-
-  [w, [widest, n].max.unwrap!].min.unwrap!
-end
-
 ## The widest batch of a run of `g` under `limits`: no wider than the rows that can be active.
 def batch_width(g: Generate.Generator, limits: Limits) -> Int
   [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
@@ -340,4 +329,17 @@ def widths(g: Generate.Generator, limits: Limits) -> List[Int]
   widest = batch_width(g, limits)
   return [1] if widest < 1
   (1..widest).to_a.map { |n| bucket(n, widest) }.uniq
+end
+
+private
+
+## The width of the batch graph that `n` decode-ready rows take: the next power of two, at most `widest` (the batch
+## width of the run), so that the plans of a run are one per bucket and room.
+def bucket(n: Int, widest: Int) -> Int
+  w = 1
+  while w < n
+    w *= 2
+  end
+
+  [w, [widest, n].max.unwrap!].min.unwrap!
 end

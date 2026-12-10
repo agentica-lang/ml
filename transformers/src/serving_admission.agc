@@ -27,6 +27,93 @@ def ingest(
   end
 end
 
+## `pool` with the table of `e` released, its computed tokens named first when prefixes are reused. A naming that
+## fails only loses the reuse: the table is released unnamed, and the failure is logged.
+def given_back(a: Args, pool: Generate.Pool, e: Ended) -> Result[Generate.Pool]
+  if a.limits.reuse_prefixes and e.table.length > 0
+    case KvDecoder.publish_paged(pool, e.table, e.tokens.take(e.table.length))
+      ok(named) -> return KvDecoder.release_paged(named, e.table)
+      error(why) ->
+        IO.warn("serving: the blocks of a sequence are not named, its prefix is not reused: #{why.message}")
+    end
+  end
+
+  KvDecoder.release_paged(pool, e.table)
+end
+
+## Fails every live sequence (finishing its cache) and every waiting one with the stop reason.
+def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: ServingStats.Stats) -> State
+  for live in active
+    release(live)
+    _ = live.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
+  end
+
+  for q in pending
+    _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
+  end
+
+  failed = stats.failed_requests + active.size + pending.size
+  State(active: [], pending: [], stopped: stopped, stats: stats.with(failed_requests: failed))
+end
+
+## Fails waiting requests whose queue deadline has passed before admission, freeing their pending slots.
+def expire(st: State) -> State
+  return st if st.pending.empty?
+
+  now = Time.monotonic_ms()
+  kept: List[Queued] = []
+  expired = 0
+  for q in st.pending
+    if now >= q.deadline_ms
+      _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
+      expired += 1
+    else
+      kept = kept.push(q)
+    end
+  end
+
+  st.with(pending: kept, stats: st.stats.with(expired_requests: st.stats.expired_requests + expired))
+end
+
+## Moves waiting requests into free active slots, in order, expiring any whose deadline elapsed during `drain`. New
+## rounds step them.
+def admit(a: Args, st: State) -> State
+  return st if st.pending.empty?
+
+  active = st.active
+  pending = st.pending
+  stats = st.stats
+  now = Time.monotonic_ms()
+  while active.size < a.limits.max_active
+    break if pending.empty?
+
+    q = pending[0]
+    need = needed(a, q.want)
+    if now < q.deadline_ms and not fits(a, active, need)
+      # The head waits for the blocks of the sequences that end: admission stays in order.
+      break
+    end
+
+    pending = pending.drop(1)
+    if now >= q.deadline_ms
+      _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
+      stats = stats.with(expired_requests: stats.expired_requests + 1)
+    else
+      wait_ms = [now - q.started_ms, 0].max.unwrap!
+      stats = stats.with(
+        admitted_requests: stats.admitted_requests + 1,
+        total_queue_wait_ms: stats.total_queue_wait_ms + wait_ms,
+      )
+
+      active = active.push(fresh(a, q.want, q.started_ms, need))
+    end
+  end
+
+  st.with(active: active, pending: pending, stats: stats)
+end
+
+private
+
 ## A request: answered at once when it needs no step, expired if its queue deadline already passed, else live, waiting,
 ## or refused saturated.
 def requested(
@@ -171,20 +258,6 @@ def sampling_refusal(drawing: Sample.Sampling) -> String
   ""
 end
 
-## `pool` with the table of `e` released, its computed tokens named first when prefixes are reused. A naming that
-## fails only loses the reuse: the table is released unnamed, and the failure is logged.
-def given_back(a: Args, pool: Generate.Pool, e: Ended) -> Result[Generate.Pool]
-  if a.limits.reuse_prefixes and e.table.length > 0
-    case KvDecoder.publish_paged(pool, e.table, e.tokens.take(e.table.length))
-      ok(named) -> return KvDecoder.release_paged(named, e.table)
-      error(why) ->
-        IO.warn("serving: the blocks of a sequence are not named, its prefix is not reused: #{why.message}")
-    end
-  end
-
-  KvDecoder.release_paged(pool, e.table)
-end
-
 ## The live sequence of a request: an empty cache and table, nothing fed yet, the blocks it may hold, and with a draft
 ## model an empty draft cache and a new policy state.
 def fresh(a: Args, s: Submit, started_ms: Int, need: Int) -> Live
@@ -273,75 +346,4 @@ def cancelled(
   end
 
   State(active: active, pending: kept, stopped: stopped, stats: next_stats)
-end
-
-## Fails every live sequence (finishing its cache) and every waiting one with the stop reason.
-def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: ServingStats.Stats) -> State
-  for live in active
-    release(live)
-    _ = live.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
-  end
-
-  for q in pending
-    _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
-  end
-
-  failed = stats.failed_requests + active.size + pending.size
-  State(active: [], pending: [], stopped: stopped, stats: stats.with(failed_requests: failed))
-end
-
-## Fails waiting requests whose queue deadline has passed before admission, freeing their pending slots.
-def expire(st: State) -> State
-  return st if st.pending.empty?
-
-  now = Time.monotonic_ms()
-  kept: List[Queued] = []
-  expired = 0
-  for q in st.pending
-    if now >= q.deadline_ms
-      _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
-      expired += 1
-    else
-      kept = kept.push(q)
-    end
-  end
-
-  st.with(pending: kept, stats: st.stats.with(expired_requests: st.stats.expired_requests + expired))
-end
-
-## Moves waiting requests into free active slots, in order, expiring any whose deadline elapsed during `drain`. New
-## rounds step them.
-def admit(a: Args, st: State) -> State
-  return st if st.pending.empty?
-
-  active = st.active
-  pending = st.pending
-  stats = st.stats
-  now = Time.monotonic_ms()
-  while active.size < a.limits.max_active
-    break if pending.empty?
-
-    q = pending[0]
-    need = needed(a, q.want)
-    if now < q.deadline_ms and not fits(a, active, need)
-      # The head waits for the blocks of the sequences that end: admission stays in order.
-      break
-    end
-
-    pending = pending.drop(1)
-    if now >= q.deadline_ms
-      _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
-      stats = stats.with(expired_requests: stats.expired_requests + 1)
-    else
-      wait_ms = [now - q.started_ms, 0].max.unwrap!
-      stats = stats.with(
-        admitted_requests: stats.admitted_requests + 1,
-        total_queue_wait_ms: stats.total_queue_wait_ms + wait_ms,
-      )
-
-      active = active.push(fresh(a, q.want, q.started_ms, need))
-    end
-  end
-
-  st.with(active: active, pending: pending, stats: stats)
 end

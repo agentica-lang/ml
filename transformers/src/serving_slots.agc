@@ -23,33 +23,6 @@ def undrafted_round(a: Args, st: State) -> State
   after.with(active: after.active + stepped.active)
 end
 
-## `st` with its only live sequence in a lane (`Generate.lane_open`) when its prompt ran, it is the only one and the
-## plans of a lane exist (`Generate.lane_ready?`).
-def laned_start(a: Args, st: State) -> State
-  return st if st.active.size != 1
-  r = st.active[0]
-  return st if r.lane.some? or r.lane_refused or !r.fed or r.ids.empty?
-  remaining = r.want.max_new - r.ids.size
-  return st.with(active: [r.with(lane_refused: true)]) if !Generate.lane_ready?(a.g, r.cache, remaining)
-
-  case Generate.lane_open(a.g, r.cache, r.last, remaining, a.lane_depth)
-    ok(l) ->
-      st.with(
-        active: [r.with(cache: Generate.start(), lane: some(l))],
-        stats: st.stats.with(lane_opens: st.stats.lane_opens + 1),
-      )
-    error(e) ->
-      active = fail_row(r, e.message, 0, st.active)
-      st.with(active: active, stats: st.stats.with(failed_requests: st.stats.failed_requests + 1))
-  end
-end
-
-## `st` where the lanes of the sequences that are no longer alone gave their sequences back (`lanes_suspended`).
-def unlaned(a: Args, st: State) -> State
-  return st if st.active.size <= 1
-  lanes_suspended(a, st)
-end
-
 ## `st` where every lane that can gave its sequence back: the ids its steps ran ahead go to the consumer (`settle_row`,
 ## so a stop id or `max_new` ends the sequence there), and the sequence goes on as one with a cache.
 def lanes_suspended(a: Args, st: State) -> State
@@ -141,6 +114,72 @@ def lane_pass(a: Args, st: State) -> State
   st.with(active: active, stats: stats, ended: ended)
 end
 
+## `st` with the slot lane closed when no sequence is live: its slots are given back.
+def parked(a: Args, st: State) -> State
+  return st if st.slot_lane.none? or st.active.any? { |r| !sampled?(r) }
+  slot_unlane(a, st)
+end
+
+## `st` with the slot lane's slots back (`Generate.slot_lane_suspend`): the ids of the steps that ran ahead go to their
+## sequences as a step's do (`slot_settled`, so a stop id or `max_new` ends the sequence there), and the lengths and
+## positions of the slots are those of the tokens each sequence holds. A lane that cannot give them back lost the
+## slots.
+def slot_unlane(a: Args, st: State) -> State
+  lane = st.slot_lane.unwrap!
+  case Generate.slot_lane_suspend(lane, st.slots.unwrap!)
+    ok(back) ->
+      active = st.active
+      stats = st.stats.with(lane_handovers: st.stats.lane_handovers + 1)
+      ended = st.ended
+      now = Time.monotonic_ms()
+      for ids in back.ahead
+        settled = slot_settled(active, ids, stats, now)
+        active = settled.active
+        stats = settled.stats
+        ended = ended + settled.ended
+      end
+
+      slots = back.slots
+      for r in active
+        next if r.slot < 0
+        held = r.want.prompt.size + r.ids.size - 1
+        slots = slots.with(lengths: slots.lengths.set(r.slot, held), positions: slots.positions.set(r.slot, held))
+      end
+
+      st.with(active: active, stats: stats, ended: ended, slots: some(slots), slot_lane: none)
+    error(e) -> lost(a, st.with(slot_lane: none), "serving: the slots are lost: #{e.message}")
+  end
+end
+
+private
+
+## `st` with its only live sequence in a lane (`Generate.lane_open`) when its prompt ran, it is the only one and the
+## plans of a lane exist (`Generate.lane_ready?`).
+def laned_start(a: Args, st: State) -> State
+  return st if st.active.size != 1
+  r = st.active[0]
+  return st if r.lane.some? or r.lane_refused or !r.fed or r.ids.empty?
+  remaining = r.want.max_new - r.ids.size
+  return st.with(active: [r.with(lane_refused: true)]) if !Generate.lane_ready?(a.g, r.cache, remaining)
+
+  case Generate.lane_open(a.g, r.cache, r.last, remaining, a.lane_depth)
+    ok(l) ->
+      st.with(
+        active: [r.with(cache: Generate.start(), lane: some(l))],
+        stats: st.stats.with(lane_opens: st.stats.lane_opens + 1),
+      )
+    error(e) ->
+      active = fail_row(r, e.message, 0, st.active)
+      st.with(active: active, stats: st.stats.with(failed_requests: st.stats.failed_requests + 1))
+  end
+end
+
+## `st` where the lanes of the sequences that are no longer alone gave their sequences back (`lanes_suspended`).
+def unlaned(a: Args, st: State) -> State
+  return st if st.active.size <= 1
+  lanes_suspended(a, st)
+end
+
 ## A round of a slotted run with a slot lane (`Args.slot_lane`). While every live sequence has its prompt run and the
 ## lane's plan exists, the sequences share one lane (`slot_laned`) and each round takes the next ids of all of them
 ## (`slot_lane_pass`): the state of the slots stays on the device and the steps in flight go on while the ids are
@@ -191,43 +230,6 @@ def slot_unlaned(a: Args, st: State) -> State
 
   return st if fits
   slot_unlane(a, st)
-end
-
-## `st` with the slot lane closed when no sequence is live: its slots are given back.
-def parked(a: Args, st: State) -> State
-  return st if st.slot_lane.none? or st.active.any? { |r| !sampled?(r) }
-  slot_unlane(a, st)
-end
-
-## `st` with the slot lane's slots back (`Generate.slot_lane_suspend`): the ids of the steps that ran ahead go to their
-## sequences as a step's do (`slot_settled`, so a stop id or `max_new` ends the sequence there), and the lengths and
-## positions of the slots are those of the tokens each sequence holds. A lane that cannot give them back lost the
-## slots.
-def slot_unlane(a: Args, st: State) -> State
-  lane = st.slot_lane.unwrap!
-  case Generate.slot_lane_suspend(lane, st.slots.unwrap!)
-    ok(back) ->
-      active = st.active
-      stats = st.stats.with(lane_handovers: st.stats.lane_handovers + 1)
-      ended = st.ended
-      now = Time.monotonic_ms()
-      for ids in back.ahead
-        settled = slot_settled(active, ids, stats, now)
-        active = settled.active
-        stats = settled.stats
-        ended = ended + settled.ended
-      end
-
-      slots = back.slots
-      for r in active
-        next if r.slot < 0
-        held = r.want.prompt.size + r.ids.size - 1
-        slots = slots.with(lengths: slots.lengths.set(r.slot, held), positions: slots.positions.set(r.slot, held))
-      end
-
-      st.with(active: active, stats: stats, ended: ended, slots: some(slots), slot_lane: none)
-    error(e) -> lost(a, st.with(slot_lane: none), "serving: the slots are lost: #{e.message}")
-  end
 end
 
 ## The next ids of the slot lane, one per live sequence: they go to their consumers as a decode step's do
