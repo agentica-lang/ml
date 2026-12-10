@@ -44,7 +44,7 @@ without them, see §1).
 
 ```text
 Dtype   = F32 | F16 | BF16 | F64 | I8 | I16 | I32 | I64 | U8 | Bool | Q8_0 | Q4_K | Q6_K   # the last three: quantized weights of ggml only (§7)
-Device  = Cpu | Vulkan(Int) | Neuron(Int)                      # enum; Vulkan(i): ggml's device i
+Device  = Cpu | Vulkan(Int) | Neuron(Int) | Cuda(Int)          # enum; Vulkan(i): ggml's device i
 Shape   = List[Int]                                            # static ints, row-major C-order
 Values  = Float(Float) | Int(Int) | Bool(Bool)                 # enum, dtype-tagged
 Backend = Reference | Torch(Device) | Trace | Ggml(Device) | Xla(Device)   # enum, see §7, §10
@@ -54,11 +54,13 @@ Tensor  = { shape: Shape, dtype: Dtype, backend: Backend, handle: Handle }
 ```
 
 - `Device` names where a backend computes: `Cpu`, `Vulkan(i)`, the Vulkan
-  device `i` in ggml's numbering, or `Neuron(i)`, an AWS NeuronCore.
+  device `i` in ggml's numbering, `Neuron(i)`, an AWS NeuronCore, or `Cuda(i)`,
+  an NVIDIA GPU.
   `Backend.Torch(Device)`, `Backend.Ggml(Device)` and every backend function
   take the device explicitly (§4). `Torch` and `Reference` serve `Cpu` only;
   `Ggml` serves `Cpu` and `Vulkan`; `Xla` serves `Cpu` or, under
-  `AGENTICA_ML_NEURON_PLUGIN`, every `Neuron(i)` the process sees (§7).
+  `AGENTICA_ML_NEURON_PLUGIN` or `AGENTICA_ML_CUDA_PLUGIN` (ml#249), every
+  `Neuron(i)` or `Cuda(i)` the process sees (§7).
 - `Tensor` values are **immutable**; every op returns a new `Tensor`.
   A training step returns new parameters.
 - `handle` is `Native(TensorHandle)` on the libtorch backend (a
@@ -744,9 +746,12 @@ end
   `Xla.compiled_only(op)`. `Trace.compile` emits the function as StableHLO
   (§12) and compiles it once; `Trace.run` runs it, with the constants after the
   inputs. The process loads one plugin: our CPU plugin serves `Device.Cpu`,
-  and AWS's Neuron plugin, named by `AGENTICA_ML_NEURON_PLUGIN`
+  AWS's Neuron plugin, named by `AGENTICA_ML_NEURON_PLUGIN`
   (`src/xla/device.agc`), serves `Device.Neuron(i)` for each core
-  `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`). A buffer lives on
+  `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`), and the official CUDA
+  plugin, named by `AGENTICA_ML_CUDA_PLUGIN` (ml#249), serves `Device.Cuda(i)`
+  for each GPU it sees. A CUDA plugin refuses the `cpu_device_count` client
+  option, so the client creation retries without options there. A buffer lives on
   one device, a program is compiled with no device of its own (a portable
   program, `compile_portable_executable`) and runs on the device of its call
   (`execute_device`), where its arguments must be; a plugin that refuses a

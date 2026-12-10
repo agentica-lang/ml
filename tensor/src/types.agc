@@ -64,8 +64,10 @@ struct Block
 end
 
 ## Where a backend computes: the host CPU, the Vulkan device of that index
-## (ggml's numbering), or the NeuronCore of that index among the ones
-## `NEURON_RT_VISIBLE_CORES` shows (XLA through Neuron's plugin only).
+## (ggml's numbering), the NeuronCore of that index among the ones
+## `NEURON_RT_VISIBLE_CORES` shows (XLA through Neuron's plugin only), or the
+## CUDA GPU of that index among the ones the CUDA plugin sees (XLA through
+## that plugin only, ml#249).
 ## `Reference` and `Torch` serve `Cpu` only. `Group` is several XLA devices
 ## that one program runs over, split by XLA's SPMD partitioner (ml#250): a
 ## tensor made there is whole on each, and a split one (`Tensor.split_over`)
@@ -74,6 +76,7 @@ enum Device
   Cpu
   Vulkan(Int)
   Neuron(Int)
+  Cuda(Int)
   Group(List[Device])
 end
 
@@ -422,6 +425,7 @@ def device_name(device: Device) -> String
     Device.Cpu -> "Cpu"
     Device.Vulkan(i) -> "Vulkan(#{i})"
     Device.Neuron(i) -> "Neuron(#{i})"
+    Device.Cuda(i) -> "Cuda(#{i})"
     Device.Group(ds) -> "Group(#{ds.map { |d| device_name(d) }.join(", ")})"
   end
 end

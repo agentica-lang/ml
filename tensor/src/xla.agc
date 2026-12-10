@@ -1,4 +1,4 @@
-## The XLA backend of `tensor/`: tensors in PJRT buffers of XLA's CPU plugin, called from the `Backend.Xla(device)`
+## The XLA backend of `tensor/`: tensors in PJRT buffers of a PJRT plugin (our CPU one, Neuron's or CUDA's), called from the `Backend.Xla(device)`
 ## arms of `tensor.agc` (`tensor/DESIGN.md` §7). It lives inside `tensor/` for the reason `src/ggml.agc` does:
 ## `Handle.Xla` names the resource of `xla/native.agc`.
 ##
@@ -140,9 +140,16 @@ end
 ## The folder of the plugin `p` in the cache, named by its sha256.
 def plugin_dir(p: Plugin) -> Result[String] = Path.join([try cache_dir(), p.sha256])
 
-## The plugin the backend loads: Neuron's, when `AGENTICA_ML_NEURON_PLUGIN` names it, else ours, where
-## `tools/install_xla.agc` puts it.
-def plugin_path() -> Result[String] = pick_plugin(loaded?(), loaded_message(), XlaDevice.plugin_override())
+## The plugin the backend loads: Neuron's when `AGENTICA_ML_NEURON_PLUGIN` names it, else CUDA's when
+## `AGENTICA_ML_CUDA_PLUGIN` does, else ours, where `tools/install_xla.agc` puts it.
+def plugin_path() -> Result[String]
+  given = XlaDevice.plugin_override()
+  if given.empty?
+    given = XlaDevice.cuda_override()
+  end
+
+  pick_plugin(loaded?(), loaded_message(), given)
+end
 
 ## `plugin_path` from what it reads: whether the native module is `loaded` (`why` it is not), and the override's file
 ## (`given`, "" for none). Without the module there is no plugin to load, override or not.
@@ -152,15 +159,20 @@ def pick_plugin(loaded: Bool, why: String, given: String) -> Result[String]
   Path.join([try plugin_dir(try plugin()), FILE])
 end
 
-## The first device the XLA backend serves in this process (`XlaDevice.device`): `Cpu`, or `Neuron(0)`.
+## The first device the XLA backend serves in this process (`XlaDevice.device`): `Cpu`, `Neuron(0)` or `Cuda(0)`.
 def device() -> Types.Device = XlaDevice.device()
 
-## Every device the XLA backend serves in this process: `Cpu` (our plugin), or `Neuron(0)` up to the last NeuronCore
-## `NEURON_RT_VISIBLE_CORES` shows (the plugin of `AGENTICA_ML_NEURON_PLUGIN`); none when the plugin does not load.
+## Every device the XLA backend serves in this process: `Cpu` (our plugin), `Neuron(0)` up to the last NeuronCore
+## `NEURON_RT_VISIBLE_CORES` shows (the plugin of `AGENTICA_ML_NEURON_PLUGIN`), or `Cuda(0)` up to the last GPU the
+## CUDA plugin sees (the plugin of `AGENTICA_ML_CUDA_PLUGIN`); none when the plugin does not load.
 def devices() -> List[Types.Device]
   return [] if !usable("devices").ok?
-  return [Types.Device.Cpu] if device() == Types.Device.Cpu
-  (0...XlaRaw.devices()).map { |i| Types.Device.Neuron(i) }
+  case device()
+    Types.Device.Cpu -> [Types.Device.Cpu]
+    Types.Device.Neuron(_) -> (0...XlaRaw.devices()).map { |i| Types.Device.Neuron(i) }
+    Types.Device.Cuda(_) -> (0...XlaRaw.devices()).map { |i| Types.Device.Cuda(i) }
+    _ -> []
+  end
 end
 
 ## True when `device` can hold XLA tensors here: the module is built, the plugin loads, and it serves `device`.
@@ -568,9 +580,10 @@ end
 ## copied, not written in place. Before the plugin opens, an unset `NEURON_SCRATCHPAD_PAGE_SIZE` is set to the page
 ## `bytes` need when that is over the default; a value the user set wins. An error when the page in effect is smaller
 ## than `bytes` need (the plugin opened already, or the user's value), which names the value to set, or when the
-## variable is not a positive number. 0 off Neuron (no `AGENTICA_ML_NEURON_PLUGIN`) and without the XLA module.
+## variable is not a positive number. 0 off Neuron (no `AGENTICA_ML_NEURON_PLUGIN`; a CUDA plugin has no
+## scratchpad page) and without the XLA module.
 def scratchpad(bytes: Int) -> Result[Int]
-  return ok(0) if !loaded?() or XlaDevice.device() == Types.Device.Cpu
+  return ok(0) if !loaded?() or !XlaDevice.neuron?()
   need = XlaDevice.page_for(bytes)
   ask = 0
   if need > XlaDevice.DEFAULT_PAGE_MB
@@ -836,6 +849,13 @@ def open_at(path: String, op: String) -> Result[Bool]
         return error(
           "#{op}: backend not available (#{e.message}): check the file #{XlaDevice.PLUGIN_ENV} names and that " +
           "PATH holds neuronx-cc",
+        )
+      end
+
+      if path == XlaDevice.cuda_override()
+        return error(
+          "#{op}: backend not available (#{e.message}): check the file #{XlaDevice.CUDA_PLUGIN_ENV} names and that " +
+          "an NVIDIA driver with a CUDA runtime it supports is installed",
         )
       end
 
@@ -1132,16 +1152,26 @@ def ready(device: Types.Device, dtype: Types.Dtype, op: String) -> Result[Target
 end
 
 ## The index of `device` among the plugin's devices, which loads first; `Cpu` under our plugin, `Neuron(i)` under the
-## one of `AGENTICA_ML_NEURON_PLUGIN`.
+## one of `AGENTICA_ML_NEURON_PLUGIN`, `Cuda(i)` under the one of `AGENTICA_ML_CUDA_PLUGIN`.
 def index_of(device: Types.Device, op: String) -> Result[Int]
-  neuron = device() != Types.Device.Cpu
+  neuron = XlaDevice.neuron?()
+  cuda = XlaDevice.cuda?()
   case device
-    Types.Device.Vulkan(i) -> return error("#{op}: the XLA backend runs on Cpu or a NeuronCore, got Vulkan(#{i})")
+    Types.Device.Vulkan(i) ->
+      return error("#{op}: the XLA backend runs on Cpu, a NeuronCore or a Cuda GPU, got Vulkan(#{i})")
     Types.Device.Cpu ->
       return error("#{op}: #{XlaDevice.PLUGIN_ENV} is set, so the XLA backend serves NeuronCores, not Cpu") if neuron
+      return error("#{op}: #{XlaDevice.CUDA_PLUGIN_ENV} is set, so the XLA backend serves Cuda GPUs, not Cpu") if cuda
     Types.Device.Neuron(i) ->
       if !neuron
         return error("#{op}: Neuron(#{i}) needs #{XlaDevice.PLUGIN_ENV}, the path of Neuron's libneuronpjrt.so")
+      end
+
+    Types.Device.Cuda(i) ->
+      if !cuda
+        return error(
+          "#{op}: Cuda(#{i}) needs #{XlaDevice.CUDA_PLUGIN_ENV}, the path of the CUDA plugin (xla_cuda_plugin.so)",
+        )
       end
 
     Types.Device.Group(_) ->
@@ -1157,6 +1187,10 @@ def index_of(device: Types.Device, op: String) -> Result[Int]
         "#{op}: the XLA plugin serves #{n} devices, Neuron(0) to Neuron(#{n - 1}) (the cores NEURON_RT_VISIBLE_CORES " +
         "shows), got Neuron(#{i})",
       )
+    Types.Device.Cuda(i) ->
+      n = XlaRaw.devices()
+      return ok(i) if i >= 0 and i < n
+      error("#{op}: the XLA plugin serves #{n} devices, Cuda(0) to Cuda(#{n - 1}) (the GPUs it sees), got Cuda(#{i})")
     _ -> ok(0)
   end
 end

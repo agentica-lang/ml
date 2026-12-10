@@ -377,7 +377,7 @@ end
 def test_a_device_other_than_the_cpu_is_an_error() -> Result[Void]
   r = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Vulkan(0)))
   try Test.assert(!r.ok?, "XLA made a tensor on Vulkan")
-  try Test.assert(r.message.include?("the XLA backend runs on Cpu or a NeuronCore"), r.message)
+  try Test.assert(r.message.include?("the XLA backend runs on Cpu, a NeuronCore or a Cuda GPU"), r.message)
   Test.assert(!Tensor.available(Tensor.Backend.Xla(Tensor.Device.Vulkan(0))), "XLA says it has a Vulkan device")
 end
 

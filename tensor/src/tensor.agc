@@ -129,11 +129,13 @@ def packed?(dtype: Types.Dtype) -> Bool = Types.is_packed_dtype(dtype)
 def backend(t: Types.Tensor) -> Types.Backend = t.backend
 
 ## The first device of `Backend.Xla` in this process: `Neuron(0)` when `AGENTICA_ML_NEURON_PLUGIN` names Neuron's plugin (the
-## first NeuronCore `NEURON_RT_VISIBLE_CORES` shows), else `Cpu`.
+## first NeuronCore `NEURON_RT_VISIBLE_CORES` shows), `Cuda(0)` when `AGENTICA_ML_CUDA_PLUGIN` names the CUDA plugin
+## (the first GPU it sees), else `Cpu`.
 def xla_device() -> Types.Device = Xla.device()
 
-## Every device of `Backend.Xla` in this process: `[Cpu]`, or `Neuron(0)` up to the last NeuronCore
-## `NEURON_RT_VISIBLE_CORES` shows; none when the plugin does not load.
+## Every device of `Backend.Xla` in this process: `[Cpu]`, `Neuron(0)` up to the last NeuronCore
+## `NEURON_RT_VISIBLE_CORES` shows, or `Cuda(0)` up to the last GPU the CUDA plugin sees; none when the plugin
+## does not load.
 def xla_devices() -> List[Types.Device] = Xla.devices()
 
 ## The scratchpad page of Neuron's runtime in MB for aliased buffers of up to `bytes` (`Xla.scratchpad`): set before

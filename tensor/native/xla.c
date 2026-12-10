@@ -639,6 +639,13 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
                                   .create_options = cpu_devices > 0 ? &count : NULL,
                                   .num_options = cpu_devices > 0 ? 1 : 0};
     err = a->PJRT_Client_Create(&cc);
+    if (err != NULL && cpu_devices > 0) { /* a GPU plugin refuses `cpu_device_count`: create without options */
+      PJRT_Error_Destroy_Args d = {.struct_size = PJRT_Error_Destroy_Args_STRUCT_SIZE, .error = err};
+      a->PJRT_Error_Destroy(&d);
+      cc.create_options = NULL;
+      cc.num_options = 0;
+      err = a->PJRT_Client_Create(&cc);
+    }
     if (err == NULL) {
       err = list_devices(a, cc.client, &problem);
       if (err == NULL && problem == NULL) {

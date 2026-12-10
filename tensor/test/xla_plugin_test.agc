@@ -1,5 +1,6 @@
 ## `AGENTICA_ML_NEURON_PLUGIN` points `Backend.Xla` at another PJRT plugin, such as Neuron's, whose one device is
-## `Neuron(0)` (ml#241). Each case runs `fixtures/xla_device_probe.agc` in a process of its own, with its own
+## `Neuron(0)` (ml#241); `AGENTICA_ML_CUDA_PLUGIN` does the same with the CUDA plugin, whose first device is
+## `Cuda(0)` (ml#249). Each case runs `fixtures/xla_device_probe.agc` in a process of its own, with its own
 ## environment. Run from `tensor/`.
 
 import Tensor from "../src/tensor"
@@ -14,8 +15,17 @@ def test_a_plugin_override_serves_neuron_and_loads_that_file() -> Result[Void]
   Test.assert(out[1].include?("AGENTICA_ML_NEURON_PLUGIN"), out[1])
 end
 
+def test_a_plugin_override_serves_cuda_and_loads_that_file() -> Result[Void]
+  out = try probe({"AGENTICA_ML_NEURON_PLUGIN": "", "AGENTICA_ML_CUDA_PLUGIN": "/nonexistent/xla_cuda_plugin.so"})
+  try Test.eq(out[0], "Cuda(0)")
+  # without the native module there is no loader to name the file
+  return ok() if !Native.load("xla").ok?
+  try Test.assert(out[1].include?("/nonexistent/xla_cuda_plugin.so"), out[1])
+  Test.assert(out[1].include?("AGENTICA_ML_CUDA_PLUGIN"), out[1])
+end
+
 def test_without_an_override_the_device_is_the_cpu() -> Result[Void]
-  out = try probe({"AGENTICA_ML_NEURON_PLUGIN": ""})
+  out = try probe({"AGENTICA_ML_NEURON_PLUGIN": "", "AGENTICA_ML_CUDA_PLUGIN": ""})
   Test.eq(out[0], "Cpu")
 end
 
@@ -36,6 +46,14 @@ def test_a_neuron_core_needs_the_override() -> Result[Void]
     !Tensor.available(Tensor.Backend.Xla(Tensor.Device.Neuron(0))),
     "Neuron(0) is available without its plugin",
   )
+end
+
+## A Cuda GPU without the override is refused by name.
+def test_a_cuda_gpu_needs_the_override() -> Result[Void]
+  return ok() if Tensor.xla_device() != Tensor.Device.Cpu
+  zero = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Cuda(0)))
+  try Test.assert(zero.message.include?("AGENTICA_ML_CUDA_PLUGIN"), zero.message)
+  Test.assert(!Tensor.available(Tensor.Backend.Xla(Tensor.Device.Cuda(0))), "Cuda(0) is available without its plugin")
 end
 
 private
