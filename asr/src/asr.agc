@@ -11,12 +11,14 @@
 ## in `model.agc` and exported here.
 
 import Backend from "backend"
+import Held from "cache"
 import Greedy from "greedy"
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
 import Lifted from "lifted"
 import Mel from "mel"
 import Plans from "plans"
+import Stages from "stages"
 import Whisper from "model"
 import Tensor from "pkg/tensor/tensor"
 import Tokenizer from "tokenizer"
@@ -29,82 +31,21 @@ export Whisper.Model
 export Whisper.config
 export Whisper.open
 export Whisper.load
-
-## One attention's keys and values, `[1, keys, d_model]` each: `keys` is the
-## tokens so far, or on `Ggml` the cache's padded capacity.
-struct Kv
-  key: Tensor.Tensor
-  value: Tensor.Tensor
-end
-
-## What `step` keeps between calls: per decoder block the projected encoder
-## output, made once by `listen`, and the self-attention keys and values of
-## the `length` tokens so far. On `Ggml` those are padded with zero rows to a
-## capacity (`Padded.capacity`), so a step's graph changes shape only when the
-## capacity grows.
-struct Cache
-  cross: List[Heard]
-  own: List[Kv]
-  length: Int
-  ## On `Ggml`, the compiled one-token steps this cache has used, by the
-  ## rows of `own` and of the step's capacity, so a later step of the same
-  ## capacity neither traces nor plans. The model keeps its own copies for
-  ## the other caches (`Model.plans`); a function compiled here holds its pin
-  ## until `finish`.
-  graphs: Map[String, Trace.Compiled] = {}
-end
-
-## One block's cross-attention keys and values, each `[1, heads, frames, head_width]`.
-struct Heard
-  key: Tensor.Tensor
-  value: Tensor.Tensor
-end
-
-## One step's forward: the logits of the last token, and per decoder block
-## the self-attention keys and values of the new tokens (`keys`, `values`)
-## and of all of them (`own`).
-struct Forward
-  logits: Tensor.Tensor
-  keys: List[Tensor.Tensor]
-  values: List[Tensor.Tensor]
-  own: List[Kv]
-end
-
-## What one step's arena hands back: the last logits, and per block the
-## self-attention keys and values of all the tokens so far.
-struct Grown
-  logits: List[Float]
-  own: List[Kv]
-end
-
-struct Stepped
-  ## The logits of the last token fed, one per vocabulary id.
-  logits: List[Float]
-  cache: Cache
-end
-
-## What `step_pick` answers: the likeliest id of the last token fed, once the
-## mask is added to its logits, the log-probability of that id under the
-## masked logits, and the cache.
-struct Picked
-  id: Int
-  logprob: Float
-  cache: Cache
-end
-
-## The timestamp rules of a `step_pick`: `rules`, and `state`, `Greedy.state` of the tokens emitted so far as an
-## `F32` tensor of 4 on the step's backend, which the caller closes.
-struct Stamps
-  rules: Greedy.Rules
-  state: Tensor.Tensor
-end
-
-## What one compiled-backend step gives: its first output (the logits, or the
-## id and its log-probability) and the cache after it.
-struct Advanced
-  first: Tensor.Tensor
-  cache: Cache
-end
+export Held.Kv
+export Held.Cache
+export Held.Heard
+export Held.Forward
+export Held.Grown
+export Held.Stepped
+export Held.Picked
+export Held.Stamps
+export Held.Advanced
+export Held.step_inputs
+export Held.cache_over
+export Stages.features
+export Stages.encode
+export Stages.decode
+export Stages.close_model
 
 ## What `transcribe` does.
 struct Options
@@ -149,122 +90,29 @@ struct Transcript
   truncated: Bool = false
 end
 
-## The log-mel features of `pcm` as `[1, num_mel_bins, frames]` on the model's backend (`Mel.features`), which the
-## caller closes. On `Ggml` they run the graph that `load` compiled; on XLA
-## they trace the graph for each call, on libtorch they run its ops, and on
-## `Reference` the exact CPU implementation.
-def features(m: Whisper.Model, pcm: List[Float32], frames: Int) -> Result[Tensor.Tensor]
-  Mel.features(pcm, m.config.num_mel_bins, frames, Tensor.backend(m.tokens.table), m.mel)
-end
-
-## The encoder output `[batch, ceil(frames / 2), d_model]` of a log-mel batch
-## `[batch, num_mel_bins, frames]`: two gelu convolutions (the second halves
-## the frames), the positional table, the blocks and a final layer norm.
-## `ceil(frames / 2)` may not pass `max_source_positions`.
-def encode(m: Whisper.Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
-  shape = Tensor.shape(mel)
-  if shape.size != 3 or shape[1] != m.config.num_mel_bins
-    return error("encode needs [batch, #{m.config.num_mel_bins}, frames], got #{shape}")
-  end
-
-  # The previous stage's tensor is closed, so a block's intermediates die
-  # with it (`staged`).
-  h = try staged(m, mel, &stem)
-  blocks: Optional[Trace.Compiled] = none
-  for i in 0...m.encoder.size
-    fresh = h
-    if Backend.compiled(Tensor.backend(h))
-      # The blocks have one shape: the weights are inputs, so one traced and
-      # planned graph runs every block.
-      if i == 0
-        first = m.encoder[0]
-        blocks = some(
-          try Plans.planned(
-            m,
-            "encoder #{Tensor.shape(h)}",
-            ([h] + Lifted.encoder_parts(first)).map { |t| Trace.spec_of(t) },
-            ->(xs: List[Tensor.Tensor]) { ok([try Nn.encoder_block(Lifted.encoder_over(first, xs.drop(1)), xs[0])]) },
-          ),
-        )
-      end
-
-      ran = Trace.run(blocks.unwrap!, [h] + Lifted.encoder_parts(m.encoder[i]))
-      case ran
-        ok(xs) -> fresh = xs[0]
-        error(e) ->
-          Trace.close(blocks.unwrap!)
-          return error(e)
-      end
-    else
-      fresh = try staged(m, h, ->(model: Whisper.Model, x: Tensor.Tensor) { Nn.encoder_block(model.encoder[i], x) })
-    end
-
-    close([h])
-    h = fresh
-  end
-
-  normed = staged(m, h, ->(model: Whisper.Model, x: Tensor.Tensor) { Nn.layer_norm(model.encoder_norm, x) })
-  close([h])
-  case blocks
-    some(b) -> Trace.close(b)
-    none -> nil
-  end
-
-  normed
-end
-
-## The logits `[batch, t, vocab_size]` of the integer token ids `[batch, t]`
-## over `audio`, the output of `encode`. Every position is recomputed: no KV
-## cache. `t` may not pass `max_target_positions`.
-def decode(m: Whisper.Model, tokens: Tensor.Tensor, audio: Tensor.Tensor) -> Result[Tensor.Tensor]
-  shape = Tensor.shape(tokens)
-  return error("decode needs token ids [batch, t], got #{shape}") if shape.size != 2
-  heard = Tensor.shape(audio)
-  if heard.size != 3 or heard[0] != shape[0] or heard[2] != m.config.d_model
-    return error("decode needs audio [#{shape[0]}, frames, #{m.config.d_model}] from encode, got #{heard}")
-  end
-
-  rows = try Nn.embedding(m.tokens, try Tensor.reshape(tokens, [shape[0] * shape[1]]))
-  h = try Nn.positional(m.decoder_positions, try Tensor.reshape(rows, [shape[0], shape[1], m.config.d_model]))
-  for block in m.decoder
-    h = try Nn.decoder_block(block, h, audio)
-  end
-
-  Nn.dense(m.logits, try Nn.layer_norm(m.decoder_norm, h))
-end
-
-## Frees the weights of `m` now, not at the end of the task that made them, as a server does when it replaces a model,
-## and the log-mel plan with its constants. Nothing may use `m` afterwards, nor a cache made from it: a call that does
-## is an error, never a read of freed memory. The other compiled functions `m` shares are not closed (their pins belong
-## to the tasks that compiled them).
-def close_model(m: Whisper.Model) -> Void
-  case m.mel
-    some(plan) -> Trace.close_constants(plan)
-    none -> nil
-  end
-
-  close(Lifted.weights(m))
-end
-
 ## The empty cache over `audio`, the `[1, frames, d_model]` output of
 ## `encode`: the cross-attention keys and values of every decoder block.
-def listen(m: Whisper.Model, audio: Tensor.Tensor) -> Result[Cache]
+def listen(m: Whisper.Model, audio: Tensor.Tensor) -> Result[Held.Cache]
   heard = Tensor.shape(audio)
   if heard.size != 3 or heard[0] != 1 or heard[2] != m.config.d_model
     return error("listen needs audio [1, frames, #{m.config.d_model}] from encode, got #{heard}")
   end
 
-  cross: List[Heard] = []
+  cross: List[Held.Heard] = []
   for i in 0...m.decoder.size
-    case run(m, [audio], ->(model: Whisper.Model, xs: List[Tensor.Tensor]) { split_heads(model.decoder[i], xs[0]) })
-      ok(kv) -> cross = cross.push(Heard(key: kv[0], value: kv[1]))
+    case Stages.run(
+      m,
+      [audio],
+      ->(model: Whisper.Model, xs: List[Tensor.Tensor]) { split_heads(model.decoder[i], xs[0]) },
+    )
+      ok(kv) -> cross = cross.push(Held.Heard(key: kv[0], value: kv[1]))
       error(e) ->
-        close(cross.flat_map { |h| [h.key, h.value] })
+        Backend.close(cross.flat_map { |h| [h.key, h.value] })
         return error(e)
     end
   end
 
-  ok(Cache(cross: cross, own: [], length: 0, graphs: {}))
+  ok(Held.Cache(cross: cross, own: [], length: 0, graphs: {}))
 end
 
 ## `ids` fed after the tokens of `cache`: the logits of the last one, as
@@ -276,34 +124,34 @@ end
 ## `spare` are the keys and values (`kept`) of a cache the caller is done with, that the step takes over: on `Ggml`, when
 ## they have the shape of the new ones, it writes them there instead of making new tensors, and otherwise it closes
 ## them. They must not be part of `cache`.
-def step(m: Whisper.Model, cache: Cache, ids: List[Int], spare: List[Tensor.Tensor] = []) -> Result[Stepped]
+def step(m: Whisper.Model, cache: Held.Cache, ids: List[Int], spare: List[Tensor.Tensor] = []) -> Result[Held.Stepped]
   try guard(checked(m, cache, ids), spare)
   backend = Tensor.backend(m.tokens.table)
   if Backend.compiled(backend)
     a = try advance(m, cache, ids, none, spare, none)
     read = System.Profile.measure("ml.readback") do floats(a.first) end
-    close([a.first])
+    Backend.close([a.first])
     case read
-      ok(logits) -> return ok(Stepped(logits: logits, cache: a.cache))
+      ok(logits) -> return ok(Held.Stepped(logits: logits, cache: a.cache))
       error(e) ->
-        finish(a.cache)
+        Held.finish(a.cache)
         return error(e)
     end
   end
 
-  close(spare)
+  Backend.close(spare)
   # The arena keeps the new keys and values alone (the libtorch ops are
   # `AN_FRESH`), so the step's intermediates die with it.
-  grown: Result[Grown] = Native.arena do
+  grown: Result[Held.Grown] = Native.arena do
     f = try forward(m, cache, try ids_of(ids, backend))
-    ok(Grown(logits: try floats(f.logits), own: f.own))
+    ok(Held.Grown(logits: try floats(f.logits), own: f.own))
   end
 
   g = try grown
   ok(
-    Stepped(
+    Held.Stepped(
       logits: g.logits,
-      cache: Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
+      cache: Held.Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
     ),
   )
 end
@@ -315,17 +163,17 @@ end
 ## `spare` is as for `step`.
 def step_pick(
   m: Whisper.Model,
-  cache: Cache,
+  cache: Held.Cache,
   ids: List[Int],
   mask: Tensor.Tensor,
   spare: List[Tensor.Tensor] = [],
-  stamps: Optional[Stamps] = none,
-) -> Result[Picked]
+  stamps: Optional[Held.Stamps] = none,
+) -> Result[Held.Picked]
   try guard(checked(m, cache, ids), spare)
   backend = Tensor.backend(m.tokens.table)
   want = [m.config.vocab_size]
   if Tensor.shape(mask) != want or Tensor.dtype(mask) != Tensor.Dtype.F32
-    close(spare)
+    Backend.close(spare)
     return error("step_pick needs an F32 mask of #{want}, got #{Tensor.shape(mask)}")
   end
 
@@ -336,7 +184,7 @@ def step_pick(
         Tensor.dtype(st.state) != Tensor.Dtype.F32 or
         Tensor.backend(st.state) != backend
       )
-        close(spare)
+        Backend.close(spare)
         return error("step_pick needs an F32 state of [4] on the model's backend, got #{Tensor.shape(st.state)}")
       end
 
@@ -346,36 +194,36 @@ def step_pick(
   if Backend.compiled(backend)
     a = try advance(m, cache, ids, some(mask), spare, stamps)
     read = System.Profile.measure("ml.readback") do floats(a.first) end
-    close([a.first])
+    Backend.close([a.first])
     case read
       ok(pair) ->
         case chosen_id(pair[0], want[0])
-          ok(id) -> return ok(Picked(id: id, logprob: pair[1], cache: a.cache))
+          ok(id) -> return ok(Held.Picked(id: id, logprob: pair[1], cache: a.cache))
           error(e) ->
-            finish(a.cache)
+            Held.finish(a.cache)
             return error(e)
         end
 
       error(e) ->
-        finish(a.cache)
+        Held.finish(a.cache)
         return error(e)
     end
   end
 
-  close(spare)
-  grown: Result[Grown] = Native.arena do
+  Backend.close(spare)
+  grown: Result[Held.Grown] = Native.arena do
     f = try forward(m, cache, try ids_of(ids, backend))
     pair = try floats(try picked(try scored(f.logits, mask, stamps)))
-    ok(Grown(logits: pair, own: f.own))
+    ok(Held.Grown(logits: pair, own: f.own))
   end
 
   g = try grown
   id = try chosen_id(g.logits[0], want[0])
   ok(
-    Picked(
+    Held.Picked(
       id: id,
       logprob: g.logits[1],
-      cache: Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
+      cache: Held.Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
     ),
   )
 end
@@ -441,7 +289,7 @@ end
 ## come, all of them, the text tokens before `eot`, and (for the first token) the text tokens and the timestamps after
 ## `max_initial` are forbidden; and when the timestamps together are likelier than the best text token, no text token
 ## may come. A forbidden id adds `FORBIDDEN`, so the score is never above what the host's `FORBIDDEN` replaces.
-def scored(logits: Tensor.Tensor, mask: Tensor.Tensor, stamps: Optional[Stamps]) -> Result[Tensor.Tensor]
+def scored(logits: Tensor.Tensor, mask: Tensor.Tensor, stamps: Optional[Held.Stamps]) -> Result[Tensor.Tensor]
   v = Tensor.shape(mask)[0]
   x = try Tensor.add(try Tensor.reshape(logits, [v]), mask)
   case stamps
@@ -501,28 +349,6 @@ def picked(scores: Tensor.Tensor) -> Result[Tensor.Tensor]
   Tensor.concat([id, try Tensor.neg(try Tensor.log(total))], 0)
 end
 
-## The tensors of `c` a compiled step takes after the ids and the positions:
-## per decoder block the cross-attention key then value, then the
-## self-attention keys and values.
-def step_inputs(c: Cache) -> List[Tensor.Tensor] = c.cross.flat_map { |h| [h.key, h.value] } + kept(c)
-
-## `c` with its tensors replaced, in the order of `step_inputs`, by `xs`.
-def cache_over(c: Cache, xs: List[Tensor.Tensor]) -> Cache
-  at = 0
-  cross: List[Heard] = []
-  for _ in c.cross
-    cross = cross.push(Heard(key: xs[at], value: xs[at + 1]))
-    at += 2
-  end
-
-  own: List[Kv] = []
-  for i in 0...c.own.size
-    own = own.push(Kv(key: xs[at + 2 * i], value: xs[at + 2 * i + 1]))
-  end
-
-  c.with(cross: cross, own: own)
-end
-
 private
 
 ## 16 kHz audio, and one log-mel frame every 160 samples (`mel.agc`).
@@ -554,9 +380,9 @@ def decoded(
   options: Options,
   frames: Int,
 ) -> Result[Transcript]
-  mel = try features(m, pcm, frames)
-  audio = try encode(m, mel)
-  close([mel])
+  mel = try Stages.features(m, pcm, frames)
+  audio = try Stages.encode(m, mel)
+  Backend.close([mel])
   spoken = try speak(m, tok, audio, options, options.language, true)
   emitted = spoken.decided.tokens
   average = spoken.decided.logprob / (emitted.size + 1).to_f
@@ -600,8 +426,8 @@ def sought(
     windows += 1
     size = [frames, total - seek].min.unwrap!
     mel = try cut(everything, seek, size, frames)
-    audio = try encode(m, mel)
-    close([mel])
+    audio = try Stages.encode(m, mel)
+    Backend.close([mel])
     spoken = try speak(m, tok, audio, options, known, first.none?)
     emitted = spoken.decided.tokens
     average = spoken.decided.logprob / (emitted.size + 1).to_f
@@ -621,7 +447,7 @@ def sought(
     end
   end
 
-  close([everything])
+  Backend.close([everything])
   head = first.unwrap!
   ok(
     Transcript(
@@ -679,7 +505,7 @@ def speak(
   read: Bool,
 ) -> Result[Spoken]
   cache = try listen(m, audio)
-  close([audio])
+  Backend.close([audio])
   language = known.unwrap_or("en")
   probability = 1.0
   no_speech = 0.0
@@ -687,7 +513,7 @@ def speak(
   # One step after `sot` alone, only when something reads its logits.
   if detect or (read and tok.no_speech != none)
     first = try step(m, cache, [tok.sot])
-    close(kept(first.cache))
+    Backend.close(Held.kept(first.cache))
     case tok.no_speech
       some(id) -> no_speech = Greedy.probability(first.logits, id)
       none -> nil
@@ -706,7 +532,7 @@ def speak(
   limit = m.config.max_target_positions - prompt.size
   limit = [limit, options.max_tokens.unwrap_or(limit)].min.unwrap!
   decided = try decide(m, tok, rules, cache, prompt, limit)
-  close(cache.cross.flat_map { |h| [h.key, h.value] })
+  Backend.close(cache.cross.flat_map { |h| [h.key, h.value] })
   ok(Spoken(language: language, probability: probability, no_speech: no_speech, decided: decided))
 end
 
@@ -717,7 +543,7 @@ def decide(
   m: Whisper.Model,
   tok: Tokenizer.Tokenizer,
   rules: Greedy.Rules,
-  cache: Cache,
+  cache: Held.Cache,
   prompt: List[Int],
   limit: Int,
 ) -> Result[Decided]
@@ -741,13 +567,13 @@ def decide(
         [first, rest],
       )
 
-      spent = kept(picked.cache)
+      spent = Held.kept(picked.cache)
       picked = next
     end
 
-    finish(picked.cache)
-    close(spent)
-    close([first, rest])
+    Held.finish(picked.cache)
+    Backend.close(spent)
+    Backend.close([first, rest])
     return ok(Decided(tokens: emitted, logprob: logprob))
   end
 
@@ -760,48 +586,39 @@ def decide(
     emitted = emitted.push(id)
     break if emitted.size == limit
     next = try abandon(step(m, stepped.cache, [id], spent), stepped.cache, [])
-    spent = kept(stepped.cache)
+    spent = Held.kept(stepped.cache)
     stepped = next
   end
 
-  finish(stepped.cache)
-  close(spent)
+  Held.finish(stepped.cache)
+  Backend.close(spent)
   ok(Decided(tokens: emitted, logprob: logprob))
-end
-
-## Closes the tensors of `cache` and ends the pins of its compiled steps, which the cache's task would end at its own
-## end otherwise.
-def finish(cache: Cache) -> Void
-  close(kept(cache))
-  for key in cache.graphs.keys
-    Trace.close(cache.graphs[key])
-  end
 end
 
 ## `step_pick` with the timestamp rules of `rules`, if it has them, over the tokens `emitted` so far.
 def pick_next(
   m: Whisper.Model,
   rules: Greedy.Rules,
-  cache: Cache,
+  cache: Held.Cache,
   ids: List[Int],
   mask: Tensor.Tensor,
   spare: List[Tensor.Tensor],
   emitted: List[Int],
-) -> Result[Picked]
+) -> Result[Held.Picked]
   return step_pick(m, cache, ids, mask, spare) if not rules.timestamps
   state = try guard(masked(Greedy.state(rules, emitted), Tensor.backend(mask)), spare)
-  got = step_pick(m, cache, ids, mask, spare, some(Stamps(rules: rules, state: state)))
-  close([state])
+  got = step_pick(m, cache, ids, mask, spare, some(Held.Stamps(rules: rules, state: state)))
+  Backend.close([state])
   got
 end
 
 ## `r`, finishing `cache` and closing `held` first when it is an error.
-def abandon[T](r: Result[T], cache: Cache, held: List[Tensor.Tensor]) -> Result[T]
+def abandon[T](r: Result[T], cache: Held.Cache, held: List[Tensor.Tensor]) -> Result[T]
   case r
     ok(v) -> ok(v)
     error(e) ->
-      finish(cache)
-      close(held)
+      Held.finish(cache)
+      Backend.close(held)
       error(e)
   end
 end
@@ -811,7 +628,7 @@ def guard[T](r: Result[T], held: List[Tensor.Tensor]) -> Result[T]
   case r
     ok(v) -> ok(v)
     error(e) ->
-      close(held)
+      Backend.close(held)
       error(e)
   end
 end
@@ -823,65 +640,6 @@ end
 def job(options: Options) -> Tokenizer.Job
   return Tokenizer.Job.Translate if options.translate
   Tokenizer.Job.Transcribe
-end
-
-## The self-attention keys and values `cache` holds.
-def kept(cache: Cache) -> List[Tensor.Tensor] = cache.own.flat_map { |kv| [kv.key, kv.value] }
-
-## Closes the libtorch and ggml tensors of `ts` now, not at the end of an
-## arena; the reference has nothing to close.
-def close(ts: List[Tensor.Tensor]) -> Void
-  for t in ts
-    case t.handle
-      Tensor.Handle.Native(h) -> Native.close(h)
-      Tensor.Handle.Ggml(h) -> Native.close(h)
-      _ -> nil
-    end
-  end
-end
-
-## `f` of the model and `args`; on graph backends one compiled graph of the traced
-## model.
-def run(
-  m: Whisper.Model,
-  args: List[Tensor.Tensor],
-  f: Fn[Whisper.Model, List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
-) -> Result[List[Tensor.Tensor]]
-  if Backend.compiled(Tensor.backend(args[0]))
-    return Trace.eval_many(args, ->(xs: List[Tensor.Tensor]) { f.call(Lifted.traced(m), xs) })
-  end
-
-  f.call(m, args)
-end
-
-## `f` of the model and `x`. On a graph backend it is one compiled graph; elsewhere it
-## runs in an arena that keeps the result alone (the libtorch ops are
-## `AN_FRESH`), so its intermediates die with the arena.
-def staged(
-  m: Whisper.Model,
-  x: Tensor.Tensor,
-  f: Fn[Whisper.Model, Tensor.Tensor, Result[Tensor.Tensor]],
-) -> Result[Tensor.Tensor]
-  if Backend.compiled(Tensor.backend(x))
-    return Trace.eval([x], ->(xs: List[Tensor.Tensor]) { f.call(Lifted.traced(m), xs[0]) })
-  end
-
-  Native.arena do f.call(m, x) end
-end
-
-## The conv stem of the encoder over a log-mel batch, with the positions
-## added: two gelu convolutions, the second halving the frames.
-def stem(m: Whisper.Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
-  shape = Tensor.shape(mel)
-  items: List[Tensor.Tensor] = []
-  for b in 0...shape[0]
-    one = try Tensor.reshape(try Tensor.slice(mel, [b, 0, 0], [b + 1, shape[1], shape[2]]), [shape[1], shape[2]])
-    x = try Nn.activate(m.activation, try Nn.conv1d(m.conv1, one))
-    x = try Nn.activate(m.activation, try Nn.conv1d(m.conv2, x))
-    items = items.push(try Tensor.transpose(x))
-  end
-
-  Nn.positional(m.encoder_positions, try Tensor.stack(items, 0))
 end
 
 ## The cross-attention key and value of `block` over the encoder output `audio`, each `[1, heads, frames, head_width]`.
@@ -901,10 +659,10 @@ end
 ## their positions, and the mask hides the later positions and the padding.
 def forward(
   m: Whisper.Model,
-  cache: Cache,
+  cache: Held.Cache,
   ids: Tensor.Tensor,
   slots: Optional[Padded.Slots] = none,
-) -> Result[Forward]
+) -> Result[Held.Forward]
   n = Tensor.shape(ids)[0]
   d = m.config.d_model
   rows = try Nn.embedding(m.tokens, ids)
@@ -928,7 +686,7 @@ def forward(
 
   keys: List[Tensor.Tensor] = []
   values: List[Tensor.Tensor] = []
-  own: List[Kv] = []
+  own: List[Held.Kv] = []
   for i in 0...m.decoder.size
     block = m.decoder[i]
     a = block.self_attention
@@ -939,7 +697,7 @@ def forward(
     values = values.push(v)
     case spread
       some(p) ->
-        mine: Optional[Kv] = none
+        mine: Optional[Held.Kv] = none
         if i < cache.own.size
           mine = some(cache.own[i])
         end
@@ -953,7 +711,7 @@ def forward(
         end
     end
 
-    own = own.push(Kv(key: k, value: v))
+    own = own.push(Held.Kv(key: k, value: v))
     h = try Tensor.add(
       h,
       try Nn.dense(a.output, try Tensor.multi_head_attention(try Nn.dense(a.query, x), k, v, a.heads, mask)),
@@ -974,14 +732,14 @@ def forward(
 
   last = try Tensor.slice(h, [0, n - 1, 0], [1, n, d])
   logits = try Nn.dense(m.logits, try Nn.layer_norm(m.decoder_norm, last))
-  ok(Forward(logits: logits, keys: keys, values: values, own: own))
+  ok(Held.Forward(logits: logits, keys: keys, values: values, own: own))
 end
 
 ## A step as one graph: the logits (or, when `picking`, the pick of `xs[2]`'s mask, with the timestamp rules `stamps`
 ## over `xs[3]`'s state), then the keys of every block, then the values.
 def stepped_graph(
   m: Whisper.Model,
-  cache: Cache,
+  cache: Held.Cache,
   xs: List[Tensor.Tensor],
   room: Int,
   picking: Bool,
@@ -990,9 +748,9 @@ def stepped_graph(
   f = try forward(m, cache, xs[0], some(Padded.Slots(positions: xs[1], capacity: room)))
   head = f.logits
   if picking
-    over: Optional[Stamps] = none
+    over: Optional[Held.Stamps] = none
     case stamps
-      some(r) -> over = some(Stamps(rules: r, state: xs[3]))
+      some(r) -> over = some(Held.Stamps(rules: r, state: xs[3]))
       none -> nil
     end
 
@@ -1000,14 +758,6 @@ def stepped_graph(
   end
 
   ok([head] + f.own.map { |kv| kv.key } + f.own.map { |kv| kv.value })
-end
-
-## `c` with every tensor a constant of the current trace.
-def traced_cache(c: Cache) -> Cache
-  c.with(
-    cross: c.cross.map { |h| Heard(key: Trace.constant(h.key), value: Trace.constant(h.value)) },
-    own: c.own.map { |kv| Kv(key: Trace.constant(kv.key), value: Trace.constant(kv.value)) },
-  )
 end
 
 ## The id the graph found as an `Int`; an error when it is no id of the vocabulary, which is what a NaN in the logits
@@ -1019,7 +769,7 @@ def chosen_id(found: Float, size: Int) -> Result[Int]
 end
 
 ## An error unless `ids` may follow `cache`.
-def checked(m: Whisper.Model, cache: Cache, ids: List[Int]) -> Result[Void]
+def checked(m: Whisper.Model, cache: Held.Cache, ids: List[Int]) -> Result[Void]
   n = ids.size
   return error("step needs ids") if n == 0
   return error("step takes one id after the first call, got #{n}") if n > 1 and cache.length > 0
@@ -1039,12 +789,12 @@ end
 ## (`Cache.graphs`), the prompt traces its own.
 def advance(
   m: Whisper.Model,
-  cache: Cache,
+  cache: Held.Cache,
   ids: List[Int],
   mask: Optional[Tensor.Tensor],
   spare: List[Tensor.Tensor],
-  stamps: Optional[Stamps],
-) -> Result[Advanced]
+  stamps: Optional[Held.Stamps],
+) -> Result[Held.Advanced]
   n = ids.size
   backend = Tensor.backend(m.tokens.table)
   made: Result[List[Tensor.Tensor]] = System.Profile.measure("ml.inputs") do
@@ -1078,12 +828,12 @@ def advance(
   got: Result[List[Tensor.Tensor]] = error("no step ran")
   reuse = false
   case backend
-    Tensor.Backend.Ggml(_) -> reuse = n == 1 and cache.length > 0 and fits(spare, cache, room)
+    Tensor.Backend.Ggml(_) -> reuse = n == 1 and cache.length > 0 and Held.fits(spare, cache, room)
     _ -> nil
   end
 
   if !reuse
-    close(spare)
+    Backend.close(spare)
   end
 
   if n == 1 and cache.length > 0
@@ -1092,18 +842,18 @@ def advance(
       built = Plans.planned(
         m,
         key,
-        (fed + step_inputs(cache)).map { |t| Trace.spec_of(t) },
+        (fed + Held.step_inputs(cache)).map { |t| Trace.spec_of(t) },
         ->(xs: List[Tensor.Tensor]) {
-          stepped_graph(Lifted.traced(m), cache_over(cache, xs.drop(head)), xs.take(head), room, picking, rules)
+          stepped_graph(Lifted.traced(m), Held.cache_over(cache, xs.drop(head)), xs.take(head), room, picking, rules)
         },
       )
 
       case built
         ok(c) -> graphs = graphs.put(key, c)
         error(e) ->
-          close(fed.take(2))
+          Backend.close(fed.take(2))
           if reuse
-            close(spare)
+            Backend.close(spare)
           end
 
           return error(e)
@@ -1117,35 +867,32 @@ def advance(
       into = lead + (0...layers).map { |i| some(spare[2 * i]) } + (0...layers).map { |i| some(spare[2 * i + 1]) }
     end
 
-    got = Trace.run(graphs[key], fed + step_inputs(cache), into)
+    got = Trace.run(graphs[key], fed + Held.step_inputs(cache), into)
     if !got.ok?
       Trace.close(graphs[key])
       if reuse
-        close(spare)
+        Backend.close(spare)
       end
     end
   else
     got = Trace.eval_many(
       fed,
-      ->(xs: List[Tensor.Tensor]) { stepped_graph(Lifted.traced(m), traced_cache(cache), xs, room, picking, rules) },
+      ->(xs: List[Tensor.Tensor]) {
+        stepped_graph(Lifted.traced(m), Held.traced_cache(cache), xs, room, picking, rules)
+      },
     )
   end
 
-  close(fed.take(2))
+  Backend.close(fed.take(2))
   outs = try got
   layers = m.decoder.size
-  own = (0...layers).map { |i| Kv(key: outs[1 + i], value: outs[1 + layers + i]) }
-  ok(Advanced(first: outs[0], cache: Cache(cross: cache.cross, own: own, length: cache.length + n, graphs: graphs)))
-end
-
-## Whether `spare` can take the keys and values of the step after `cache`, which have `room` rows: the same count and
-## shapes as the ones of `cache`, which already have `room` rows.
-def fits(spare: List[Tensor.Tensor], cache: Cache, room: Int) -> Bool
-  have = kept(cache)
-  return false if spare.size != have.size or Tensor.shape(have[0])[1] != room
-  (0...have.size).all? { |i|
-    Tensor.shape(spare[i]) == Tensor.shape(have[i]) and Tensor.dtype(spare[i]) == Tensor.dtype(have[i])
-  }
+  own = (0...layers).map { |i| Held.Kv(key: outs[1 + i], value: outs[1 + layers + i]) }
+  ok(
+    Held.Advanced(
+      first: outs[0],
+      cache: Held.Cache(cross: cache.cross, own: own, length: cache.length + n, graphs: graphs),
+    ),
+  )
 end
 
 ## What identifies the timestamp rules in the key of a compiled step.
