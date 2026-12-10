@@ -118,7 +118,7 @@ end
 
 ## The routes: `GET /health`, `GET /metrics`, and `POST /v1/chat/completions`, `POST /v1/responses` and
 ## `POST /v1/messages` (an event stream with `stream: true`, else one JSON body), and `POST /v1/messages/count_tokens`;
-## with `api_key`, each behind the check of `authorized` (a bearer token, or `x-api-key`).
+## with `api_key`, each behind the check of `Auth.authorized` (a bearer token, or `x-api-key`).
 def app(api: Api) -> Bond.App
   routes = Bond.app()
   if api.api_key.some?
