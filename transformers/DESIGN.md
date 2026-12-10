@@ -24,9 +24,10 @@ from `KvDecoder` (only Llama's has `step_picks` and `rollback`); Qwen3's `Genera
 warm-up. The cache of one sequence (`Cache`), the rules over it and its growth and rollback are
 `kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls (`attend_cached`) are `kv_attend.agc`;
 the step over a contiguous cache (`advance`, the compiled or eager graph of one step) and the `step*` functions are
-`kv_step.agc`; the decode lanes are `kv_lane.agc`; the paged pool and its steps are `kv_paged.agc`; the batched forwards of Qwen3 (`batched`, `batch_in_place`,
-`paged_batch_over`, `slot_batch`, `slot_lane_batch`) are `qwen3_batch.agc`; `KvDecoder`
+`kv_step.agc`; the decode lanes are `kv_lane.agc`; the paged pool and its steps are `kv_paged.agc`; `KvDecoder`
 re-exports them all and keeps its entry points (`open`, `close`, `generate`, `decoder`) and the switches and counters.
+The batched forwards of Qwen3 (`batched`, `batch_head`, `batch_in_place`, `paged_batch_over`, `slot_batch`,
+`slot_lane_batch` and `batch_of_rows`) are `qwen3_batch.agc`, which `generate.agc` calls.
 `Request.half` tells `stepped` the dtype a traced step keeps its cache in (`KvDecoder.cache_dtype`): `F16` on ggml,
 `BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE keeps `F32` always. `Generate.open(m)` is the
 generator of a Qwen3 model, which holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and

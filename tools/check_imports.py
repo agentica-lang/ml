@@ -51,7 +51,7 @@ BANDS = {
         "windows": 6,
         "grad_rules": 7, "trace": 7, "trace_diff": 7, "trace_eval": 7,
     },
-    # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators, 5 generate, 6 serving and its parts.
+    # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators and Qwen3's batch forwards, 5 generate, 6 serving and its parts.
     "transformers": {
         "tokenizer/*": 0,
         "sample": 0, "spec_policy": 0, "decode_core": 0, "mrope": 0, "pyjson": 0, "routing_skew": 0,
