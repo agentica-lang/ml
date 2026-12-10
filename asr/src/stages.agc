@@ -1,5 +1,6 @@
-## The model's whole-sequence stages: the log-mel features, the encoder, the decoder over a token sequence, and the
-## helpers that run a function of the model as one compiled graph on `Ggml` and XLA (`run`, `staged`).
+## The model's whole-sequence stages: the log-mel features, the encoder, the decoder over a token sequence, and
+## `close_model`, which frees the model; and the helpers that run a function of the model as one compiled graph on
+## `Ggml` and XLA (`staged` for the stages, `run`, which `listen` shares).
 
 import Backend from "backend"
 import Lifted from "lifted"

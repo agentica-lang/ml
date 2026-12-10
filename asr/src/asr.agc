@@ -7,11 +7,12 @@
 ## (`mel.agc`), the encoder and greedy decoding (`greedy.agc`) on audio of any
 ## length, in windows of 30 s that seek. Inference only. On `Ggml` each stage
 ## and each step is one compiled graph of the model's tensors as trace
-## constants. `Config`, `Model`, `config`, `open`, `load`, `EPS` and `PREFIX` are defined
-## in `model.agc` and exported here.
+## constants. `Config`, `Model`, `config`, `open`, `load`, `EPS` and `PREFIX` are defined in `model.agc`; `Kv`, `Cache`,
+## `Heard`, `Forward`, `Grown`, `Stepped`, `Picked`, `Stamps`, `Advanced`, `step_inputs` and `cache_over` in
+## `step_cache.agc`; `features`, `encode`, `decode` and `close_model` in `stages.agc`. All are exported here.
 
 import Backend from "backend"
-import Held from "cache"
+import StepCache from "step_cache"
 import Greedy from "greedy"
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
@@ -31,17 +32,17 @@ export Whisper.Model
 export Whisper.config
 export Whisper.open
 export Whisper.load
-export Held.Kv
-export Held.Cache
-export Held.Heard
-export Held.Forward
-export Held.Grown
-export Held.Stepped
-export Held.Picked
-export Held.Stamps
-export Held.Advanced
-export Held.step_inputs
-export Held.cache_over
+export StepCache.Kv
+export StepCache.Cache
+export StepCache.Heard
+export StepCache.Forward
+export StepCache.Grown
+export StepCache.Stepped
+export StepCache.Picked
+export StepCache.Stamps
+export StepCache.Advanced
+export StepCache.step_inputs
+export StepCache.cache_over
 export Stages.features
 export Stages.encode
 export Stages.decode
@@ -92,27 +93,27 @@ end
 
 ## The empty cache over `audio`, the `[1, frames, d_model]` output of
 ## `encode`: the cross-attention keys and values of every decoder block.
-def listen(m: Whisper.Model, audio: Tensor.Tensor) -> Result[Held.Cache]
+def listen(m: Whisper.Model, audio: Tensor.Tensor) -> Result[StepCache.Cache]
   heard = Tensor.shape(audio)
   if heard.size != 3 or heard[0] != 1 or heard[2] != m.config.d_model
     return error("listen needs audio [1, frames, #{m.config.d_model}] from encode, got #{heard}")
   end
 
-  cross: List[Held.Heard] = []
+  cross: List[StepCache.Heard] = []
   for i in 0...m.decoder.size
     case Stages.run(
       m,
       [audio],
       ->(model: Whisper.Model, xs: List[Tensor.Tensor]) { split_heads(model.decoder[i], xs[0]) },
     )
-      ok(kv) -> cross = cross.push(Held.Heard(key: kv[0], value: kv[1]))
+      ok(kv) -> cross = cross.push(StepCache.Heard(key: kv[0], value: kv[1]))
       error(e) ->
         Backend.close(cross.flat_map { |h| [h.key, h.value] })
         return error(e)
     end
   end
 
-  ok(Held.Cache(cross: cross, own: [], length: 0, graphs: {}))
+  ok(StepCache.Cache(cross: cross, own: [], length: 0, graphs: {}))
 end
 
 ## `ids` fed after the tokens of `cache`: the logits of the last one, as
@@ -124,7 +125,12 @@ end
 ## `spare` are the keys and values (`kept`) of a cache the caller is done with, that the step takes over: on `Ggml`, when
 ## they have the shape of the new ones, it writes them there instead of making new tensors, and otherwise it closes
 ## them. They must not be part of `cache`.
-def step(m: Whisper.Model, cache: Held.Cache, ids: List[Int], spare: List[Tensor.Tensor] = []) -> Result[Held.Stepped]
+def step(
+  m: Whisper.Model,
+  cache: StepCache.Cache,
+  ids: List[Int],
+  spare: List[Tensor.Tensor] = [],
+) -> Result[StepCache.Stepped]
   try guard(checked(m, cache, ids), spare)
   backend = Tensor.backend(m.tokens.table)
   if Backend.compiled(backend)
@@ -132,9 +138,9 @@ def step(m: Whisper.Model, cache: Held.Cache, ids: List[Int], spare: List[Tensor
     read = System.Profile.measure("ml.readback") do floats(a.first) end
     Backend.close([a.first])
     case read
-      ok(logits) -> return ok(Held.Stepped(logits: logits, cache: a.cache))
+      ok(logits) -> return ok(StepCache.Stepped(logits: logits, cache: a.cache))
       error(e) ->
-        Held.finish(a.cache)
+        StepCache.finish(a.cache)
         return error(e)
     end
   end
@@ -142,16 +148,16 @@ def step(m: Whisper.Model, cache: Held.Cache, ids: List[Int], spare: List[Tensor
   Backend.close(spare)
   # The arena keeps the new keys and values alone (the libtorch ops are
   # `AN_FRESH`), so the step's intermediates die with it.
-  grown: Result[Held.Grown] = Native.arena do
+  grown: Result[StepCache.Grown] = Native.arena do
     f = try forward(m, cache, try ids_of(ids, backend))
-    ok(Held.Grown(logits: try floats(f.logits), own: f.own))
+    ok(StepCache.Grown(logits: try floats(f.logits), own: f.own))
   end
 
   g = try grown
   ok(
-    Held.Stepped(
+    StepCache.Stepped(
       logits: g.logits,
-      cache: Held.Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
+      cache: StepCache.Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
     ),
   )
 end
@@ -163,12 +169,12 @@ end
 ## `spare` is as for `step`.
 def step_pick(
   m: Whisper.Model,
-  cache: Held.Cache,
+  cache: StepCache.Cache,
   ids: List[Int],
   mask: Tensor.Tensor,
   spare: List[Tensor.Tensor] = [],
-  stamps: Optional[Held.Stamps] = none,
-) -> Result[Held.Picked]
+  stamps: Optional[StepCache.Stamps] = none,
+) -> Result[StepCache.Picked]
   try guard(checked(m, cache, ids), spare)
   backend = Tensor.backend(m.tokens.table)
   want = [m.config.vocab_size]
@@ -198,32 +204,32 @@ def step_pick(
     case read
       ok(pair) ->
         case chosen_id(pair[0], want[0])
-          ok(id) -> return ok(Held.Picked(id: id, logprob: pair[1], cache: a.cache))
+          ok(id) -> return ok(StepCache.Picked(id: id, logprob: pair[1], cache: a.cache))
           error(e) ->
-            Held.finish(a.cache)
+            StepCache.finish(a.cache)
             return error(e)
         end
 
       error(e) ->
-        Held.finish(a.cache)
+        StepCache.finish(a.cache)
         return error(e)
     end
   end
 
   Backend.close(spare)
-  grown: Result[Held.Grown] = Native.arena do
+  grown: Result[StepCache.Grown] = Native.arena do
     f = try forward(m, cache, try ids_of(ids, backend))
     pair = try floats(try picked(try scored(f.logits, mask, stamps)))
-    ok(Held.Grown(logits: pair, own: f.own))
+    ok(StepCache.Grown(logits: pair, own: f.own))
   end
 
   g = try grown
   id = try chosen_id(g.logits[0], want[0])
   ok(
-    Held.Picked(
+    StepCache.Picked(
       id: id,
       logprob: g.logits[1],
-      cache: Held.Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
+      cache: StepCache.Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
     ),
   )
 end
@@ -289,7 +295,7 @@ end
 ## come, all of them, the text tokens before `eot`, and (for the first token) the text tokens and the timestamps after
 ## `max_initial` are forbidden; and when the timestamps together are likelier than the best text token, no text token
 ## may come. A forbidden id adds `FORBIDDEN`, so the score is never above what the host's `FORBIDDEN` replaces.
-def scored(logits: Tensor.Tensor, mask: Tensor.Tensor, stamps: Optional[Held.Stamps]) -> Result[Tensor.Tensor]
+def scored(logits: Tensor.Tensor, mask: Tensor.Tensor, stamps: Optional[StepCache.Stamps]) -> Result[Tensor.Tensor]
   v = Tensor.shape(mask)[0]
   x = try Tensor.add(try Tensor.reshape(logits, [v]), mask)
   case stamps
@@ -513,7 +519,7 @@ def speak(
   # One step after `sot` alone, only when something reads its logits.
   if detect or (read and tok.no_speech != none)
     first = try step(m, cache, [tok.sot])
-    Backend.close(Held.kept(first.cache))
+    Backend.close(StepCache.kept(first.cache))
     case tok.no_speech
       some(id) -> no_speech = Greedy.probability(first.logits, id)
       none -> nil
@@ -543,7 +549,7 @@ def decide(
   m: Whisper.Model,
   tok: Tokenizer.Tokenizer,
   rules: Greedy.Rules,
-  cache: Held.Cache,
+  cache: StepCache.Cache,
   prompt: List[Int],
   limit: Int,
 ) -> Result[Decided]
@@ -567,11 +573,11 @@ def decide(
         [first, rest],
       )
 
-      spent = Held.kept(picked.cache)
+      spent = StepCache.kept(picked.cache)
       picked = next
     end
 
-    Held.finish(picked.cache)
+    StepCache.finish(picked.cache)
     Backend.close(spent)
     Backend.close([first, rest])
     return ok(Decided(tokens: emitted, logprob: logprob))
@@ -586,11 +592,11 @@ def decide(
     emitted = emitted.push(id)
     break if emitted.size == limit
     next = try abandon(step(m, stepped.cache, [id], spent), stepped.cache, [])
-    spent = Held.kept(stepped.cache)
+    spent = StepCache.kept(stepped.cache)
     stepped = next
   end
 
-  Held.finish(stepped.cache)
+  StepCache.finish(stepped.cache)
   Backend.close(spent)
   ok(Decided(tokens: emitted, logprob: logprob))
 end
@@ -599,25 +605,25 @@ end
 def pick_next(
   m: Whisper.Model,
   rules: Greedy.Rules,
-  cache: Held.Cache,
+  cache: StepCache.Cache,
   ids: List[Int],
   mask: Tensor.Tensor,
   spare: List[Tensor.Tensor],
   emitted: List[Int],
-) -> Result[Held.Picked]
+) -> Result[StepCache.Picked]
   return step_pick(m, cache, ids, mask, spare) if not rules.timestamps
   state = try guard(masked(Greedy.state(rules, emitted), Tensor.backend(mask)), spare)
-  got = step_pick(m, cache, ids, mask, spare, some(Held.Stamps(rules: rules, state: state)))
+  got = step_pick(m, cache, ids, mask, spare, some(StepCache.Stamps(rules: rules, state: state)))
   Backend.close([state])
   got
 end
 
 ## `r`, finishing `cache` and closing `held` first when it is an error.
-def abandon[T](r: Result[T], cache: Held.Cache, held: List[Tensor.Tensor]) -> Result[T]
+def abandon[T](r: Result[T], cache: StepCache.Cache, held: List[Tensor.Tensor]) -> Result[T]
   case r
     ok(v) -> ok(v)
     error(e) ->
-      Held.finish(cache)
+      StepCache.finish(cache)
       Backend.close(held)
       error(e)
   end
@@ -659,10 +665,10 @@ end
 ## their positions, and the mask hides the later positions and the padding.
 def forward(
   m: Whisper.Model,
-  cache: Held.Cache,
+  cache: StepCache.Cache,
   ids: Tensor.Tensor,
   slots: Optional[Padded.Slots] = none,
-) -> Result[Held.Forward]
+) -> Result[StepCache.Forward]
   n = Tensor.shape(ids)[0]
   d = m.config.d_model
   rows = try Nn.embedding(m.tokens, ids)
@@ -686,7 +692,7 @@ def forward(
 
   keys: List[Tensor.Tensor] = []
   values: List[Tensor.Tensor] = []
-  own: List[Held.Kv] = []
+  own: List[StepCache.Kv] = []
   for i in 0...m.decoder.size
     block = m.decoder[i]
     a = block.self_attention
@@ -697,7 +703,7 @@ def forward(
     values = values.push(v)
     case spread
       some(p) ->
-        mine: Optional[Held.Kv] = none
+        mine: Optional[StepCache.Kv] = none
         if i < cache.own.size
           mine = some(cache.own[i])
         end
@@ -711,7 +717,7 @@ def forward(
         end
     end
 
-    own = own.push(Held.Kv(key: k, value: v))
+    own = own.push(StepCache.Kv(key: k, value: v))
     h = try Tensor.add(
       h,
       try Nn.dense(a.output, try Tensor.multi_head_attention(try Nn.dense(a.query, x), k, v, a.heads, mask)),
@@ -732,14 +738,14 @@ def forward(
 
   last = try Tensor.slice(h, [0, n - 1, 0], [1, n, d])
   logits = try Nn.dense(m.logits, try Nn.layer_norm(m.decoder_norm, last))
-  ok(Held.Forward(logits: logits, keys: keys, values: values, own: own))
+  ok(StepCache.Forward(logits: logits, keys: keys, values: values, own: own))
 end
 
 ## A step as one graph: the logits (or, when `picking`, the pick of `xs[2]`'s mask, with the timestamp rules `stamps`
 ## over `xs[3]`'s state), then the keys of every block, then the values.
 def stepped_graph(
   m: Whisper.Model,
-  cache: Held.Cache,
+  cache: StepCache.Cache,
   xs: List[Tensor.Tensor],
   room: Int,
   picking: Bool,
@@ -748,9 +754,9 @@ def stepped_graph(
   f = try forward(m, cache, xs[0], some(Padded.Slots(positions: xs[1], capacity: room)))
   head = f.logits
   if picking
-    over: Optional[Held.Stamps] = none
+    over: Optional[StepCache.Stamps] = none
     case stamps
-      some(r) -> over = some(Held.Stamps(rules: r, state: xs[3]))
+      some(r) -> over = some(StepCache.Stamps(rules: r, state: xs[3]))
       none -> nil
     end
 
@@ -769,7 +775,7 @@ def chosen_id(found: Float, size: Int) -> Result[Int]
 end
 
 ## An error unless `ids` may follow `cache`.
-def checked(m: Whisper.Model, cache: Held.Cache, ids: List[Int]) -> Result[Void]
+def checked(m: Whisper.Model, cache: StepCache.Cache, ids: List[Int]) -> Result[Void]
   n = ids.size
   return error("step needs ids") if n == 0
   return error("step takes one id after the first call, got #{n}") if n > 1 and cache.length > 0
@@ -789,12 +795,12 @@ end
 ## (`Cache.graphs`), the prompt traces its own.
 def advance(
   m: Whisper.Model,
-  cache: Held.Cache,
+  cache: StepCache.Cache,
   ids: List[Int],
   mask: Optional[Tensor.Tensor],
   spare: List[Tensor.Tensor],
-  stamps: Optional[Held.Stamps],
-) -> Result[Held.Advanced]
+  stamps: Optional[StepCache.Stamps],
+) -> Result[StepCache.Advanced]
   n = ids.size
   backend = Tensor.backend(m.tokens.table)
   made: Result[List[Tensor.Tensor]] = System.Profile.measure("ml.inputs") do
@@ -828,7 +834,7 @@ def advance(
   got: Result[List[Tensor.Tensor]] = error("no step ran")
   reuse = false
   case backend
-    Tensor.Backend.Ggml(_) -> reuse = n == 1 and cache.length > 0 and Held.fits(spare, cache, room)
+    Tensor.Backend.Ggml(_) -> reuse = n == 1 and cache.length > 0 and StepCache.fits(spare, cache, room)
     _ -> nil
   end
 
@@ -842,9 +848,16 @@ def advance(
       built = Plans.planned(
         m,
         key,
-        (fed + Held.step_inputs(cache)).map { |t| Trace.spec_of(t) },
+        (fed + StepCache.step_inputs(cache)).map { |t| Trace.spec_of(t) },
         ->(xs: List[Tensor.Tensor]) {
-          stepped_graph(Lifted.traced(m), Held.cache_over(cache, xs.drop(head)), xs.take(head), room, picking, rules)
+          stepped_graph(
+            Lifted.traced(m),
+            StepCache.cache_over(cache, xs.drop(head)),
+            xs.take(head),
+            room,
+            picking,
+            rules,
+          )
         },
       )
 
@@ -867,7 +880,7 @@ def advance(
       into = lead + (0...layers).map { |i| some(spare[2 * i]) } + (0...layers).map { |i| some(spare[2 * i + 1]) }
     end
 
-    got = Trace.run(graphs[key], fed + Held.step_inputs(cache), into)
+    got = Trace.run(graphs[key], fed + StepCache.step_inputs(cache), into)
     if !got.ok?
       Trace.close(graphs[key])
       if reuse
@@ -878,7 +891,7 @@ def advance(
     got = Trace.eval_many(
       fed,
       ->(xs: List[Tensor.Tensor]) {
-        stepped_graph(Lifted.traced(m), Held.traced_cache(cache), xs, room, picking, rules)
+        stepped_graph(Lifted.traced(m), StepCache.traced_cache(cache), xs, room, picking, rules)
       },
     )
   end
@@ -886,11 +899,11 @@ def advance(
   Backend.close(fed.take(2))
   outs = try got
   layers = m.decoder.size
-  own = (0...layers).map { |i| Held.Kv(key: outs[1 + i], value: outs[1 + layers + i]) }
+  own = (0...layers).map { |i| StepCache.Kv(key: outs[1 + i], value: outs[1 + layers + i]) }
   ok(
-    Held.Advanced(
+    StepCache.Advanced(
       first: outs[0],
-      cache: Held.Cache(cross: cache.cross, own: own, length: cache.length + n, graphs: graphs),
+      cache: StepCache.Cache(cross: cache.cross, own: own, length: cache.length + n, graphs: graphs),
     ),
   )
 end

@@ -1,5 +1,6 @@
-## What a decoder step keeps and hands back: the KV `Cache` with its `Kv` and `Heard` entries, the values `step`,
-## `step_pick` and the compiled step return, and the functions on a cache that need no model.
+## What a decoder step keeps, takes and hands back: the KV `Cache` with its `Kv` and `Heard` entries, the values
+## `step`, `step_pick` and the compiled step return, the `Stamps` input of `step_pick`, and the functions on a cache
+## that need no model. `Forward` and `Grown` are the step's internal values.
 
 import Backend from "backend"
 import Greedy from "greedy"
