@@ -28,6 +28,8 @@ the step over a contiguous cache (`advance`, the compiled or eager graph of one 
 re-exports them all and keeps its entry points (`open`, `close`, `generate`, `decoder`) and the switches and counters.
 The batched forwards of Qwen3 (`batched`, `batch_head`, `batch_in_place`, `paged_batch_over`, `slot_batch`,
 `slot_lane_batch` and `batch_of_rows`) are `qwen3_batch.agc`, which `generate.agc` calls.
+The slot cache on XLA (`Slots`, `open_slots`, `fill_slot`, `step_slots`, `slot_cache`, `close_slots`) is `generate_slots.agc`,
+which `generate.agc` re-exports; `prefill_slots` and the slot lane are still in `generate.agc`.
 `Request.half` tells `stepped` the dtype a traced step keeps its cache in (`KvDecoder.cache_dtype`): `F16` on ggml,
 `BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE keeps `F32` always. `Generate.open(m)` is the
 generator of a Qwen3 model, which holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and
