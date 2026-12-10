@@ -1,5 +1,5 @@
 ## Whisper's model definition: `Config`, `Model` and the loading of a Hugging Face checkpoint into it, with the checks
-## of the checkpoint's names and shapes against `config.json`. `asr.agc` runs the model; the plans a loaded model
+## of the checkpoint's names and shapes against `config.json`. `stages.agc` and `decoder.agc` run the model; the plans a loaded model
 ## carries (`Model.plans`, `Model.mel`) are made here because `load` is what builds them.
 
 import Backend from "backend"

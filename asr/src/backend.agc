@@ -1,4 +1,5 @@
-## What the asr code asks of a backend: whether it runs whole traced graphs, and closing the tensors it holds.
+## What the asr code asks of a backend: whether it runs whole traced graphs, and closing the tensors it holds (`close`,
+## and `guard`, which closes the held ones on a step's error arm).
 
 import Tensor from "pkg/tensor/tensor"
 
@@ -20,5 +21,15 @@ def close(ts: List[Tensor.Tensor]) -> Void
       Tensor.Handle.Ggml(h) -> Native.close(h)
       _ -> nil
     end
+  end
+end
+
+## `r`, closing `held` first when it is an error.
+def guard[T](r: Result[T], held: List[Tensor.Tensor]) -> Result[T]
+  case r
+    ok(v) -> ok(v)
+    error(e) ->
+      close(held)
+      error(e)
   end
 end

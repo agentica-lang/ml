@@ -20,24 +20,21 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import KvDecoder from "kv_decoder"
 import Qwen3_5 from "qwen3_5"
-import Sample from "sample"
 import Stepping from "stepping"
 
-## A model and the compiled steps it has run (on `Ggml`), which every sequence of the model shares: the fields of a
-## `KvDecoder.Core` (see there), which `core` makes of it.
-struct Generator
-  model: Qwen3_5.Qwen3_5
-  plans: Channel[Stepping.Plans]
-  ## How many ids a step may answer: the ids from `usable` to the end of the vocabulary get no chance (a logit of
-  ## `Nn.MASKED`). The embedding of Qwen3.5 has 248,320 rows and its tokenizer 248,070 tokens: with the tokenizer's
-  ## count here (`tok.pieces.size`) the sampler cannot give an id that `Bpe.decode` rejects. `vocab_size` (the default
-  ## of `open`) is no mask, as in Hugging Face.
-  usable: Int
-  ## Every step reads the whole capacity of the cache, not only the rows in use: `false` from `open`.
-  whole: Bool
-  ## See `KvDecoder.Core`.
-  switches: KvDecoder.Switches
-end
+export KvDecoder.compiles
+export KvDecoder.close
+export KvDecoder.start
+export KvDecoder.step
+export KvDecoder.step_logits
+export KvDecoder.step_top
+export KvDecoder.finish
+export KvDecoder.generate
+
+## A `Generator` is the `KvDecoder.Core` of a `Qwen3_5`, with the functions above from `kv_decoder.agc`: `step_top`
+## takes a `k` of at most the usable ids, `start(sight)` is the cache of a prompt with images and `generate` takes the
+## `sight` too. Call `close` before `Qwen3_5.close_model(g.model)`.
+type Generator = KvDecoder.Core[Qwen3_5.Qwen3_5]
 
 ## The keys and values of the full-attention layers (in the order of the layers) and the two states of each
 ## linear-attention layer (the convolution's rows, then the recurrent state).
@@ -45,62 +42,10 @@ type Cache = KvDecoder.Cache
 
 type Scored = KvDecoder.Scored
 
-## The generator of `m`. `usable` is how many ids it may answer (see `Generator.usable`); the whole vocabulary when
-## it is 0.
-def open(m: Qwen3_5.Qwen3_5, usable: Int = 0) -> Result[Generator]
-  c = try KvDecoder.open(m, stepper(m), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches))
-end
-
-## How many steps `g` has compiled: a shape it has seen compiles no more.
-def compiles(g: Generator) -> Int = KvDecoder.compiles(core(g))
-
-## Ends the pins of the compiled steps of `g`, which a later call compiles again. Call it before
-## `Qwen3_5.close_model(g.model)`.
-def close(g: Generator) -> Void
-  KvDecoder.close(core(g))
-end
-
-## The empty cache, or with `sight` the one of a prompt with images (`KvDecoder.start`): the ids of the prompt hold an
-## image token for each row of `sight.features`, where `Mrope.layout` says.
-def start(sight: Optional[KvDecoder.Sight] = none) -> Cache = KvDecoder.start(sight)
-
-## Feeds `ids` after the tokens of `cache`: a prompt of any length when the cache is empty (its images come from
-## `start(sight)`), one id after that. The cache that `step` takes is dead afterwards, even when the step fails
-## (`KvDecoder.step`).
-def step(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Picked[Cache]]
-  KvDecoder.step(core(g), cache, ids)
-end
-
-## `step` with the logits of the last token fed, `[vocab_size]`, in place of the choice.
-def step_logits(g: Generator, cache: Cache, ids: List[Int]) -> Result[Scored]
-  KvDecoder.step_logits(core(g), cache, ids)
-end
-
-## `step_logits` for the `k` largest logits only: their ids and values, largest first, and the cache
-## (`KvDecoder.step_top`). `k` is at most the usable ids.
-def step_top(g: Generator, cache: Cache, ids: List[Int], k: Int) -> Result[Stepping.Candidates[Cache]]
-  KvDecoder.step_top(core(g), cache, ids, k)
-end
-
-## Ends a sequence: closes the tensors of `cache`.
-def finish(cache: Cache) -> Void
-  KvDecoder.finish(cache)
-end
-
-## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id (`stop`, such as `<|im_end|>`),
-## greedy or sampled (`Stepping.generate`). The prompt and the new ids must fit `max_position_embeddings`. `sight` is
-## the images of the prompt.
-def generate(
-  g: Generator,
-  ids: List[Int],
-  max_new: Int,
-  stop: List[Int] = [],
-  sampling: Optional[Sample.Sampling] = none,
-  sight: Optional[KvDecoder.Sight] = none,
-) -> Result[List[Int]]
-  KvDecoder.generate(core(g), ids, max_new, stop, sampling, sight)
-end
+## The generator of `m`. `usable` is how many ids it may answer (see `KvDecoder.Core.usable`); the whole vocabulary when
+## it is 0. The embedding of Qwen3.5 has 248,320 rows and its tokenizer 248,070 tokens: pass `tok.pieces.size` to keep the
+## sampler to ids that `Bpe.decode` accepts.
+def open(m: Qwen3_5.Qwen3_5, usable: Int = 0) -> Result[Generator] = KvDecoder.open(m, stepper(m), usable)
 
 private
 
@@ -125,17 +70,6 @@ def axis_masks(m: Qwen3_5.Qwen3_5, req: KvDecoder.Request, h: Tensor.Tensor) -> 
   end
 
   error("a prompt with images needs a layer with full attention")
-end
-
-def core(g: Generator) -> KvDecoder.Core[Qwen3_5.Qwen3_5]
-  KvDecoder.Core(
-    model: g.model,
-    stepper: stepper(g.model),
-    plans: g.plans,
-    usable: g.usable,
-    whole: g.whole,
-    switches: g.switches,
-  )
 end
 
 ## The kinds of layer of a model: how many are full attention and how many linear.
