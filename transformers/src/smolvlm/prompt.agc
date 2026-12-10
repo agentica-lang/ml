@@ -7,7 +7,7 @@
 ##
 ## `Vision.idefics3_tiles` (`vision/`) splits an image and gives the rows and columns of the grid.
 
-import Source from "tokenizer/source"
+import Source from "../tokenizer/source"
 
 ## The rows and the columns of `<row_r_col_c>` tokens that the tokenizer has.
 ROW_COLS = 6

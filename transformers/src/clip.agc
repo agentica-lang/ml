@@ -16,7 +16,7 @@ import Sentence from "sentence"
 import Source from "tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 
 ## The fields of the `text_config` of `config.json` that the model reads.
 struct TextConfig

@@ -3,10 +3,10 @@
 ## `Qwen3.open`, and the logits of every position of two rows match what Hugging Face's `LlamaForCausalLM` gave, on the
 ## reference and on ggml (CPU). Run from `transformers/`.
 
-import GenerateLlama from "../src/generate_llama"
+import GenerateLlama from "../src/generate/llama"
 import Llama from "../src/llama"
 import Qwen3 from "../src/qwen3"
-import Speculative from "../src/speculative"
+import Speculative from "../src/decode/speculative"
 import Write from "pkg/hub/safetensors_write"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

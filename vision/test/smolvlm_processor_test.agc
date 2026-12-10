@@ -7,7 +7,7 @@
 ## `vision/`.
 
 import Image from "pkg/image/image"
-import SmolVlmPrompt from "pkg/transformers/smolvlm_prompt"
+import SmolVlmPrompt from "pkg/transformers/smolvlm/prompt"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"

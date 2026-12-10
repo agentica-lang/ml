@@ -1,9 +1,9 @@
-## The loop of `src/decode_lane.agc` over a fake device that logs what it is asked: the ids reach the sink in order,
+## The loop of `src/decode/lane.agc` over a fake device that logs what it is asked: the ids reach the sink in order,
 ## every head and carry the device made is freed once, a step that does not start ends the decode with the ids before
 ## it, a run or a read that fails ends it with the message of the device, a stop id with steps already started after it
 ## throws them away, and a sink that says stop cancels it.
 
-import DecodeLane from "../src/decode_lane"
+import DecodeLane from "../src/decode/lane"
 
 USABLE = 11
 

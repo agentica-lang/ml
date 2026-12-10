@@ -7,7 +7,7 @@
 ## (`fixtures/qwen4_35b_a3b_config.json`) read as the models they describe. Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Generate from "../src/generate_qwen4_exp"
+import Generate from "../src/generate/qwen4_exp"
 import Qwen4Exp from "../src/qwen4_exp"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

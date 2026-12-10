@@ -196,7 +196,7 @@ no value goes through a list. The file is written as `path.part` and renamed
 when whole (and removed when the rename fails). `Gguf.gguf_name` is the other
 way of `Gguf.shard`'s name map; its layer is a number with no sign and no
 leading zero.
-`transformers/src/qwen3_gguf.agc` and `transformers/tools/to_gguf.agc` use it to
+`transformers/src/qwen3/gguf.agc` and `transformers/tools/to_gguf.agc` use it to
 write a Qwen3 folder: against llama.cpp's own converter, the F16 and F32 files
 of Qwen3-0.6B have every shared key-value and all 310 tensors byte for byte
 (llama.cpp also writes `output.weight`, a copy of the table, and a few

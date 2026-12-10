@@ -1,4 +1,4 @@
-## Checks greedy generation with the hybrid cache (`generate_lfm3.agc`) against the official `generate`
+## Checks greedy generation with the hybrid cache (`generate/lfm3.agc`) against the official `generate`
 ## (`test/generate_lfm3_check_golden.py`, which says how to run it) on `LiquidAI/LFM3-1.7B` on ggml: the 24 ids it adds to
 ## each prompt must be the same (two prompts are over the sliding window of 256, and the last decodes in a cache of 1024
 ## rows and reads 768), the largest gap of a logit at the five ids the official code found largest is printed, and the
@@ -11,7 +11,7 @@
 ## `WEIGHTS=f16` is what a 12 GB machine runs (3.4 GB; see `tools/lfm3_check.agc`). `VULKAN_FP16=0` is the
 ## default of the check. On a shared machine run it as `flock LOCK systemd-run --user --scope -q -p MemoryMax=5G agentica ...`.
 
-import Generate from "../src/generate_lfm3"
+import Generate from "../src/generate/lfm3"
 import Lfm3 from "../src/lfm3"
 import Load from "pkg/hub/load"
 import Source from "../src/tokenizer/source"

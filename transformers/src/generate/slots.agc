@@ -12,12 +12,12 @@ import Nn from "pkg/nn/nn"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Feed from "feed"
-import KvDecoder from "kv_decoder"
-import Lift from "lift"
-import Qwen3 from "qwen3"
-import Qwen3Batch from "qwen3_batch"
-import Stepping from "stepping"
+import Feed from "../feed"
+import KvDecoder from "../kv_decoder"
+import Lift from "../lift"
+import Qwen3 from "../qwen3"
+import Qwen3Batch from "../qwen3/batch"
+import Stepping from "../decode/stepping"
 
 ## The widest batch a step runs on any backend: one graph over at most this many rows, on XLA (ml#558).
 MAX_BATCH = 64

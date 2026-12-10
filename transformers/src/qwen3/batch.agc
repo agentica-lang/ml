@@ -2,16 +2,16 @@
 ## `batched` (the rows of a batch step, each at its own position over its own cache) with `batch_of_rows`, which makes
 ## the rows one batch, `batch_in_place` (the rows write their caches in place), `paged_batch_over` (the rows read and
 ## write a pool), `slot_batch` and `slot_lane_batch` (the rows are slots), and `batch_head`, the picks of a last
-## hidden. `generate_batch.agc`, `generate_slots.agc` and `generate_slot_lane.agc` trace them and run them. The pieces
+## hidden. `generate/batch.agc`, `generate/slots.agc` and `generate/slot_lane.agc` trace them and run them. The pieces
 ## they compose (`batch_start`, `batch_layer`, `batch_heads`, `batch_rest`, `batch_pick_vector` and the rest) are
 ## private.
 
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
-import Feed from "feed"
-import KvDecoder from "kv_decoder"
-import Qwen3 from "qwen3"
+import Feed from "../feed"
+import KvDecoder from "../kv_decoder"
+import Qwen3 from "../qwen3"
 
 ## The traced step of `step_slots` over `xs` (the inputs `GenerateSlots` makes, then the slots' keys and values per
 ## layer): one forward over the rows, each layer writing the rows' keys and values into the slots (`Tensor.slot_rows`)

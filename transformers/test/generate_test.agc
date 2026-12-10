@@ -7,7 +7,7 @@
 
 import Feed from "../src/feed"
 import Generate from "../src/generate"
-import Stepping from "../src/stepping"
+import Stepping from "../src/decode/stepping"
 import Load from "pkg/hub/load"
 import Ggml from "pkg/tensor/ggml"
 import GgmlRaw from "pkg/tensor/ggml/native"
@@ -19,7 +19,7 @@ import Padded from "pkg/nn/kv"
 import Placement from "../src/placement"
 import Qwen3 from "../src/qwen3"
 import S from "support"
-import Speculative from "../src/speculative"
+import Speculative from "../src/decode/speculative"
 import Sample from "../src/sample"
 import Serving from "../src/serving"
 import StablehloAudit from "pkg/tensor/stablehlo/audit"
@@ -1922,7 +1922,7 @@ def test_a_wide_top_k_draws_on_the_host() -> Result[Void]
   Test.error?(Stepping.generate(d, [1, 2], 3, [], some(Sample.Sampling(seed: 1))))
 end
 
-## On XLA `generate` runs the scheduler of `decode_core.agc` (ml#493): the next step starts from the id still on the device. The
+## On XLA `generate` runs the scheduler of `decode/core.agc` (ml#493): the next step starts from the id still on the device. The
 ## ids, greedy and drawn in the graph, are those of the loop that waits for each id, a stop id ends the answer where it
 ## does there (the step after it is thrown away), and `max_new` starts no step past it.
 def test_an_xla_generate_one_step_behind_gives_the_ids_of_the_waiting_loop() -> Result[Void]

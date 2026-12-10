@@ -7,7 +7,7 @@
 
 import Lift from "../src/lift"
 import Load from "pkg/hub/load"
-import Qwen3_5Vision from "../src/qwen3_5_vision"
+import Qwen3_5Vision from "../src/qwen3_5/vision"
 import Source from "../src/tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 

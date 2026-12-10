@@ -4,10 +4,10 @@
 ## F32 cache with finite values only: it makes no half tensor from a host list, and lowers `where` as a product. Run
 ## from `transformers/`.
 
-import KvCache from "../src/kv_cache"
+import KvCache from "../src/decode/kv_cache"
 import Padded from "pkg/nn/kv"
 import S from "support"
-import Stepping from "../src/stepping"
+import Stepping from "../src/decode/stepping"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 

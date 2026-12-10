@@ -1,9 +1,9 @@
-## The decode scheduler (`src/decode_core.agc`) over a fake device: fixed event scripts for its main paths, and random runs
+## The decode scheduler (`src/decode/core.agc`) over a fake device: fixed event scripts for its main paths, and random runs
 ## that check its invariants after every event (the list at the top of the module): ids in order, no buffer used after
 ## its free or freed while an action still uses it, the depth respected, nothing left live at `Close`, and the same
 ## outcome for a replay of the same events (no hidden state).
 
-import DecodeCore from "../src/decode_core"
+import DecodeCore from "../src/decode/core"
 
 USABLE = 11
 ROWS = 3

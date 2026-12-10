@@ -2,14 +2,14 @@
 ## with `Generate.generate` across Reference, ggml, and XLA. Run from `transformers/`.
 
 import Generate from "../src/generate"
-import KvCache from "../src/kv_cache"
+import KvCache from "../src/decode/kv_cache"
 import KvDecoder from "../src/kv_decoder"
 import Padded from "pkg/nn/kv"
 import Qwen3 from "../src/qwen3"
 import S from "support"
 import SpecPolicy from "../src/spec_policy"
-import Speculative from "../src/speculative"
-import Stepping from "../src/stepping"
+import Speculative from "../src/decode/speculative"
+import Stepping from "../src/decode/stepping"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
 

@@ -7,12 +7,12 @@ for a fine-tune with `train/`. Qwen3.5 (text only) has its forward, its
 tokenizer, its chat template and generation (ml#150); its vision tower runs too (ml#151, below).
 Granite MoE (`granitemoe`) has its forward and generation (ml#274).
 LFM3 (`lfm3`) has its forward, its tokenizer, its chat template and generation (ml#275).
-Llama (`src/llama.agc`, `src/llama_gguf.agc`, `src/generate_llama.agc`) has its forward (safetensors and GGUF),
+Llama (`src/llama.agc`, `src/llama/gguf.agc`, `src/generate/llama.agc`) has its forward (safetensors and GGUF),
 its Llama 3.x chat template, and KV-cached generation (ml#303).
-Qwen4-Exp (`src/qwen4_exp.agc`, `src/qwen4_gguf.agc`, `src/generate_qwen4_exp.agc`, the text model of
+Qwen4-Exp (`src/qwen4_exp.agc`, `src/qwen4/gguf.agc`, `src/generate/qwen4_exp.agc`, the text model of
 Qwen3.8-Flash-Next and Qwen4 MoE, from safetensors or GGUF) has its forward and generation with a cache (ml#436, ml#576).
-Its config and model types (`Text`, `Qwen4Exp`, `Layer`, `PleTable`, ...) are `src/qwen4_types.agc`, which `qwen4_exp.agc` re-exports.
-The weight loading (the 13 `build_*` both loaders share, and the safetensors layer readers `layer`, `sf_hyper` and the private `sf_*` helpers) is `src/qwen4_load.agc`: `qwen4_gguf.agc` imports it, and `qwen4_exp.agc` re-exports the 13 `build_*` and calls `layer` and `sf_hyper`.
+Its config and model types (`Text`, `Qwen4Exp`, `Layer`, `PleTable`, ...) are `src/qwen4/types.agc`, which `qwen4_exp.agc` re-exports.
+The weight loading (the 13 `build_*` both loaders share, and the safetensors layer readers `layer`, `sf_hyper` and the private `sf_*` helpers) is `src/qwen4/load.agc`: `qwen4/gguf.agc` imports it, and `qwen4_exp.agc` re-exports the 13 `build_*` and calls `layer` and `sf_hyper`.
 
 The model files share `src/forward.agc`: `run` and `logits` of Qwen3, Llama, Granite MoE, LFM3 and Qwen3.5, and the ids of Qwen4-Exp's `run`, call it, so the checks of the rows and of the ids tensor (no batch, no token, `max_position_embeddings`) have one home.
 
@@ -20,26 +20,26 @@ The model files share `src/forward.agc`: `run` and `logits` of Qwen3, Llama, Gra
 
 `kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/src/kv.agc`; each model keeps its
 own forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
-`generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper`
+`generate/granite_moe.agc`, `generate/lfm3.agc`, `generate/qwen35.agc`, `src/generate/llama.agc`) give it a `Stepper`
 (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their `stepped` and
 `layer`. The `Generator` of every model but Qwen3 is the `KvDecoder.Core` of its model (`type Generator =
 KvDecoder.Core[Model]`), and the files re-export `step`, `step_logits`, `step_top`, `generate` and the rest
 from `KvDecoder` (only Llama's has `step_picks` and `rollback`); Qwen3's `Generator` stays its own struct in
 `generate.agc`, the facade of what is below. The cache of one sequence (`Cache`), the rules over it
-and its growth and rollback are `kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls
-(`attend_cached`) are `kv_attend.agc`; the step over a contiguous cache (`advance`, the compiled or eager graph of one
-step) and the `step*` functions are `kv_step.agc`; the decode lanes are `kv_lane.agc`; the paged pool and its steps are
-`kv_paged.agc`; `KvDecoder` re-exports them all and keeps its entry points (`open`, `close`, `generate`, `decoder`) and
+and its growth and rollback are `decode/kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls
+(`attend_cached`) are `decode/kv_attend.agc`; the step over a contiguous cache (`advance`, the compiled or eager graph of one
+step) and the `step*` functions are `decode/kv_step.agc`; the decode lanes are `decode/kv_lane.agc`; the paged pool and its steps are
+`decode/kv_paged.agc`; `KvDecoder` re-exports them all and keeps its entry points (`open`, `close`, `generate`, `decoder`) and
 the switches and counters.
 The batched forwards of Qwen3 (`batched`, `batch_head`, `batch_in_place`, `paged_batch_over`, `slot_batch`,
-`slot_lane_batch` and `batch_of_rows`) are `qwen3_batch.agc`, which `generate_batch.agc`, `generate_slots.agc` and
-`generate_slot_lane.agc` call.
+`slot_lane_batch` and `batch_of_rows`) are `qwen3/batch.agc`, which `generate/batch.agc`, `generate/slots.agc` and
+`generate/slot_lane.agc` call.
 The slot cache on XLA (`Slots`, `open_slots`, `fill_slot`, `step_slots`, `slot_cache`, `close_slots`) and
-`prefill_slots` are `generate_slots.agc`, and the slot lane (`slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`,
-`slot_lane_close`) is `generate_slot_lane.agc`; `generate.agc` re-exports or wraps them with `core`.
+`prefill_slots` are `generate/slots.agc`, and the slot lane (`slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`,
+`slot_lane_close`) is `generate/slot_lane.agc`; `generate.agc` re-exports or wraps them with `core`.
 The batch step and the paged batch step (`step_batch`, `step_pair`, `step_batch_paged`, `batch_width`, `pairable`) are
-`generate_batch.agc`, which `generate.agc` re-exports or wraps with `core`.
-The warm-up (`precompile_*`, `shape_plans?`, `fed_spec`, `kv_specs`) is `generate_warm.agc`, likewise. What is left in
+`generate/batch.agc`, which `generate.agc` re-exports or wraps with `core`.
+The warm-up (`precompile_*`, `shape_plans?`, `fed_spec`, `kv_specs`, `headed`, `splits_of`) is `generate/warm.agc`, likewise. What is left in
 `generate.agc` is the `Generator` of Qwen3 and its `open`, `close` and `core`, one-line wrappers of `KvDecoder` (`step`,
 `step_logits`, `step_top`, `step_sampled`, `lane_*`, `step_paged*`, `rollback`, `generate`, `generate_speculative`,
 `generate_drafted`) and of the modules above, and `stepper`, `stepped` and `layer`, the graph of one step.
@@ -62,7 +62,7 @@ ends the compiled steps, before `Qwen3.close_model`. `Generate.open(m, usable = 
 (below, "The ids the tokenizer cannot decode"): the embedding of Qwen3 has 151,936 rows and its tokenizer 151,669
 tokens, so a caller with a tokenizer opens with `tok.pieces.size` and the sampler never gives an id that `Bpe.decode`
 rejects. The default 0 is no mask, as in Hugging Face. `Generate.open(m, usable, kv)` takes a `Placement.Kv`
-(`placement.agc`): with `Host`, `hosted` of `kv_step.agc` copies the keys and values that a compiled step gives on a Vulkan
+(`placement.agc`): with `Host`, `hosted` of `decode/kv_step.agc` copies the keys and values that a compiled step gives on a Vulkan
 device to `Ggml(Cpu)` and closes the old ones (the next steps write in place into the host tensors, and the scheduler
 runs the attention on the CPU, as a node that reads host memory does); `Device`, the default, leaves them where the step
 made them. Only the step of the prompt copies: it makes the whole cache on the card, at the capacity of the prompt, so
@@ -221,7 +221,7 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
 - `layers_on_device: n` (ml#310) loads the blocks from the `n`th on with the backend `Ggml(Cpu)` when the model is on a
   Vulkan device (`layer_backend` of `placement.agc`, which also has `placement`: the sides of the table and the head);
   nothing else changes in the model. The traced step reads those weights as constants on the CPU, the graph is mixed (`tensor/DESIGN.md` §7) and the keys and values that a CPU block makes are `Ggml(Cpu)`
-  tensors, which the next step takes as inputs and writes in place: `kv_decoder.agc` has no placement code (the placement of a step's cache is `hosted` in `kv_step.agc`). The
+  tensors, which the next step takes as inputs and writes in place: `kv_decoder.agc` has no placement code (the placement of a step's cache is `hosted` in `decode/kv_step.agc`). The
   first `n` blocks stay on the device. With `n` below the number of blocks the embedding table is on the CPU, as in
   llama.cpp's `-ngl`, and from one block on the device the head and the final norm are on the device (ml#320, ml#327):
   llama.cpp's rule is `i_gpu_start = n_layer + 1 - ngl` with the output layer as layer `n_layer`, so the output layer
@@ -233,7 +233,7 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   all three are on the CPU. The ids and `KvDecoder`'s inputs stay on the backend the model was opened on
   (`Qwen3.device`, `Stepper.backend`), because the first input of a trace is its backend. `n` of every block, or
   `none`, is every tensor on the device and the graph of every step is the plain one.
-- `qwen3_moe` (`Qwen3Moe`, `qwen3_moe.agc`): the Qwen3 block with a `Feed.Sparse` in the layers where `Qwen3.sparse?`
+- `qwen3_moe` (`Qwen3Moe`, `qwen3/moe.agc`): the Qwen3 block with a `Feed.Sparse` in the layers where `Qwen3.sparse?`
   says so, Hugging Face's rule (not in `mlp_only_layers`, `num_experts > 0`, `(layer + 1) % decoder_sparse_step == 0`),
   and a `Feed.Dense` of `intermediate_size` in the others. The six config fields are defaulted fields of `Qwen3.Config`
   (a dense config decodes as before). `Qwen3Moe.experts` reads `mlp.gate.weight` `[experts, width]` as the `Moe` router
@@ -263,7 +263,7 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
   `Qwen3.routed(m, ids)` is the routing diagnostic of ml#631: one forward over `ids` that stops after the last block and
   returns, for each sparse layer, the `top_k` experts of each token (read from `Moe.routed`, the router of the layer on
   its normalized input), on any backend that runs the model; `Generate` and `logits` never call it, so a run that does not
-  ask pays nothing. `RoutingSkew` (`routing_skew.agc`, pure) counts the uses and summarizes them, and
+  ask pays nothing. `RoutingSkew` (`qwen3/routing_skew.agc`, pure) counts the uses and summarizes them, and
   `tools/routing_skew.agc` reads a prompt file (`domain`, a tab, the text) and prints the summary. The baseline is random
   routing of the same number of tokens, not `k / E`: a finite sample of flat routing already puts more than `k / E` of
   the lookups on its most used experts. The hit rate that counts is that of a hot set chosen on the other domains. The
@@ -310,7 +310,7 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
 official `Qwen/Qwen3.5-*` repository: `config.json` and `model.safetensors` or
 its `.index.json`), `Qwen3_5.run(m, rows, last)`, `Qwen3_5.logits(m, ids, last)`
 and `Qwen3_5.close_model(m)`. The forward is over whole sequences, with no
-cache; generation is `generate_qwen35.agc` (below).
+cache; generation is `generate/qwen35.agc` (below).
 
 - `config.json` is nested: the text model is `text_config` (`model_type`
   `qwen3_5_text`), the file is `qwen3_5`. The vision tower (`model.visual.*`)
@@ -343,7 +343,7 @@ cache; generation is `generate_qwen35.agc` (below).
 
 ### Qwen3.5 vision
 
-`qwen3_5_vision.agc`: `Qwen3_5Vision.open(dir, backend)` reads the tower `model.visual.*` of the same checkpoint (the
+`qwen3_5/vision.agc`: `Qwen3_5Vision.open(dir, backend)` reads the tower `model.visual.*` of the same checkpoint (the
 other tensors are not opened) and `Qwen3_5Vision.encode(m, patches, height, width)` gives the features of one image,
 which the text model reads at the image tokens (the wiring is the next step of ml#151); `close_model` frees the weights.
 
@@ -378,8 +378,8 @@ which the text model reads at the image tokens (the wiring is the next step of m
 
 ### Qwen3.5 images in the text model
 
-The features of `Qwen3_5Vision.encode` reach the text model at the image tokens (`generate_qwen35.agc`,
-`kv_decoder.agc`, `mrope.agc`). The chat wiring is a composition of small calls, with no one function that does it all
+The features of `Qwen3_5Vision.encode` reach the text model at the image tokens (`generate/qwen35.agc`,
+`kv_decoder.agc`, `qwen3_5/mrope.agc`). The chat wiring is a composition of small calls, with no one function that does it all
 (YAGNI): `Chat.IMAGE` is the text the template writes for an image (`<|vision_start|><|image_pad|><|vision_end|>`, in a
 user or assistant message, refused in a system one: its template cannot show images there). It is only text, so a
 `content` that holds it has an image, whoever wrote it, and the `qwen2` and `qwen3` templates, which have no images,
@@ -425,12 +425,12 @@ tower is closed before the text model opens, so the two never share the memory.
 
 ### Qwen3.5 generation
 
-`generate_qwen35.agc` gives `kv_decoder.agc` Qwen3.5's layer with a hybrid cache: its `Stepper` has `layers` (the
+`generate/qwen35.agc` gives `kv_decoder.agc` Qwen3.5's layer with a hybrid cache: its `Stepper` has `layers` (the
 full-attention ones), `states` (two tensors for each linear layer) and `taps` (`linear_conv_kernel_dim`: a prompt is
 given the `Delta.Padding` of the linear layers), and the file keeps its `Generator`, its `stepped` and its `layer`. The
 write-then-attend of a full layer (the new rows into the cache, in place or by `Padded.written`, then the attention over
-the first `reach` rows) is `KvDecoder.attend_cached`, the same call in `generate.agc`, `generate_granite_moe.agc`,
-`generate_lfm3.agc` and here. What does not depend on the model is in `kv_decoder.agc` and `stepping.agc` (`Plans` with
+the first `reach` rows) is `KvDecoder.attend_cached`, the same call in `generate.agc`, `generate/granite_moe.agc`,
+`generate/lfm3.agc` and here. What does not depend on the model is in `kv_decoder.agc` and `decode/stepping.agc` (`Plans` with
 `reaches` and `planned`, `Head` with `picked`, `chosen` and `ranked`, `inputs`, `check_ids`, `in_place?`, `usable_ids`,
 `cached`, `widened` and `masked`, and `Stepping.generate`, the loop of `generate`: greedy or sampled, stop ids, the
 checks of `max_new` and the positions). `open(m, usable = 0)`, `step`, `step_logits`, `step_top`, `generate`, `finish`,
@@ -502,7 +502,7 @@ contains special-token text. The `tokenizer.json` of Qwen2.5 writes a merge as `
 `granite_moe.agc`: `GraniteMoe.open(dir, backend, weights = F32)` (the folder of an official
 `ibm-granite/granite-3.*-a*-instruct` repository: `config.json` and `model.safetensors` or its `.index.json`),
 `GraniteMoe.run(m, rows, last)`, `GraniteMoe.logits(m, ids, last)` and `GraniteMoe.close_model(m)`. The forward is over
-whole sequences, with no cache; generation is `generate_granite_moe.agc` (below).
+whole sequences, with no cache; generation is `generate/granite_moe.agc` (below).
 
 - A layer is `Nn.Attention` (GQA, `Rope(base: rope_theta)`, no norms on the heads, no biases) and `Moe.Moe`
   (`nn/DESIGN.md`), under pre-norm RMS norms. `block_sparse_moe.router.layer.weight`, `input_linear.weight` (`[experts,
@@ -519,7 +519,7 @@ whole sequences, with no cache; generation is `generate_granite_moe.agc` (below)
 
 ### Granite MoE generation
 
-`generate_granite_moe.agc` gives `kv_decoder.agc` Granite's layer: the API, the compiled steps, the padded prompt, the
+`generate/granite_moe.agc` gives `kv_decoder.agc` Granite's layer: the API, the compiled steps, the padded prompt, the
 `usable` mask and the pick in the graph are those of [Qwen3.5 generation](#qwen35-generation) and
 `Generate`. The cache is the keys and values of every layer, `[1, kv_heads, rows, head_dim]`, padded to a capacity, in
 `F32` with no option: an `F16` cache moved the logits by up to 0.19, more than the gap of some greedy choices. A
@@ -531,7 +531,7 @@ prompt's padding rows go through the router and the experts too, which changes n
 `lfm3.agc`: `Lfm3.open(dir, backend, weights = F32)` (the folder of an official `LiquidAI/LFM3-*` repository: `config.json`
 and `model.safetensors` or its `.index.json`; `weights` is `F32` or, on ggml, `F16`), `Lfm3.run(m, rows, last)`,
 `Lfm3.logits(m, ids, last)` and `Lfm3.close_model(m)`. The forward is over whole sequences, with no cache; generation is
-`generate_lfm3.agc` (below).
+`generate/lfm3.agc` (below).
 
 - A layer is a mixer by `layer_types`: `ShortConv` (`nn/DESIGN.md`) for `conv`, and `Nn.Attention` for `full_attention`
   and `sliding_attention`, each followed by the SwiGLU MLP (`w1` the gate, `w3` the value, `w2` the output). Both branches
@@ -565,7 +565,7 @@ and `model.safetensors` or its `.index.json`; `weights` is `F32` or, on ggml, `F
 
 ### LFM3 generation
 
-`generate_lfm3.agc` gives `kv_decoder.agc` LFM3's layer: the API, the compiled steps, the padded prompt, the `usable` mask
+`generate/lfm3.agc` gives `kv_decoder.agc` LFM3's layer: the API, the compiled steps, the padded prompt, the `usable` mask
 and the pick in the graph are those of [Qwen3.5 generation](#qwen35-generation) and Qwen3. The decoder learned two things
 for it, both off for the models without them: a `Stepper` may have `states` (tensors of a size that does not depend on the
 length, new at every step, kept in `Cache.states`) and `taps` (a prompt is then given the `Delta.Padding` of the
@@ -594,14 +594,14 @@ convolutions, as in Qwen3.5, so the padding rows leave the state as the real row
   prompt leaves a cache of 1024 rows that a decode step reads 768 of (`Padded.reach`), the only test of a `reach` below the
   capacity: the tiny test has at most 32 rows, where they are equal. The largest gap of a logit at the five ids the
   official code found largest is 3.6e-3 on CPU with the `F16` cache and 2.9e-5 with an `F32` cache (the cache line of
-  `generate_lfm3.agc` changed for the run, not kept): the `F16` cache is the whole gap, `F16` weights are not. Peak 4.0 GB
+  `generate/lfm3.agc` changed for the run, not kept): the `F16` cache is the whole gap, `F16` weights are not. Peak 4.0 GB
   on CPU at 601 tokens, nothing longer measured. `tools/bench_lfm3.agc` is the timing row of `benchmarks/README.md`.
 
 ## Llama
 
 `src/llama.agc`: `Llama.open(dir, backend, weights = F32, layers_on_device = none)` (`config.json` and
 `model.safetensors` or its `.index.json`), `Llama.run(m, rows, last)`, `Llama.logits(m, ids, last)`,
-`Llama.close_model(m)`, and `Llama.weights` / `Llama.with_weights`. `src/llama_gguf.agc`: `LlamaGguf.open(path,
+`Llama.close_model(m)`, and `Llama.weights` / `Llama.with_weights`. `src/llama/gguf.agc`: `LlamaGguf.open(path,
 backend, weights = F32, layers_on_device = none)` loads the same `Llama.Llama` from a GGUF file (`general.architecture:
 "llama"`), parsing `llama.*` metadata (`block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`,
 optional `attention.head_count_kv` / `attention.key_length` / `attention.value_length`, `context_length`,
@@ -613,7 +613,7 @@ a `llama3` model has `rope_freqs.weight`, which divides each frequency, in place
 
 - `Llama.rope_of` supports unscaled (`none` / `"default"`) and `"llama3"` scaled rotary inverse frequencies
   (`factor`, `low_freq_factor`, `high_freq_factor`, `original_max_position_embeddings`).
-- `src/generate_llama.agc`: `GenerateLlama.open(m, usable = 0, kv = Device)` wraps `KvDecoder` for `Llama.Llama`
+- `src/generate/llama.agc`: `GenerateLlama.open(m, usable = 0, kv = Device)` wraps `KvDecoder` for `Llama.Llama`
   (`start`, `step`, `step_logits`, `step_top`, `step_picks`, `rollback`, `finish`, `generate`, `generate_speculative`,
   `close`).
 - `Chat.apply("llama", ...)` formats Llama 3.x prompts (`<|begin_of_text|>`,
@@ -623,7 +623,7 @@ a `llama3` model has `rope_freqs.weight`, which divides each frequency, in place
 
 ## SmolVLM
 
-`smolvlm_vision.agc` (ml#84, the first slice): the vision tower and the connector of SmolVLM
+`smolvlm/vision.agc` (ml#84, the first slice): the vision tower and the connector of SmolVLM
 (`Idefics3ForConditionalGeneration`, `HuggingFaceTB/SmolVLM-256M-Instruct`), `SmolVlmVision.open(dir, backend)` and
 `encode(v, tiles)`. A tile is `[3, 512, 512]` (or `[n, 3, 512, 512]`) as the image processor makes it (rescaled by
 1/255, mean and std 0.5: `Vision.to_tensor` and `Vision.normalize`), and the result is `[n, 64, 576]`: the rows of
@@ -633,7 +633,7 @@ are a non-goal until the processor slice. Only the 256M and 500M models (a side 
 4) are checked against Hugging Face; another size is read, not tested. The tower and the text model are not in one
 file: the text side (a Llama), the splice, the processor and the chat template are the next slices of ml#84.
 
-- `smolvlm_prompt.agc` and `Vision.idefics3_tiling`/`idefics3_tiles` (the processor slice): the image side of
+- `smolvlm/prompt.agc` and `Vision.idefics3_tiling`/`idefics3_tiles` (the processor slice): the image side of
   `Idefics3Processor` with the settings of SmolVLM (a longest edge of 2048, tiles of 512). The tiling is Hugging Face's
   own arithmetic (`resize` to a longest edge of 2048, even sides, then `resize_for_vision_encoder` to multiples of
   512 and `split_images`), in Python's floats; the tiles are the crops row by row and the global image, the grid
@@ -698,7 +698,7 @@ Bert.forward(m, ids, type_ids, mask)   [batch, seq] tensors: I32, I32, F32 (1.0 
   is public. Both take `Nn.padding_bias`, and `embed` pools and normalizes
   in the same graph as the encoder.
 - `Bert.weights`, `with_weights` and `pooled` follow the same shape
-  (`named.agc` holds the code the two share). The layer norms are named
+  (`checkpoint/named.agc` holds the code the two share). The layer norms are named
   `weight` and `bias` also for a file with `gamma` and `beta`, and the
   pooler is among the weights, with no gradient under a mean pooling.
 - `DistilBert.weights` and `with_weights` name the weights as the checkpoint
@@ -727,7 +727,7 @@ Bert.forward(m, ids, type_ids, mask)   [batch, seq] tensors: I32, I32, F32 (1.0 
 
 ## Qwen3 as a GGUF
 
-`qwen3_gguf.agc` writes a model folder as a GGUF with the writer of `hub/`
+`qwen3/gguf.agc` writes a model folder as a GGUF with the writer of `hub/`
 (`hub/DESIGN.md`, "Writing"): the config as llama.cpp's `qwen3.*` keys, the
 tokenizer as `tokenizer.ggml.*` (tokens by id with the types of llama.cpp's
 converter, padding ids up to `vocab_size`, the merges by rank), the eos, bos
@@ -955,15 +955,15 @@ node A/B with `bench_qwen` `SAMPLE=1` measures it). A window over
 K]`. `AGENTICA_ML_HOST_DRAW=1` draws on the host instead.
 
 On XLA, one device or a group (`--split`), `generate` keeps steps in flight (ml#493, `KvDecoder.lane`,
-`Stepping.generate_lane`). `src/decode_core.agc` is the scheduler, a function
+`Stepping.generate_lane`). `src/decode/core.agc` is the scheduler, a function
 `step(state, event) -> (state, actions)` over plain data with no I/O: it issues
 step n + 1 on the head and the carry of step n (the cache and the position of the
 next token) before the id of n is read, gives the ids out in order, stops at a
 stop id, a failed step or a cancel, and frees every buffer once (its invariants
 are the list at the top of the file, checked over scripts and random runs of a
-fake device by `test/decode_core_test.agc`). `src/decode_lane.agc` is the loop
+fake device by `test/decode_core_test.agc`). `src/decode/lane.agc` is the loop
 that runs its actions against a `Device` (start a step, wait for its run, start and
-wait for a readback, free) and a sink; `lane_device` of `kv_lane.agc` is the XLA device,
+wait for a readback, free) and a sink; `lane_device` of `decode/kv_lane.agc` is the XLA device,
 on `Trace.start` (a run the plugin has taken, whose outputs a later run may read)
 and `Xla.read_start`. A step takes the id as a float on the device (converted to
 `I32` in the graph), builds its one-hot in the graph and answers the next position
@@ -1009,7 +1009,7 @@ A slot cache (`Serving.slotted?`, the default with two rows or more, `--max-batc
 (`Generate.slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`, `slot_lane_close`, ml#604), after the persistent batch of
 vLLM's model runner: the state of every slot stays on the device and a steady round uploads nothing and reads back one small
 vector. The state is one `F32` tensor `[3, width]`, the head of the core: the id last picked, the position and the last
-position (`end`) of each slot, with the keys and values of the slots as the carry. A step (`Qwen3Batch.slot_lane_batch` of `qwen3_batch.agc`, the plan
+position (`end`) of each slot, with the keys and values of the slots as the carry. A step (`Qwen3Batch.slot_lane_batch` of `qwen3/batch.agc`, the plan
 `slots WIDTH ROOM CAPACITY lane`, a decode plan like the lane step of a sequence, compiled with no flag) derives in the graph the
 ids, the positions and the `[slot, position]` pairs of the writes from the state, runs the forward of `step_slots`
 (`slot_forward` of the same file), and answers the next state: a slot whose position is short of its `end` takes its pick and moves one on, any
@@ -1099,7 +1099,7 @@ are a table measured once per device (the node A/B), not timed per step. Its pol
 it is a function over plain data beside `DecodeCore`, which a Lean model can transcribe.
 
 **Pure core and ports.** `spec_policy.agc` and `verdict` hold every decision and touch no backend; `drafting_step` is
-the glue that runs a round against two `KvDecoder.Core`s (`step`, `step_picks`, `rollback`), as `decode_lane.agc` runs
+the glue that runs a round against two `KvDecoder.Core`s (`step`, `step_picks`, `rollback`), as `decode/lane.agc` runs
 `DecodeCore`; `generate_drafted` and the scheduler both loop over it.
 
 **In the scheduler.** `Serving.start(..., draft: some(Serving.Draft(...)))` lends the scheduler a second generator (the

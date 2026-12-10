@@ -1,5 +1,5 @@
 ## The weight loading of Qwen4-Exp. The `build_*` functions are shared by the safetensors loader and the GGUF loader
-## (`qwen4_gguf.agc`): they check a weight's shape, read it, and assemble the norms, the head, the stream mixers
+## (`qwen4/gguf.agc`): they check a weight's shape, read it, and assemble the norms, the head, the stream mixers
 ## (`Hyper`), the delta net, the indexed attention, the experts and the PLE layer from the loaders each caller supplies.
 ## `layer` and `sf_hyper` (with the private `sf_*` helpers) read one layer and the last mix from a safetensors
 ## checkpoint; `Qwen4Exp.load` calls them.
@@ -14,7 +14,7 @@ import Nn from "pkg/nn/nn"
 import Ple from "pkg/nn/ple"
 import Qsa from "pkg/nn/qsa"
 import Tensor from "pkg/tensor/tensor"
-import Weights from "weights"
+import Weights from "../checkpoint/weights"
 import {
   Text,
   Layer,
@@ -28,7 +28,7 @@ import {
   PleNames,
   rotary_dims,
   ple_width,
-} from "qwen4_types"
+} from "types"
 
 ## Loader helper shared with `Qwen4Gguf` to check that `t` has shape `want`.
 def build_expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]

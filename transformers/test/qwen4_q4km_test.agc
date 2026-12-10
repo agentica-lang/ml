@@ -14,9 +14,9 @@ import Delta from "pkg/nn/delta"
 import NGram from "pkg/nn/ngram"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
-import Generate from "../src/generate_qwen4_exp"
+import Generate from "../src/generate/qwen4_exp"
 import Qwen4Exp from "../src/qwen4_exp"
-import Qwen4Gguf from "../src/qwen4_gguf"
+import Qwen4Gguf from "../src/qwen4/gguf"
 import S from "support"
 
 # Keep LLAMA/GEN above observed cross-kernel Q8_K activation drift (about 0.06 on x86 AVX512 and arm64,

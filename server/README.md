@@ -22,9 +22,9 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `src/warmup_steps.agc` — the warm-up execution: the `WarmJob` plans (`Warmup` widths and compile counts), `run_job`
   with the slot fill/decode/lane, non-slot decode/lane and paged-width steps, and the cache cleanup. A structural
   move from `src/server.agc` with no behavior change.
-- `src/api.agc` — the routes, the validation of a request, and the relay that turns scheduler events into SSE
-  `chat.completion.chunk` events (or, on the Anthropic routes, the events of a message); `src/anthropic.agc` — the
-  Anthropic wire: the request read as turns and a draw, and the message, the stream events and the errors.
+- `src/api.agc` — the routes and the validation of a request; `src/relay.agc` — the relay that turns scheduler events
+  into SSE `chat.completion.chunk` events (or, on the Anthropic routes, the events of a message); `src/anthropic.agc` —
+  the Anthropic wire: the request read as turns and a draw, and the message, the stream events and the errors.
 - `src/answer.agc` — what an answer is, apart from the route and the stream: its `Ident`, the events of a whole answer
   read into text, ids and a reason (`collect`), and the JSON body of a whole answer in each wire (chat completion,
   response, message), and the store's `Stored` reader and writer; `api.agc` imports it.

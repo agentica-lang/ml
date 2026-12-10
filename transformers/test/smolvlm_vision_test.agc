@@ -4,7 +4,7 @@
 ## shuffle by 2: 4 rows of 12 for each) match what Hugging Face's `Idefics3Model.get_image_features` gave, on the
 ## reference and on ggml (CPU). Run from `transformers/`.
 
-import SmolVlmVision from "../src/smolvlm_vision"
+import SmolVlmVision from "../src/smolvlm/vision"
 import Write from "pkg/hub/safetensors_write"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"

@@ -12,9 +12,9 @@ import Delta from "pkg/nn/delta"
 import Nn from "pkg/nn/nn"
 import ShortConv from "pkg/nn/short_conv"
 import Tensor from "pkg/tensor/tensor"
-import KvDecoder from "kv_decoder"
-import Lfm3 from "lfm3"
-import Stepping from "stepping"
+import KvDecoder from "../kv_decoder"
+import Lfm3 from "../lfm3"
+import Stepping from "../decode/stepping"
 
 export KvDecoder.compiles
 export KvDecoder.close

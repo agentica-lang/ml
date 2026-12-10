@@ -9,10 +9,10 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Forward from "forward"
 import Lift from "lift"
-import Named from "named"
+import Named from "checkpoint/named"
 import Placement from "placement"
 import Source from "tokenizer/source"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 
 ## The `rope_scaling` object of `config.json` (`llama3` or `default`).
 struct Scaling

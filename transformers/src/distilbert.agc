@@ -9,12 +9,12 @@
 import Hub from "pkg/hub/hub"
 import Lift from "lift"
 import Load from "pkg/hub/load"
-import Named from "named"
+import Named from "checkpoint/named"
 import Nn from "pkg/nn/nn"
 import Sentence from "sentence"
 import Source from "tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 import WordPiece from "tokenizer/wordpiece"
 
 ## The `eps` of every layer norm: Hugging Face's DistilBERT has it in the code, not in the config.

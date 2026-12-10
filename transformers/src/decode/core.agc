@@ -1,6 +1,6 @@
 ## The scheduler of a decode that keeps several steps in flight (`transformers/DESIGN.md`, "Generation"), as a state
 ## machine with nothing in it but data: `step(state, event) -> Moved(state, actions)`. It does no I/O and calls no
-## backend. A device and a token sink (`decode_lane.agc`) do what the actions say and tell it what happened, as events.
+## backend. A device and a token sink (`decode/lane.agc`) do what the actions say and tell it what happened, as events.
 ##
 ## A decode is steps 0...`last`. Step 0 is already run (the prompt's), and its head is the first id. Every later step
 ## takes the head of the one before as its token, on the device, and the carry of the one before (the cache and the next

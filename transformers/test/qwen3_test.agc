@@ -4,7 +4,7 @@
 ## doubles, on the reference and on ggml. Run from `transformers/`.
 
 import Qwen3 from "../src/qwen3"
-import Qwen3Gguf from "../src/qwen3_gguf"
+import Qwen3Gguf from "../src/qwen3/gguf"
 import Bpe from "../src/tokenizer/bpe"
 import Feed from "../src/feed"
 import Generate from "../src/generate"

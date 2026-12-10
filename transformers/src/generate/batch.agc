@@ -9,13 +9,13 @@ import Padded from "pkg/nn/kv"
 import Paged from "pkg/nn/paged"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import {MAX_BATCH} from "generate_slots"
-import KvDecoder from "kv_decoder"
-import Lift from "lift"
-import Placement from "placement"
-import Qwen3 from "qwen3"
-import Qwen3Batch from "qwen3_batch"
-import Stepping from "stepping"
+import {MAX_BATCH} from "slots"
+import KvDecoder from "../kv_decoder"
+import Lift from "../lift"
+import Placement from "../placement"
+import Qwen3 from "../qwen3"
+import Qwen3Batch from "../qwen3/batch"
+import Stepping from "../decode/stepping"
 
 ## The widest batch on the other real execution backends, whose graphs hold every row's cache apart.
 MAX_HOST_BATCH = 10
@@ -450,7 +450,7 @@ def counted_batch(s: KvDecoder.Stepper[Qwen3.Qwen3], outs: List[Tensor.Tensor], 
 end
 
 ## The keys and values of one row of a batch step in the memory `Stepper.kv` says: a tensor that is somewhere else
-## is copied and the copy replaces it (the old one is closed), as `hosted` of `kv_step.agc` keeps the one row of one step.
+## is copied and the copy replaces it (the old one is closed), as `hosted` of `decode/kv_step.agc` keeps the one row of one step.
 def hosted_batch(s: KvDecoder.Stepper[Qwen3.Qwen3], outs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   kept: List[Tensor.Tensor] = []
   for i in 0...outs.size

@@ -1,21 +1,21 @@
-## The decoder that Qwen3 (`generate.agc`), Granite MoE (`generate_granite_moe.agc`), LFM3 (`generate_lfm3.agc`),
-## Qwen3.5 (`generate_qwen35.agc`) and Qwen4-Exp (`src/generate_qwen4_exp.agc`) share, over a key-value cache
-## (`transformers/DESIGN.md`), the design of `asr/`'s decoder (`asr/src/decoder.agc`); the cache helpers are shared in
+## The decoder that Qwen3 (`generate.agc`), Granite MoE (`generate/granite_moe.agc`), LFM3 (`generate/lfm3.agc`),
+## Qwen3.5 (`generate/qwen35.agc`) and Qwen4-Exp (`src/generate/qwen4_exp.agc`) share, over a key-value cache
+## (`transformers/DESIGN.md`), the design of `asr/`'s decoder (`asr/src/decode/step.agc`); the cache helpers are shared in
 ## `nn/src/kv.agc`. A model gives a `Stepper`: its sizes, its backend, `traced` and its `stepped` function, the graph of
-## one step; the cache of a sequence, its growth and its rollback are `kv_cache.agc`, the `Stepper`, `Request` and the
-## attention a model calls are `kv_attend.agc`, the step over a contiguous cache is `kv_step.agc`, the decode lanes are
-## `kv_lane.agc` and the paged pool is `kv_paged.agc` (all re-exported here), and everything else is here:
+## one step; the cache of a sequence, its growth and its rollback are `decode/kv_cache.agc`, the `Stepper`, `Request` and the
+## attention a model calls are `decode/kv_attend.agc`, the step over a contiguous cache is `decode/kv_step.agc`, the decode lanes are
+## `decode/kv_lane.agc` and the paged pool is `decode/kv_paged.agc` (all re-exported here), and everything else is here:
 ##
 ## - The cache of a layer is `[1, kv_heads, rows, head_dim]`, the keys already normalized and rotated, padded with zero
 ##   rows to a capacity of 8, 16, 32 and so on (`capacity`), so a graph changes shape only when the capacity grows. The
 ##   model's `stepped` decides the dtype of what it keeps. A step writes the new rows with a product by a 0/1 matrix
-##   (`written`), and a mask hides the later positions and the padding. The step itself is `kv_step.agc`.
+##   (`written`), and a mask hides the later positions and the padding. The step itself is `decode/kv_step.agc`.
 ## - On `Ggml` and `Xla` each (tokens, rows, capacity) is one compiled graph, kept by the generator of the model: the prompt,
 ##   padded to a power-of-2 capacity (8, 16, ...), takes only its last hidden row to the head, and every later step is
 ##   one token. The choice of the next id runs in the graph, so one number leaves the device, not the logits. A
 ##   one-token step reads the rows of the cache in use, rounded up (`Padded.reach`), not the padding after them; each
-##   reach is a graph, and a capacity keeps the one of its largest (`advance`, `compiled_step` in `kv_step.agc`).
-## - Elsewhere the same graph runs eagerly in an arena (`eager_step` in `kv_step.agc`). On the reference backend attention needs `q * k` of at most
+##   reach is a graph, and a capacity keeps the one of its largest (`advance`, `compiled_step` in `decode/kv_step.agc`).
+## - Elsewhere the same graph runs eagerly in an arena (`eager_step` in `decode/kv_step.agc`). On the reference backend attention needs `q * k` of at most
 ##   1,048,576, which the padded prompt counts (a prompt of 600 tokens is padded to 1024). libtorch is not tested.
 ##
 ## A model with layers that keep a state (LFM3's short convolutions, Qwen3.5's linear attention) says so in its
@@ -35,18 +35,18 @@
 
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import DecodeLane from "decode_lane"
-import KvAttend from "kv_attend"
-import KvCache from "kv_cache"
-import KvLane from "kv_lane"
-import KvPaged from "kv_paged"
-import KvStep from "kv_step"
-import {Cache, Sight, start, finish} from "kv_cache"
-import {Stepper, Core, Switches} from "kv_attend"
-import {draws?, holds?, step, step_draw, step_held, step_top} from "kv_step"
-import {lane, lanes?} from "kv_lane"
+import DecodeLane from "decode/lane"
+import KvAttend from "decode/kv_attend"
+import KvCache from "decode/kv_cache"
+import KvLane from "decode/kv_lane"
+import KvPaged from "decode/kv_paged"
+import KvStep from "decode/kv_step"
+import {Cache, Sight, start, finish} from "decode/kv_cache"
+import {Stepper, Core, Switches} from "decode/kv_attend"
+import {draws?, holds?, step, step_draw, step_held, step_top} from "decode/kv_step"
+import {lane, lanes?} from "decode/kv_lane"
 import Sample from "sample"
-import Stepping from "stepping"
+import Stepping from "decode/stepping"
 
 export KvCache.HEADS
 export KvCache.Sight

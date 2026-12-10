@@ -1,4 +1,4 @@
-## Golden checks for Qwen3.5 text decoder (`qwen3_5.agc`, `generate_qwen35.agc`):
+## Golden checks for Qwen3.5 text decoder (`qwen3_5.agc`, `generate/qwen35.agc`):
 ## - CI unit tests run on tiny random-weight JSON fixtures from the independent NumPy peer (`qwen35_peer.py`,
 ##   `fixtures/qwen35_peer_golden.json`, including dummy `model.visual.*` and `mtp.*` weights that must be ignored)
 ##   and `llama.cpp` at pinned commit `74e7f44650e264c311e777cd894e24f9847dc050` (`qwen35_llama_golden.py`,
@@ -7,7 +7,7 @@
 
 import Write from "pkg/hub/safetensors_write"
 import Tensor from "pkg/tensor/tensor"
-import Generate from "../src/generate_qwen35"
+import Generate from "../src/generate/qwen35"
 import Qwen3_5 from "../src/qwen3_5"
 import Source from "../src/tokenizer/source"
 import S from "support"

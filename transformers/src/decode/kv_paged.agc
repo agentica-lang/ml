@@ -9,10 +9,10 @@ import Padded from "pkg/nn/kv"
 import Paged from "pkg/nn/paged"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Lift from "lift"
+import Lift from "../lift"
 import {Request, Pages, Stepper, Core} from "kv_attend"
 import {cache_dtype, counted, floats_of} from "kv_step"
-import Placement from "placement"
+import Placement from "../placement"
 import Stepping from "stepping"
 
 ## The paged cache of many sequences (ml#92): per layer the keys and the values of every block,

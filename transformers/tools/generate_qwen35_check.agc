@@ -1,4 +1,4 @@
-## Checks greedy generation with the hybrid cache (`generate_qwen35.agc`) against Hugging Face's `generate`
+## Checks greedy generation with the hybrid cache (`generate/qwen35.agc`) against Hugging Face's `generate`
 ## (`test/qwen35_check_golden.py`) on a Qwen3.5 checkpoint in `float32` on ggml: the ids it adds to each prompt must be
 ## the same, and the speed is printed: the first call (which traces and plans the steps), then a second one with the
 ## steps compiled. Manual (it needs the checkpoint); run from `transformers/`:
@@ -10,7 +10,7 @@
 ## (`Generator.usable`): the ids must be the same. `VULKAN_FP16=0` is the default of the check, and
 ## `AGENTICA_ML_LAYERS_ON_DEVICE=n` runs the layers from the `n`th on on the CPU.
 
-import Generate from "../src/generate_qwen35"
+import Generate from "../src/generate/qwen35"
 import Qwen3_5 from "../src/qwen3_5"
 import Load from "pkg/hub/load"
 import Source from "../src/tokenizer/source"

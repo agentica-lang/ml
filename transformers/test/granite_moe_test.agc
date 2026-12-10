@@ -1,18 +1,18 @@
 ## A tiny random Granite MoE (`granite_moe_golden.py`, `fixtures/granite_moe_golden.json`): its weights, written here as a
 ## safetensors file under the names of an official checkpoint, with its `config.json`, are opened by `GraniteMoe.open`,
 ## and the logits of every position match what Hugging Face's `GraniteMoeForCausalLM` gave, on the reference and on ggml
-## (CPU). `Generate` of `generate_granite_moe.agc` does too: the logits of a prompt fed in one padded step and then one
+## (CPU). `Generate` of `generate/granite_moe.agc` does too: the logits of a prompt fed in one padded step and then one
 ## token at a time equal those of the whole forward (the cache is right, and the padding rows that go through the experts
 ## change nothing), and a greedy generation from a prompt of 7 ids, 14 new ones, crossing the capacities 8, 16 and 32,
 ## gives Hugging Face's ids and logits. Run from `transformers/`.
 
 import Write from "pkg/hub/safetensors_write"
-import Generate from "../src/generate_granite_moe"
+import Generate from "../src/generate/granite_moe"
 import KvDecoder from "../src/kv_decoder"
 import Lift from "../src/lift"
 import GraniteMoe from "../src/granite_moe"
 import S from "support"
-import Speculative from "../src/speculative"
+import Speculative from "../src/decode/speculative"
 import Tensor from "pkg/tensor/tensor"
 
 ## The golden is in `float32`, the reference in doubles.

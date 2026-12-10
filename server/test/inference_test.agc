@@ -9,7 +9,7 @@ import Qwen3Inference from "../src/qwen3_inference"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"
 import Serving from "pkg/transformers/serving"
-import Stepping from "pkg/transformers/stepping"
+import Stepping from "pkg/transformers/decode/stepping"
 
 ## How long one scripted scheduler send or receive may take: the fake answers at once, so the bound only fails a task
 ## that was left behind.

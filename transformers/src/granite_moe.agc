@@ -16,7 +16,7 @@ import Forward from "forward"
 import Lift from "lift"
 import Placement from "placement"
 import Source from "tokenizer/source"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 
 ## The fields of `config.json` that the model reads. The four multipliers default to 1.0 and `tie_word_embeddings` to false, as
 ## in Hugging Face's `GraniteMoeConfig`; the other fields are required.
