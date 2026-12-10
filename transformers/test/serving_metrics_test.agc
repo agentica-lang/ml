@@ -116,7 +116,7 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
 
       # 3. Disconnected consumer mid-stream (closing reply channel), once the run is idle and held again.
       _ = try settled(server, 1)
-      C.hold(gate)
+      try C.hold(gate, server)
       try Serving.submit(server, [1, 5, 2], 10, [], e_ch)
       _ = try C.at(gate)
       try C.step(gate)
@@ -155,7 +155,7 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
     try Test.assert(mid.tokens_per_second >= 0.0, "negative tokens_per_second")
 
     # 4. Stop with an active + pending request in flight, then check stats on the stopped server.
-    C.hold(gate)
+    try C.hold(gate, server)
     halted = C.guarded(gate) do
       try Serving.submit(server, [1, 5, 2], 20, [], g_ch)
       _ = try C.at(gate)
@@ -171,10 +171,7 @@ def test_serving_metrics_cover_lifecycle_and_cleanup() -> Result[Void]
     stopped_stats = try Serving.stats(server)
     try Test.eq(stopped_stats.pending_requests, 0)
     try Test.eq(stopped_stats.active_requests, 0)
-    Test.assert(
-      stopped_stats.failed_requests >= 2,
-      "expected >= 2 failed requests on stop, got #{stopped_stats.failed_requests}",
-    )
+    Test.eq(stopped_stats.failed_requests, 2)
   end
 end
 
@@ -201,6 +198,8 @@ def test_serving_submit_fast_fail_saturation_counts_rejected_requests() -> Resul
       c_res = Serving.submit(server, [1, 2, 3], 1, [], c_ch)
       try Test.assert(!c_res.ok?, "the full inbox took a request")
       try Test.assert(c_res.message.include?("saturated"), "the refusal #{c_res.message} does not say saturated")
+      # A and B put a command in the inbox; the fast-failed C did not.
+      try Test.eq(C.commands(gate), 2)
       try C.step(gate)
       try expect_failed(b_ch, "saturated")
       # The cancel of A is the last thing the run reads: nothing is left to hold at after that round.

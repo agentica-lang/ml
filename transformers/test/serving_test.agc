@@ -1349,9 +1349,10 @@ def saturated(dir: String) -> Result[Void]
     try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
     sent_c = Serving.submit(server, [2, 7, 1], 5, [], c_ch)
     sent_d = Serving.submit(server, [1, 2, 3], 6, [], d_ch)
+    try Test.assert(!sent_d.ok?, "the full inbox took a request")
+    try Test.assert(sent_d.message.include?("saturated"), "the refusal #{sent_d.message} does not say saturated")
     try C.step(gate)
     try refused(sent_c, c_ch)
-    try refused(sent_d, d_ch)
     ok()
   end
 
@@ -1388,10 +1389,21 @@ def shutdown(dir: String) -> Result[Void]
   # The sequential orderings around the stop, not a true race: a submit buffered before the stop hears the stop,
   # and a submit after the stop is refused at once (the post-stop case is also checked on `server` below).
   g2 = try Generate.open(m)
-  server2 = try Serving.start(g2, Serving.Limits(max_active: 1, max_pending: 1))
+  gate2 = C.gate()
+  server2 = try Serving.start(
+    g2,
+    Serving.Limits(max_active: 1, max_pending: 1),
+    pace: some(C.held(gate2, some(clock))),
+  )
+
   x_ch: Channel[Serving.Event] = Channel.new(8)
-  try Serving.submit(server2, [1, 5, 2], 5, [], x_ch)
-  try Serving.stop(server2)
+  got2 = C.guarded(gate2) do
+    try Serving.submit(server2, [1, 5, 2], 5, [], x_ch)
+    _ = try C.at(gate2)
+    C.stopped(gate2, server2)
+  end
+
+  try got2
   try expect_failed(x_ch, "the server is stopped", Serving.Cause.Capacity)
 
   Generate.close(g2)

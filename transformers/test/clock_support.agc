@@ -140,9 +140,11 @@ def open(g: Gate) -> Void
   _ = g.tickets.send(1, 0)
 end
 
-## Holds the rounds again, none let through: called while the run is idle (no active request, which its stats show), as
-## a round that runs meanwhile is not held.
-def hold(g: Gate) -> Void
+## Holds the rounds again, none let through: an error unless the run is idle (its stats show no active request), as a
+## round that runs meanwhile is not held.
+def hold(g: Gate, server: Serving.Server) -> Result[Void]
+  seen = try Serving.stats(server)
+  return error("the run was not idle to hold its rounds: #{seen.active_requests} active") if seen.active_requests != 0
   _ = g.free.recv(WAIT_MS)
   while g.tickets.recv(0).ok?
     nil
@@ -153,6 +155,15 @@ def hold(g: Gate) -> Void
   end
 
   _ = g.free.send(false, WAIT_MS)
+  ok()
+end
+
+## The result of the task `t` once it ended: an error when it does not end within `WAIT_MS`.
+def joined[T](t: Task[Result[T]]) -> Result[T]
+  case Task.await(t, WAIT_MS)
+    Await.Done(done) -> done
+    _ -> error("a task did not end in #{WAIT_MS}ms")
+  end
 end
 
 ## Stops `server` (from a task of its own, as the stop waits for the scheduler) while it is held at a round: waits for
@@ -173,7 +184,7 @@ def stopped(g: Gate, server: Serving.Server) -> Result[Void]
     return error("the stop was in the inbox and the run did not end in the next round")
   end
 
-  Task.await(stopper)
+  joined(stopper)
 end
 
 ## Moves the clock on by `ms`.
