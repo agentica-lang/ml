@@ -9,6 +9,9 @@ import HTTP from "std/http"
 
 WAIT_MS = 180_000
 
+## How long a queued request may take to show in the published stats.
+QUEUE_WAIT_MS = 20_000
+
 ## What `/metrics` says: the sum, and each replica's own counts.
 struct Metrics
   completed_requests: Int
@@ -92,13 +95,22 @@ def settled(port: Int, completed: Int) -> Result[Metrics]
   error("unreachable")
 end
 
-## Waits until the scheduler of `serving` holds `n` waiting requests (its published stats): an event, with `WAIT_MS` only
-## as the bound of a stuck run.
+## Waits until the scheduler of `serving` holds `n` waiting requests (its published stats) while one request is active
+## and none has completed: an event, with `QUEUE_WAIT_MS` only as the bound of a stuck run. A premise that breaks (the
+## active request ended first) is an error at once.
 def waiting(serving: Serving.Server, n: Int) -> Result[Void]
-  deadline = Time.monotonic_ms() + WAIT_MS
+  deadline = Time.monotonic_ms() + QUEUE_WAIT_MS
   while true
-    return ok() if (try Serving.stats(serving)).pending_requests == n
-    return error("the scheduler did not hold #{n} waiting requests in #{WAIT_MS}ms") if Time.monotonic_ms() > deadline
+    seen = try Serving.stats(serving)
+    return ok() if seen.pending_requests == n
+    if seen.completed_requests > 0 or seen.active_requests == 0
+      return error("the active request ended before #{n} requests waited: #{seen}")
+    end
+
+    if Time.monotonic_ms() > deadline
+      return error("the scheduler did not hold #{n} waiting requests in #{QUEUE_WAIT_MS}ms")
+    end
+
     pause: Channel[Int] = Channel.new(1)
     _ = pause.recv(5)
   end

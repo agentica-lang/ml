@@ -834,6 +834,7 @@ def test_expired_pending_slot_accepts_new_request_without_false_saturation() -> 
     first_a = try expect_token(a_ch)
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 2, [], b_ch)
     try C.advance(clock, 10)
+    try expired(server, 1)
     try Serving.submit(server, [1, 2, 3], 2, [], c_ch)
     try expect_failed(b_ch, "queue wait expired", Serving.Cause.Capacity)
     try settle_or_expire(c_ch)
@@ -846,6 +847,19 @@ def test_expired_pending_slot_accepts_new_request_without_false_saturation() -> 
 end
 
 private
+
+## Waits until the scheduler has expired `n` queued requests (its published stats); `TIMEOUT_MS` only bounds a stuck run.
+def expired(server: Serving.Server, n: Int) -> Result[Void]
+  deadline = Time.monotonic_ms() + TIMEOUT_MS
+  while true
+    return ok() if (try Serving.stats(server)).expired_requests >= n
+    return error("the scheduler did not expire #{n} requests in #{TIMEOUT_MS}ms") if Time.monotonic_ms() > deadline
+    pause: Channel[Int] = Channel.new(1)
+    _ = pause.recv(5)
+  end
+
+  error("unreachable")
+end
 
 def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
   S.with_fixtures("test/qwen_peer.py", "agentica-qwen-", body)
