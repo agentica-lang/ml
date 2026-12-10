@@ -64,7 +64,7 @@ BANDS = {
         "smolvlm_vision": 2,
         "stepping": 3, "kv_cache": 3, "kv_attend": 3, "kv_step": 3, "kv_lane": 3, "kv_paged": 3, "kv_decoder": 3, "speculative": 3,
         "generate_granite_moe": 4, "generate_lfm3": 4, "generate_llama": 4, "generate_qwen35": 4,
-        "generate_qwen4_exp": 4, "qwen3_batch": 4,
+        "generate_qwen4_exp": 4, "qwen3_batch": 4, "generate_slots": 4,
         "generate": 5,
         "serving": 6, "serving_stats": 6, "serving_run": 6, "serving_admission": 6, "serving_settle": 6,
         "serving_plain": 6, "serving_slots": 6, "serving_spec": 6,
