@@ -13,7 +13,7 @@ import Qwen3 from "../src/qwen3"
 import S from "support"
 import Sample from "../src/sample"
 import Serving from "../src/serving"
-import SpecPolicy from "../src/spec_policy"
+import SpecPolicy from "../src/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
 

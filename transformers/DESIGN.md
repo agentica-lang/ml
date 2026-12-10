@@ -181,10 +181,10 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   slot (`Serving.slotted?`: `max_active` at most the width, no pool), the decode steps run over a slot cache instead
   (`Generate.step_slots`, ml#557): a prompt is written into the lowest free slot, every decode-ready row steps in
   one graph, a sequence that ends frees its slot (`reclaim`), and a step that fails loses the slots as a pool is lost.
-- The scheduler is split by what a round does, bottom-up (`tools/check_imports.py`, band 6): `serving_stats` (the
-  `Stats` and their derived numbers), `serving_run` (the types of a run, its widths and the slot cache), `serving_admission`
-  (the queue), `serving_settle` (what a step leaves of a row), `serving_plain` (prompts and batched decode steps),
-  `serving_slots` (the lone sequence's lane, the slot lane and `undrafted_round`) and `serving_spec` (the rounds of a run
+- The scheduler is split by what a round does, bottom-up (`tools/check_imports.py`, band 6): `serving/stats` (the
+  `Stats` and their derived numbers), `serving/run` (the types of a run, its widths and the slot cache), `serving/admission`
+  (the queue), `serving/settle` (what a step leaves of a row), `serving/plain` (prompts and batched decode steps),
+  `serving/slots` (the lone sequence's lane, the slot lane and `undrafted_round`) and `serving/spec` (the rounds of a run
   with a draft model); `serving.agc` keeps the public control surface, the task, the choice of round (`round`) and the
   sampled round.
 - A request may name a `Sample.Sampling` (`Serving.submit(..., sampling)`, ml#636). Such a sequence never shares a graph:
@@ -1075,7 +1075,7 @@ lacks (the target's last pick, the last draft after a round taken whole, the ids
 `min(its length, the old history + accepted)` rows. The round that fills `max_new` rolls back nothing. Both caches are
 consumed on an error, as a cache is. Text only: there is no `sight`.
 
-**The policy** (`spec_policy.agc`, pure, tested without a device by `test/spec_policy_test.agc`). `choose(config, state,
+**The policy** (`decode/spec_policy.agc`, pure, tested without a device by `test/spec_policy_test.agc`). `choose(config, state,
 streams, room)` gives k among `Config.widths` (0, 2 and 4 by default), and `observe(config, state, drafted, accepted)`
 learns from a round. It keeps, per draft position, the acceptance given that every position before it was accepted:
 counts decayed by 0.8 at every round, shrunk to a prior of 0.6. A step of length k is expected to give `1 + p1 + p1 p2 +
@@ -1098,7 +1098,7 @@ needs static shapes, so k is one of a few widths, each a verify plan (`k + 1` to
 are a table measured once per device (the node A/B), not timed per step. Its policy is C++ beside the server loop; here
 it is a function over plain data beside `DecodeCore`, which a Lean model can transcribe.
 
-**Pure core and ports.** `spec_policy.agc` and `verdict` hold every decision and touch no backend; `drafting_step` is
+**Pure core and ports.** `decode/spec_policy.agc` and `verdict` hold every decision and touch no backend; `drafting_step` is
 the glue that runs a round against two `KvDecoder.Core`s (`step`, `step_picks`, `rollback`), as `decode/lane.agc` runs
 `DecodeCore`; `generate_drafted` and the scheduler both loop over it.
 

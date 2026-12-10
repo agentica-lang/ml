@@ -3,13 +3,13 @@
 ## wait leave, and the blocks a request may hold. Pure over `State` and `Args`, but for the reads of the clock and the
 ## sends of a failure to the reply channel of the request it names.
 
-import Generate from "generate"
-import KvDecoder from "kv_decoder"
+import Generate from "../generate"
+import KvDecoder from "../kv_decoder"
 import Paged from "pkg/nn/paged"
-import Sample from "sample"
-import ServingStats from "serving_stats"
-import SpecPolicy from "spec_policy"
-import {Args, Cause, Command, Ended, Event, Live, Queued, Spec, State, Submit, drawing?, release} from "serving_run"
+import Sample from "../sample"
+import ServingStats from "stats"
+import SpecPolicy from "../decode/spec_policy"
+import {Args, Cause, Command, Ended, Event, Live, Queued, Spec, State, Submit, drawing?, release} from "run"
 
 ## One command taken from the inbox.
 def ingest(

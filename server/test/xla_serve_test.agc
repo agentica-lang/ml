@@ -8,7 +8,7 @@ import Server from "../src/server"
 import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
-import SpecPolicy from "pkg/transformers/spec_policy"
+import SpecPolicy from "pkg/transformers/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
 

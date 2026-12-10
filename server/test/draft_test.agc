@@ -12,7 +12,7 @@ import OP from "std/option_parser"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
-import SpecPolicy from "pkg/transformers/spec_policy"
+import SpecPolicy from "pkg/transformers/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
 

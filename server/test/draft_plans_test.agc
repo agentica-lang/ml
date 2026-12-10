@@ -7,7 +7,7 @@ import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
-import SpecPolicy from "pkg/transformers/spec_policy"
+import SpecPolicy from "pkg/transformers/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 
 ## The warm-up of a draft holds the plans that its policy can serve and no others (ml#603). With one stream the

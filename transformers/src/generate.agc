@@ -25,7 +25,7 @@ import KvDecoder from "kv_decoder"
 import Placement from "placement"
 import Qwen3 from "qwen3"
 import Sample from "sample"
-import SpecPolicy from "spec_policy"
+import SpecPolicy from "decode/spec_policy"
 import Speculative from "decode/speculative"
 import Stepping from "decode/stepping"
 

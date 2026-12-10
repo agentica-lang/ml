@@ -6,7 +6,7 @@ import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
 import S from "support"
 import Serving from "../src/serving"
-import ServingStats from "../src/serving_stats"
+import ServingStats from "../src/serving/stats"
 import Stepping from "../src/decode/stepping"
 
 TIMEOUT_MS = 30000

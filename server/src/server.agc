@@ -23,7 +23,7 @@ import ReplicaRuntime from "replica/runtime"
 import {jobs_for} from "replica/warmup_coord"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
-import SpecPolicy from "pkg/transformers/spec_policy"
+import SpecPolicy from "pkg/transformers/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 
 ## The default of `--draft-max-streams`: one, since a drafting sequence steps alone, outside the slots, so at two streams
