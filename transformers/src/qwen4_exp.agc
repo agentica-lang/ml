@@ -30,6 +30,7 @@ import Qsa from "pkg/nn/qsa"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
+import Forward from "forward"
 import Lift from "lift"
 import Qwen4Load from "qwen4_load"
 import Qwen4Types from "qwen4_types"
@@ -246,23 +247,12 @@ end
 ## The batch `rows` of token ids (all of one length), through the model: the logits `[batch, seq, vocab_size]`, each
 ## position reading the ones before it and itself; with `last`, only the last position's, `[batch, 1, vocab_size]`.
 def run(m: Qwen4Exp, rows: List[List[Int]], last: Bool = false) -> Result[Tensor.Tensor]
-  return error("run needs at least one row") if rows.empty?
-  seq = rows[0].size
-  return error("run needs at least one token") if seq == 0
+  seq = try Forward.seq_of(rows)
   if seq > m.config.max_position_embeddings
     return error("#{seq} tokens pass max_position_embeddings #{m.config.max_position_embeddings}")
   end
 
-  ids: List[Tensor.Values] = []
-  for row in rows
-    return error("run needs rows of one length, got #{row.size} and #{seq}") if row.size != seq
-    for id in row
-      return error("token id #{id} is outside 0...#{m.config.vocab_size}") if id < 0 or id >= m.config.vocab_size
-      ids = ids.push(Tensor.Values.Int(id))
-    end
-  end
-
-  args = [try Tensor.from_list(ids, [rows.size, seq], Tensor.Dtype.I32, m.device)]
+  args = [try Forward.ids_of(rows, seq, m.config.vocab_size, m.device)]
   for row in rows
     for l in m.layers
       case l.ple

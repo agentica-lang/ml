@@ -7,6 +7,7 @@ import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
+import Forward from "forward"
 import Lift from "lift"
 import Named from "named"
 import Placement from "placement"
@@ -187,41 +188,19 @@ end
 
 ## The batch `rows` of token ids (all of one length), through the model.
 def run(m: Llama, rows: List[List[Int]], last: Bool = false) -> Result[Tensor.Tensor]
-  return error("run needs at least one row") if rows.empty?
-  seq = rows[0].size
-  return error("run needs at least one token") if seq == 0
-  ids: List[Tensor.Values] = []
-  for row in rows
-    return error("run needs rows of one length, got #{row.size} and #{seq}") if row.size != seq
-    for id in row
-      return error("token id #{id} is outside 0...#{m.config.vocab_size}") if id < 0 or id >= m.config.vocab_size
-      ids = ids.push(Tensor.Values.Int(id))
-    end
-  end
-
-  tensor = try Tensor.from_list(ids, [rows.size, seq], Tensor.Dtype.I32, m.device)
-  out = logits(m, tensor, last)
-  Lift.close([tensor])
-  out
+  Forward.run(rows, m.config.vocab_size, m.device, ->(ids: Tensor.Tensor) { logits(m, ids, last) })
 end
 
-## The logits `[batch, seq, vocab_size]` of `ids` (`I32`, `[batch, seq]`); with `last`, `[batch, 1, vocab_size]`.
+## The logits `[batch, seq, vocab_size]` of `ids` (`I32`, `[batch, seq]`); with `last`, `[batch, 1, vocab_size]`. No batch
+## or no token is an error.
 def logits(m: Llama, ids: Tensor.Tensor, last: Bool = false) -> Result[Tensor.Tensor]
-  shape = Tensor.shape(ids)
-  return error("logits needs ids of [batch, seq], got #{shape}") if shape.size != 2
-  return error("logits needs nonempty [batch, seq], got #{shape}") if shape[0] < 1 or shape[1] < 1
-  if shape[1] > m.config.max_position_embeddings
-    return error("#{shape[1]} tokens pass max_position_embeddings #{m.config.max_position_embeddings}")
-  end
-
-  out = try Lift.staged(
+  Forward.logits(
     m,
+    ids,
+    m.config.max_position_embeddings,
     ->(p: Llama) { traced(p) },
-    [ids],
-    ->(p: Llama, xs: List[Tensor.Tensor]) { ok([try graph(p, xs[0], last)]) },
+    ->(p: Llama, x: Tensor.Tensor) { graph(p, x, last) },
   )
-
-  ok(out[0])
 end
 
 ## Closes the weights of `m` now. Nothing may use `m` afterwards.

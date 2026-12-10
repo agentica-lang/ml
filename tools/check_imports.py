@@ -56,7 +56,7 @@ BANDS = {
         "tokenizer/*": 0,
         "sample": 0, "spec_policy": 0, "decode_core": 0, "mrope": 0, "pyjson": 0, "routing_skew": 0,
         "smolvlm_prompt": 0,
-        "chat": 1, "feed": 1, "placement": 1, "named": 1, "weights": 1, "decode_lane": 1, "classify": 1,
+        "chat": 1, "feed": 1, "forward": 1, "placement": 1, "named": 1, "weights": 1, "decode_lane": 1, "classify": 1,
         "sentence": 1, "lift": 1,
         "bert": 2, "clip": 2, "distilbert": 2, "vit": 2, "resnet": 2,
         "qwen3": 2, "qwen3_moe": 2, "qwen3_gguf": 2, "qwen3_5": 2, "qwen3_5_vision": 2,
