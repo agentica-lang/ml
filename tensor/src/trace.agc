@@ -18,6 +18,7 @@ import Tensor from "tensor"
 import Types from "types"
 import Windows from "windows"
 import Xla from "xla"
+import XlaEmit from "xla_emit"
 
 export Stablehlo.Module
 export Types.Phase
@@ -327,7 +328,7 @@ def compile(
         ),
       )
     Types.Backend.Xla(device) ->
-      m = try Stablehlo.emit(
+      m = try XlaEmit.emit(
         inputs,
         outs,
         true,
@@ -360,7 +361,7 @@ def stablehlo(
   return error("a StableHLO program needs at least one input") if specs.empty?
   inputs = specs.map { |s| Graph.record(Types.Op.Input, [], s.shape, s.dtype) }
   outs = try unfused(inputs, try f.call(inputs))
-  Stablehlo.emit(inputs, outs, flags: some(Xla.compiler_flags(phase)), splits: splits_of(specs))
+  XlaEmit.emit(inputs, outs, flags: some(Xla.compiler_flags(phase)), splits: splits_of(specs))
 end
 
 ## `outs` with each `adam_step` node written as the ops of `Tensor.adam_composed`, which StableHLO has an emitter for;
@@ -666,7 +667,7 @@ def xla_evaluate(
   end
 
   flags = some(Xla.compiler_flags(Types.Phase.Any))
-  m = try Stablehlo.emit(inputs, outs, false, true, some(device), flags, splits)
+  m = try XlaEmit.emit(inputs, outs, false, true, some(device), flags, splits)
   on = m.devices
   if on.empty?
     on = [device]

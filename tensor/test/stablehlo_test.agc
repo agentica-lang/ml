@@ -3,7 +3,8 @@
 
 import Support from "support"
 import Graph from "../src/graph"
-import Stablehlo from "../src/stablehlo"
+import Emitter from "../src/stablehlo"
+import Stablehlo from "../src/xla_emit"
 import StablehloAudit from "../src/stablehlo_audit"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
@@ -745,6 +746,18 @@ def test_split_inputs_annotate_every_argument_and_result() -> Result[Void]
       }
     MLIR
   )
+end
+
+## `emit` reads the widening of half weights from its target, not from the environment, so no process per value is needed.
+def test_emit_widens_a_bf16_input_by_bits_only_when_its_target_says_so() -> Result[Void]
+  x = Graph.record(Types.Op.Input, [], [4], Tensor.Dtype.BF16)
+  outs = [try Tensor.to_dtype(x, Tensor.Dtype.F32)]
+  exact = Emitter.Target(device: Tensor.Device.Cpu, by_bits: false)
+  by_bits = try Emitter.emit([x], outs, exact.with(by_bits: true))
+  try Test.assert(by_bits.text.include?("stablehlo.shift_left"), "widened by bits: #{by_bits.text}")
+  converted = try Emitter.emit([x], outs, exact)
+  try Test.assert(!converted.text.include?("shift_left"), "converted: #{converted.text}")
+  Test.eq(converted.flags, "")
 end
 
 ## `keep_split` in a split program is Shardy's sharding constraint and makes its output lie split; on one device it

@@ -15,7 +15,6 @@ import Reduce from "stablehlo_reduce"
 import ShapeRules from "shape_rules"
 import Delta from "stablehlo_delta"
 import Types from "types"
-import XlaDevice from "xla_device"
 
 ## Starts the text of a node that has two results.
 TWO = "<2>"
@@ -29,12 +28,26 @@ struct Module
   ## True when the program returns one more output after the traced ones (`emit` with `checked`): an `i1` that is
   ## true when an index of a `gather` or a `scatter_add` is outside its rows.
   checked: Bool = false
-  ## The flags of Neuron's compiler for this program (those of its phase, `XlaDevice.flags_for`), which the text
-  ## depends on (`XlaDevice.half_by_bits?`).
+  ## The flags of Neuron's compiler for this program (those of its phase), which the text depends on
+  ## (`Target.by_bits`).
   flags: String = ""
   ## A program split over several devices (`emit` with `splits`): those devices, and how each output lies over them.
   devices: List[Types.Device] = []
   splits: List[Types.Split] = []
+end
+
+## Where a program runs and what it depends on: the `device` (the one target a traced `to_device` may name), whether
+## its half weights are widened by their bits (`XlaDevice.half_by_bits?`), the `flags` of Neuron's compiler it is
+## compiled with (`Module.flags`), and whether a `matmul` of a `BF16` weight reads it as it is
+## (`XlaDevice.half_products?`). `emit` reads none of it from the environment: `src/xla_emit.agc` builds it from the
+## process's own.
+struct Target
+  device: Types.Device
+  by_bits: Bool
+  flags: String = ""
+  half_products: Bool = true
+  ## How many devices a split program is split over, 0 on one device; `emit` sets it.
+  parts: Int = 0
 end
 
 ## The module of the traced tensors `outs` over the input nodes `inputs` (traced `Input` tensors, in argument order).
@@ -43,8 +56,7 @@ end
 ## rows over the old tensor: a run consumes those inputs. With `checked`,
 ## a program with a `gather` or a `scatter_add` also answers whether one of its indices is outside the rows
 ## (`Module.checked`), which XLA would clamp or drop: the caller makes that the error the other backends give. The
-## program runs on `device` (`XlaDevice.device()` when none), the one target a traced `to_device` may name, and is
-## compiled with `flags` (`Module.flags`; when none, those of `Phase.Any` from the environment).
+## program is the one of `target`.
 ##
 ## With `splits` (one per input, ml#250), or a constant that is a split XLA tensor, the program is split over their
 ## devices by XLA's SPMD partitioner: every input and constant must then lie over the same devices, each argument is
@@ -53,19 +65,13 @@ end
 def emit(
   inputs: List[Types.Tensor],
   outs: List[Types.Tensor],
+  target: Target,
   donate: Bool = false,
   checked: Bool = false,
-  device: Optional[Types.Device] = none,
-  flags: Optional[String] = none,
   splits: List[Optional[Types.Split]] = [],
 ) -> Result[Module]
   return error("a StableHLO program needs at least one output") if outs.empty?
-  given = flags.unwrap_or(XlaDevice.compiler_flags(Types.Phase.Any))
-  on = Target(
-    device: device.unwrap_or(XlaDevice.device()),
-    by_bits: XlaDevice.half_by_bits?(given),
-    half_products: XlaDevice.half_products?(),
-  )
+  on = target
 
   positions: Map[Ref, Int] = {}
   names: Map[Ref, String] = {}
@@ -264,7 +270,7 @@ def emit(
       constants: constants,
       donated: aliased.keys.sort,
       checked: !bounds.empty?,
-      flags: given,
+      flags: target.flags,
       devices: mesh,
       splits: lying,
     ),
@@ -272,16 +278,6 @@ def emit(
 end
 
 private
-
-# The device a program runs on, and whether its half weights are widened by their bits (`XlaDevice.half_by_bits?`).
-struct Target
-  device: Types.Device
-  by_bits: Bool
-  ## A `matmul` of a `BF16` weight reads it as it is (`XlaDevice.half_products?`).
-  half_products: Bool = true
-  ## How many devices a split program is split over, 0 on one device.
-  parts: Int = 0
-end
 
 # The indices of a node that reads or writes rows (`gather`, `scatter_add`) and how many rows there are.
 struct Bound
