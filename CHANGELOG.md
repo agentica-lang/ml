@@ -4,6 +4,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- `Serving.Event.Failed` carries a `Serving.Cause` (`Capacity | NotWarmed | Other`) before its message; patterns `Failed(message)` become `Failed(_, message)`. The server answers 503 or 500 from the cause, not from the words of the message (ml#668).
 - `tools/batch_identity.py` checks the server's batch-identity contract over HTTP (`1, 2, 4, 8` concurrent streams vs. single-stream greedy controls, comparing decoded text, reporting the first differing position, top-2 gap when `logprobs` are present, and `tok/s`, exiting `1` on differences beyond `--tie-gap`; ml#634).
 - The server serves `qwen3_moe` (`Qwen3-30B-A3B`) folders and `.gguf` files (including `/v1/responses` `previous_response_id`), adds `--backend ggml` (ggml CPU) and `--weights q4_k|q8_0`, and opens the tokenizer from a `.gguf` (`Bpe.open_gguf`), refusing invalid backend/weight/format combinations before loading; tested on ggml CPU and reference (dense Qwen3), not Vulkan or Neuron (ml#628).
 

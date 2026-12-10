@@ -105,6 +105,7 @@ end
 ## on it.
 def open_reply(max_tokens: Int) -> Reply = Reply(chan: Channel.new(max_tokens + 1))
 
+## The port's cause of a failure the scheduler reported: a plan that was not compiled is a capacity refusal too.
 def cause_of(cause: Serving.Cause) -> Cause
   case cause
     Serving.Cause.Capacity -> Cause.Capacity

@@ -184,7 +184,7 @@ def test_a_sealed_server_refuses_a_sampled_step_as_not_warmed_on_xla() -> Result
       server = try Serving.start(g, limits)
       reply: Channel[Serving.Event] = Channel.new(8)
       try Serving.submit(server, [1, 5, 2], 3, [], reply, some(DRAW))
-      try expect_failed(reply, "plan_not_warmed")
+      try expect_failed(reply, "plan_not_warmed", Serving.Cause.NotWarmed)
       try Serving.stop(server)
       Generate.close(g)
       Qwen3.close_model(m)
@@ -379,14 +379,19 @@ def expect_token(reply: Channel[Serving.Event]) -> Result[Void]
   end
 end
 
-## The failure of the sequence on `reply`, which holds `needle`.
-def expect_failed(reply: Channel[Serving.Event], needle: String) -> Result[Void]
+## The failure of the sequence on `reply`, which holds `needle` and has the cause `cause`.
+def expect_failed(
+  reply: Channel[Serving.Event],
+  needle: String,
+  cause: Serving.Cause = Serving.Cause.Other,
+) -> Result[Void]
   while true
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(_)) -> nil
       ok(Serving.Event.Done) -> return error("the sequence ended instead of failing")
-      ok(Serving.Event.Failed(_, message)) ->
-        return Test.assert(message.include?(needle), "the failure #{message} does not hold #{needle}")
+      ok(Serving.Event.Failed(got, message)) ->
+        try Test.assert(message.include?(needle), "the failure #{message} does not hold #{needle}")
+        return Test.eq(got, cause)
       error(e) -> return error("no failure in #{TIMEOUT_MS}ms: #{e.message}")
     end
   end

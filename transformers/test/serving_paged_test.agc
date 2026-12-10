@@ -83,13 +83,15 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
   ok(seen)
 end
 
-## The failure on `reply`, after any tokens.
-def failure(reply: Channel[Serving.Event]) -> Result[String]
+## The failure on `reply`, after any tokens, with the cause `cause`.
+def failure(reply: Channel[Serving.Event], cause: Serving.Cause = Serving.Cause.Other) -> Result[String]
   while true
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(_)) -> nil
       ok(Serving.Event.Done) -> return error("the sequence ended instead of failing")
-      ok(Serving.Event.Failed(_, message)) -> return ok(message)
+      ok(Serving.Event.Failed(got, message)) ->
+        try Test.eq(got, cause)
+        return ok(message)
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
     end
   end
@@ -132,7 +134,11 @@ def test_admission_waits_for_blocks_and_refuses_what_never_fits() -> Result[Void
       try Serving.submit(server, [1, 99999], 2, [], bad)
       try Serving.submit(server, [1, 5, 2], 4, [], a)
       try Serving.submit(server, [2, 7, 1], 4, [], b)
-      try Test.assert((try failure(big)).include?("may hold 5 blocks, the pool has 3"), "the big request did not fail")
+      try Test.assert(
+        (try failure(big, Serving.Cause.Capacity)).include?("may hold 5 blocks, the pool has 3"),
+        "the big request did not fail",
+      )
+
       try Test.assert((try failure(bad)).include?("outside"), "the bad prompt did not fail on its id")
       got_a = try collect(a)
       got_b = try collect(b)
