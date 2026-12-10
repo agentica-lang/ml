@@ -20,7 +20,8 @@ own forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: th
 (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their `Generator`,
 `stepped` and `layer`. The cache of one sequence (`Cache`), the rules over it and its growth and rollback are
 `kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls (`attend_cached`) are `kv_attend.agc`;
-`KvDecoder` re-exports both, and the steps, lanes and the paged pool stay in `kv_decoder.agc`.
+the step over a contiguous cache (`advance`, the compiled or eager graph of one step) is `kv_step.agc`; `KvDecoder`
+re-exports them, and the `step*` functions, the lanes and the paged pool stay in `kv_decoder.agc`.
 `Request.half` tells `stepped` the dtype a traced step keeps its cache in (`KvDecoder.cache_dtype`): `F16` on ggml,
 `BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE keeps `F32` always. `Generate.open(m)` is the
 generator of a Qwen3 model, which holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and
