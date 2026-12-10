@@ -70,7 +70,7 @@ import {spec_round} from "serving_spec"
 import ServingSettle from "serving_settle"
 import ServingRun from "serving_run"
 import ServingStats from "serving_stats"
-import Stepping from "stepping"
+import Stepping from "decode/stepping"
 
 export ServingRun.COMMAND_WAIT_MS
 export ServingRun.Cause

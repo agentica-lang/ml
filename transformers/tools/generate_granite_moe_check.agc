@@ -1,4 +1,4 @@
-## Checks greedy generation with the cache (`generate_granite_moe.agc`) against Hugging Face's `generate`
+## Checks greedy generation with the cache (`generate/granite_moe.agc`) against Hugging Face's `generate`
 ## (`test/granite_moe_check_golden.py`) on the checkpoint `ibm-granite/granite-3.1-1b-a400m-instruct` in `float32` on
 ## ggml: the ids it adds to each prompt must be the same, and the speed is printed: the first call (which traces and
 ## plans the steps), then a second one with the steps compiled. Manual (it needs the checkpoint, and 6 GB: the weights
@@ -9,7 +9,7 @@
 ##
 ## `VULKAN_FP16=0` is the default of the check, and `AGENTICA_ML_LAYERS_ON_DEVICE=n` runs the layers from the `n`th on on the CPU.
 
-import Generate from "../src/generate_granite_moe"
+import Generate from "../src/generate/granite_moe"
 import GraniteMoe from "../src/granite_moe"
 import Load from "pkg/hub/load"
 import Source from "../src/tokenizer/source"

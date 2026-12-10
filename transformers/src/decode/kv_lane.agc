@@ -1,5 +1,5 @@
 ## The decode lanes of the decoder (`kv_decoder.agc` re-exports every public name): the decode of a sequence on XLA
-## whose steps leave the id on the device, run by the scheduler of `decode_core.agc` (`lane`, for
+## whose steps leave the id on the device, run by the scheduler of `decode/core.agc` (`lane`, for
 ## `Stepping.Decoder.lane`) or driven one id at a time by a server (`lane_open`, `lane_next`, `lane_suspend`,
 ## `lane_close`). It holds the `Lane`, `Carry`, `Pulled` and `Resumed` types, the gate `lanes?` and `lane_ready?`, the
 ## keys of the plans of a lane step (`lane_tag`, `lane_phase_tag`, `lane_plan?`, `LANE_SUFFIX`), the warm-up plan
@@ -9,8 +9,8 @@ import Padded from "pkg/nn/kv"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
-import DecodeLane from "decode_lane"
-import Lift from "lift"
+import DecodeLane from "lane"
+import Lift from "../lift"
 import {Cache, phase_of, cache_rows, room_for, growable?, grouped?, grown, grow_key, finish} from "kv_cache"
 import {Request, Core} from "kv_attend"
 import {Feed, advance, cache_dtype, cache_of, feed_args, feed_traced, held_problem, holds?} from "kv_step"
@@ -46,7 +46,7 @@ struct Resumed
   ahead: List[Int]
 end
 
-## The decode of `ids` run by the scheduler of `decode_core.agc` on the device (`Stepping.Decoder.lane`) from the cache
+## The decode of `ids` run by the scheduler of `decode/core.agc` on the device (`Stepping.Decoder.lane`) from the cache
 ## `first` (`start`, with its `Sight` if the prompt has images): the prompt is one step whose id stays on the device, and
 ## each step after it takes the head and the carry of the step before on the device, so that nothing is uploaded for it
 ## (`mode` `Draw` uploads its three inputs) and the host reads the id of a step while the next ones run. Steps 0...`last`

@@ -116,7 +116,7 @@ KEPT_QUANT_TYPES = {"Q4_K", "Q6_K", "Q8_0"}
 FLOAT_TYPES = {"F32", "F16", "BF16"}
 LAZY_PLE_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q5_0", "Q4_K", "Q6_K"}
 
-# Big weights on weights-aware paths in transformers/src/qwen4_gguf.agc.
+# Big weights on weights-aware paths in transformers/src/qwen4/gguf.agc.
 BIG_WEIGHT_SUFFIXES = (
     "token_embd.weight",
     "output.weight",
@@ -139,7 +139,7 @@ BIG_WEIGHT_SUFFIXES = (
     "ple_value.weight",
 )
 
-# Small weights loaded without `weights` (as F32) in transformers/src/qwen4_gguf.agc.
+# Small weights loaded without `weights` (as F32) in transformers/src/qwen4/gguf.agc.
 SMALL_F32_LOAD_SUFFIXES = (
     "output_hc_down.weight",
     "output_hc_up.weight",
@@ -553,10 +553,10 @@ def check_no_big_f32_dequant(
 ) -> list[dict[str, object]]:
     """Refuse if ml would dequantize a big weight to F32; return small F32-loaded tensors.
 
-    Enforces Decision B1 synced with ``transformers/src/qwen4_gguf.agc``: ``weights_mode``
+    Enforces Decision B1 synced with ``transformers/src/qwen4/gguf.agc``: ``weights_mode``
     must be ``q4_k``, every big weight on a ``weights``-aware path must be stored in a
     format ``Load.kept`` keeps quantized (``Q4_K``, ``Q6_K``, ``Q8_0``) or already ``F32``,
-    and ``per_layer_token_embd.weight`` must use a lazy format supported by ``qwen4_gguf.agc``.
+    and ``per_layer_token_embd.weight`` must use a lazy format supported by ``qwen4/gguf.agc``.
     """
     if weights_mode != "q4_k":
         raise SliceError(

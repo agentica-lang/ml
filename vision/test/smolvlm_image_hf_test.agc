@@ -16,7 +16,7 @@ import Generate from "pkg/transformers/generate"
 import KvDecoder from "pkg/transformers/kv_decoder"
 import Lift from "pkg/transformers/lift"
 import Qwen3 from "pkg/transformers/qwen3"
-import SmolVlmVision from "pkg/transformers/smolvlm_vision"
+import SmolVlmVision from "pkg/transformers/smolvlm/vision"
 import Tensor from "pkg/tensor/tensor"
 import Vision from "../src/vision"
 

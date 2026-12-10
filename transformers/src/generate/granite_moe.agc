@@ -10,10 +10,10 @@ import Padded from "pkg/nn/kv"
 import Moe from "pkg/nn/moe"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
-import KvDecoder from "kv_decoder"
-import GraniteMoe from "granite_moe"
-import Speculative from "speculative"
-import Stepping from "stepping"
+import KvDecoder from "../kv_decoder"
+import GraniteMoe from "../granite_moe"
+import Speculative from "../decode/speculative"
+import Stepping from "../decode/stepping"
 
 export KvDecoder.compiles
 export KvDecoder.close

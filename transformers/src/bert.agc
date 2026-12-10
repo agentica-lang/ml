@@ -13,9 +13,9 @@ import Tensor from "pkg/tensor/tensor"
 import WordPiece from "tokenizer/wordpiece"
 import Source from "tokenizer/source"
 import Lift from "lift"
-import Named from "named"
+import Named from "checkpoint/named"
 import Sentence from "sentence"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 
 ## The fields of `config.json` that the model reads.
 struct Config

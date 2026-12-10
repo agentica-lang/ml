@@ -6,7 +6,7 @@ import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import {HEADS, kept} from "kv_cache"
-import Placement from "placement"
+import Placement from "../placement"
 import Stepping from "stepping"
 
 ## One step to run: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose prediction is

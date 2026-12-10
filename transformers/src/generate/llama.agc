@@ -3,11 +3,11 @@
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
-import KvDecoder from "kv_decoder"
-import Placement from "placement"
-import Speculative from "speculative"
-import Stepping from "stepping"
-import Llama from "llama"
+import KvDecoder from "../kv_decoder"
+import Placement from "../placement"
+import Speculative from "../decode/speculative"
+import Stepping from "../decode/stepping"
+import Llama from "../llama"
 
 export KvDecoder.compiles
 export KvDecoder.close

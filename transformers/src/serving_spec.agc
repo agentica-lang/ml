@@ -6,7 +6,7 @@
 import Generate from "generate"
 import ServingStats from "serving_stats"
 import SpecPolicy from "spec_policy"
-import Speculative from "speculative"
+import Speculative from "decode/speculative"
 import {Args, Draft, Ended, Live, Moved, Settled, Spec, State, draft_ended} from "serving_run"
 import {counted_before, fail_row, lost, noted, note, reclaim, settle_row} from "serving_settle"
 import {prompts_run} from "serving_plain"

@@ -1,8 +1,8 @@
 ## The warm-up of the Qwen3 generator: the `precompile_*` functions compile the plans that a warm-up job would run, from
 ## shapes alone (`fed_spec`, `kv_specs` and `splits_of` make the specs, `headed` the head a plan asks for), so that
 ## nothing is uploaded or run and no job holds device memory while it compiles. Each asks for the plan that its runtime
-## step asks for, in the module that owns the step (`generate_slots.agc`, `generate_slot_lane.agc`,
-## `generate_batch.agc`, `kv_decoder.agc`). They take the `KvDecoder.Core` of the generator, and `generate.agc`
+## step asks for, in the module that owns the step (`generate/slots.agc`, `generate/slot_lane.agc`,
+## `generate/batch.agc`, `kv_decoder.agc`). They take the `KvDecoder.Core` of the generator, and `generate.agc`
 ## re-exports or wraps them (those that take a generator, with `core` applied). `shape_plans?` tells whether a
 ## generator can be warmed from shapes alone.
 
@@ -10,13 +10,13 @@ import Padded from "pkg/nn/kv"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import {Row, batch_plan} from "generate_batch"
-import {slot_lane_plan} from "generate_slot_lane"
-import GenerateSlots from "generate_slots"
-import {slot_read_plan, slot_prefill_plan, prefill_rows} from "generate_slots"
-import KvDecoder from "kv_decoder"
-import Qwen3 from "qwen3"
-import Stepping from "stepping"
+import {Row, batch_plan} from "batch"
+import {slot_lane_plan} from "slot_lane"
+import GenerateSlots from "slots"
+import {slot_read_plan, slot_prefill_plan, prefill_rows} from "slots"
+import KvDecoder from "../kv_decoder"
+import Qwen3 from "../qwen3"
+import Stepping from "../decode/stepping"
 
 ## True when `precompile_*` can compile the plans of `c` from shapes alone: a step on XLA that takes the ids, the positions
 ## and the mask over a plain cache (no states, no extra inputs).

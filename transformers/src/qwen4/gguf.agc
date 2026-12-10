@@ -22,9 +22,9 @@ import Nn from "pkg/nn/nn"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Lift from "lift"
-import Qwen4Exp from "qwen4_exp"
-import Qwen4Load from "qwen4_load"
+import Lift from "../lift"
+import Qwen4Exp from "../qwen4_exp"
+import Qwen4Load from "load"
 
 ## The `Qwen4Exp.Qwen4Exp` model in the GGUF file at `path`, loaded on `backend` (`weights: F32`, `Q8_0`, or `Q4_K` on
 ## ggml; quantized rank-2/rank-3 weights stay as blocks on ggml and the PLE n-gram table stays file-backed).

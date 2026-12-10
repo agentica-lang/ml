@@ -13,10 +13,10 @@
 import Gguf from "pkg/hub/gguf"
 import Load from "pkg/hub/load"
 import Tensor from "pkg/tensor/tensor"
-import Generate from "../src/generate_qwen4_exp"
+import Generate from "../src/generate/qwen4_exp"
 import Lift from "../src/lift"
 import Qwen4Exp from "../src/qwen4_exp"
-import Qwen4Gguf from "../src/qwen4_gguf"
+import Qwen4Gguf from "../src/qwen4/gguf"
 import Source from "../src/tokenizer/source"
 
 DEFAULT_PROMPT = [814, 20139, 3069, 279, 12515, 369, 6105, 303, 799, 11316, 13]

@@ -1,5 +1,5 @@
 ## What the decoding steps of the models that keep a cache share (`kv_decoder.agc`, and the generators on it:
-## `generate.agc`, `generate_granite_moe.agc`, `generate_lfm3.agc` and `generate_qwen35.agc`), so that a model
+## `generate.agc`, `generate/granite_moe.agc`, `generate/lfm3.agc` and `generate/qwen35.agc`), so that a model
 ## writes only its own step and cache (`transformers/DESIGN.md`, "Generation"):
 ##
 ## - the loop that decodes (`generate` over a `Decoder`, the record that a generator fills in with its `pick`, `top`
@@ -14,9 +14,9 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import StablehloAudit from "pkg/tensor/stablehlo/audit"
 import Trace from "pkg/tensor/trace"
-import DecodeLane from "decode_lane"
-import Lift from "lift"
-import Sample from "sample"
+import DecodeLane from "lane"
+import Lift from "../lift"
+import Sample from "../sample"
 
 ## The start of the error of a step whose plan was not compiled before the plans were sealed.
 NOT_WARMED = "plan_not_warmed"
@@ -93,7 +93,7 @@ struct Decoder[C]
   ## in place of the ids, a `Head.Pick` or `Head.Draw` with its inputs. With it `generate` starts each step before it
   ## reads the id of the one before.
   held: Optional[Fn[C, List[Int], Optional[Tensor.Tensor], Head, List[Float], Result[Held[C]]]] = none
-  ## The decode run by the scheduler of `decode_core.agc` on the device of the backend (`KvDecoder.lane`) from the cache
+  ## The decode run by the scheduler of `decode/core.agc` on the device of the backend (`KvDecoder.lane`) from the cache
   ## `empty`: the prompt, the head of the steps, the inputs of the draw of each step, how many steps are in flight, the
   ## last step, the stop ids and the sink of the ids. With it `generate` keeps `depth` steps in flight, and nothing but
   ## the id of a step crosses to the host.

@@ -1,4 +1,4 @@
-## A prompt with images through `generate_qwen35.agc` against Hugging Face's `Qwen3_5ForConditionalGeneration` on the
+## A prompt with images through `generate/qwen35.agc` against Hugging Face's `Qwen3_5ForConditionalGeneration` on the
 ## tiny random model of `qwen35_image_golden.py` (`fixtures/qwen35_image_golden.json`): `Mrope.layout` gives the
 ## 3-axis positions and `rope_deltas` of `get_rope_index`; the logits of a prompt with two images (the features of
 ## the golden spliced in at the image tokens, turned by the three axes) and then of each token fed after it (turned
@@ -7,11 +7,11 @@
 
 import Write from "pkg/hub/safetensors_write"
 import Lift from "../src/lift"
-import Generate from "../src/generate_qwen35"
+import Generate from "../src/generate/qwen35"
 import KvDecoder from "../src/kv_decoder"
-import Mrope from "../src/mrope"
+import Mrope from "../src/qwen3_5/mrope"
 import Qwen3_5 from "../src/qwen3_5"
-import Stepping from "../src/stepping"
+import Stepping from "../src/decode/stepping"
 import S from "support"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"

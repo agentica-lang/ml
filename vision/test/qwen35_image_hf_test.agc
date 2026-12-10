@@ -17,14 +17,14 @@
 
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"
-import Generate from "pkg/transformers/generate_qwen35"
+import Generate from "pkg/transformers/generate/qwen35"
 import Hf from "hf"
 import Image from "pkg/image/image"
 import KvDecoder from "pkg/transformers/kv_decoder"
 import Lift from "pkg/transformers/lift"
-import Mrope from "pkg/transformers/mrope"
+import Mrope from "pkg/transformers/qwen3_5/mrope"
 import Qwen3_5 from "pkg/transformers/qwen3_5"
-import Qwen3_5Vision from "pkg/transformers/qwen3_5_vision"
+import Qwen3_5Vision from "pkg/transformers/qwen3_5/vision"
 import Tensor from "pkg/tensor/tensor"
 import Vision from "../src/vision"
 

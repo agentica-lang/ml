@@ -7,8 +7,8 @@
 import Padded from "pkg/nn/kv"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Lift from "lift"
-import Mrope from "mrope"
+import Lift from "../lift"
+import Mrope from "../qwen3_5/mrope"
 import Stepping from "stepping"
 
 ## The axis of the heads of a cache tensor `[1, heads, rows, width]`: on a group of XLA devices the cache is split

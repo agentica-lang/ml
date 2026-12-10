@@ -10,9 +10,9 @@ import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
-import Lift from "lift"
-import Placement from "placement"
-import Llama from "llama"
+import Lift from "../lift"
+import Placement from "../placement"
+import Llama from "../llama"
 
 ## The Llama model in the GGUF file at `path`.
 def open(

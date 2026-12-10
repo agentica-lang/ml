@@ -10,12 +10,12 @@
 ## what the text model reads at the image tokens. One call is one image.
 
 import Hub from "pkg/hub/hub"
-import Lift from "lift"
+import Lift from "../lift"
 import Load from "pkg/hub/load"
 import Nn from "pkg/nn/nn"
-import Source from "tokenizer/source"
+import Source from "../tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
-import Weights from "weights"
+import Weights from "../checkpoint/weights"
 
 ## The prefix of the tower's tensors.
 PREFIX = "model.visual."

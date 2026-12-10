@@ -2,8 +2,8 @@
 ## generator. `kv_decoder.agc` has the decoder (the cache, the compiled steps, the pick in the graph); this file has the
 ## `Generator` (a model and the plans it compiled), `open` and `close`, the graph of one step of Qwen3 and Qwen2.5
 ## (`stepper`, `stepped`, `layer`), and the names that serving and the server call as `Generate.name`: the steps of the
-## decoder, and the slots (`generate_slots.agc`), the slot lane (`generate_slot_lane.agc`), the batch step
-## (`generate_batch.agc`) and the warm-up (`generate_warm.agc`), re-exported or wrapped with `core`. On `Ggml` the cache
+## decoder, and the slots (`generate/slots.agc`), the slot lane (`generate/slot_lane.agc`), the batch step
+## (`generate/batch.agc`) and the warm-up (`generate/warm.agc`), re-exported or wrapped with `core`. On `Ggml` the cache
 ## is `F16`, half the memory and of the bytes a decode step reads (the logits drift by about 5e-3 on values of 10 to
 ## 30); on the other backends it is `F32`. A `Generator` belongs to one task at a time, and `close` ends it before
 ## `Qwen3.close_model` frees the weights its graphs read.
@@ -14,20 +14,20 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import StablehloAudit from "pkg/tensor/stablehlo/audit"
 import Feed from "feed"
-import GenerateBatch from "generate_batch"
-import {Paired, BatchRow, PagedRow, PagedBatch} from "generate_batch"
-import GenerateSlotLane from "generate_slot_lane"
-import GenerateSlots from "generate_slots"
-import {Slots, SlotRow, SlotPrompt, SlotStep, grows?} from "generate_slots"
-import {LaneRow, SlotLane} from "generate_slot_lane"
-import GenerateWarm from "generate_warm"
+import GenerateBatch from "generate/batch"
+import {Paired, BatchRow, PagedRow, PagedBatch} from "generate/batch"
+import GenerateSlotLane from "generate/slot_lane"
+import GenerateSlots from "generate/slots"
+import {Slots, SlotRow, SlotPrompt, SlotStep, grows?} from "generate/slots"
+import {LaneRow, SlotLane} from "generate/slot_lane"
+import GenerateWarm from "generate/warm"
 import KvDecoder from "kv_decoder"
 import Placement from "placement"
 import Qwen3 from "qwen3"
 import Sample from "sample"
 import SpecPolicy from "spec_policy"
-import Speculative from "speculative"
-import Stepping from "stepping"
+import Speculative from "decode/speculative"
+import Stepping from "decode/stepping"
 
 export GenerateSlots.MAX_BATCH
 export GenerateSlots.Slots
@@ -171,7 +171,7 @@ def lanes?(g: Generator) -> Bool = KvDecoder.lanes?(core(g))
 def lane_ready?(g: Generator, cache: Cache, remaining: Int) -> Bool = KvDecoder.lane_ready?(core(g), cache, remaining)
 
 ## The decode of a sequence with `cache`, whose last id `token` was given out, kept in flight by the scheduler of
-## `decode_core.agc` (`KvDecoder.lane_open`): `remaining` more ids, `depth` steps ahead. The cache is consumed.
+## `decode/core.agc` (`KvDecoder.lane_open`): `remaining` more ids, `depth` steps ahead. The cache is consumed.
 def lane_open(g: Generator, cache: Cache, token: Int, remaining: Int, depth: Int) -> Result[KvDecoder.Lane]
   KvDecoder.lane_open(core(g), cache, token, remaining, depth)
 end
@@ -415,7 +415,7 @@ def generate_speculative(
 end
 
 ## The `KvDecoder.Core` of `g`: its model, its steps and its compiled plans, for the decoders of `kv_decoder.agc` and
-## `speculative.agc`.
+## `decode/speculative.agc`.
 def core(g: Generator) -> KvDecoder.Core[Qwen3.Qwen3]
   KvDecoder.Core(
     model: g.model,

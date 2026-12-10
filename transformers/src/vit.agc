@@ -14,7 +14,7 @@ import Nn from "pkg/nn/nn"
 import Source from "tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 
 ## The fields of `config.json` that the model reads.
 struct Config

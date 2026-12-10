@@ -15,7 +15,7 @@ import Forward from "forward"
 import Lift from "lift"
 import Placement from "placement"
 import Source from "tokenizer/source"
-import Weights from "weights"
+import Weights from "checkpoint/weights"
 
 ## The rotary part of one kind of attention layer.
 struct Rotary

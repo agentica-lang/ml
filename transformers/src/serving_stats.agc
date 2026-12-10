@@ -2,7 +2,7 @@
 ## figures (throughput, rates, percentiles of the step times) and the debug line of a step. Pure data and arithmetic over
 ## it: nothing here touches a generator, a channel or a task. `Serving` re-exports the names.
 
-import Stepping from "stepping"
+import Stepping from "decode/stepping"
 
 ## Scheduler serving metrics snapshot:
 ## - `lane_opens`: lanes opened: one for a lone sequence with a cache of its own (`laned_start`), and one over the slots

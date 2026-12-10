@@ -10,7 +10,7 @@ import Qwen3 from "../src/qwen3"
 import C from "clock_support"
 import S from "support"
 import Serving from "../src/serving"
-import Stepping from "../src/stepping"
+import Stepping from "../src/decode/stepping"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
 

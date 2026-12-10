@@ -18,7 +18,7 @@ import Tensor from "pkg/tensor/tensor"
 import Bpe from "../src/tokenizer/bpe"
 import Lift from "../src/lift"
 import Qwen3 from "../src/qwen3"
-import RoutingSkew from "../src/routing_skew"
+import RoutingSkew from "../src/qwen3/routing_skew"
 import Source from "../src/tokenizer/source"
 
 def main() -> Void
