@@ -101,6 +101,7 @@ A graph on a Vulkan device may also read tensors on `Ggml(Device.Cpu)`, which is
 `Xla` works like `Ggml`: eager calls only create and read tensors, and every other op is an error that names it. `Trace.compile` turns the function into StableHLO and XLA compiles it once, and `Trace.run` runs it. `Trace.eval`, `eval_many` and `value_and_grad` compile for each call, and a cache of the last 32 programs makes a function traced again compile once. As on ggml, the moments that `adam_step` updates in place are written over: on XLA the run consumes them, so read the new ones it returns. XLA comes as a plugin that the package loads when it first needs it and never links. Install it once, from the `tensor` folder:
 
 ```sh
+cd tensor
 agentica tools/install_xla.agc
 ```
 
