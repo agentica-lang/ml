@@ -126,6 +126,20 @@ def test_llama_invalid_configs_are_refused() -> Result[Void]
   end
 end
 
+def test_the_logits_of_an_empty_batch_is_an_error() -> Result[Void]
+  g = try golden()
+  with_model(g, g.config) do |dir|
+    m = try Llama.open(dir, S.REF)
+    for shape in [[0, 3], [2, 0]]
+      ids = try Tensor.zeros(shape, Tensor.Dtype.I32, S.REF)
+      try S.expect_error(Llama.logits(m, ids), "logits needs nonempty [batch, seq]")
+    end
+
+    Llama.close_model(m)
+    ok()
+  end
+end
+
 private
 
 def golden() -> Result[Golden] = JSON.decode(try File.read_text("test/fixtures/llama_golden.json"), Golden)

@@ -251,6 +251,20 @@ def test_an_untied_head_is_read_from_the_file() -> Result[Void]
   end
 end
 
+def test_the_logits_of_an_empty_batch_is_an_error() -> Result[Void]
+  g = try golden()
+  with_model(g, g.config) do |dir|
+    m = try GraniteMoe.open(dir, S.REF)
+    for shape in [[0, 3], [2, 0]]
+      ids = try Tensor.zeros(shape, Tensor.Dtype.I32, S.REF)
+      try S.expect_error(GraniteMoe.logits(m, ids), "logits needs nonempty [batch, seq]")
+    end
+
+    GraniteMoe.close_model(m)
+    ok()
+  end
+end
+
 def test_a_token_outside_the_vocabulary_is_an_error() -> Result[Void]
   g = try golden()
   with_model(g, g.config) do |dir|

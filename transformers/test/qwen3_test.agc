@@ -447,6 +447,19 @@ def test_the_defaults_and_an_unused_sliding_window_are_read_as_hugging_face_does
   end
 end
 
+def test_the_logits_of_an_empty_batch_is_an_error() -> Result[Void]
+  with_peer do |dir|
+    m = try Qwen3.open("#{dir}/tiny", S.REF)
+    for shape in [[0, 3], [2, 0]]
+      ids = try Tensor.zeros(shape, Tensor.Dtype.I32, S.REF)
+      try S.expect_error(Qwen3.logits(m, ids), "logits needs nonempty [batch, seq]")
+    end
+
+    Qwen3.close_model(m)
+    ok()
+  end
+end
+
 def test_bad_inputs_are_errors() -> Result[Void]
   with_peer do |dir|
     m = try Qwen3.open("#{dir}/tiny", S.REF)
