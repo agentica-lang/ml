@@ -25,7 +25,7 @@ own forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: th
 `layer`. The `Generator` of every model but Qwen3 is the `KvDecoder.Core` of its model (`type Generator =
 KvDecoder.Core[Model]`), and the files re-export `step`, `step_logits`, `step_top`, `generate` and the rest
 from `KvDecoder` (only Llama's has `step_picks` and `rollback`); Qwen3's `Generator` stays its own struct in
-`generate.agc`, which also has the warm-up. The cache of one sequence (`Cache`), the rules over it
+`generate.agc`, the facade of what is below. The cache of one sequence (`Cache`), the rules over it
 and its growth and rollback are `kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls
 (`attend_cached`) are `kv_attend.agc`; the step over a contiguous cache (`advance`, the compiled or eager graph of one
 step) and the `step*` functions are `kv_step.agc`; the decode lanes are `kv_lane.agc`; the paged pool and its steps are
@@ -39,6 +39,10 @@ The slot cache on XLA (`Slots`, `open_slots`, `fill_slot`, `step_slots`, `slot_c
 `slot_lane_close`) is `generate_slot_lane.agc`; `generate.agc` re-exports or wraps them with `core`.
 The batch step and the paged batch step (`step_batch`, `step_pair`, `step_batch_paged`, `batch_width`, `pairable`) are
 `generate_batch.agc`, which `generate.agc` re-exports or wraps with `core`.
+The warm-up (`precompile_*`, `shape_plans?`, `fed_spec`, `kv_specs`) is `generate_warm.agc`, likewise. What is left in
+`generate.agc` is the `Generator` of Qwen3 and its `open`, `close` and `core`, one-line wrappers of `KvDecoder` (`step`,
+`step_logits`, `step_top`, `step_sampled`, `lane_*`, `step_paged*`, `rollback`, `generate`, `generate_speculative`,
+`generate_drafted`) and of the modules above, and `stepper`, `stepped` and `layer`, the graph of one step.
 `Request.half` tells `stepped` the dtype a traced step keeps its cache in (`KvDecoder.cache_dtype`): `F16` on ggml,
 `BF16` on XLA for a Qwen3 of `BF16` weights, none otherwise; Granite MoE keeps `F32` always. `Generate.open(m)` is the
 generator of a Qwen3 model, which holds its compiled steps in a one-slot channel (as `Asr.Model.plans`), and

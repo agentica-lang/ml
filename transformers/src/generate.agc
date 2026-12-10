@@ -1,39 +1,26 @@
-## Greedy or sampled generation with Qwen3 and a key-value cache (`transformers/DESIGN.md`): `kv_decoder.agc` has the
-## decoder (the cache, the compiled steps, the pick in the graph) and this file the graph of one step of Qwen3 and
-## Qwen2.5. On `Ggml` the cache is `F16`, half the memory and of the bytes a decode step reads (the logits drift by
-## about 5e-3 on values of 10 to 30); on the other backends it is `F32`. A `Generator` belongs to one task at a time,
-## and `close` ends it before `Qwen3.close_model` frees the weights its graphs read.
+## Greedy or sampled generation with Qwen3 and a key-value cache (`transformers/DESIGN.md`): the facade of the Qwen3
+## generator. `kv_decoder.agc` has the decoder (the cache, the compiled steps, the pick in the graph); this file has the
+## `Generator` (a model and the plans it compiled), `open` and `close`, the graph of one step of Qwen3 and Qwen2.5
+## (`stepper`, `stepped`, `layer`), and the names that serving and the server call as `Generate.name`: the steps of the
+## decoder, and the slots (`generate_slots.agc`), the slot lane (`generate_slot_lane.agc`), the batch step
+## (`generate_batch.agc`) and the warm-up (`generate_warm.agc`), re-exported or wrapped with `core`. On `Ggml` the cache
+## is `F16`, half the memory and of the bytes a decode step reads (the logits drift by about 5e-3 on values of 10 to
+## 30); on the other backends it is `F32`. A `Generator` belongs to one task at a time, and `close` ends it before
+## `Qwen3.close_model` frees the weights its graphs read.
 
 import Padded from "pkg/nn/kv"
 import Paged from "pkg/nn/paged"
 import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
-import ShapeRules from "pkg/tensor/shape_rules"
 import StablehloAudit from "pkg/tensor/stablehlo_audit"
-import Trace from "pkg/tensor/trace"
 import Feed from "feed"
 import GenerateBatch from "generate_batch"
-import {Paired, BatchRow, PagedRow, PagedBatch, Row, batch_plan} from "generate_batch"
+import {Paired, BatchRow, PagedRow, PagedBatch} from "generate_batch"
 import GenerateSlotLane from "generate_slot_lane"
 import GenerateSlots from "generate_slots"
-import {
-  MAX_BATCH,
-  Slots,
-  SlotRow,
-  SlotPrompt,
-  SlotStep,
-  SlotCarry,
-  open_slots,
-  grows?,
-  slot_room,
-  free_slot,
-  release_slot,
-  close_slots,
-  slot_read_plan,
-  slot_prefill_plan,
-  prefill_rows,
-} from "generate_slots"
-import {LaneRow, SlotLane, slot_lane_plan} from "generate_slot_lane"
+import {Slots, SlotRow, SlotPrompt, SlotStep, grows?} from "generate_slots"
+import {LaneRow, SlotLane} from "generate_slot_lane"
+import GenerateWarm from "generate_warm"
 import KvDecoder from "kv_decoder"
 import Placement from "placement"
 import Qwen3 from "qwen3"
@@ -69,6 +56,10 @@ export GenerateBatch.Paired
 export GenerateBatch.BatchRow
 export GenerateBatch.PagedRow
 export GenerateBatch.PagedBatch
+export GenerateWarm.headed
+export GenerateWarm.fed_spec
+export GenerateWarm.kv_specs
+export GenerateWarm.splits_of
 export GenerateBatch.pairable
 export GenerateBatch.batch_width
 
@@ -251,222 +242,51 @@ end
 ## True when `g` decodes its batches over `Slots` (`step_slots`): on XLA, for a model without states.
 def slots?(g: Generator) -> Bool = GenerateSlots.slots?(core(g))
 
-## True when `precompile_*` can compile the plans of `g` from shapes alone: a step on XLA that takes the ids, the positions
-## and the mask over a plain cache (no states, no extra inputs).
-def shape_plans?(g: Generator) -> Bool
-  s = core(g).stepper
-  KvDecoder.buckets?(s.backend) and s.states == 0 and s.inputs.none?
-end
+## True when `precompile_*` can compile the plans of `g` from shapes alone (`GenerateWarm.shape_plans?`).
+def shape_plans?(g: Generator) -> Bool = GenerateWarm.shape_plans?(core(g))
 
-## The `precompile_*` compile the plans that a warm-up job would run, from shapes alone: nothing is uploaded or run, so
-## no job holds device memory while it compiles. Each asks for the plan that its runtime step asks for (the `*_plan`
-## functions, with the keys and the traced functions they share), with the specs that the step's tensors would have, so
-## that the step that runs finds it. `precompile_slot_decode` is the step of `width` slots over `capacity` slots of
-## `room` rows.
+## The plan of a decode step of `width` slots over `capacity` slots of `room` rows
+## (`GenerateWarm.precompile_slot_decode`).
 def precompile_slot_decode(g: Generator, width: Int, capacity: Int, room: Int) -> Result[Void]
-  c = core(g)
-  s = c.stepper
-  n = ShapeRules.slot_width(width - 1, capacity)
-  caches = kv_specs(s, [capacity, s.kv_shape[0], room, s.kv_shape[1]])
-  _ = try GenerateSlots.slot_decode_plan(
-    c,
-    n,
-    room,
-    capacity,
-    [fed_spec(s, [n], Tensor.Dtype.I32), fed_spec(s, [n], Tensor.Dtype.I32), fed_spec(s, [n, 1], Tensor.Dtype.F32)] +
-    [fed_spec(s, [n, 2], Tensor.Dtype.I32)] +
-    caches,
-  )
-
-  return ok() if !KvDecoder.lanes?(c)
-  _ = try slot_lane_plan(c, n, room, capacity, [fed_spec(s, [3, n], Tensor.Dtype.F32)] + caches)
-  ok()
+  GenerateWarm.precompile_slot_decode(core(g), width, capacity, room)
 end
 
-## The writes of a prompt of `tokens` into slots of `capacity` slots of at least `reserve` rows (`fill_slot`), into
-## slots that hold no caches yet and into slots that do.
+## The plan that writes a prompt of `tokens` into slots (`GenerateWarm.precompile_slot_fill`).
 def precompile_slot_fill(g: Generator, tokens: Int, capacity: Int, reserve: Int) -> Result[Void]
-  c = core(g)
-  s = c.stepper
-  rows = Padded.capacity(tokens, s.limit)
-  room = GenerateSlots.fill_room(s.limit, tokens, rows, reserve)
-  made = kv_specs(s, [1, s.kv_shape[0], rows, s.kv_shape[1]])
-  start = fed_spec(s, [4], Tensor.Dtype.I32)
-  for fresh in [true, false]
-    held: List[Trace.Spec] = []
-    if not fresh
-      held = kv_specs(s, [capacity, s.kv_shape[0], room, s.kv_shape[1]])
-    end
-
-    _ = try GenerateSlots.slot_fill_plan(c, rows, room, capacity, fresh, held + made + [start])
-  end
-
-  ok()
+  GenerateWarm.precompile_slot_fill(core(g), tokens, capacity, reserve)
 end
 
-## The read of a sequence of `rows` rows out of `capacity` slots of `room` rows into a cache of its own (`slot_cache`).
+## The plan that reads `rows` rows of one slot (`GenerateWarm.precompile_slot_read`).
 def precompile_slot_read(g: Generator, rows: Int, capacity: Int, room: Int) -> Result[Void]
-  c = core(g)
-  s = c.stepper
-  held = kv_specs(s, [capacity, s.kv_shape[0], room, s.kv_shape[1]])
-  _ = try slot_read_plan(c, rows, room, capacity, held + [fed_spec(s, [1], Tensor.Dtype.I32)])
-  ok()
+  GenerateWarm.precompile_slot_read(core(g), rows, capacity, room)
 end
 
-## The prompt of `tokens` of a cache that starts empty (`step`), or with `top` above 0 its step of the `top` largest
-## logits (`step_top`).
+## The plan of a prompt step of `tokens` ids (`GenerateWarm.precompile_prompt`).
 def precompile_prompt(g: Generator, tokens: Int, top: Int = 0) -> Result[Void]
-  c = core(g)
-  s = c.stepper
-  room = Padded.capacity(tokens, s.limit)
-  inputs = [
-    fed_spec(s, [room], Tensor.Dtype.I32),
-    fed_spec(s, [room], Tensor.Dtype.I32),
-    fed_spec(s, [1, room], Tensor.Dtype.F32),
-  ]
-
-  _ = try KvDecoder.shaped_step(c, inputs, 0, room, room, false, Trace.Phase.Prompt, headed(top))
-  ok()
+  GenerateWarm.precompile_prompt(core(g), tokens, top)
 end
 
-## The head of a step that asks for the `top` largest logits, or the greedy pick for 0.
-def headed(top: Int) -> Stepping.Head
-  return Stepping.Head.Pick if top == 0
-  Stepping.Head.Top(top)
-end
-
-## The growth of a cache of `from` rows to `room` (`grown`).
+## The plans that grow a cache from `from` rows to `room` (`GenerateWarm.precompile_growth`).
 def precompile_growth(g: Generator, from: Int, room: Int) -> Result[Void]
-  c = core(g)
-  s = c.stepper
-  rows = Padded.capacity(from, s.limit)
-  return ok() if rows >= room
-  _ = try KvDecoder.grow_plan(
-    c.plans,
-    rows,
-    room,
-    kv_specs(s, [1, s.kv_shape[0], rows, s.kv_shape[1]]),
-    KvDecoder.grouped?(s.backend),
-  )
-
-  ok()
+  GenerateWarm.precompile_growth(core(g), from, room)
 end
 
-## The decode step of `width` caches of prompts of `length` tokens, in a batch of `width` (alone for one), with the
-## growth of its cache and the lane steps that follow it. With `top` above 0 it is the step of one cache that asks for
-## the `top` largest logits (`step_top`), which has no lane.
+## The plans of a batch decode step of `width` rows (`GenerateWarm.precompile_decode`).
 def precompile_decode(g: Generator, width: Int, length: Int, top: Int = 0) -> Result[Void]
-  c = core(g)
-  s = c.stepper
-  room = Padded.capacity(length + 1, s.limit)
-  try precompile_growth(g, length, room)
-  fed = [fed_spec(s, [1], Tensor.Dtype.I32), fed_spec(s, [1], Tensor.Dtype.I32), fed_spec(s, [1, 1], Tensor.Dtype.F32)]
-
-  row = fed + kv_specs(s, [1, s.kv_shape[0], room, s.kv_shape[1]])
-  if width > 1
-    rows = (0...width).map { |_| Row(fed: [], keys: [], values: [], room: room, rows: room) }
-    _ = try batch_plan(c, rows, (0...width).flat_map { |_| row })
-    return ok()
-  end
-
-  _ = try KvDecoder.shaped_step(c, row, room, 1, room, true, Trace.Phase.Decode, headed(top))
-  return ok() if top > 0 or !KvDecoder.lanes?(c)
-  for position in (length + 1)...[length + 4, s.limit].min.unwrap!
-    next_room = Padded.capacity(position + 1, s.limit)
-    try precompile_growth(g, position, next_room)
-    lane = [fed_spec(s, [1], Tensor.Dtype.F32), fed_spec(s, [1], Tensor.Dtype.I32)]
-    _ = try KvDecoder.shaped_lane(
-      c,
-      lane + kv_specs(s, [1, s.kv_shape[0], next_room, s.kv_shape[1]]),
-      next_room,
-      next_room,
-    )
-  end
-
-  ok()
+  GenerateWarm.precompile_decode(core(g), width, length, top)
 end
 
-## The step of `width` tokens of a draft round over a cache of its own of `room` rows (ml#603): the target's verify
-## step (`step_picks`) for more than one, a plain step (`step`) for one.
+## The plan of a verify step of `width` tokens (`GenerateWarm.precompile_verify`).
 def precompile_verify(g: Generator, width: Int, room: Int) -> Result[Void]
-  c = core(g)
-  s = c.stepper
-  fed = [
-    fed_spec(s, [width], Tensor.Dtype.I32),
-    fed_spec(s, [width], Tensor.Dtype.I32),
-    fed_spec(s, [1, width], Tensor.Dtype.F32),
-  ]
-
-  caches = kv_specs(s, [1, s.kv_shape[0], room, s.kv_shape[1]])
-  mode = Stepping.Head.Picks
-  if width == 1
-    mode = Stepping.Head.Pick
-  end
-
-  _ = try KvDecoder.shaped_step(c, fed + caches, room, width, room, width == 1, Trace.Phase.Decode, mode)
-  ok()
+  GenerateWarm.precompile_verify(core(g), width, room)
 end
 
-## The rollback of a cache of `room` rows to any length (`rollback`).
-def precompile_rollback(g: Generator, room: Int) -> Result[Void]
-  s = core(g).stepper
-  caches = kv_specs(s, [1, s.kv_shape[0], room, s.kv_shape[1]])
-  _ = try KvDecoder.rollback_plan(
-    g.plans,
-    room,
-    caches + [fed_spec(s, [1], Tensor.Dtype.I32)],
-    KvDecoder.grouped?(s.backend),
-  )
+## The plan that rolls a cache back within `room` rows (`GenerateWarm.precompile_rollback`).
+def precompile_rollback(g: Generator, room: Int) -> Result[Void] = GenerateWarm.precompile_rollback(core(g), room)
 
-  ok()
-end
-
-## `count` prompts of `tokens` prefilled together into slots of `capacity` slots of at least `reserve` rows
-## (`prefill_slots`), into slots that hold caches, as serving runs them (`ServingPlain.prefilled_together`).
+## The plan that prefills `count` prompts of `tokens` ids into slots (`GenerateWarm.precompile_slot_prefill`).
 def precompile_slot_prefill(g: Generator, count: Int, tokens: Int, capacity: Int, reserve: Int) -> Result[Void]
-  c = core(g)
-  s = c.stepper
-  span = Padded.capacity(tokens, s.limit)
-  room = prefill_rows(s.limit, tokens, reserve, GenerateSlots.fill_room(s.limit, tokens, span, reserve))
-  fed = [
-    fed_spec(s, [count, span], Tensor.Dtype.I32),
-    fed_spec(s, [count, span], Tensor.Dtype.F32),
-    fed_spec(s, [count * span, 2], Tensor.Dtype.I32),
-  ]
-
-  _ = try slot_prefill_plan(
-    c,
-    count,
-    span,
-    room,
-    capacity,
-    false,
-    fed + kv_specs(s, [capacity, s.kv_shape[0], room, s.kv_shape[1]]),
-  )
-
-  ok()
-end
-
-## The spec of an input of a step (`shape`, `dtype`), which a group of devices holds whole.
-def fed_spec(s: KvDecoder.Stepper[Qwen3.Qwen3], shape: List[Int], dtype: Tensor.Dtype) -> Trace.Spec
-  Trace.Spec(shape: shape, dtype: dtype, backend: s.backend, split: splits_of(s.backend)[0])
-end
-
-## The specs of the keys then the values of a cache whose tensors are `shape`, in the dtype the cache keeps, split by
-## heads on a group of devices.
-def kv_specs(s: KvDecoder.Stepper[Qwen3.Qwen3], shape: List[Int]) -> List[Trace.Spec]
-  dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
-  List.repeat(Trace.Spec(shape: shape, dtype: dtype, backend: s.backend, split: splits_of(s.backend)[1]), 2 * s.layers)
-end
-
-## The splits over a group of devices of what a step reads whole (`[0]`) and of its KV caches (`[1]`, by heads); none
-## on one device.
-def splits_of(backend: Tensor.Backend) -> List[Optional[Tensor.Split]]
-  case backend
-    Tensor.Backend.Xla(Tensor.Device.Group(devices)) ->
-      [some(Tensor.Split(devices: devices)), some(Tensor.Split(devices: devices, axis: some(1)))]
-    _ -> [none, none]
-  end
+  GenerateWarm.precompile_slot_prefill(core(g), count, tokens, capacity, reserve)
 end
 
 ## The bytes of the keys and values of `count` slots of `room` rows on the device of `g` (`GenerateSlots.slot_bytes`).
