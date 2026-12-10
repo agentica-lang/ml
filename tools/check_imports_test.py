@@ -82,13 +82,21 @@ class ImportDirection(unittest.TestCase):
     def test_a_relative_import_resolves_from_the_importing_module(self):
         problems = self.check({"transformers/src/tokenizer/bpe.agc": ["../serving"], "transformers/src/serving.agc": []})
         self.assertIn("transformers/src/tokenizer/bpe: imports serving (band 6), above its band 0", problems)
-        problems = self.check({"transformers/src/tokenizer/bpe.agc": ["added"], "transformers/src/generate.agc": [],
+        problems = self.check({"transformers/src/tokenizer/bpe.agc": ["added"],
                                "transformers/src/tokenizer/added.agc": []})
         self.assertEqual([p for p in problems if p.startswith("transformers/src/tokenizer/bpe")], [])
 
     def test_an_import_of_a_module_that_does_not_exist_is_an_error(self):
         problems = self.check({"transformers/src/sample.agc": ["nowhere"]})
         self.assertIn("transformers/src/sample: imports nowhere, which is no module of transformers/src", problems)
+
+    def test_a_relative_import_may_not_leave_a_package_without_bands(self):
+        problems = self.check({"nn/src/a.agc": ["../../server/src/server"], "server/src/server.agc": []})
+        self.assertIn("nn/src/a: imports ../../server/src/server, which is no module of nn/src", problems)
+
+    def test_the_tensor_surface_is_the_whole_path(self):
+        problems = self.check({"nn/src/a.agc": ["pkg/tensor/tensor/../lower"], "tensor/src/lower.agc": []})
+        self.assertIn("nn/src/a: imports pkg/tensor/tensor/../lower, outside the tensor surface", problems)
 
     def test_a_package_importing_itself_by_pkg_path_is_local(self):
         problems = self.check({"transformers/src/sample.agc": ["pkg/transformers/serving"],

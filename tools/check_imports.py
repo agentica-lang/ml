@@ -19,7 +19,7 @@ removes the entry.
 import posixpath
 import re
 import sys
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 PACKAGES = {
@@ -148,7 +148,7 @@ def resolve(package: str, module: str, target: str) -> str | None:
 
 def band_of(package: str, module: str) -> int | None:
     for pattern, band in BANDS[package].items():
-        if fnmatch(module, pattern):
+        if fnmatchcase(module, pattern):
             return band
     return None
 
@@ -164,12 +164,12 @@ def check_packages(package: str, modules: dict[str, list[str]], members: set[str
                 continue
             if other not in PACKAGES[package]:
                 problems.append(f"{package}/src/{module}: imports package {other}, which {package} may not use")
-            elif other == "tensor" and target.split("/")[2] not in TENSOR_SURFACE:
+            elif other == "tensor" and posixpath.normpath(target.split("/", 2)[2]) not in TENSOR_SURFACE:
                 problems.append(f"{package}/src/{module}: imports {target}, outside the tensor surface")
     return problems
 
 
-def check_local(package: str, module: str, band: int, target: str, local: str, modules: dict) -> list[str]:
+def check_local(package: str, module: str, band: int, target: str, local: str, modules: dict[str, list[str]]) -> list[str]:
     if local not in modules:
         return [f"{package}/src/{module}: imports {target}, which is no module of {package}/src"]
     if (package, module, local) in DEBT:
@@ -178,6 +178,17 @@ def check_local(package: str, module: str, band: int, target: str, local: str, m
     if higher is None or higher <= band:
         return []
     return [f"{package}/src/{module}: imports {local} (band {higher}), above its band {band}"]
+
+
+def check_resolved(package: str, modules: dict[str, list[str]]) -> list[str]:
+    """For a package without bands: each local import names a module of its own src/."""
+    problems = []
+    for module, targets in modules.items():
+        for target in targets:
+            local = resolve(package, module, target)
+            if local is not None and local not in modules:
+                problems.append(f"{package}/src/{module}: imports {target}, which is no module of {package}/src")
+    return problems
 
 
 def check_bands(package: str, modules: dict[str, list[str]]) -> list[str]:
@@ -193,7 +204,7 @@ def check_bands(package: str, modules: dict[str, list[str]]) -> list[str]:
                 problems += check_local(package, module, band, target, local, modules)
             elif package == "server" and package_of(target) == "transformers" and (package, module, target) not in DEBT:
                 path = target.split("/", 2)[2]
-                if not any(fnmatch(path, pattern) for pattern in SERVER_TRANSFORMERS[band]):
+                if not any(fnmatchcase(path, pattern) for pattern in SERVER_TRANSFORMERS[band]):
                     problems.append(f"{package}/src/{module}: imports {target}, which band {band} may not reach")
     return problems
 
@@ -216,6 +227,8 @@ def check(root: Path) -> list[str]:
         problems += check_packages(package, found[package], set(members))
         if package in BANDS:
             problems += check_bands(package, found[package])
+        else:
+            problems += check_resolved(package, found[package])
     return problems + check_debt(found)
 
 
