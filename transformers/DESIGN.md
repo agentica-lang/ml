@@ -14,6 +14,8 @@ Qwen3.8-Flash-Next and Qwen4 MoE, from safetensors or GGUF) has its forward and 
 Its config and model types (`Text`, `Qwen4Exp`, `Layer`, `PleTable`, ...) are `src/qwen4_types.agc`, which `qwen4_exp.agc` re-exports.
 The weight loading (the 13 `build_*` both loaders share, and the safetensors layer readers `layer`, `sf_hyper` and the private `sf_*` helpers) is `src/qwen4_load.agc`: `qwen4_gguf.agc` imports it, and `qwen4_exp.agc` re-exports the 13 `build_*` and calls `layer` and `sf_hyper`.
 
+The model files share `src/forward.agc`: `run` and `logits` of Qwen3, Llama, Granite MoE, LFM3 and Qwen3.5, and the ids of Qwen4-Exp's `run`, call it, so the checks of the rows and of the ids tensor (no batch, no token, `max_position_embeddings`) have one home.
+
 ## Generation
 
 `kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/src/kv.agc`; each model keeps its
