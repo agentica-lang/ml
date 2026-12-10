@@ -1,6 +1,7 @@
-## The `Lines` builders every StableHLO op emitter chains (`tensor/DESIGN.md` §12): `put` and `last` over the lines of
-## one op, the `put_*` helpers that add one `agc-ir` op to them, and the attribute builders of the ops that need
-## them. They build on the text of `stablehlo_text.agc` and know no op.
+## The builders of one op's lines that several StableHLO emitters share (`tensor/DESIGN.md` §12): `Lines` and the
+## `put*` helpers that add `agc-ir` ops to it, `slice_op`, `dot_numbers`, `compare_attrs`, the concat and broadcast
+## dimensions, `bits_with`, and the split-aware reshape (`reshaped`, `per_value`). They build on the text of
+## `stablehlo_text.agc`.
 
 import IR from "pkg/agc-ir/ir"
 import ShapeRules from "shape_rules"
@@ -20,25 +21,10 @@ struct Side
   name: String
 end
 
-## `x op n` over `I32` bits, with `n` a constant of the shape.
-def bits_with(l: Lines, op: String, x: String, n: Int, shape: List[Int], w: IR.TensorType) -> Result[Lines]
-  k = put(l, try Text.splat(Types.Values.Int(n), shape, Types.Dtype.I32))
-  put_binary(k, op, x, last(k), w)
-end
+def put(l: Lines, text: String) -> Lines = l.with(defs: l.defs.push(text))
 
-def dot_numbers(lhs_batch: List[Int], rhs_batch: List[Int], lhs: List[Int], rhs: List[Int]) -> IR.Attribute
-  fields: List[String] = []
-  if !lhs_batch.empty?
-    fields = ["lhs_batching_dimensions = #{Text.ints(lhs_batch)}", "rhs_batching_dimensions = #{Text.ints(rhs_batch)}"]
-  end
-
-  fields = (
-    fields +
-    ["lhs_contracting_dimensions = #{Text.ints(lhs)}", "rhs_contracting_dimensions = #{Text.ints(rhs)}"]
-  )
-
-  IR.Attribute(key: "dot_dimension_numbers", value: IR.Attr.DialectAttr("stablehlo", "dot", fields.join(", ")))
-end
+## The name of the last line of `l`.
+def last(l: Lines) -> String = "%#{l.first + l.defs.size - 1}"
 
 def put_ir(
   l: Lines,
@@ -64,12 +50,6 @@ def put_slice(l: Lines, name: String, x: IR.TensorType, starts: List[Int], ends:
   ok(put(l, try slice_op(name, x, starts, ends, l.first + l.defs.size)))
 end
 
-def concat_dim(axis: Int) -> List[IR.Attribute] = [IR.Attribute(key: "dimension", value: IR.Attr.I64(axis))]
-
-def broadcast_dims(dims: List[Int]) -> List[IR.Attribute]
-  [IR.Attribute(key: "broadcast_dimensions", value: IR.Attr.I64Array(dims))]
-end
-
 def put_reduce(
   l: Lines,
   name: String,
@@ -84,10 +64,55 @@ def put_reduce(
   ok(l.with(defs: l.defs + lines))
 end
 
-def put(l: Lines, text: String) -> Lines = l.with(defs: l.defs.push(text))
+def slice_op(name: String, x: IR.TensorType, starts: List[Int], ends: List[Int], first: Int) -> Result[String]
+  out = IR.TensorType(shape: (0...starts.size).map { |i| ends[i] - starts[i] }, element: x.element)
+  attrs = [
+    IR.Attribute(key: "start_indices", value: IR.Attr.I64Array(starts)),
+    IR.Attribute(key: "limit_indices", value: IR.Attr.I64Array(ends)),
+    IR.Attribute(key: "strides", value: IR.Attr.I64Array(starts.map { |_| 1 })),
+  ]
 
-## The name of the last line of `l`.
-def last(l: Lines) -> String = "%#{l.first + l.defs.size - 1}"
+  Text.ir_op("stablehlo.slice", [name], [x], out, attrs, first)
+end
+
+def dot_numbers(lhs_batch: List[Int], rhs_batch: List[Int], lhs: List[Int], rhs: List[Int]) -> IR.Attribute
+  fields: List[String] = []
+  if !lhs_batch.empty?
+    fields = ["lhs_batching_dimensions = #{Text.ints(lhs_batch)}", "rhs_batching_dimensions = #{Text.ints(rhs_batch)}"]
+  end
+
+  fields = (
+    fields +
+    ["lhs_contracting_dimensions = #{Text.ints(lhs)}", "rhs_contracting_dimensions = #{Text.ints(rhs)}"]
+  )
+
+  IR.Attribute(key: "dot_dimension_numbers", value: IR.Attr.DialectAttr("stablehlo", "dot", fields.join(", ")))
+end
+
+def compare_attrs(direction: String, dtype: Types.Dtype) -> List[IR.Attribute]
+  [
+    IR.Attribute(
+      key: "comparison_direction",
+      value: IR.Attr.DialectEnum("stablehlo", "comparison_direction", direction),
+    ),
+    IR.Attribute(
+      key: "compare_type",
+      value: IR.Attr.DialectEnum("stablehlo", "comparison_type", Text.compare_type(dtype)),
+    ),
+  ]
+end
+
+def concat_dim(axis: Int) -> List[IR.Attribute] = [IR.Attribute(key: "dimension", value: IR.Attr.I64(axis))]
+
+def broadcast_dims(dims: List[Int]) -> List[IR.Attribute]
+  [IR.Attribute(key: "broadcast_dimensions", value: IR.Attr.I64Array(dims))]
+end
+
+## `x op n` over `I32` bits, with `n` a constant of the shape.
+def bits_with(l: Lines, op: String, x: String, n: Int, shape: List[Int], w: IR.TensorType) -> Result[Lines]
+  k = put(l, try Text.splat(Types.Values.Int(n), shape, Types.Dtype.I32))
+  put_binary(k, op, x, last(k), w)
+end
 
 ## `name` of `shape` and `dtype` reshaped to `to`. In a program split over `parts` devices, a tensor split along `split`
 ## is reshaped on each device, inside Shardy's `manual_computation`, when its parts land whole on the parts of an axis
@@ -126,28 +151,4 @@ end
 ## Shardy's sharding of one value of a `manual_computation`.
 def per_value(axis: Optional[Int], rank: Int) -> IR.Attr
   IR.Attr.DialectAttr("sdy", "sharding_per_value", "[<#{Text.lie(axis, rank)}>]")
-end
-
-def slice_op(name: String, x: IR.TensorType, starts: List[Int], ends: List[Int], first: Int) -> Result[String]
-  out = IR.TensorType(shape: (0...starts.size).map { |i| ends[i] - starts[i] }, element: x.element)
-  attrs = [
-    IR.Attribute(key: "start_indices", value: IR.Attr.I64Array(starts)),
-    IR.Attribute(key: "limit_indices", value: IR.Attr.I64Array(ends)),
-    IR.Attribute(key: "strides", value: IR.Attr.I64Array(starts.map { |_| 1 })),
-  ]
-
-  Text.ir_op("stablehlo.slice", [name], [x], out, attrs, first)
-end
-
-def compare_attrs(direction: String, dtype: Types.Dtype) -> List[IR.Attribute]
-  [
-    IR.Attribute(
-      key: "comparison_direction",
-      value: IR.Attr.DialectEnum("stablehlo", "comparison_direction", direction),
-    ),
-    IR.Attribute(
-      key: "compare_type",
-      value: IR.Attr.DialectEnum("stablehlo", "comparison_type", Text.compare_type(dtype)),
-    ),
-  ]
 end
