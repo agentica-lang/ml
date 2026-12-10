@@ -11,7 +11,7 @@
 ## (`scalar_type_of`): one table, two files, and the conformance tests are what
 ## keeps them agreeing.
 
-import Types from "types"
+import Types from "../types"
 
 ## True for the dtypes that hold non-integer numerics.
 def is_float_dtype(dtype: Types.Dtype) -> Bool

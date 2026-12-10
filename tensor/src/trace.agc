@@ -9,12 +9,12 @@
 ## `grad`, `eval` and `eval_many` are the entry points; a tensor from outside
 ## enters a trace through `constant`.
 
-import GgmlRaw from "ggml_native"
+import GgmlRaw from "ggml/native"
 import GradRules from "trace/grad_rules"
-import Graph from "graph"
-import Lower from "lower"
+import Graph from "trace/graph"
+import Lower from "ggml/lower"
 import Stablehlo from "stablehlo"
-import StablehloAudit from "stablehlo_audit"
+import StablehloAudit from "stablehlo/audit"
 import Tensor from "tensor"
 import TraceDiff from "trace/diff"
 import TraceEval from "trace/eval"
@@ -184,7 +184,7 @@ def spec_of(t: Types.Tensor) -> Spec = Spec(shape: t.shape, dtype: t.dtype, back
 ## parameters included, and answers every tensor `run` gives back.
 ##
 ## On XLA `phase` picks the flags of Neuron's compiler for the program (`Phase`: `Prompt`, `Decode`, `Any`; see
-## `src/xla_device.agc`), which are part of what the program is: the same text with other flags is another program.
+## `src/xla/device.agc`), which are part of what the program is: the same text with other flags is another program.
 ## The other backends do not read it. On XLA, inputs split over several devices (`Spec.split`) make one program split
 ## over them (`Stablehlo.emit`): its constants must be split over the same devices, and a run answers split tensors.
 ## With `checked` (the default) a program with a `gather` or a `scatter_add` answers one more output, whether an index

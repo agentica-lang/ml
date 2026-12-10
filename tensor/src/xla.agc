@@ -1,6 +1,6 @@
 ## The XLA backend of `tensor/`: tensors in PJRT buffers of XLA's CPU plugin, called from the `Backend.Xla(device)`
 ## arms of `tensor.agc` (`tensor/DESIGN.md` §7). It lives inside `tensor/` for the reason `src/ggml.agc` does:
-## `Handle.Xla` names the resource of `xla_native.agc`.
+## `Handle.Xla` names the resource of `xla/native.agc`.
 ##
 ## XLA computes whole programs, so ops run only there: `Trace.compile` emits the traced function as StableHLO
 ## (`src/stablehlo.agc`) and the plugin compiles it once. Eagerly the backend creates tensors, reads them back and
@@ -16,8 +16,8 @@
 import FileRange from "file_range"
 import Reference from "reference"
 import Types from "types"
-import XlaDevice from "xla_device"
-import XlaRaw from "xla_native"
+import XlaDevice from "xla/device"
+import XlaRaw from "xla/native"
 
 ## The release of agentica-lang/ml that holds the plugins: `xla-` and the first 12 characters of the openxla/xla commit
 ## in `tensor/xla-commit`, which the `XLA plugin` workflow builds and publishes.

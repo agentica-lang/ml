@@ -1,7 +1,7 @@
 ## `Trace.diff`: a traced function run on two backends and compared node by node. `Trace.diff` and the `Diff` and
 ## `NodeDiff` it answers are this module's, as `Trace` names them.
 
-import Graph from "../graph"
+import Graph from "graph"
 import Tensor from "../tensor"
 import TraceEval from "eval"
 import Types from "../types"

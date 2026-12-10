@@ -1,5 +1,5 @@
 import IR from "pkg/agc-ir/ir"
-import Pool from "../src/stablehlo_pool"
+import Pool from "../src/stablehlo/pool"
 
 private
 

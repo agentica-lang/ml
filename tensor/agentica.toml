@@ -11,7 +11,7 @@ native-gen = { git = "https://github.com/agentica-lang/packages", tag = "native-
 prop = { git = "https://github.com/agentica-lang/packages", tag = "prop-0.5.0", subdir = "prop", group = "test" }
 
 # The libtorch backend's native side: a thin C++ layer over libtorch's C++ API,
-# declared by the `extern module "torch"` of `src/native.agc` and dispatched to
+# declared by the `extern module "torch"` of `src/torch/native.agc` and dispatched to
 # from the `Backend.Torch(device)` arms of `tensor.agc`
 # (`tensor/DESIGN.md` §7).
 #
@@ -26,7 +26,7 @@ build = { sources = ["native/torch.c"], libs = ["torch", "torch_cpu", "c10", "st
 
 # The ggml backend's native side: a thin C layer over the pinned ggml
 # submodule (`third_party/ggml`), declared by the `extern module "ggml"` of
-# `src/ggml_native.agc` and dispatched to from the `Backend.Ggml(device)` arms
+# `src/ggml/native.agc` and dispatched to from the `Backend.Ggml(device)` arms
 # of `tensor.agc` (`tensor/DESIGN.md` §7). `tools/build-engine.sh` builds ggml
 # and writes `libtensor_ggml.a`, a linker script naming ggml's archives: the
 # CPU tree's (CI), or the Vulkan tree's with ggml-vulkan and the loader.
@@ -36,7 +36,7 @@ optional = true
 build = { sources = ["native/ggml.c", "native/ggml_graph.c"], libs = ["tensor_ggml", "stdc++", "m", "pthread"] }
 
 # The XLA backend's native side: a thin C layer over the PJRT C API, declared by the `extern module "xla"` of
-# `src/xla_native.agc` and dispatched to from the `Backend.Xla(device)` arms of `tensor.agc` (`tensor/DESIGN.md` §7).
+# `src/xla/native.agc` and dispatched to from the `Backend.Xla(device)` arms of `tensor.agc` (`tensor/DESIGN.md` §7).
 # Nothing of XLA is linked: `native/xla.c` loads the plugin with `dlopen` at run time, from the ml cache where
 # `tools/install_xla.agc` puts it. `native/pjrt_c_api.h` is the API's header (openxla/xla@dd6381370d6f, PJRT 0.81,
 # Apache-2.0, its notice inside), vendored so the module builds with no download; a plugin that speaks a later minor

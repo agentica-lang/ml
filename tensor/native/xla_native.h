@@ -1,4 +1,4 @@
-/* The C side of `extern module "xla"` in xla_native.agc, made by native-gen.
+/* The C side of `extern module "xla"` in native.agc, made by native-gen.
    Do not edit it: change the .agc and make it again. */
 #ifndef XLA_NATIVE_H
 #define XLA_NATIVE_H

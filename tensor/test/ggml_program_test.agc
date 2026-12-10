@@ -1,4 +1,4 @@
-## `Trace.compile` and `Trace.run` (`trace.agc`, `src/lower.agc`): a function traced and lowered once and run many times,
+## `Trace.compile` and `Trace.run` (`trace.agc`, `src/ggml/lower.agc`): a function traced and lowered once and run many times,
 ## on ggml, on the reference backend and from several tasks; the refusals of inputs that do not match; and a training
 ## step (forward, gradient and update) as one compiled function.
 ##
@@ -6,8 +6,8 @@
 ## and then they fail.
 
 import Ggml from "../src/ggml"
-import GgmlRaw from "../src/ggml_native"
-import Lower from "../src/lower"
+import GgmlRaw from "../src/ggml/native"
+import Lower from "../src/ggml/lower"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
 

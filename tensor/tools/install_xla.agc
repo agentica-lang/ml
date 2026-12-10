@@ -9,7 +9,7 @@
 ## Prints the plugin's path. `AGENTICA_ML_CACHE` moves the cache (`Xla.cache_dir`).
 
 import Xla from "../src/xla"
-import XlaInstall from "../src/xla_install"
+import XlaInstall from "../src/xla/install"
 
 def main() -> Void
   case install()

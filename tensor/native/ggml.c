@@ -1,4 +1,4 @@
-/* The thin C layer of `src/ggml_native.agc`, over the pinned ggml submodule
+/* The thin C layer of `src/ggml/native.agc`, over the pinned ggml submodule
    (`third_party/ggml`, built by `tools/build-engine.sh`).
 
    It creates tensors in a backend buffer of a device and reads them back;

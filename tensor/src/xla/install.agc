@@ -2,7 +2,7 @@
 ## call it with a cache folder of its own.
 
 import HTTP from "std/http"
-import Xla from "xla"
+import Xla from "../xla"
 
 TIMEOUT_MS = 1800000
 

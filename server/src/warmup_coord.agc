@@ -26,7 +26,7 @@ import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"
-import StablehloAudit from "pkg/tensor/stablehlo_audit"
+import StablehloAudit from "pkg/tensor/stablehlo/audit"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
 

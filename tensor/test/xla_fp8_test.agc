@@ -3,7 +3,7 @@ import Support from "xla_support"
 import Tensor from "../src/tensor"
 import Types from "../src/types"
 import Xla from "../src/xla"
-import XlaRaw from "../src/xla_native"
+import XlaRaw from "../src/xla/native"
 
 private
 

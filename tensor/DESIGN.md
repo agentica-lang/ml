@@ -64,11 +64,11 @@ Tensor  = { shape: Shape, dtype: Dtype, backend: Backend, handle: Handle }
 - `handle` is `Native(TensorHandle)` on the libtorch backend (a
   `struct NAME_state *` + thread-safe `NAME_FREE`, C data only, never terms;
   valid only during the call, never stored), `Ggml(TensorHandle)` on the ggml
-  backend (the resource of `extern module "ggml"` in `src/ggml_native.agc`: a
+  backend (the resource of `extern module "ggml"` in `src/ggml/native.agc`: a
   ggml context and the backend buffer of one tensor on its device),
-  `Xla(Buffer)` on XLA (a PJRT buffer, `src/xla_native.agc`), and
+  `Xla(Buffer)` on XLA (a PJRT buffer, `src/xla/native.agc`), and
   `Plain(Data)` on `reference`, where `Data` is plain Agentica data. `TensorHandle` is the resource the
-  `extern module "torch"` block of `src/native.agc` declares: a resource is
+  `extern module "torch"` block of `src/torch/native.agc` declares: a resource is
   nominal to its block, so the handle type has to be the concrete one and it
   has to live in this package (§7). A backend that only reads a handle it did
   not make answers `error`, never a stopped task. This follows
@@ -364,7 +364,7 @@ end
   `Trace` recorder (it records a node instead of computing, §10.1), and the
   compiled-only `Ggml` and `Xla`.
 - The `Torch` arm calls `src/torch.agc`, which calls the `compute
-  def`s of `extern module "torch"` (`src/native.agc`). Both files live in this
+  def`s of `extern module "torch"` (`src/torch/native.agc`). Both files live in this
   package, and they have to: the arm needs the module's signatures, and the
   arm's *argument* is a `Tensor` whose `Handle.Native` names the module's
   resource type, which is nominal to that block. The alternatives are ruled
@@ -400,7 +400,7 @@ end
   that names the op and points at `Trace`. Running each op as a one-node graph
   would work, but it is a slow path nobody should train on, so it is not
   offered.
-- **A trace on `Ggml` is one compiled graph** (`src/lower.agc`,
+- **A trace on `Ggml` is one compiled graph** (`src/ggml/lower.agc`,
   `native/ggml_graph.c`). `Trace.evaluate` sends every node the outputs reach
   to the C layer in id order and runs the result as one ggml graph; it never
   calls `Tensor.*` (§10.3). Inputs and lifted constants are leaves bound on
@@ -580,7 +580,7 @@ end
   half precision (about 1e-3 off), so there the operand of another product (an `F16` `matmul`, `batch_matmul`,
   `expert_matmul`, an `attention` over an `F16` cache) and a `to_dtype` to `F32` widen by the bits instead (`XlaDevice.half_by_bits?`; not
   under `--auto-cast` other than `none`, which makes the products half anyway); a `gather` keeps the convert.
-  `src/stablehlo_audit.agc` reads a program's text and lists what it does with its weights. An `F16` result (a `transpose` or a `slice` of a weight) is left as it is. `Trace.value_and_grad` refuses
+  `src/stablehlo/audit.agc` reads a program's text and lists what it does with its weights. An `F16` result (a `transpose` or a `slice` of a weight) is left as it is. `Trace.value_and_grad` refuses
   an `F16` weight on XLA as on ggml. Whether
   XLA's CPU plugin fuses the convert into the product or makes an `F32` copy of the weight on each run is not measured
   here (the memory numbers belong to the benchmark of ml#390). XLA, ggml and Torch hold `BF16` weights loaded with
@@ -745,7 +745,7 @@ end
   (§12) and compiles it once; `Trace.run` runs it, with the constants after the
   inputs. The process loads one plugin: our CPU plugin serves `Device.Cpu`,
   and AWS's Neuron plugin, named by `AGENTICA_ML_NEURON_PLUGIN`
-  (`src/xla_device.agc`), serves `Device.Neuron(i)` for each core
+  (`src/xla/device.agc`), serves `Device.Neuron(i)` for each core
   `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`). A buffer lives on
   one device, a program is compiled with no device of its own (a portable
   program, `compile_portable_executable`) and runs on the device of its call
@@ -782,7 +782,7 @@ end
   and every tensor made on that backend is whole on each device, so a model
   opened there runs its steps as split programs with no other change. A program has the
   flags of Neuron's compiler of its phase (`Trace.Phase`: `Prompt`, `Decode`,
-  `Any`; `src/xla_device.agc`):
+  `Any`; `src/xla/device.agc`):
   Neuron's plugin reads `NEURON_CC_FLAGS` for `neuronx-cc` and keys its own
   compile cache by them (whether at each compile is still to be checked on
   inf2), so the compiles pass a gate (`gate_enter`): those with the flags
@@ -960,7 +960,7 @@ The price:
   and `dtype` are the node's. Its arguments are traced tensors. The graph of a
   function is what its output reaches; there is no graph object and no
   mutable tape.
-- `id` is a `Ref` (`Ref.new()` in `src/graph.agc`), the role `make_ref` plays in
+- `id` is a `Ref` (`Ref.new()` in `src/trace/graph.agc`), the role `make_ref` plays in
   Nx: two uses of a value are one node, and since an argument is always made
   before its user and `Ref`s sort by creation, sorting by `id` is a topological
   order.
@@ -1023,7 +1023,7 @@ The price:
   mask `dscores` summed over the batch and head axes it broadcast. Each is checked against a
   central difference, with grouped heads, a mask per head and the causal flag,
   and on ggml against the reference node by node (`test/ggml_attention_test.agc`).
-- `conv2d`, `max_pool2d` and `avg_pool2d` (`src/windows.agc`): every step is an
+- `conv2d`, `max_pool2d` and `avg_pool2d` (`src/trace/windows.agc`): every step is an
   op of §3.1 on at most four axes, so every backend runs them. The gradient of
   the input of a convolution is a convolution of `ct` spread with zeros by the
   stride and padded by `kernel - 1 - padding`, with the weight flipped and its
