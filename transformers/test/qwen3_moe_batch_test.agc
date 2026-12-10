@@ -47,6 +47,7 @@ def test_lanes_and_slots_refuse_on_ggml_and_reference() -> Result[Void]
         first = try Generate.step(g, Generate.start(), [1])
         try Test.eq(Generate.lane_ready?(g, first.cache, 4), false)
         try Test.error?(Generate.lane_open(g, first.cache, first.id, 4, 2))
+        Generate.finish(first.cache)
       end
 
       slots = try Generate.open_slots(2, 8)
@@ -64,8 +65,10 @@ end
 ## On XLA (`S.xla_backends()`), `Generate.generate` (which drives `DecodeLane` internally) and `Generate.lane_open`
 ## with suspend/resume match plain `Generate.step` single steps across cache capacity 8 -> 16.
 def test_decode_lane_matches_standalone_on_xla() -> Result[Void]
+  backends = try S.xla_backends()
+  return ok() if backends.empty?
   with_peer do |dir|
-    for backend in try S.xla_backends()
+    for backend in backends
       for folder in ["mixed", "plain"]
         before = Xla.buffers()
         m = try Qwen3.open("#{dir}/#{folder}", backend)
@@ -110,8 +113,10 @@ end
 ## On XLA, `SlotLane` (`slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`), `step_slots` and `step_batch` match
 ## plain single steps for rows 1, 2, 4 crossing capacity 8 -> 16, and free all XLA buffers.
 def test_slot_lane_and_batches_match_standalone_on_xla() -> Result[Void]
+  backends = try S.xla_backends()
+  return ok() if backends.empty?
   with_peer do |dir|
-    for backend in try S.xla_backends()
+    for backend in backends
       before = Xla.buffers()
       m = try Qwen3.open("#{dir}/mixed", backend)
       g = try Generate.open(m)
