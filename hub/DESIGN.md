@@ -146,7 +146,7 @@ safetensors:
   which safetensors fills too), with the names of Hugging Face's checkpoint for
   `qwen3` and `qwen3moe` (`blk.N.attn_q.weight` is
   `model.layers.N.self_attn.q_proj.weight`; the table is `BLOCK_NAMES` and
-  `TOP_NAMES`; the stacked experts of `qwen3moe` are
+  `TOP_NAMES` of `gguf_qwen3.agc`; the stacked experts of `qwen3moe` are
   `mlp.experts.{gate,up,down}_proj.weight` without an expert number) or raw
   GGUF names via `Hub.gguf_checkpoint`, and the shape the other way round
   (GGUF lists the first dimension last). So `Hub.tensor`, `Load.*` and the
