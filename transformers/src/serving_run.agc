@@ -13,6 +13,11 @@ import SpecPolicy from "spec_policy"
 ## How long a queued request may wait before admission to an active slot, by default (30 s).
 DEFAULT_MAX_QUEUE_WAIT_MS = 30_000
 
+## How long `cancel`, `stop` and the reads and writes of the scheduler's shared cells (`Stats`, the step times, the
+## counters) wait to be heard. The scheduler drains the inbox every round, so the wait only bounds a pathological stall.
+## Refusals are retriable and leave the server running.
+COMMAND_WAIT_MS = 5000
+
 ## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, at most
 ## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default), and a queued request
 ## waits at most `max_queue_wait_ms` ms before admission (`DEFAULT_MAX_QUEUE_WAIT_MS` by default). The width actually
