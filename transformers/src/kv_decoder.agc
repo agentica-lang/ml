@@ -40,7 +40,6 @@ import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
 import DecodeLane from "decode_lane"
 import Lift from "lift"
-import Mrope from "mrope"
 import KvAttend from "kv_attend"
 import KvCache from "kv_cache"
 import KvStep from "kv_step"
@@ -51,7 +50,6 @@ import {
   phase_of,
   cache_rows,
   room_for,
-  buckets?,
   growable?,
   grouped?,
   finish,
@@ -59,7 +57,23 @@ import {
   grow_key,
 } from "kv_cache"
 import {Request, Pages, Stepper, Core, Switches} from "kv_attend"
-import {Feed, advance, cache_dtype, cache_of, counted, feed_args, feed_traced, floats_of, step_plan} from "kv_step"
+import {
+  Feed,
+  advance,
+  cache_dtype,
+  cache_of,
+  counted,
+  draws?,
+  feed_args,
+  feed_traced,
+  floats_of,
+  holds?,
+  held_problem,
+  step,
+  step_draw,
+  step_held,
+  step_top,
+} from "kv_step"
 import Placement from "placement"
 import Sample from "sample"
 import Stepping from "stepping"
@@ -101,19 +115,21 @@ export KvAttend.reading
 export KvAttend.spliced
 export KvAttend.attend_cached
 export KvStep.cache_dtype
-
-## `step_logits`: the logits after the last token fed, and the cache.
-struct Scored
-  logits: List[Float]
-  cache: Cache
-end
-
-## `step_sampled`: the id drawn, the cache, and the state of the generator of the draws after it.
-struct Sampled
-  id: Int
-  cache: Cache
-  state: Int
-end
+export KvStep.Scored
+export KvStep.Sampled
+export KvStep.plain_sight
+export KvStep.step
+export KvStep.step_picks
+export KvStep.step_logits
+export KvStep.step_top
+export KvStep.sampled_window
+export KvStep.step_sampled
+export KvStep.step_draw
+export KvStep.step_held
+export KvStep.holds?
+export KvStep.held_problem
+export KvStep.draws?
+export KvStep.shaped_step
 
 ## The paged cache of many sequences (ml#92): per layer the keys and the values of every block,
 ## `[blocks * size, kv_heads * head_dim]` (`F16` on ggml, as a contiguous cache is kept, `F32` elsewhere), and the
@@ -244,157 +260,6 @@ def close[M](g: Core[M]) -> Void
       _ = g.plans.send(p.with(graphs: {}), 0)
     none -> nil
   end
-end
-
-## The `Sight` of a model with one position per token: the `features` (`[n, width]`) at the tokens of `ids` equal to
-## `image_token`, in order, positioned by their index.
-def plain_sight(features: Tensor.Tensor, image_token: Int, ids: List[Int]) -> Sight
-  Sight(features: features, image_token: image_token, layout: Mrope.indexed(ids, image_token))
-end
-
-## Feeds `ids` after the tokens of `cache`: a prompt of any length when the cache is empty (the images of a prompt come
-## from `start(sight)`), one id after that. The cache
-## that `step` takes is dead afterwards, even when the step fails: on ggml a step of the same capacity writes the new
-## row into its tensors, which are the ones of the cache it gives, elsewhere they are closed. Use the one it gives;
-## never step a cache twice or read one after it was stepped.
-def step[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Stepping.Picked[Cache]]
-  s = try advance(g, cache, ids, Stepping.Head.Pick)
-  picking = Time.monotonic_ms
-  found = Stepping.chosen(s.head, g.usable)
-  picked = Time.monotonic_ms - picking
-  Stepping.count(g.plans, ->(c: Stepping.Counters) { c.with(pick_ms: c.pick_ms + picked) })
-  if not found.ok?
-    finish(s.cache)
-  end
-
-  ok(Stepping.Picked(id: try found, cache: s.cache))
-end
-
-## Feeds `ids` (one or more tokens) after `cache` and returns the greedy pick after each fed token in order, plus the
-## updated cache. Refuses models with recurrent states (`Stepper.states > 0`).
-def step_picks[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Stepping.Picks[Cache]]
-  if g.stepper.states > 0
-    finish(cache)
-    return error("step_picks does not support models with recurrent states")
-  end
-
-  s = try advance(g, cache, ids, Stepping.Head.Picks, true)
-  found = Stepping.chosen_many(s.head.take(ids.size), ids.size, g.usable)
-  if not found.ok?
-    finish(s.cache)
-  end
-
-  ok(Stepping.Picks(ids: try found, cache: s.cache))
-end
-
-## `step` with the logits of the last token fed, `[vocab]`, in place of the choice.
-def step_logits[M](g: Core[M], cache: Cache, ids: List[Int]) -> Result[Scored]
-  s = try advance(g, cache, ids, Stepping.Head.Logits)
-  logits: List[Float] = []
-  for v in s.head
-    case v
-      Tensor.Values.Float(f) -> logits = logits.push(f)
-      _ ->
-        finish(s.cache)
-        return error("the logits are floats")
-    end
-  end
-
-  ok(Scored(logits: logits, cache: s.cache))
-end
-
-## `step_logits` for the `k` largest logits only: their ids and values, largest first, and the cache. The cut is in the
-## graph (`Tensor.top_ids`), so `k` values and ids cross to the host and not `vocab` logits. Ids with equal logits at
-## the edge of the `k` are not specified. A `-inf` logit among the `k` makes the step an error on ggml (its outputs are
-## checked to be finite). `k` is at most the usable ids.
-def step_top[M](g: Core[M], cache: Cache, ids: List[Int], k: Int) -> Result[Stepping.Candidates[Cache]]
-  if k < 1 or k > g.usable
-    finish(cache)
-    return error("step_top needs k from 1 to #{g.usable}, got #{k}")
-  end
-
-  s = try advance(g, cache, ids, Stepping.Head.Top(k))
-  found = Stepping.ranked(s.head, k, g.usable)
-  if not found.ok?
-    finish(s.cache)
-  end
-
-  r = try found
-  ok(Stepping.Candidates(ids: r.ids, logits: r.logits, cache: s.cache))
-end
-
-## How many of the largest logits `step_sampled` reads back whatever the sampling: the widest window (`top_k` is applied
-## on the host), so one `top K` plan serves every sampling and a warm-up can compile it.
-def sampled_window[M](g: Core[M]) -> Int = Sample.window(Sample.Sampling(), g.usable)
-
-## `step` with the id drawn on the host from the largest logits under `sampling`, from the generator `state` (as
-## `Stepping.generate` draws off XLA): the step is this sequence's alone, so the same `Sample.start` and prompt give the
-## same ids however the other sequences of a server are batched. Off XLA they are the ids of `generate` under the same
-## sampling, up to 256 candidates: the graph step always asks for `sampled_window` ids and `top_k` is applied on the
-## host, so a `top_k` above 256 draws from the largest 256 where `generate` takes `top_k`, and a tie at the edge of
-## `top_k` keeps all the tied ids. On XLA `generate` draws in the graph (`step_draw`), so only the steps of this
-## function agree with each other.
-def step_sampled[M](g: Core[M], cache: Cache, ids: List[Int], sampling: Sample.Sampling, state: Int) -> Result[Sampled]
-  top = try step_top(g, cache, ids, sampled_window(g))
-  drawn = Sample.pick_top(top.ids, top.logits, sampling, state)
-  if not drawn.ok?
-    finish(top.cache)
-  end
-
-  r = try drawn
-  ok(Sampled(id: r.id, cache: top.cache, state: r.state))
-end
-
-## `step` with the id drawn in the graph (`Stepping.drawn`) from the `k` largest logits and the `inputs` of the draw
-## (`Sample.draw_inputs`), on XLA (ml#493): only the id crosses to the host.
-def step_draw[M](
-  g: Core[M],
-  cache: Cache,
-  ids: List[Int],
-  k: Int,
-  inputs: List[Float],
-) -> Result[Stepping.Picked[Cache]]
-  if !draws?(g.stepper.backend) or k < 1 or k > [g.usable, Sample.MAX_CANDIDATES].min.unwrap! or inputs.size != 3
-    finish(cache)
-    return error(
-      "step_draw needs XLA, k from 1 to #{[g.usable, Sample.MAX_CANDIDATES].min.unwrap!} and 3 inputs, got #{g.stepper.backend}, #{k}, #{inputs}",
-    )
-  end
-
-  s = try advance(g, cache, ids, Stepping.Head.Draw(k), false, inputs)
-  found = Stepping.chosen(s.head, g.usable)
-  if not found.ok?
-    finish(s.cache)
-  end
-
-  ok(Stepping.Picked(id: try found, cache: s.cache))
-end
-
-## A step of `mode` (`Head.Pick`, or `Head.Draw` with the inputs `draw`) whose id stays on the device (ml#493): the
-## prompt `ids`, or with `token` the head of the step before (its id as a float, the caller's), which no host read
-## waits for. The head it gives is read later (`Stepping.read_held`), so a step can start before the one before it is
-## read. On XLA, for a model without `Stepper.inputs` (which need the ids on the host).
-def step_held[M](
-  g: Core[M],
-  cache: Cache,
-  ids: List[Int],
-  token: Optional[Tensor.Tensor],
-  mode: Stepping.Head,
-  draw: List[Float],
-) -> Result[Stepping.Held[Cache]]
-  bad = held_problem(g, cache, ids, token, mode, draw)
-  if bad != ""
-    finish(cache)
-    return error("step_held: #{bad}")
-  end
-
-  fed = ids
-  if token.some?
-    fed = [0]
-  end
-
-  s = try advance(g, cache, fed, mode, false, draw, token, true)
-  ok(Stepping.Held(head: s.held.unwrap!, cache: s.cache))
 end
 
 ## The decode of `ids` run by the scheduler of `decode_core.agc` on the device (`Stepping.Decoder.lane`) from the cache
@@ -558,40 +423,6 @@ end
 def lane_close(lane: Lane) -> Void
   DecodeLane.close(lane)
 end
-
-## Whether the steps of `g` may leave their id on the device (`step_held`): on XLA, one device or a group, for a model
-## without `Stepper.inputs`.
-def holds?[M](g: Core[M]) -> Bool = buckets?(g.stepper.backend) and g.stepper.inputs.none?
-
-## Why `step_held` refuses its arguments, "" when it takes them: a `Head.Pick` with no draw inputs, or a `Head.Draw(k)`
-## of at most `Sample.MAX_CANDIDATES` with 3; a prompt from an empty cache, or a token after one with no ids.
-def held_problem[M](
-  g: Core[M],
-  cache: Cache,
-  ids: List[Int],
-  token: Optional[Tensor.Tensor],
-  mode: Stepping.Head,
-  draw: List[Float],
-) -> String
-  return "it needs XLA and a model without Stepper.inputs, got #{g.stepper.backend}" if !holds?(g)
-  most = [g.usable, Sample.MAX_CANDIDATES].min.unwrap!
-  fits = case mode
-    Stepping.Head.Pick -> draw.empty?
-    Stepping.Head.Draw(k) -> k >= 1 and k <= most and draw.size == 3
-    _ -> false
-  end
-
-  return "it takes a pick, or a draw of 1 to #{most} with 3 inputs" if !fits
-  if token.some? != (cache.length > 0) or token.some? == !ids.empty?
-    return "a prompt needs an empty cache and ids, a token a cache and no ids"
-  end
-
-  ""
-end
-
-## Whether a step on `backend` draws a sampled id in its graph (`step_draw`): on XLA (`buckets?`), whose `top_ids` are
-## in order.
-def draws?(backend: Tensor.Backend) -> Bool = buckets?(backend)
 
 ## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id (`stop`, such as `<|im_end|>`).
 ## Greedy (the choice runs in the graph) unless `sampling` says how to draw (`Stepping.generate`): then each step reads
@@ -786,33 +617,6 @@ def batch_pages[M](g: Core[M], pool: Pool, tables: List[Paged.Table]) -> Result[
       slots: pages.slots,
       rows: pages.rows.unwrap!,
     ),
-  )
-end
-
-## The plan of a step with no input but the ids, the positions and the mask over a plain cache (`step_plan`), for a
-## warm-up from shapes: `specs` are those inputs, then the cache (none for a prompt), and `rows` the rows of the cache.
-def shaped_step[M](
-  g: Core[M],
-  specs: List[Trace.Spec],
-  rows: Int,
-  width: Int,
-  room: Int,
-  in_place: Bool,
-  phase: Trace.Phase,
-  mode: Stepping.Head = Stepping.Head.Pick,
-) -> Result[Trace.Compiled]
-  step_plan(
-    g,
-    specs,
-    Feed(rotary: none, splice: none, own: [], tag: ""),
-    false,
-    rows,
-    width,
-    room,
-    room,
-    mode,
-    in_place,
-    phase,
   )
 end
 
