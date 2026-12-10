@@ -67,7 +67,7 @@ class ImportDirection(unittest.TestCase):
 
     def test_a_debt_that_is_paid_must_leave_the_table(self):
         problems = self.check({"tensor/src/stablehlo.agc": ["types"], "tensor/src/types.agc": []})
-        self.assertTrue(any(p.startswith("tensor/src/stablehlo: no longer imports lower") for p in problems))
+        self.assertTrue(any(p.startswith("tensor/src/stablehlo: no longer imports xla_device") for p in problems))
 
     def test_a_multi_line_import_with_a_comment_is_read(self):
         text = 'import {\n  Server,  # the scheduler\n} from "serving"\n'

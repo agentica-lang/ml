@@ -266,84 +266,6 @@ def cpu_threads() -> Result[Int]
   GgmlRaw.cpu_threads()
 end
 
-## Every traced tensor `roots` reach, each node once, in id order. The walk
-## does not enter a node of `env`; an input that is not there belongs to
-## another trace.
-def walk(roots: List[Types.Tensor], env: Map[Ref, Int]) -> Result[List[Types.Tensor]]
-  seen: Set[Ref] = Set.new([])
-  found: List[Types.Tensor] = []
-  stack = roots
-  while !stack.empty?
-    t = stack.last
-    stack = stack.take(stack.size - 1)
-    n = try Graph.node_of(t)
-    if !seen.include?(n.id)
-      seen = seen.add(n.id)
-      found = found.push(t)
-      case n.op
-        Types.Op.Input -> return error("node #{n.id} is an input of another trace") if !env.has_key?(n.id)
-        _ -> stack = stack + n.args
-      end
-    end
-  end
-
-  ok(found.sort_by { |t| Graph.id_of(t) })
-end
-
-## Per output of `outs`, the position of the input an `adam_step` updates in place when it is that output (its first
-## or second moment, under the rules of `adam_donors`), else `-1`. `positions` holds the inputs' positions.
-def adam_moments(outs: List[Types.Tensor], positions: Map[Ref, Int]) -> Result[List[Int]]
-  donors = try adam_donors(outs, positions, try walk(outs, positions))
-  per_output: List[Int] = []
-  for o in outs
-    per_output = per_output.push(try adam_input(o, positions, donors))
-  end
-
-  ok(per_output)
-end
-
-## Per output of `outs`, the position of the input a `set_rows` (or a `slot_rows` or `update_slice`, ml#557) writes in
-## place when it is that output, else `-1`: the cache is an input that no other node reads (not the rows or positions
-## of that write either) and that is not an output, and the write is listed once among the outputs. A cache that fails
-## any of that is copied, as ever.
-## `positions` holds the inputs' positions.
-def row_donors(outs: List[Types.Tensor], positions: Map[Ref, Int]) -> Result[List[Int]]
-  listed: Map[Ref, Int] = {}
-  for o in outs
-    id = Graph.id_of(o)
-    listed = listed.put(id, listed.get(id, 0) + 1)
-  end
-
-  reads: Map[Ref, Int] = {}
-  for t in try walk(outs, positions)
-    n = try Graph.node_of(t)
-    for a in n.args
-      id = Graph.id_of(a)
-      reads = reads.put(id, reads.get(id, 0) + 1)
-    end
-  end
-
-  per_output: List[Int] = []
-  for o in outs
-    at = -1
-    n = try Graph.node_of(o)
-    case n.op
-      Types.Op.SetRows, Types.Op.SlotRows, Types.Op.UpdateSlice ->
-        cache = Graph.id_of(n.args[0])
-        sound = try an_input(n.args[0]) and positions.has_key?(cache) and reads.get(cache, 0) == 1
-        if sound and listed.get(cache, 0) == 0 and listed.get(n.id, 0) == 1
-          at = positions[cache]
-        end
-
-      _ -> nil
-    end
-
-    per_output = per_output.push(at)
-  end
-
-  ok(per_output)
-end
-
 private
 
 ## Binds the leaves `slots` of `p` for the next run of `lease`: an input to its tensor of `inputs`, a constant to
@@ -393,10 +315,10 @@ def lower(outs: List[Types.Tensor], ids: List[Ref], device: Types.Device, keep: 
   parts: List[String] = []
   leaves: List[Leaf] = []
   fills: List[Float] = []
-  walked = try walk(outs, positions)
+  walked = try Graph.walk(outs, positions)
   donors: List[Ref] = []
   if donate
-    donors = try adam_donors(outs, positions, walked)
+    donors = try Graph.adam_donors(outs, positions, walked)
   end
 
   for t in walked
@@ -584,79 +506,11 @@ def donations(
     if written.has_key?(id)
       per_output = per_output.push(written[id])
     else
-      per_output = per_output.push(try adam_input(o, positions, donors))
+      per_output = per_output.push(try Graph.adam_input(o, positions, donors))
     end
   end
 
   ok(per_output)
-end
-
-## The position of the input an output is when it is the first or second moment of an `adam_step` that updates its
-## moments in place (`adam_donors`), else `-1`.
-def adam_input(o: Types.Tensor, positions: Map[Ref, Int], donors: List[Ref]) -> Result[Int]
-  n = try Graph.node_of(o)
-  case n.op
-    Types.Op.AdamPart(i) ->
-      step = try Graph.node_of(n.args[0])
-      return ok(positions[Graph.id_of(step.args[1 + i])]) if i > 0 and donors.include?(step.id)
-      ok(-1)
-    _ -> ok(-1)
-  end
-end
-
-## The `adam_step` nodes that update their moments in place: the first and second moment are inputs (not constants) that
-## the step alone reads, once each, and that are not outputs, and the step's two parts for them are outputs, one node
-## each, listed once. A step that fails any of that works on copies, which is what any other caller gets. One walk counts
-## the readers and the parts.
-def adam_donors(outs: List[Types.Tensor], positions: Map[Ref, Int], walked: List[Types.Tensor]) -> Result[List[Ref]]
-  listed: Map[Ref, Int] = {}
-  for o in outs
-    id = Graph.id_of(o)
-    listed = listed.put(id, listed.get(id, 0) + 1)
-  end
-
-  reads: Map[Ref, Int] = {}
-  parts: Map[Ref, List[Int]] = {}
-  for t in walked
-    n = try Graph.node_of(t)
-    for a in n.args
-      id = Graph.id_of(a)
-      reads = reads.put(id, reads.get(id, 0) + 1)
-    end
-
-    case n.op
-      Types.Op.AdamPart(i) ->
-        # `Tensor.adam_step` makes one part node per index and step (`Graph.adam_part`), so a part listed once as
-        # an output
-        # is the only one; a part that is not an output leaves the list short and the step copies
-        step = Graph.id_of(n.args[0])
-        if i > 0 and listed.get(n.id, 0) == 1
-          parts = parts.put(step, parts.get(step, []).push(i))
-        end
-
-      _ -> nil
-    end
-  end
-
-  found: List[Ref] = []
-  for t in walked
-    n = try Graph.node_of(t)
-    case n.op
-      Types.Op.AdamStep ->
-        m = Graph.id_of(n.args[2])
-        v = Graph.id_of(n.args[3])
-        sound = m != v and try an_input(n.args[2]) and try an_input(n.args[3])
-        sound = sound and reads.get(m, 0) == 1 and reads.get(v, 0) == 1
-        sound = sound and listed.get(m, 0) == 0 and listed.get(v, 0) == 0
-        if sound and parts.get(n.id, []).sort == [1, 2]
-          found = found.push(n.id)
-        end
-
-      _ -> nil
-    end
-  end
-
-  ok(found)
 end
 
 ## The bits of the double `x`, which the C layer reads back as `x`: a node takes integers only. A float
@@ -793,8 +647,8 @@ def half_operands(n: Types.Node) -> Result[Bool]
         Types.Op.Gather -> i == 0 and (!Types.is_quantized_dtype(n.args[i].dtype) or try leaf(n.args[i]))
         Types.Op.Transpose -> !Types.is_quantized_dtype(n.args[i].dtype) or try leaf(n.args[i])
         Types.Op.ToDtype ->
-          try gathered(n.args[0]) or (!Types.is_quantized_dtype(n.args[i].dtype) and try an_input(n.args[0]))
-        Types.Op.SetRows -> i == 0 and n.args[i].dtype == Types.Dtype.F16 and try an_input(n.args[0])
+          try gathered(n.args[0]) or (!Types.is_quantized_dtype(n.args[i].dtype) and try Graph.an_input(n.args[0]))
+        Types.Op.SetRows -> i == 0 and n.args[i].dtype == Types.Dtype.F16 and try Graph.an_input(n.args[0])
         Types.Op.Attention(_) ->
           (
             (i == 1 or i == 2) and
@@ -824,15 +678,6 @@ def cache_output(t: Types.Tensor, n: Types.Node) -> Result[Bool]
   case n.op
     Types.Op.ToDtype -> ok(true)
     Types.Op.SetRows -> ok(true)
-    _ -> ok(false)
-  end
-end
-
-## The tensor `t` is an input of the graph (a constant is a weight, which is not widened or written).
-def an_input(t: Types.Tensor) -> Result[Bool]
-  n = try Graph.node_of(t)
-  case n.op
-    Types.Op.Input -> ok(true)
     _ -> ok(false)
   end
 end

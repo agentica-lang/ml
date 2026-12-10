@@ -371,7 +371,7 @@ def unfused(inputs: List[Types.Tensor], outs: List[Types.Tensor]) -> Result[List
     positions = positions.put(Graph.id_of(inputs[i]), i)
   end
 
-  nodes = try Lower.walk(outs, positions)
+  nodes = try Graph.walk(outs, positions)
   has_step = false
   for t in nodes
     n = try Graph.node_of(t)
@@ -658,7 +658,7 @@ def xla_evaluate(
     positions = positions.put(id, positions.size)
   end
 
-  inputs = (try Lower.walk(outs, positions)).select { |t| env.has_key?(Graph.id_of(t)) }
+  inputs = (try Graph.walk(outs, positions)).select { |t| env.has_key?(Graph.id_of(t)) }
   args = inputs.map { |t| env[Graph.id_of(t)] }
   splits: List[Optional[Types.Split]] = []
   if args.any? { |t| !Xla.split_of(t).none? }
