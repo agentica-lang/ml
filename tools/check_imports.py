@@ -66,7 +66,7 @@ BANDS = {
         "generate_granite_moe": 4, "generate_lfm3": 4, "generate_llama": 4, "generate_qwen35": 4,
         "generate_qwen4_exp": 4,
         "generate": 5,
-        "serving": 6, "serving_stats": 6,
+        "serving": 6, "serving_stats": 6, "serving_run": 6,
     },
     # 0 pure policy, 1 the Inference port, 2 inbound HTTP, 3 adapters (model, S3), 4 runtime, 5 composition.
     "server": {
