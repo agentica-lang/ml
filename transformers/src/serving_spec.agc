@@ -57,6 +57,8 @@ def spec_round(a: Args, d: Draft, st: State) -> State
   after.with(active: active, stats: after.stats.with(spec_plain_rounds: after.stats.spec_plain_rounds + 1))
 end
 
+private
+
 ## Whether the pick of `r` says where the round runs: its prompt ran, and the draft model cannot hold it (a pick of 0
 ## for good) or its room fits a draft, so a pick of 0 is the policy's. A new sequence, or one a step from its end, runs
 ## wherever the others do.

@@ -510,12 +510,9 @@ def drain(a: Args, st: State) -> State
   st.with(active: active, pending: pending, stopped: stopped, stats: stats, ended: ended)
 end
 
-## One round: a sequence that runs alone keeps its steps in flight in a lane (`laned_start`), and each round takes the
-## next id of every lane (`lane_pass`); the other sequences take `plain_round`. A lane gives its sequence back to
-## `plain_round` as soon as a second sequence is live (`unlaned`), so batching is as without lanes. A lane whose last
-## step is issued cannot be handed back (`Generate.lane_suspendable?`): it runs to its end beside the others. The
-## sequences that draw (`sampled?`) step apart first (`sampled_round`), and the others take the round above (or the
-## draft model's, `spec_round`) as if the drawing ones were not live.
+## One round: the sequences that draw (`sampled?`) step apart first (`sampled_round`), and the others take a round of a
+## run with the draft model (`spec_round`, `serving_spec`) or of one without it (`undrafted_round`, `serving_slots`:
+## the lanes, the slot lane and `plain_round`) as if the drawing ones were not live.
 def round(a: Args, st: State) -> State
   drawing = st.active.select { |r| sampled?(r) }
   return drafted_or_undrafted(a, st) if drawing.empty?

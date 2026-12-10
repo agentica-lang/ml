@@ -163,7 +163,7 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   one graph, a sequence that ends frees its slot (`reclaim`), and a step that fails loses the slots as a pool is lost.
 - The scheduler is split by what a round does, bottom-up (`tools/check_imports.py`, band 6): `serving_stats` (the
   `Stats` and their derived numbers), `serving_run` (the types of a run, its widths and the slot cache), `serving_admission`
-  (the queue), `serving_settle` (what a step leaves of a row), `serving_plain` (prompts and batched decode steps) and
+  (the queue), `serving_settle` (what a step leaves of a row), `serving_plain` (prompts and batched decode steps),
   `serving_slots` (the lone sequence's lane, the slot lane and `undrafted_round`) and `serving_spec` (the rounds of a run
   with a draft model); `serving.agc` keeps the public control surface, the task, the choice of round (`round`) and the
   sampled round.
