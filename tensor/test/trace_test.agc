@@ -1,4 +1,4 @@
-## Tracing and gradients (`trace.agc`): every backward rule against a central
+## Tracing and gradients (`trace.agc`, `grad_rules.agc`): every backward rule against a central
 ## difference of the traced function itself, then a 2-layer MLP loss, the graph's
 ## sharing and the trace-time errors.
 

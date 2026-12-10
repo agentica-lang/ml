@@ -992,7 +992,7 @@ The price:
   `eval_many` evaluates every tensor a traced function answers in one pass (a
   training step: the loss, the new parameters and the optimizer state).
   Backends stay forward-only.
-- The rules are the `vjp` of `trace.agc`, one arm per op. `copy`, `contiguous`
+- The rules are the `vjp` of `grad_rules.agc`, one arm per op. `copy`, `contiguous`
   and `to_device` to `Cpu` are the identity (every backend that computes is on
   `Cpu`; a move across devices answers an error). Each rule is tested against
   a central difference of the traced function on the reference backend. On
