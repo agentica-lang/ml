@@ -55,6 +55,10 @@ import Stepping from "stepping"
 
 export ServingStats.Stats
 export ServingStats.StepNote
+export ServingStats.step_line
+export ServingStats.ratio
+export ServingStats.percentile
+export ServingStats.tokens_per_second
 
 ## How long the idle scheduler waits for a command before looking again. A command wakes the wait at once.
 IDLE_WAIT_MS = 30000
@@ -169,26 +173,6 @@ struct Server
   inbox_rejected: Channel[Int]
   prepared: Channel[String]
 end
-
-## The debug line of step `number` on `device`, with the counters of the generator before and after it.
-def step_line(
-  number: Int,
-  device: String,
-  n: ServingStats.StepNote,
-  before: Stepping.Counters,
-  after: Stepping.Counters,
-) -> String
-  ServingStats.step_line(number, device, n, before, after)
-end
-
-## `part / whole`, 0 when `whole` is not positive.
-def ratio(part: Int, whole: Int) -> Float = ServingStats.ratio(part, whole)
-
-## The `p`th percentile (nearest rank) of `sorted`, in ascending order, 0 for none.
-def percentile(sorted: List[Int], p: Int) -> Int = ServingStats.percentile(sorted, p)
-
-## Generation throughput in tokens per second from `s` (`ServingStats.tokens_per_second`).
-def tokens_per_second(s: ServingStats.Stats) -> Float = ServingStats.tokens_per_second(s)
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
 ## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` and `check_width` are the
@@ -2653,7 +2637,7 @@ def noted(a: Args, took: Int, made: Fn[ServingStats.StepNote], before: Stepping.
   end
 
   if a.limits.debug
-    puts(step_line(number, "#{a.g.model.device}", made.call(), before, Generate.counters(a.g)))
+    puts(ServingStats.step_line(number, "#{a.g.model.device}", made.call(), before, Generate.counters(a.g)))
     IO.flush()
   end
 end

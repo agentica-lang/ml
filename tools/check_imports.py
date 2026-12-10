@@ -51,7 +51,7 @@ BANDS = {
         "windows": 6,
         "trace": 7,
     },
-    # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators, 5 generate, 6 serving.
+    # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators, 5 generate, 6 serving and its parts.
     "transformers": {
         "tokenizer/*": 0,
         "sample": 0, "spec_policy": 0, "decode_core": 0, "mrope": 0, "pyjson": 0, "routing_skew": 0,
@@ -62,11 +62,11 @@ BANDS = {
         "qwen3": 2, "qwen3_moe": 2, "qwen3_gguf": 2, "qwen3_5": 2, "qwen3_5_vision": 2,
         "qwen4_exp": 2, "qwen4_gguf": 2, "llama": 2, "llama_gguf": 2, "granite_moe": 2, "lfm3": 2,
         "smolvlm_vision": 2,
-        "stepping": 3, "kv_cache": 3, "kv_attend": 3, "kv_decoder": 3, "speculative": 3, "serving_stats": 3,
+        "stepping": 3, "kv_cache": 3, "kv_attend": 3, "kv_decoder": 3, "speculative": 3,
         "generate_granite_moe": 4, "generate_lfm3": 4, "generate_llama": 4, "generate_qwen35": 4,
         "generate_qwen4_exp": 4,
         "generate": 5,
-        "serving": 6,
+        "serving": 6, "serving_stats": 6,
     },
     # 0 pure policy, 1 the Inference port, 2 inbound HTTP, 3 adapters (model, S3), 4 runtime, 5 composition.
     "server": {

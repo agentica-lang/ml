@@ -5,6 +5,8 @@ import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
 import S from "support"
 import Serving from "../src/serving"
+import ServingStats from "../src/serving_stats"
+import Stepping from "../src/stepping"
 
 TIMEOUT_MS = 30000
 
@@ -25,6 +27,50 @@ def test_tokens_per_second_handles_zero_elapsed_and_zero_tokens() -> Result[Void
     Serving.tokens_per_second(Serving.Stats(generated_tokens: 10, total_prefill_ms: 100, total_decode_ms: 400)),
     20.0,
   )
+end
+
+## A snapshot derives its figures: the throughput, the counters of the generator, the percentiles of the step times
+## and the rates of a draft (accepted per drafted, target steps per token), 0 where there is nothing to divide.
+def test_a_snapshot_derives_throughput_counters_percentiles_and_draft_rates() -> Result[Void]
+  counters = Stepping.Counters(
+    compiles: 2,
+    hits: 7,
+    compile_ms: 30,
+    run_ms: 40,
+    upload_ms: 5,
+    fetch_ms: 6,
+    pick_ms: 7,
+    refused: 1,
+  )
+
+  drafting = Serving.Stats(
+    generated_tokens: 10,
+    total_prefill_ms: 100,
+    total_decode_ms: 400,
+    spec_drafted: 8,
+    spec_accepted: 6,
+    spec_target_steps: 3,
+    spec_tokens: 12,
+  )
+
+  got = ServingStats.snapshot(drafting, counters, [10, 20, 30, 40])
+  try Test.eq(got.tokens_per_second, 20.0)
+  try Test.eq(got.compiles, 2)
+  try Test.eq(got.plan_hits, 7)
+  try Test.eq(got.compile_ms, 30)
+  try Test.eq(got.execute_ms, 40)
+  try Test.eq(got.upload_ms, 5)
+  try Test.eq(got.fetch_ms, 6)
+  try Test.eq(got.pick_ms, 7)
+  try Test.eq(got.refused_plans, 1)
+  try Test.eq(got.step_ms_p50, 20)
+  try Test.eq(got.step_ms_p95, 40)
+  try Test.eq(got.spec_accept_rate, 0.75)
+  try Test.eq(got.spec_steps_per_token, 0.25)
+  quiet = ServingStats.snapshot(Serving.Stats(), Stepping.Counters(), [])
+  try Test.eq(quiet.spec_accept_rate, 0.0)
+  try Test.eq(quiet.spec_steps_per_token, 0.0)
+  Test.eq(quiet.step_ms_p95, 0)
 end
 
 ## Scheduler metrics track queue wait, prefill, decode, TTFT, throughput, pending count, and cleanup across
