@@ -4,6 +4,7 @@
 ## replica is open, and whether it answers. Run from `server/`, with the plugin's environment.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
@@ -30,7 +31,7 @@ def probe(dir: String, jobs: Int, warm: Int) -> Result[List[String]]
     0,
     limits,
     Server.Auth(),
-    Server.xla_backends().take(1),
+    ReplicaRuntime.xla_backends().take(1),
     warm: warm,
     warm_jobs: jobs,
   )

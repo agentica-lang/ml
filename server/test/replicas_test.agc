@@ -4,6 +4,7 @@
 ## serves two NeuronCores. Run from `server/`.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
@@ -109,7 +110,7 @@ def with_two(body: Fn[Server.Running, Result[Void]]) -> Result[Void]
 end
 
 ## `r` stopped by hand, with its generator and model closed, as `stop` would.
-def stopped(r: Server.Replica) -> Result[Void]
+def stopped(r: ReplicaRuntime.Replica) -> Result[Void]
   try Serving.stop(r.serving)
   Generate.close(r.generator)
   Qwen3.close_model(r.model)

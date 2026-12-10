@@ -2,6 +2,9 @@
 ## warm-up failure. Run from `server/`.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
+import WarmupCoord from "../src/warmup_coord"
+import WarmupSteps from "../src/warmup_steps"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
@@ -47,7 +50,7 @@ def test_warm_context_leaves_nothing_to_compile() -> Result[Void]
   with_chat do |dir|
     prompts = ["a", "count to five", "name a colour, then a fruit", "say yes"]
     limits = Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4)
-    _ = try warm_run(dir, limits, Server.xla_backends(), prompts)
+    _ = try warm_run(dir, limits, ReplicaRuntime.xla_backends(), prompts)
     ok()
   end
 end
@@ -59,7 +62,7 @@ def test_warm_context_leaves_nothing_to_compile_for_a_sampled_request() -> Resul
   return ok() if !try xla_present()
   with_chat do |dir|
     limits = Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4)
-    backends = Server.xla_backends().take(1)
+    backends = ReplicaRuntime.xla_backends().take(1)
     running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends, warm: 64)
     warmed = running.replicas.map { |r| Generate.compiles(r.generator) }
     port = Server.local_port(running)
@@ -94,7 +97,7 @@ def test_warm_context_covers_padded_batches() -> Result[Void]
   with_chat do |dir|
     prompts = ["a", "count to five", "name a colour, then a fruit"]
     limits = Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4)
-    padded = try warm_run(dir, limits, Server.xla_backends().take(1), prompts)
+    padded = try warm_run(dir, limits, ReplicaRuntime.xla_backends().take(1), prompts)
     Test.assert(padded > 0, "no padded batch ran")
   end
 end
@@ -138,12 +141,12 @@ def test_the_warm_up_compiles_the_slot_lane_of_every_width() -> Result[Void]
       0,
       limits,
       Server.Auth(),
-      Server.xla_backends().take(1),
+      ReplicaRuntime.xla_backends().take(1),
       warm: 64,
     )
 
     r = running.replicas[0]
-    room = Server.warm_rooms(64, r.model.config.max_position_embeddings).last
+    room = WarmupCoord.warm_rooms(64, r.model.config.max_position_embeddings).last
     keys = (try Generate.plan_texts(r.generator)).keys
     widths = r.warmup.widths
     expected_widths = Serving.widths(r.generator, limits)
@@ -163,7 +166,7 @@ def test_slot_lane_warmup_skips_an_unsupported_backend_without_consuming_slots()
     key = try Tensor.ones([2, 1, 8, 1], Tensor.Dtype.F32, Tensor.Backend.Reference)
     value = try Tensor.zeros([2, 1, 8, 1], Tensor.Dtype.F32, Tensor.Backend.Reference)
     slots = Generate.Slots(keys: [key], values: [value], lengths: [2, -1], positions: [2, -1], reserve: 8)
-    back = try Server.slot_laned_decode(g, slots, 1)
+    back = try WarmupSteps.slot_laned_decode(g, slots, 1)
     try Test.eq(back.lengths, slots.lengths)
     try Test.eq(back.positions, slots.positions)
     try Test.eq(back.reserve, slots.reserve)
@@ -186,9 +189,9 @@ end
 
 ## `--warm-context N` warms the KV rooms 8, 16, ... up to the capacity of `N` tokens, never past the model's positions.
 def test_warm_rooms_double_up_to_the_context() -> Result[Void]
-  try Test.eq(Server.warm_rooms(100, 4096), [8, 16, 32, 64, 128])
-  try Test.eq(Server.warm_rooms(64, 40), [8, 16, 32, 40])
-  try Test.eq(Server.warm_rooms(1, 4096), [8])
+  try Test.eq(WarmupCoord.warm_rooms(100, 4096), [8, 16, 32, 64, 128])
+  try Test.eq(WarmupCoord.warm_rooms(64, 40), [8, 16, 32, 40])
+  try Test.eq(WarmupCoord.warm_rooms(1, 4096), [8])
   ok()
 end
 
@@ -216,38 +219,38 @@ end
 ## The replicas' warm-ups meet after each group of plans (ml#521): a `meet` waits until every replica met as many times,
 ## twice in a row, and after `abandon` a `meet` returns at once, or ends when it waits already.
 def test_the_warm_ups_meet_after_each_group() -> Result[Void]
-  m = Server.meeting_of(2)
+  m = WarmupCoord.meeting_of(2)
   passed: Channel[Int] = Channel.new(2)
   other = Task.spawn do
     for round in [1, 2]
-      Server.meet(m, 0)
+      WarmupCoord.meet(m, 0)
       _ = passed.send(round, 0)
     end
   end
 
   try Test.assert(!passed.recv(200).ok?, "a replica passed the meeting alone")
-  Server.meet(m, 1)
+  WarmupCoord.meet(m, 1)
   try Test.eq(try passed.recv(5000), 1)
   try Test.assert(!passed.recv(200).ok?, "a replica passed the second meeting alone")
-  Server.meet(m, 1)
+  WarmupCoord.meet(m, 1)
   try Test.eq(try passed.recv(5000), 2)
   Task.await(other)
 
-  gone = Server.meeting_of(2)
-  Server.abandon(gone)
+  gone = WarmupCoord.meeting_of(2)
+  WarmupCoord.abandon(gone)
   began = Time.monotonic_ms
-  Server.meet(gone, 0)
+  WarmupCoord.meet(gone, 0)
   try Test.assert(Time.monotonic_ms - began < 1000, "a meet waited after abandon")
 
   # a replica already waiting at the meeting when another one will not come
-  left = Server.meeting_of(2)
-  waiting = Task.spawn do Server.meet(left, 0) end
+  left = WarmupCoord.meeting_of(2)
+  waiting = Task.spawn do WarmupCoord.meet(left, 0) end
   case Task.await(waiting, 200)
     Await.Done(_) -> return error("a meet passed alone")
     _ -> nil
   end
 
-  Server.abandon(left)
+  WarmupCoord.abandon(left)
   case Task.await(waiting, 5000)
     Await.Done(_) -> ok()
     _ -> error("a meet still waits after abandon")
@@ -258,8 +261,8 @@ end
 ## which meets nobody but itself; on the reference backend nothing compiles.
 def test_the_grouped_warm_up_runs_every_group() -> Result[Void]
   with_chat do |dir|
-    o = try Server.open_replica("#{dir}/chat", Tensor.Backend.Reference)
-    w = Server.warm_grouped(o, Serving.Limits(max_active: 2, max_batch: 2), 16, 0, Server.meeting_of(1))
+    o = try ReplicaRuntime.open_replica("#{dir}/chat", Tensor.Backend.Reference)
+    w = WarmupCoord.warm_grouped(o, Serving.Limits(max_active: 2, max_batch: 2), 16, 0, WarmupCoord.meeting_of(1))
     Generate.close(o.generator)
     Qwen3.close_model(o.model)
     try Test.eq((try w).widths, [1, 2])
@@ -272,31 +275,40 @@ end
 ## elsewhere.
 def test_the_warm_jobs_follow_the_machine() -> Result[Void]
   try Test.eq(
-    [Server.auto_jobs(32, 123), Server.auto_jobs(4, 16), Server.auto_jobs(192, 1536), Server.auto_jobs(32, 22)],
+    [
+      WarmupCoord.auto_jobs(32, 123),
+      WarmupCoord.auto_jobs(4, 16),
+      WarmupCoord.auto_jobs(192, 1536),
+      WarmupCoord.auto_jobs(32, 22),
+    ],
     [8, 1, 48, 5],
   )
 
   two = [Tensor.Backend.Xla(Tensor.Device.Neuron(0)), Tensor.Backend.Xla(Tensor.Device.Neuron(1))]
-  try Test.eq(try Server.jobs_for(0, two, -> { 6 }), 3)
-  try Test.eq(try Server.jobs_for(0, two.take(1), -> { 6 }), 6)
-  try Test.eq(try Server.jobs_for(0, two, -> { 1 }), 1)
-  try Test.eq(try Server.jobs_for(3, [Tensor.Backend.Reference], -> { 6 }), 3)
-  try Test.eq(try Server.jobs_for(0, [Tensor.Backend.Reference], -> { 6 }), 1)
+  try Test.eq(try WarmupCoord.jobs_for(0, two, -> { 6 }), 3)
+  try Test.eq(try WarmupCoord.jobs_for(0, two.take(1), -> { 6 }), 6)
+  try Test.eq(try WarmupCoord.jobs_for(0, two, -> { 1 }), 1)
+  try Test.eq(try WarmupCoord.jobs_for(3, [Tensor.Backend.Reference], -> { 6 }), 3)
+  try Test.eq(try WarmupCoord.jobs_for(0, [Tensor.Backend.Reference], -> { 6 }), 1)
   try Test.eq(OP.int(try OP.parse(Server.parser(), []), "warm-jobs"), 0)
-  try Test.error?(Server.jobs_for(-1, [Tensor.Backend.Reference], -> { 6 }))
-  try Test.error?(Server.jobs_for(1025, [Tensor.Backend.Reference], -> { 6 }))
+  try Test.error?(WarmupCoord.jobs_for(-1, [Tensor.Backend.Reference], -> { 6 }))
+  try Test.error?(WarmupCoord.jobs_for(1025, [Tensor.Backend.Reference], -> { 6 }))
   cpuinfo = "processor\t: 0\nmodel name\t: x\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n"
   try Test.eq(
-    [Server.cpus_of(cpuinfo, ""), Server.cpus_of(cpuinfo, "max 100000"), Server.cpus_of(cpuinfo, "200000 100000")],
+    [
+      WarmupCoord.cpus_of(cpuinfo, ""),
+      WarmupCoord.cpus_of(cpuinfo, "max 100000"),
+      WarmupCoord.cpus_of(cpuinfo, "200000 100000"),
+    ],
     [4, 4, 2],
   )
 
   meminfo = "MemTotal:       128974848 kB\nMemFree:        1 kB\nMemAvailable:   104857600 kB\n"
   Test.eq(
     [
-      Server.memory_gb_of(meminfo, "", ""),
-      Server.memory_gb_of(meminfo, "max", "1"),
-      Server.memory_gb_of(meminfo, "42949672960", "10737418240"),
+      WarmupCoord.memory_gb_of(meminfo, "", ""),
+      WarmupCoord.memory_gb_of(meminfo, "max", "1"),
+      WarmupCoord.memory_gb_of(meminfo, "42949672960", "10737418240"),
     ],
     [100, 100, 30],
   )
@@ -321,9 +333,9 @@ def test_paged_warmup_steps_the_widths_that_fit() -> Result[Void]
   with_chat do |dir|
     m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
     g = try Generate.open(m)
-    small = try Server.warmup(g, Serving.Limits(max_active: 3, max_batch: 3, kv_blocks: 4, kv_block_size: 4))
+    small = try WarmupSteps.warmup(g, Serving.Limits(max_active: 3, max_batch: 3, kv_blocks: 4, kv_block_size: 4))
     try Test.eq(small.widths, [1])
-    large = try Server.warmup(g, Serving.Limits(max_active: 3, max_batch: 3, kv_blocks: 16, kv_block_size: 4))
+    large = try WarmupSteps.warmup(g, Serving.Limits(max_active: 3, max_batch: 3, kv_blocks: 16, kv_block_size: 4))
     try Test.eq(large.widths, [1, 2, 3])
     Generate.close(g)
     Qwen3.close_model(m)
@@ -358,7 +370,7 @@ def test_warmup_runs_before_readiness_and_cleans_up_on_failure() -> Result[Void]
 
     m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
     g = try Generate.open(m)
-    case Server.warmup(g, Serving.Limits(max_active: 3, max_batch: 3))
+    case WarmupSteps.warmup(g, Serving.Limits(max_active: 3, max_batch: 3))
       ok(_) ->
         Generate.close(g)
         Qwen3.close_model(m)
@@ -379,23 +391,23 @@ def test_prompts_prefilled_together_are_warmed_over_slots_only() -> Result[Void]
     m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 4, max_batch: 4)
-    try Test.eq(Server.prefill_jobs(g, limits, [1, 15]).size, 0)
-    job = Server.WarmJob.SlotPrefill(2, 3, 4, 16)
-    try Test.eq(Server.label(job), "slot prefill count=2 tokens=3 slots=4 room=16")
-    ran = Server.run_job(g, job)
+    try Test.eq(WarmupSteps.prefill_jobs(g, limits, [1, 15]).size, 0)
+    job = WarmupSteps.WarmJob.SlotPrefill(2, 3, 4, 16)
+    try Test.eq(WarmupSteps.label(job), "slot prefill count=2 tokens=3 slots=4 room=16")
+    ran = WarmupSteps.run_job(g, job)
     Generate.close(g)
     Qwen3.close_model(m)
     Test.error?(ran)
   end
 end
 
-## `Server.warmup` refuses invalid limits before touching the generator.
+## `WarmupSteps.warmup` refuses invalid limits before touching the generator.
 def test_warmup_refuses_invalid_limits() -> Result[Void]
   with_chat do |dir|
     m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
     g = try Generate.open(m)
     for bad in [Serving.Limits(max_active: 0), Serving.Limits(max_batch: 0)]
-      case Server.warmup(g, bad)
+      case WarmupSteps.warmup(g, bad)
         ok(_) ->
           Generate.close(g)
           Qwen3.close_model(m)

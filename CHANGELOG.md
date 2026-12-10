@@ -4,6 +4,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- `Server` no longer re-exports the names of `ReplicaRuntime`, `WarmupCoord` and `WarmupSteps` (65 of them: `boot`, `warmed_into`, `run_job`, `Replica`, `WarmJob`, ...); import `replica_runtime`, `warmup_coord` or `warmup_steps` and call them there (ml#668).
 - `KvDecoder.Core` and every model `Generator` carry a `switches` field read once at `open` (`KvDecoder.switches()`); a hand-built `Core` must pass it (ml#668).
 - `Serving.Event.Failed` carries a `Serving.Cause` (`Capacity | NotWarmed | Other`) before its message; patterns `Failed(message)` become `Failed(_, message)`. The server answers 503 or 500 from the cause, not from the words of the message (ml#668).
 - `tools/batch_identity.py` checks the server's batch-identity contract over HTTP (`1, 2, 4, 8` concurrent streams vs. single-stream greedy controls, comparing decoded text, reporting the first differing position, top-2 gap when `logprobs` are present, and `tok/s`, exiting `1` on differences beyond `--tie-gap`; ml#634).
