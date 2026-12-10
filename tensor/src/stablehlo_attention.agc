@@ -1,11 +1,10 @@
-## The StableHLO emitters of the attention family (`tensor/DESIGN.md` §12): `attention` and `rope`, the norms and
-## `gelu_erf` that share their softmax and mean helpers, and `attends_half?`, the policy that tells `stablehlo.agc`
-## whether an attention reads its keys and values as `BF16`. They chain the `Lines` builders of `stablehlo_lines.agc`
-## and build on the text of `stablehlo_text.agc`.
+## The StableHLO emitters of `attention` and `rope` (`tensor/DESIGN.md` §12) with their helpers (the softmax, the halves
+## of the heads, the columns of a rope), and `attends_half?` and `half_cache?`, the policy that tells `stablehlo.agc`
+## whether an attention reads its keys and values as `BF16`. They chain the `Lines` builders of
+## `stablehlo_lines.agc` and build on the text of `stablehlo_text.agc`.
 
 import IR from "pkg/agc-ir/ir"
 import Emit from "stablehlo_lines"
-import Reference from "reference"
 import ShapeRules from "shape_rules"
 import Text from "stablehlo_text"
 import Types from "types"
@@ -171,50 +170,6 @@ def attention(
     ),
   )
 
-  ok(l.defs)
-end
-
-# The exact GELU, `0.5 x (1 + erf(x / sqrt(2)))`, the form `Reference` computes: `erf` is CHLO's (XLA lowers it).
-def gelu_erf(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
-  out = try Text.ir_type(t.shape, t.dtype)
-  l = Emit.put(Emit.Lines(first: first, defs: []), try Text.fill(Reference.INV_SQRT2, t))
-  l = try Emit.put_binary(l, "multiply", x, Emit.last(l), out)
-  l = try Emit.put_ir(l, "chlo.erf", [Emit.last(l)], [out], out)
-  erf = Emit.last(l)
-  l = Emit.put(l, try Text.fill(1.0, t))
-  l = try Emit.put_binary(l, "add", Emit.last(l), erf, out)
-  sum = Emit.last(l)
-  l = Emit.put(l, try Text.fill(0.5, t))
-  l = try Emit.put_binary(l, "multiply", Emit.last(l), x, out)
-  l = try Emit.put_binary(l, "multiply", Emit.last(l), sum, out)
-  ok(l.defs)
-end
-
-# A layer norm (`center`) or an RMS norm of `x` over its last axis, no affine: `centered / sqrt(mean(centered^2) +
-# eps)`, where `centered` is `x - mean(x)` for the layer norm and `x` for the RMS norm, as
-# `Tensor.layer_norm_composed` and `rms_norm_composed` write them. The sums run in the dtype of `x`.
-def normalized(t: Types.Tensor, x: String, eps: Float, center: Bool, first: Int) -> Result[List[String]]
-  out = try Text.ir_type(t.shape, t.dtype)
-  q = t.shape.size - 1
-  dims = Emit.broadcast_dims((0...q).to_a)
-  lead = try Text.ir_type(t.shape.take(q), t.dtype)
-  l = Emit.Lines(first: first, defs: [])
-  centered = x
-  if center
-    l = try last_mean(l, x, t)
-    l = try Emit.put_ir(l, "stablehlo.broadcast_in_dim", [Emit.last(l)], [lead], out, dims)
-    l = try Emit.put_binary(l, "subtract", x, Emit.last(l), out)
-    centered = Emit.last(l)
-  end
-
-  l = try Emit.put_binary(l, "multiply", centered, centered, out)
-  l = try last_mean(l, Emit.last(l), t)
-  l = try Emit.put_ir(l, "stablehlo.broadcast_in_dim", [Emit.last(l)], [lead], out, dims)
-  var = Emit.last(l)
-  l = Emit.put(l, try Text.fill(eps, t))
-  l = try Emit.put_binary(l, "add", var, Emit.last(l), out)
-  l = try Emit.put_unary(l, "sqrt", Emit.last(l), out)
-  l = try Emit.put_binary(l, "divide", centered, Emit.last(l), out)
   ok(l.defs)
 end
 
@@ -416,17 +371,6 @@ def softmax_last(l: Emit.Lines, name: String, shape: List[Int], dtype: Types.Dty
   l = try Emit.put_reduce(l, powers, full, Emit.last(l), [q], "add")
   l = try Emit.put_ir(l, "stablehlo.broadcast_in_dim", [Emit.last(l)], [lead], full, dims)
   Emit.put_ir(l, "stablehlo.divide", [powers, Emit.last(l)], [full, full], full)
-end
-
-# The mean of `name` (of the shape of `like`) over the last axis, as the last line of `l`: the shape without that axis.
-def last_mean(l: Emit.Lines, name: String, like: Types.Tensor) -> Result[Emit.Lines]
-  q = like.shape.size - 1
-  lead = like.shape.take(q)
-  l = Emit.put(l, try Text.fill_scalar("add", like.dtype))
-  l = try Emit.put_reduce(l, name, try Text.ir_type(like.shape, like.dtype), Emit.last(l), [q], "add")
-  total = Emit.last(l)
-  l = Emit.put(l, try Text.splat(Types.Values.Float(like.shape[q].to_f), lead, like.dtype))
-  Emit.put_binary(l, "divide", total, Emit.last(l), try Text.ir_type(lead, like.dtype))
 end
 
 # The columns `from...to` of the last axis of `x`.

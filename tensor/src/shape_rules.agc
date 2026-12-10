@@ -1,6 +1,6 @@
-## The shape and index rules of the StableHLO emitter (`stablehlo.agc`), `Reference.attention` and `broadcast_to`, as
-## flat functions of Ints and lists of Ints (ml#567): agentica-lean translates this file and proves the rewrites the
-## emitter makes about the code that runs. Only Int, Bool and List[Int], `if`, `for` and `return`: no structs, `case`,
+## The shape and index rules of the StableHLO emitter (`stablehlo.agc`, and the gqa rules of `stablehlo_attention.agc`),
+## `Reference.attention` and `broadcast_to`, as flat functions of Ints and lists of Ints (ml#567): agentica-lean
+## translates this file and proves the rewrites the emitter makes about the code that runs. Only Int, Bool and List[Int], `if`, `for` and `return`: no structs, `case`,
 ## strings, `Optional` or `Result`. A caller checks its input first and keeps its own error messages.
 
 ## The query heads that share one key and value head: `heads / kv_heads`.

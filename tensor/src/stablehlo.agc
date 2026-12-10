@@ -512,9 +512,9 @@ def define(t: Types.Tensor, n: Types.Node, a: List[String], first: Int, on: Targ
     Types.Op.Sqrt -> elementwise("sqrt", a, out, first)
     Types.Op.Tanh -> elementwise("tanh", a, out, first)
     Types.Op.Sigmoid -> sigmoid(t, a[0], first)
-    Types.Op.GeluErf -> Attention.gelu_erf(t, a[0], first)
-    Types.Op.LayerNorm(eps) -> Attention.normalized(t, a[0], eps, true, first)
-    Types.Op.RmsNorm(eps) -> Attention.normalized(t, a[0], eps, false, first)
+    Types.Op.GeluErf -> gelu_erf(t, a[0], first)
+    Types.Op.LayerNorm(eps) -> normalized(t, a[0], eps, true, first)
+    Types.Op.RmsNorm(eps) -> normalized(t, a[0], eps, false, first)
     Types.Op.Rope(base, dims, neox, inverse) -> Attention.rope(t, n.args, a, base, dims, neox, inverse, first)
     Types.Op.Pow -> elementwise("power", a, out, first)
     # Neuron's PJRT `ConstantSliceClampSimplifier` aborts under SPMD on a 1-element float `stablehlo.clamp` (including
@@ -1285,6 +1285,61 @@ def scatter_add(t: Types.Tensor, args: List[Types.Tensor], a: List[String], firs
       ),
     ],
   )
+end
+
+# The exact GELU, `0.5 x (1 + erf(x / sqrt(2)))`, the form `Reference` computes: `erf` is CHLO's (XLA lowers it).
+def gelu_erf(t: Types.Tensor, x: String, first: Int) -> Result[List[String]]
+  out = try Text.ir_type(t.shape, t.dtype)
+  l = Emit.put(Emit.Lines(first: first, defs: []), try Text.fill(Reference.INV_SQRT2, t))
+  l = try Emit.put_binary(l, "multiply", x, Emit.last(l), out)
+  l = try Emit.put_ir(l, "chlo.erf", [Emit.last(l)], [out], out)
+  erf = Emit.last(l)
+  l = Emit.put(l, try Text.fill(1.0, t))
+  l = try Emit.put_binary(l, "add", Emit.last(l), erf, out)
+  sum = Emit.last(l)
+  l = Emit.put(l, try Text.fill(0.5, t))
+  l = try Emit.put_binary(l, "multiply", Emit.last(l), x, out)
+  l = try Emit.put_binary(l, "multiply", Emit.last(l), sum, out)
+  ok(l.defs)
+end
+
+# A layer norm (`center`) or an RMS norm of `x` over its last axis, no affine: `centered / sqrt(mean(centered^2) +
+# eps)`, where `centered` is `x - mean(x)` for the layer norm and `x` for the RMS norm, as
+# `Tensor.layer_norm_composed` and `rms_norm_composed` write them. The sums run in the dtype of `x`.
+def normalized(t: Types.Tensor, x: String, eps: Float, center: Bool, first: Int) -> Result[List[String]]
+  out = try Text.ir_type(t.shape, t.dtype)
+  q = t.shape.size - 1
+  dims = Emit.broadcast_dims((0...q).to_a)
+  lead = try Text.ir_type(t.shape.take(q), t.dtype)
+  l = Emit.Lines(first: first, defs: [])
+  centered = x
+  if center
+    l = try last_mean(l, x, t)
+    l = try Emit.put_ir(l, "stablehlo.broadcast_in_dim", [Emit.last(l)], [lead], out, dims)
+    l = try Emit.put_binary(l, "subtract", x, Emit.last(l), out)
+    centered = Emit.last(l)
+  end
+
+  l = try Emit.put_binary(l, "multiply", centered, centered, out)
+  l = try last_mean(l, Emit.last(l), t)
+  l = try Emit.put_ir(l, "stablehlo.broadcast_in_dim", [Emit.last(l)], [lead], out, dims)
+  var = Emit.last(l)
+  l = Emit.put(l, try Text.fill(eps, t))
+  l = try Emit.put_binary(l, "add", var, Emit.last(l), out)
+  l = try Emit.put_unary(l, "sqrt", Emit.last(l), out)
+  l = try Emit.put_binary(l, "divide", centered, Emit.last(l), out)
+  ok(l.defs)
+end
+
+# The mean of `name` (of the shape of `like`) over the last axis, as the last line of `l`: the shape without that axis.
+def last_mean(l: Emit.Lines, name: String, like: Types.Tensor) -> Result[Emit.Lines]
+  q = like.shape.size - 1
+  lead = like.shape.take(q)
+  l = Emit.put(l, try Text.fill_scalar("add", like.dtype))
+  l = try Emit.put_reduce(l, name, try Text.ir_type(like.shape, like.dtype), Emit.last(l), [q], "add")
+  total = Emit.last(l)
+  l = Emit.put(l, try Text.splat(Types.Values.Float(like.shape[q].to_f), lead, like.dtype))
+  Emit.put_binary(l, "divide", total, Emit.last(l), try Text.ir_type(lead, like.dtype))
 end
 
 # The batched product `[B..., m, k] . [B..., k, n]`: the leading axes are the batch, the rest is `matmul`.
