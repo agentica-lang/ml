@@ -28,7 +28,7 @@ answers whether this machine has it, and the dispatch arm answers
   `tensor.agc` with tensors of the `Trace` backend, derive the gradient graph
   with the same ops and run it on a real backend (`DESIGN.md` §10).
   `compile` and `run` trace and lower a function once, for inputs of fixed
-  shapes, and run it many times.
+  shapes, and run it many times. The backward rule of each op is in `src/grad_rules.agc`.
   `src/graph.agc` is the recording side the `Trace` arms call; it also holds the shared graph analysis (`walk`, the
   in-place donors) that `lower`, `stablehlo` and `trace` use.
 - `src/stablehlo.agc` — `Trace.stablehlo`: the traced graph as StableHLO text for XLA and IREE; the goldens are
