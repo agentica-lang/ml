@@ -8,7 +8,7 @@ import Generate from "pkg/transformers/generate"
 import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 import Speculative from "pkg/transformers/decode/speculative"
-import SpecPolicy from "pkg/transformers/spec_policy"
+import SpecPolicy from "pkg/transformers/decode/spec_policy"
 
 ## What startup warm-up executed before readiness: the decode batch widths warmed (`Serving.widths`) and how many
 ## graphs were compiled during warm-up (`Generate.compiles` delta; 0 on eager backends).

@@ -2,12 +2,12 @@
 ## `lanes_suspended`), the slot lane of a slotted run (`slot_round`, `slot_laned`, `slot_lane_pass`, `slot_unlane`) and
 ## `undrafted_round`, which picks among them and `plain_round` for a run without a draft model.
 
-import Generate from "generate"
-import ServingStats from "serving_stats"
+import Generate from "../generate"
+import ServingStats from "stats"
 import ShapeRules from "pkg/tensor/shape_rules"
-import {Args, Batched, Ended, Live, Moved, State, sampled?} from "serving_run"
-import {counted_before, fail_row, lost, noted, note, reclaim, settle_row} from "serving_settle"
-import {plain_round} from "serving_plain"
+import {Args, Batched, Ended, Live, Moved, State, sampled?} from "run"
+import {counted_before, fail_row, lost, noted, note, reclaim, settle_row} from "settle"
+import {plain_round} from "plain"
 
 ## A round as a run without a draft model takes it (see `round`).
 def undrafted_round(a: Args, st: State) -> State

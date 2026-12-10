@@ -46,7 +46,7 @@
 import Generate from "generate"
 import KvDecoder from "kv_decoder"
 import Sample from "sample"
-import SpecPolicy from "spec_policy"
+import SpecPolicy from "decode/spec_policy"
 import {
   Args,
   COMMAND_WAIT_MS,
@@ -62,14 +62,14 @@ import {
   opened_slots,
   sampled?,
   slotted?,
-} from "serving_run"
-import {admit, expire, halt, ingest} from "serving_admission"
-import {counted_before, fail_row, lost, noted, note, reclaim, settle_row, slot_lane_closed} from "serving_settle"
-import {parked, undrafted_round} from "serving_slots"
-import {spec_round} from "serving_spec"
-import ServingSettle from "serving_settle"
-import ServingRun from "serving_run"
-import ServingStats from "serving_stats"
+} from "serving/run"
+import {admit, expire, halt, ingest} from "serving/admission"
+import {counted_before, fail_row, lost, noted, note, reclaim, settle_row, slot_lane_closed} from "serving/settle"
+import {parked, undrafted_round} from "serving/slots"
+import {spec_round} from "serving/spec"
+import ServingSettle from "serving/settle"
+import ServingRun from "serving/run"
+import ServingStats from "serving/stats"
 import Stepping from "decode/stepping"
 
 export ServingRun.COMMAND_WAIT_MS
@@ -573,7 +573,7 @@ def drain(a: Args, st: State) -> State
 end
 
 ## One round: the sequences that draw (`sampled?`) step apart first (`sampled_round`), and the others take a round of a
-## run with the draft model (`spec_round`, `serving_spec`) or of one without it (`undrafted_round`, `serving_slots`:
+## run with the draft model (`spec_round`, `serving/spec`) or of one without it (`undrafted_round`, `serving/slots`:
 ## the lanes, the slot lane and `plain_round`) as if the drawing ones were not live.
 def round(a: Args, st: State) -> State
   drawing = st.active.select { |r| sampled?(r) }

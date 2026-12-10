@@ -16,7 +16,7 @@ import {
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
-import SpecPolicy from "pkg/transformers/spec_policy"
+import SpecPolicy from "pkg/transformers/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
 
 ## One copy of the model on one backend, its generator and its scheduler, what its warm-up ran, and its draft model.

@@ -54,7 +54,7 @@ BANDS = {
     # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators and Qwen3's batch forwards, 5 generate, 6 serving and its parts.
     "transformers": {
         "tokenizer/*": 0,
-        "sample": 0, "spec_policy": 0, "decode/core": 0, "qwen3_5/mrope": 0, "chat/pyjson": 0, "qwen3/routing_skew": 0,
+        "sample": 0, "decode/spec_policy": 0, "decode/core": 0, "qwen3_5/mrope": 0, "chat/pyjson": 0, "qwen3/routing_skew": 0,
         "smolvlm/prompt": 0,
         "chat": 1, "feed": 1, "forward": 1, "placement": 1, "checkpoint/named": 1, "checkpoint/weights": 1, "decode/lane": 1, "classify": 1,
         "sentence": 1, "lift": 1,
@@ -66,8 +66,8 @@ BANDS = {
         "generate/granite_moe": 4, "generate/lfm3": 4, "generate/llama": 4, "generate/qwen35": 4,
         "generate/qwen4_exp": 4, "qwen3/batch": 4, "generate/slots": 4, "generate/slot_lane": 4, "generate/batch": 4, "generate/warm": 4,
         "generate": 5,
-        "serving": 6, "serving_stats": 6, "serving_run": 6, "serving_admission": 6, "serving_settle": 6,
-        "serving_plain": 6, "serving_slots": 6, "serving_spec": 6,
+        "serving": 6, "serving/stats": 6, "serving/run": 6, "serving/admission": 6, "serving/settle": 6,
+        "serving/plain": 6, "serving/slots": 6, "serving/spec": 6,
     },
     # 0 pure policy, 1 the Inference port, 2 inbound HTTP, 3 adapters (model, S3), 4 runtime, 5 composition.
     "server": {

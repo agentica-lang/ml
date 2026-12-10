@@ -6,12 +6,12 @@
 ## holds the scheduler; the modules that split it import these. No scheduler code lives here; the helpers call only
 ## `Generate`.
 
-import Generate from "generate"
-import KvDecoder from "kv_decoder"
+import Generate from "../generate"
+import KvDecoder from "../kv_decoder"
 import Paged from "pkg/nn/paged"
-import Sample from "sample"
-import ServingStats from "serving_stats"
-import SpecPolicy from "spec_policy"
+import Sample from "../sample"
+import ServingStats from "stats"
+import SpecPolicy from "../decode/spec_policy"
 
 ## How long a queued request may wait before admission to an active slot, by default (30 s).
 DEFAULT_MAX_QUEUE_WAIT_MS = 30_000

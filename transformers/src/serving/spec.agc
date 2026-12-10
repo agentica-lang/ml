@@ -3,14 +3,14 @@
 ## target verifies, on caches of their own) or runs as without a draft (`undrafted_round`), and moves the sequences
 ## between the two places when the choice changes (`spec_started`, `spec_stopped`).
 
-import Generate from "generate"
-import ServingStats from "serving_stats"
-import SpecPolicy from "spec_policy"
-import Speculative from "decode/speculative"
-import {Args, Draft, Ended, Live, Moved, Settled, Spec, State, draft_ended} from "serving_run"
-import {counted_before, fail_row, lost, noted, note, reclaim, settle_row} from "serving_settle"
-import {prompts_run} from "serving_plain"
-import {undrafted_round, lane_pass, lanes_suspended, slot_unlane} from "serving_slots"
+import Generate from "../generate"
+import ServingStats from "stats"
+import SpecPolicy from "../decode/spec_policy"
+import Speculative from "../decode/speculative"
+import {Args, Draft, Ended, Live, Moved, Settled, Spec, State, draft_ended} from "run"
+import {counted_before, fail_row, lost, noted, note, reclaim, settle_row} from "settle"
+import {prompts_run} from "plain"
+import {undrafted_round, lane_pass, lanes_suspended, slot_unlane} from "slots"
 
 ## A round of a run with the draft model `d`. The live count pauses the drafting (`spec_mode`); below it each sequence
 ## picks its draft length (`picked`). When one picks more than 0 the sequences step on caches of their own

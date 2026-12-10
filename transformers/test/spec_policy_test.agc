@@ -1,8 +1,8 @@
-## The draft-length policy of draft-model speculation (`src/spec_policy.agc`), with no device: its checks, the expected
+## The draft-length policy of draft-model speculation (`src/decode/spec_policy.agc`), with no device: its checks, the expected
 ## tokens it predicts, the pick and its hysteresis, the probes of plain decoding, the pause under load, and random runs
 ## of a simulated drafter that check its invariants at every step.
 
-import SpecPolicy from "../src/spec_policy"
+import SpecPolicy from "../src/decode/spec_policy"
 
 ## A simulated drafter: each draft position is accepted with probability `p`, from a linear congruential stream.
 struct Sim

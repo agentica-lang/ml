@@ -1,13 +1,13 @@
 ## The plain round: the prompts that have not run (`prompts_run`: together over slots, `prefilled_together`, else alone,
 ## `prefill`) and one decode step of the rows that are ready (`batch_rows`, `stepped_rows`, `decode`), which
-## `plain_round` runs in this order. A run without lanes takes it every round; the lane and slot rounds (`serving_slots`)
+## `plain_round` runs in this order. A run without lanes takes it every round; the lane and slot rounds (`serving/slots`)
 ## and the draft rounds fall back on it for what they do not keep on the device.
 
-import Generate from "generate"
-import ServingStats from "serving_stats"
+import Generate from "../generate"
+import ServingStats from "stats"
 import ShapeRules from "pkg/tensor/shape_rules"
-import {Args, Batched, Ended, Limits, Live, Moved, State, graph_width, step_width, prefill_widths} from "serving_run"
-import {counted_before, fail_row, lost, noted, note, settle_row} from "serving_settle"
+import {Args, Batched, Ended, Limits, Live, Moved, State, graph_width, step_width, prefill_widths} from "run"
+import {counted_before, fail_row, lost, noted, note, settle_row} from "settle"
 
 ## The prompts of the sequences that have not run one: together over slots where they can (`prefilled_together`),
 ## the others alone (`prefill`); with `own`, each alone on a cache of its own, outside the slots and the pool (a run that

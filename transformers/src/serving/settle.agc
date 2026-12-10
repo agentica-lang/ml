@@ -2,15 +2,15 @@
 ## step gave (`settle_row`) or failed (`fail_row`, `lost`, which also closes the lanes), and the note of the step for the
 ## debug line and the step times (`note`, `noted`). The base the rounds of `serving` share.
 
-import Generate from "generate"
-import KvDecoder from "kv_decoder"
-import {given_back} from "serving_admission"
-import ServingStats from "serving_stats"
-import Stepping from "decode/stepping"
+import Generate from "../generate"
+import KvDecoder from "../kv_decoder"
+import {given_back} from "admission"
+import ServingStats from "stats"
+import Stepping from "../decode/stepping"
 import {
   Args, COMMAND_WAIT_MS, Cause, Ended, Event, Live, Moved, Settled, State, draft_ended, opened_slots, release,
   sampled?, step_width,
-} from "serving_run"
+} from "run"
 
 ## How many of the last step times the p50 and p95 of `Stats` come from.
 STEP_WINDOW = 256

@@ -2,7 +2,7 @@
 ## and KV cache rollback. Performs exact greedy decoding matching `Generate.generate(..., sampling: none)`.
 
 import KvDecoder from "../kv_decoder"
-import SpecPolicy from "../spec_policy"
+import SpecPolicy from "spec_policy"
 
 ## The widths of the draft's catch-up steps, widest first: 2 is the usual catch-up after a round that accepted every
 ## draft (the last draft and the target's pick).
