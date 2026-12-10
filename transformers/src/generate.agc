@@ -536,6 +536,7 @@ def step_slots(g: Generator, slots: Slots, rows: List[SlotRow]) -> Result[SlotSt
 end
 
 ## The prompts of `GenerateSlots.prefill_slots` run in one graph into their free slots of `slots` (ml#587).
+## Refusals before the step leave `slots` with the caller.
 def prefill_slots(g: Generator, slots: Slots, prompts: List[SlotPrompt]) -> Result[SlotStep]
   GenerateSlots.prefill_slots(core(g), slots, prompts)
 end

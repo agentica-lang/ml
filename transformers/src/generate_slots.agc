@@ -2,9 +2,10 @@
 ## device, one sequence a slot, and the steps over them: `open_slots`, `fill_slot` (a prompt's cache into a slot),
 ## `step_slots` (one token for each of some slots), `prefill_slots` (many prompts in one graph), `slot_cache` (a slot as
 ## the cache of a sequence), `free_slot`, `release_slot` and `close_slots`. They take the `KvDecoder.Core` of the
-## generator, and `generate.agc` re-exports them (those that take a generator, with `core` applied). The plans these
-## steps ask for are public here for the warm-up (`slot_decode_plan`, `slot_fill_plan`, `slot_prefill_plan`,
-## `slot_read_plan`, `fill_room`, `prefill_rows`).
+## generator, and `generate.agc` re-exports them (those that take a generator, with `core` applied). Public too are the
+## helpers of `prefill_slots` (`prompt_span`, `prefill_ready?`, `prefill_room`, `prefill_key`, `grows?`) and the plans
+## these steps ask for, for the warm-up (`slot_decode_plan`, `slot_fill_plan`, `slot_prefill_plan`, `slot_read_plan`,
+## `fill_room`, `prefill_rows`).
 
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
