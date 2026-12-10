@@ -49,8 +49,12 @@ import Paged from "pkg/nn/paged"
 import Sample from "sample"
 import ShapeRules from "pkg/tensor/shape_rules"
 import SpecPolicy from "spec_policy"
+import ServingStats from "serving_stats"
 import Speculative from "speculative"
 import Stepping from "stepping"
+
+export ServingStats.Stats
+export ServingStats.StepNote
 
 ## How long the idle scheduler waits for a command before looking again. A command wakes the wait at once.
 IDLE_WAIT_MS = 30000
@@ -161,156 +165,30 @@ struct Server
   inbox: Channel[Command]
   task: Task[Result[Void]]
   limits: Limits
-  metrics: Channel[Stats]
+  metrics: Channel[ServingStats.Stats]
   inbox_rejected: Channel[Int]
   prepared: Channel[String]
 end
 
-## Scheduler serving metrics snapshot:
-## - `lane_opens`: lanes opened: one for a lone sequence with a cache of its own (`laned_start`), and one over the slots
-##   of a slotted run, for every live sequence (`slot_laned`).
-## - `lane_handovers`: lanes given back to the shared steps: a lone sequence's because a second sequence arrived
-##   (`unlaned`), a slot lane's because the rows changed (`slot_unlaned`).
-## - `pair_runs`: completed shared decode steps of two or more rows, prefills excluded.
-## - `padded_runs`: those of them whose graph had padding rows (`graph_width`).
-## - `pending_requests`: requests currently waiting in the pending queue (`0` when idle or stopped).
-## - `active_requests`: requests currently admitted and stepping (`0` when idle or stopped).
-## - `admitted_requests`: requests admitted to an active slot.
-## - `completed_requests`: requests that finished normally (stop id, `max_new`, or `max_new == 0`) and received `Done`.
-## - `failed_requests`: requests failed by bad `max_new`, step error, or server stop.
-## - `cancelled_requests`: active or pending requests removed by `cancel`.
-## - `disconnected_requests`: active requests dropped because sending to `reply` failed.
-## - `expired_requests`: queued requests dropped after reaching `max_queue_wait_ms`.
-## - `rejected_requests`: requests refused immediately with `saturated`.
-## - `prefill_requests`: requests whose prompt ran, alone or with others (`prefill_batches`).
-## - `prefill_batches`: graphs that ran the prompts of two or more requests together (`Generate.prefill_slots`).
-## - `decode_steps`: completed decode steps (singleton or batched).
-## - `first_token_requests`: requests that emitted at least one non-stop token.
-## - `generated_tokens`: non-stop tokens delivered to `reply` across prefill and decode steps.
-## - `total_queue_wait_ms`: cumulative monotonic milliseconds from `submit` to admission across `admitted_requests`.
-## - `total_prefill_ms`: cumulative monotonic milliseconds spent in successful prefills (`Generate.step`,
-##   `prefill_slots`).
-## - `total_decode_ms`: cumulative monotonic milliseconds spent in successful decode `Generate.step` / `step_batch` calls.
-## - `total_ttft_ms`: cumulative monotonic milliseconds from `submit` to first non-stop token delivery.
-## - `prefilled_tokens`: prompt tokens computed by prefill steps (the padding of a prompt is not counted).
-## - `reused_tokens`: prompt tokens taken from the published blocks of earlier sequences (`Limits.reuse_prefixes`).
-## - `tokens_per_second`: `generated_tokens / ((total_prefill_ms + total_decode_ms) / 1000.0)`, or `0.0` when elapsed or
-##   token count is `0`.
-## - `compiles`, `plan_hits`: the compiled steps of the generator (its device): plans compiled, each a step whose shape
-##   had none (a miss), and steps that found theirs; `compile_ms`, `execute_ms`: the ms of the compiles and of the runs;
-##   `upload_ms`, `fetch_ms`, `pick_ms`: around the runs, building the inputs on the device, reading the picks and the
-##   cache back, and choosing the ids (`Stepping.Counters`; 0 on a backend that does not compile); `refused_plans`: the
-##   steps refused because their plan was missing from sealed plans (`Generate.seal`).
-## - `step_ms_p50`, `step_ms_p95`: the median and the 95th percentile of the last `STEP_WINDOW` prefill and decode
-##   steps, in ms.
-## - With a draft model (`Draft`, ml#603): `spec_pauses` and `spec_resumes`, the times the live count stopped the
-##   drafting and let it go on; over the rounds that drafted or might have: `spec_target_steps` (each one target
-##   step, also counted in `decode_steps`), `spec_tokens` (the ids they gave), `spec_drafted` and `spec_accepted` (the
-##   draft ids proposed and taken), `spec_draft_steps` (the steps of the draft model), `spec_accept_rate`
-##   (`spec_accepted / spec_drafted`) and `spec_steps_per_token` (`spec_target_steps / spec_tokens`; 1.0 is plain
-##   decoding), 0 when there is nothing to divide; `spec_plain_rounds`, the rounds at or below `max_streams` that ran as
-##   without a draft because no pick that counts (a sequence whose prompt ran, with room for a draft or one the draft
-##   model cannot hold) was above 0, and `spec_handovers`, the times the round left or entered the drafting place
-##   (caches of their own) for the place of a run without a draft (the slots, a lane) with a sequence whose prompt ran.
-struct Stats
-  lane_opens: Int = 0
-  lane_handovers: Int = 0
-  pair_runs: Int = 0
-  padded_runs: Int = 0
-  pending_requests: Int = 0
-  active_requests: Int = 0
-  admitted_requests: Int = 0
-  completed_requests: Int = 0
-  failed_requests: Int = 0
-  cancelled_requests: Int = 0
-  disconnected_requests: Int = 0
-  expired_requests: Int = 0
-  rejected_requests: Int = 0
-  prefill_requests: Int = 0
-  prefill_batches: Int = 0
-  decode_steps: Int = 0
-  first_token_requests: Int = 0
-  generated_tokens: Int = 0
-  total_queue_wait_ms: Int = 0
-  total_prefill_ms: Int = 0
-  total_decode_ms: Int = 0
-  total_ttft_ms: Int = 0
-  tokens_per_second: Float = 0.0
-  prefilled_tokens: Int = 0
-  reused_tokens: Int = 0
-  compiles: Int = 0
-  plan_hits: Int = 0
-  compile_ms: Int = 0
-  refused_plans: Int = 0
-  execute_ms: Int = 0
-  upload_ms: Int = 0
-  fetch_ms: Int = 0
-  pick_ms: Int = 0
-  step_ms_p50: Int = 0
-  step_ms_p95: Int = 0
-  spec_pauses: Int = 0
-  spec_resumes: Int = 0
-  spec_target_steps: Int = 0
-  spec_tokens: Int = 0
-  spec_drafted: Int = 0
-  spec_accepted: Int = 0
-  spec_draft_steps: Int = 0
-  spec_accept_rate: Float = 0.0
-  spec_steps_per_token: Float = 0.0
-  spec_plain_rounds: Int = 0
-  spec_handovers: Int = 0
-end
-
-## One step of the scheduler, for its debug line: a `prefill` or a `decode`, the rows it ran (`rows` of a graph of
-## `width` rows), the tokens each row's cache held before it and the rows each holds after (the KV room), how long the
-## first row waited for it (since its submit for a prefill, since its last step for a decode), when it started and
-## ended, and the tokens it gave.
-struct StepNote
-  kind: String
-  rows: Int
-  width: Int
-  positions: List[Int]
-  room: List[Int]
-  wait_ms: Int
-  started_ms: Int
-  ended_ms: Int
-  tokens: Int
-end
-
 ## The debug line of step `number` on `device`, with the counters of the generator before and after it.
-def step_line(number: Int, device: String, n: StepNote, before: Stepping.Counters, after: Stepping.Counters) -> String
-  took = n.ended_ms - n.started_ms
-  compile_ms = after.compile_ms - before.compile_ms
-  execute_ms = after.run_ms - before.run_ms
-  upload_ms = after.upload_ms - before.upload_ms
-  fetch_ms = after.fetch_ms - before.fetch_ms
-  pick_ms = after.pick_ms - before.pick_ms
-  plan = "none"
-  if after.compiles > before.compiles
-    plan = "compile"
-  elsif after.hits > before.hits
-    plan = "hit"
-  end
-
-  other = took - compile_ms - execute_ms - upload_ms - fetch_ms - pick_ms
-  head = "serving step=#{number} #{n.kind} device=#{device} rows=#{n.rows}/#{n.width} positions=#{n.positions}"
-  plans = "kv_room=#{n.room} plan=#{plan} wait_ms=#{n.wait_ms} compile_ms=#{compile_ms} upload_ms=#{upload_ms}"
-  times = "execute_ms=#{execute_ms} fetch_ms=#{fetch_ms} pick_ms=#{pick_ms} other_ms=#{other} step_ms=#{took}"
-  "#{head} #{plans} #{times} tokens=#{n.tokens}"
+def step_line(
+  number: Int,
+  device: String,
+  n: ServingStats.StepNote,
+  before: Stepping.Counters,
+  after: Stepping.Counters,
+) -> String
+  ServingStats.step_line(number, device, n, before, after)
 end
 
 ## `part / whole`, 0 when `whole` is not positive.
-def ratio(part: Int, whole: Int) -> Float
-  return 0.0 if whole <= 0
-  part.to_f / whole.to_f
-end
+def ratio(part: Int, whole: Int) -> Float = ServingStats.ratio(part, whole)
 
 ## The `p`th percentile (nearest rank) of `sorted`, in ascending order, 0 for none.
-def percentile(sorted: List[Int], p: Int) -> Int
-  return 0 if sorted.empty?
-  rank = (p * sorted.size + 99) / 100
-  sorted[[rank - 1, 0].max.unwrap!]
-end
+def percentile(sorted: List[Int], p: Int) -> Int = ServingStats.percentile(sorted, p)
+
+## Generation throughput in tokens per second from `s` (`ServingStats.tokens_per_second`).
+def tokens_per_second(s: ServingStats.Stats) -> Float = ServingStats.tokens_per_second(s)
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
 ## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` and `check_width` are the
@@ -354,8 +232,8 @@ def start(
   width = batch_width(g, limits)
   slots_on = slotted?(g, limits)
   inbox: Channel[Command] = Channel.new(limits.max_pending + 1)
-  metrics: Channel[Stats] = Channel.new(1)
-  try metrics.send(Stats(), COMMAND_WAIT_MS)
+  metrics: Channel[ServingStats.Stats] = Channel.new(1)
+  try metrics.send(ServingStats.Stats(), COMMAND_WAIT_MS)
   inbox_rejected: Channel[Int] = Channel.new(1)
   try inbox_rejected.send(0, COMMAND_WAIT_MS)
   steps: Channel[List[Int]] = Channel.new(1)
@@ -519,17 +397,8 @@ def stop(s: Server) -> Result[Void]
   ok()
 end
 
-## Generation throughput in tokens per second from `s` (`generated_tokens` over `total_prefill_ms + total_decode_ms`).
-## Returns `0.0` when elapsed time or token count is zero or negative.
-def tokens_per_second(s: Stats) -> Float
-  elapsed_ms = s.total_prefill_ms + s.total_decode_ms
-  return 0.0 if elapsed_ms <= 0 or s.generated_tokens <= 0
-
-  s.generated_tokens.to_f / (elapsed_ms.to_f / 1000.0)
-end
-
 ## Latest serving metrics snapshot. Safe to call while running or after `stop` (never blocks on a stopped scheduler).
-def stats(s: Server) -> Result[Stats]
+def stats(s: Server) -> Result[ServingStats.Stats]
   case s.metrics.recv(COMMAND_WAIT_MS)
     ok(v) ->
       put = s.metrics.send(v, COMMAND_WAIT_MS)
@@ -622,7 +491,7 @@ struct Args
   ## `check_width` keeps.
   batch_width: Int
   inbox: Channel[Command]
-  metrics: Channel[Stats]
+  metrics: Channel[ServingStats.Stats]
   ## The ms of the last `STEP_WINDOW` steps.
   steps: Channel[List[Int]]
   ## The pool of `Limits.kv_blocks`, none for a cache per sequence.
@@ -696,7 +565,7 @@ struct State
   pending: List[Queued]
   stopped: Bool
   cursor: Int = 0
-  stats: Stats
+  stats: ServingStats.Stats
   pool: Optional[Generate.Pool] = none
   ended: List[Ended] = []
   broken: Optional[String] = none
@@ -717,7 +586,7 @@ end
 struct Batched
   active: List[Live]
   removed: Int
-  stats: Stats
+  stats: ServingStats.Stats
   pool: Optional[Generate.Pool] = none
   ended: List[Ended] = []
   lost: Optional[String] = none
@@ -730,7 +599,7 @@ struct Settled
   active: List[Live]
   next: Int
   removed: Bool
-  stats: Stats
+  stats: ServingStats.Stats
   ended: List[Ended] = []
 end
 
@@ -790,7 +659,15 @@ def serve(a: Args) -> Result[Void]
     none -> nil
   end
 
-  st = State(active: [], pending: [], stopped: false, stats: Stats(), pool: pool, slots: try opened_slots(a))
+  st = State(
+    active: [],
+    pending: [],
+    stopped: false,
+    stats: ServingStats.Stats(),
+    pool: pool,
+    slots: try opened_slots(a),
+  )
+
   a = a.with(
     lanes: Generate.lanes?(a.g) and a.limits.kv_blocks == 0 and !a.slotted,
     slot_lane: Generate.lanes?(a.g) and a.slotted,
@@ -917,7 +794,14 @@ def drain(a: Args, st: State) -> State
 end
 
 ## One command taken from the inbox.
-def ingest(a: Args, cmd: Command, active: List[Live], pending: List[Queued], stopped: Bool, stats: Stats) -> State
+def ingest(
+  a: Args,
+  cmd: Command,
+  active: List[Live],
+  pending: List[Queued],
+  stopped: Bool,
+  stats: ServingStats.Stats,
+) -> State
   case cmd
     Command.Request(s) -> requested(a, s, active, pending, stopped, stats)
     Command.Cancel(addr) -> cancelled(addr, active, pending, stopped, stats)
@@ -927,7 +811,14 @@ end
 
 ## A request: answered at once when it needs no step, expired if its queue deadline already passed, else live, waiting,
 ## or refused saturated.
-def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], stopped: Bool, stats: Stats) -> State
+def requested(
+  a: Args,
+  s: Submit,
+  active: List[Live],
+  pending: List[Queued],
+  stopped: Bool,
+  stats: ServingStats.Stats,
+) -> State
   if stopped
     _ = s.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
     return State(
@@ -1126,7 +1017,13 @@ end
 ## The end of the sequence on `addr` (the first live match, and every waiting match; channels are one request's
 ## own, so sharing one is not supported): a live one is finished
 ## and hears it cancelled, a waiting one is dropped the same way, anything else is nothing to do.
-def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], stopped: Bool, stats: Stats) -> State
+def cancelled(
+  addr: Address[Event],
+  active: List[Live],
+  pending: List[Queued],
+  stopped: Bool,
+  stats: ServingStats.Stats,
+) -> State
   for i in 0...active.size
     if active[i].want.reply == addr
       release(active[i])
@@ -1161,7 +1058,7 @@ def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], s
 end
 
 ## Fails every live sequence (finishing its cache) and every waiting one with the stop reason.
-def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: Stats) -> State
+def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: ServingStats.Stats) -> State
   for live in active
     release(live)
     _ = live.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
@@ -1561,7 +1458,7 @@ end
 ## picked (`picked`, kept within what is left), and each id the round gives goes to the consumer in turn
 ## (`settle_row`), then the end when a stop id ended it. The room of the pick (the ids left, less one) keeps every id
 ## within `max_new`. A step that fails consumed both caches: the sequence fails.
-def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: Stats) -> Settled
+def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: ServingStats.Stats) -> Settled
   r = active[i]
   sp = r.spec.unwrap!
   # a pick made before a lane gave back the ids it ran ahead may no longer fit what is left
@@ -1923,7 +1820,7 @@ end
 
 ## The sequences of `active` that `ids` (one per slot, -1 for none) gives an id: each settles it (`settle_row`), from the
 ## last back so that a sequence that ends does not move the ones still to settle.
-def slot_settled(active: List[Live], ids: List[Int], stats: Stats, now: Int) -> Batched
+def slot_settled(active: List[Live], ids: List[Int], stats: ServingStats.Stats, now: Int) -> Batched
   at = (0...active.size).select { |i| active[i].slot >= 0 and active[i].slot < ids.size and ids[active[i].slot] >= 0 }
 
   moved = Moved(
@@ -2330,7 +2227,15 @@ end
 ## Settles the row `r` at `i` with the pick `k` of the step `m`: a stop id ends the sequence without ever becoming a
 ## token, `max_new` ids end it after its last token, and a slow or gone consumer ends it without stalling the rest. A
 ## sequence that ends finishes its cache and gives its table back (`Settled.ended`).
-def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Stats, step_end_ms: Int) -> Settled
+def settle_row(
+  r: Live,
+  m: Moved,
+  k: Int,
+  i: Int,
+  active: List[Live],
+  stats: ServingStats.Stats,
+  step_end_ms: Int,
+) -> Settled
   id = m.ids[k]
   cache = m.caches[k]
   ids = r.ids.push(id)
@@ -2425,7 +2330,7 @@ def settle_row(r: Live, m: Moved, k: Int, i: Int, active: List[Live], stats: Sta
 end
 
 ## Records one delivered token and, when `r` has not yet emitted a token (`not r.fed`), its time to first token.
-def record_token(stats: Stats, r: Live, step_end_ms: Int) -> Stats
+def record_token(stats: ServingStats.Stats, r: Live, step_end_ms: Int) -> ServingStats.Stats
   next_stats = stats.with(generated_tokens: stats.generated_tokens + 1)
   return next_stats if r.fed
 
@@ -2462,7 +2367,7 @@ def batch_rows(
   slots: Optional[Generate.Slots],
   active: List[Live],
   indices: List[Int],
-  stats: Stats,
+  stats: ServingStats.Stats,
 ) -> Batched
   case slots
     some(q) ->
@@ -2520,7 +2425,7 @@ def stepped_rows(
   slots: Optional[Generate.Slots],
   active: List[Live],
   indices: List[Int],
-  stats: Stats,
+  stats: ServingStats.Stats,
 ) -> Batched
   before = counted_before(a)
   t0 = Time.monotonic_ms()
@@ -2650,24 +2555,10 @@ def sync_counts(st: State) -> State
 end
 
 ## Publishes `stats` into `Args.metrics`, replacing the previous snapshot.
-def publish_stats(a: Args, stats: Stats) -> Void
+def publish_stats(a: Args, stats: ServingStats.Stats) -> Void
   c = Generate.counters(a.g)
   sorted = read_steps(a).sort
-  synced = stats.with(
-    tokens_per_second: tokens_per_second(stats),
-    compiles: c.compiles,
-    plan_hits: c.hits,
-    compile_ms: c.compile_ms,
-    refused_plans: c.refused,
-    execute_ms: c.run_ms,
-    upload_ms: c.upload_ms,
-    fetch_ms: c.fetch_ms,
-    pick_ms: c.pick_ms,
-    step_ms_p50: percentile(sorted, 50),
-    step_ms_p95: percentile(sorted, 95),
-    spec_accept_rate: ratio(stats.spec_accepted, stats.spec_drafted),
-    spec_steps_per_token: ratio(stats.spec_target_steps, stats.spec_tokens),
-  )
+  synced = ServingStats.snapshot(stats, c, sorted)
 
   case a.metrics.recv(COMMAND_WAIT_MS)
     ok(_) -> _ = a.metrics.send(synced, COMMAND_WAIT_MS)
@@ -2701,7 +2592,15 @@ end
 
 ## The `StepNote` of a step of `kind` over `rows` that moved them as `m`. Over a pool the KV room of a row is the
 ## tokens its blocks hold.
-def note(a: Args, kind: String, rows: List[Live], m: Moved, waited: Int, started: Int, ended: Int) -> StepNote
+def note(
+  a: Args,
+  kind: String,
+  rows: List[Live],
+  m: Moved,
+  waited: Int,
+  started: Int,
+  ended: Int,
+) -> ServingStats.StepNote
   room = m.caches.map { |c| KvDecoder.cache_rows(c) }
   width = step_width(a, m, rows.size)
   case m.slots
@@ -2714,7 +2613,7 @@ def note(a: Args, kind: String, rows: List[Live], m: Moved, waited: Int, started
     width = rows.size
   end
 
-  StepNote(
+  ServingStats.StepNote(
     kind: kind,
     rows: rows.size,
     width: width,
@@ -2745,7 +2644,7 @@ end
 ## Keeps the time a step `took` (`STEP_WINDOW` of them) and, with `Limits.debug`, prints its line from the note that
 ## `made` gives; `before` are the counters of the generator when it started, `number` the steps so far, this one
 ## included.
-def noted(a: Args, took: Int, made: Fn[StepNote], before: Stepping.Counters, number: Int) -> Void
+def noted(a: Args, took: Int, made: Fn[ServingStats.StepNote], before: Stepping.Counters, number: Int) -> Void
   case a.steps.recv(COMMAND_WAIT_MS)
     ok(v) ->
       kept = v.push(took)
