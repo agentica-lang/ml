@@ -3,7 +3,7 @@
 ## `draft_test.agc`. Run from `server/`.
 
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
+import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"

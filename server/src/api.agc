@@ -5,7 +5,7 @@
 ## `seed`) and, on the chat route, `stop` strings (ml#636); with none of them the answer is greedy. A value out of its
 ## range, or a field this server cannot honour, is a bounded 400 that names it, and a queue with no room is a 503,
 ## never a wait. `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636) are a second adapter over the same
-## engine events, in the Anthropic wire (`Anthropic`); `Wire` (in `answer.agc`) names the spelling of an answer.
+## engine events, in the Anthropic wire (`Anthropic`); `Wire` (in `api/answer.agc`) names the spelling of an answer.
 ## The chat and Anthropic routes take `tools` and read the `<tool_call>` blocks of a reply as calls (`ToolCalls`,
 ## parse-only, no guarantee): the hold-back of the tag is that of a stop string (`ToolCalls.advance` over what the
 ## stream core owes).
@@ -48,20 +48,20 @@
 ##   sends `Done` alone (`Serving` never turns a stop id into a token); the relay settles the stream there: the role
 ##   chunk, `finish_reason` `stop`, the usage when asked, and `[DONE]`, with no wait for an event that never comes.
 
-import Anthropic from "anthropic"
-import Auth from "auth"
+import Anthropic from "api/anthropic"
+import Auth from "api/auth"
 import {
   STALLED, Wire, Turn, Ident, Collection, failure_status, collect, whole_completion, whole_message, whole_response,
   kept,
-} from "answer"
-import Answer from "answer"
-import ChatRequestWire from "chat_request"
+} from "api/answer"
+import Answer from "api/answer"
+import ChatRequestWire from "api/chat_request"
 import Completion from "completion"
 import Inference from "inference"
-import Metrics from "metrics"
-import {Pump, pump_after, pump_events} from "relay"
-import Relay from "relay"
-import ToolCalls from "tool_calls"
+import Metrics from "api/metrics"
+import {Pump, pump_after, pump_events} from "api/relay"
+import Relay from "api/relay"
+import ToolCalls from "completion/tool_calls"
 import Bond from "pkg/bond/bond"
 import Cache from "std/cache"
 import Sample from "pkg/transformers/sample"

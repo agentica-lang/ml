@@ -4,7 +4,7 @@
 ## serves two NeuronCores. Run from `server/`.
 
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
+import ReplicaRuntime from "../src/replica/runtime"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"

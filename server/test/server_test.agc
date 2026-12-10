@@ -9,13 +9,13 @@
 ## gone scheduler leaves a client is still real Bond and real HTTP.
 
 import Api from "../src/api"
-import Qwen3Inference from "../src/qwen3_inference"
+import Qwen3Inference from "../src/inference/qwen3"
 import CompileCache from "../src/compile_cache"
-import CompletionStream from "../src/completion_stream"
+import CompletionStream from "../src/completion/stream"
 import C from "clock_support"
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
-import WarmupCoord from "../src/warmup_coord"
+import ReplicaRuntime from "../src/replica/runtime"
+import WarmupCoord from "../src/replica/warmup_coord"
 import Bond from "pkg/bond/bond"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"

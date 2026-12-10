@@ -7,9 +7,9 @@
 ## it and not the other way round.
 
 import Anthropic from "anthropic"
-import CompletionStream from "completion_stream"
-import Inference from "inference"
-import ToolCalls from "tool_calls"
+import CompletionStream from "../completion/stream"
+import Inference from "../inference"
+import ToolCalls from "../completion/tool_calls"
 import Cache from "std/cache"
 
 ## How long a read of the next event waits once the head of a stream is out: every wait after the head is bounded.

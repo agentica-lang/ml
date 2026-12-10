@@ -71,11 +71,11 @@ BANDS = {
     },
     # 0 pure policy, 1 the Inference port, 2 inbound HTTP, 3 adapters (model, S3), 4 runtime, 5 composition.
     "server": {
-        "completion_stream": 0, "completion": 0, "tool_calls": 0, "metrics": 0,
-        "inference": 1, "chat_request": 1,
-        "anthropic": 2, "auth": 2, "api": 2, "answer": 2, "relay": 2,
-        "qwen3_inference": 3, "s3": 3,
-        "compile_cache": 4, "warmup_steps": 4, "warmup_coord": 4, "replica_runtime": 4,
+        "completion/stream": 0, "completion": 0, "completion/tool_calls": 0, "api/metrics": 0,
+        "inference": 1, "api/chat_request": 1,
+        "api/anthropic": 2, "api/auth": 2, "api": 2, "api/answer": 2, "api/relay": 2,
+        "inference/qwen3": 3, "compile_cache/s3": 3,
+        "compile_cache": 4, "replica/warmup_steps": 4, "replica/warmup_coord": 4, "replica/runtime": 4,
         "server": 5,
     },
 }

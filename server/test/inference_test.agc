@@ -1,11 +1,11 @@
 ## The inference boundary of the `server` package (`src/inference.agc` over the Qwen3 adapter
-## `src/qwen3_inference.agc`): the template, the tokenizer and the replica submission as the routes use them, with no
+## `src/inference/qwen3.agc`): the template, the tokenizer and the replica submission as the routes use them, with no
 ## model and no step. The scripted schedulers below answer like `Serving` does (one task off the inbox, each request
 ## on its own reply channel), so what a refused, a tokened and a failed request looks like is exercised without
 ## stepping. Run from `server/`.
 
 import Inference from "../src/inference"
-import Qwen3Inference from "../src/qwen3_inference"
+import Qwen3Inference from "../src/inference/qwen3"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"
 import Serving from "pkg/transformers/serving"

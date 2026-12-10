@@ -4,7 +4,7 @@
 ## (`AGENTICA_ML_XLA_CPU_DEVICES=2`); with fewer XLA devices it checks nothing. Run from `server/`.
 
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
+import ReplicaRuntime from "../src/replica/runtime"
 import C from "clock_support"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"

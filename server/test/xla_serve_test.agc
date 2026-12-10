@@ -5,7 +5,7 @@
 ## products), it serves on both NeuronCores. Run from `server/`.
 
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
+import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"

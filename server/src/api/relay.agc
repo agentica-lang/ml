@@ -9,9 +9,9 @@ import {
   PIECE_WAIT_MS, REPLACEMENT, STALLED, Wire, Ident, Usage, CallOut, FunctionOut, failure_status, response_status,
   completed_response, response, item_id, kept,
 } from "answer"
-import CompletionStream from "completion_stream"
-import Inference from "inference"
-import ToolCalls from "tool_calls"
+import CompletionStream from "../completion/stream"
+import Inference from "../inference"
+import ToolCalls from "../completion/tool_calls"
 import Bond from "pkg/bond/bond"
 import Cache from "std/cache"
 

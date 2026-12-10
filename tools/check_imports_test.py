@@ -52,14 +52,14 @@ class ImportDirection(unittest.TestCase):
         self.assertIn("transformers/src/sample: imports serving (band 6), above its band 0", problems)
 
     def test_a_module_may_import_downward_without_a_table_edit(self):
-        problems = self.check({"server/src/replica_runtime.agc": ["pkg/transformers/qwen3_5"], "server/src/api.agc": []})
-        self.assertNotIn("server/src/replica_runtime", " ".join(problems))
+        problems = self.check({"server/src/replica/runtime.agc": ["pkg/transformers/qwen3_5"], "server/src/api.agc": []})
+        self.assertNotIn("server/src/replica/runtime", " ".join(problems))
 
     def test_an_inbound_server_module_does_not_reach_the_model_or_the_runtime(self):
-        problems = self.check({"server/src/api.agc": ["pkg/transformers/serving", "replica_runtime"],
-                               "server/src/replica_runtime.agc": []})
+        problems = self.check({"server/src/api.agc": ["pkg/transformers/serving", "replica/runtime"],
+                               "server/src/replica/runtime.agc": []})
         self.assertIn("server/src/api: imports pkg/transformers/serving, which band 2 may not reach", problems)
-        self.assertIn("server/src/api: imports replica_runtime (band 4), above its band 2", problems)
+        self.assertIn("server/src/api: imports replica/runtime (band 4), above its band 2", problems)
 
     def test_a_module_missing_from_its_bands_is_an_error(self):
         for package in ("server", "transformers"):

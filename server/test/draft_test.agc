@@ -4,9 +4,9 @@
 ## (`transformers/test/serving_draft_test.agc`); `xla_serve_test.agc` serves a draft on XLA. Run from `server/`.
 
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
-import WarmupCoord from "../src/warmup_coord"
-import WarmupSteps from "../src/warmup_steps"
+import ReplicaRuntime from "../src/replica/runtime"
+import WarmupCoord from "../src/replica/warmup_coord"
+import WarmupSteps from "../src/replica/warmup_steps"
 import Replicas from "replicas_support"
 import OP from "std/option_parser"
 import Generate from "pkg/transformers/generate"

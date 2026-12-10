@@ -2,7 +2,7 @@
 ## replicas and what each answered (`replicas_test.agc`). Run from `server/`, with the plugin's environment.
 
 import Server from "../src/server"
-import ReplicaRuntime from "../src/replica_runtime"
+import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import Types from "pkg/tensor/types"

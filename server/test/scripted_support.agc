@@ -3,7 +3,7 @@
 ## test runs the real routes over Bond and HTTP with no model step. `with_scripted` serves it with the tokenizer of the
 ## chat fixture of `chat_peer.py`. Not a test file itself.
 
-import Qwen3Inference from "../src/qwen3_inference"
+import Qwen3Inference from "../src/inference/qwen3"
 import Api from "../src/api"
 import Bond from "pkg/bond/bond"
 import Bpe from "pkg/transformers/tokenizer/bpe"
