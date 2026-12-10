@@ -960,7 +960,7 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
         case ev
           Serving.Event.Token(id) -> out = out.push(id)
           Serving.Event.Done -> going = false
-          Serving.Event.Failed(e) -> return error("the sequence failed: #{e}")
+          Serving.Event.Failed(_, e) -> return error("the sequence failed: #{e}")
         end
 
       error(e) -> return error("no event in 30000ms: #{e.message}")

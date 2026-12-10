@@ -525,7 +525,7 @@ def expect_token(reply: Channel[Serving.Event]) -> Result[Int]
       case ev
         Serving.Event.Token(id) -> ok(id)
         Serving.Event.Done -> error("the sequence ended before its next token")
-        Serving.Event.Failed(e) -> error("the sequence failed: #{e}")
+        Serving.Event.Failed(_, e) -> error("the sequence failed: #{e}")
       end
 
     error(e) -> error("no event in #{TIMEOUT_MS}ms: #{e.message}")
@@ -538,7 +538,7 @@ def expect_failed(reply: Channel[Serving.Event], phrase: String) -> Result[Void]
     case reply.recv(TIMEOUT_MS)
       ok(ev) ->
         case ev
-          Serving.Event.Failed(e) ->
+          Serving.Event.Failed(_, e) ->
             try Test.assert(e.include?(phrase), "\"#{e}\" does not hold \"#{phrase}\"")
             return ok()
           Serving.Event.Done -> return error("the sequence ended with Done, not a failure")
@@ -562,7 +562,7 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
         case ev
           Serving.Event.Token(id) -> out = out.push(id)
           Serving.Event.Done -> going = false
-          Serving.Event.Failed(e) -> return error("the sequence failed: #{e}")
+          Serving.Event.Failed(_, e) -> return error("the sequence failed: #{e}")
         end
 
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")

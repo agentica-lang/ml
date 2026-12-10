@@ -215,7 +215,7 @@ def through(server: Serving.Server, prompt: List[Int], n: Int, clients: Int) -> 
       case try reply.recv(60000)
         Serving.Event.Token(_) -> got += 1
         Serving.Event.Done -> return error("a client got #{got} ids, not #{n}")
-        Serving.Event.Failed(why) -> return error("a client failed: #{why}")
+        Serving.Event.Failed(_, why) -> return error("a client failed: #{why}")
       end
     end
   end

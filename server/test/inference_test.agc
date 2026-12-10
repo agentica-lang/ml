@@ -18,7 +18,7 @@ FAKE_MS = 10_000
 ## What a scripted scheduler answers one request with: tokens and then the end, or a `Failed` with a message after
 ## them, which ends the answer loudly instead of falling over to another replica.
 enum Script
-  Tokens(List[Int], Optional[String])
+  Tokens(List[Int], Optional[Serving.Event])
 end
 
 struct ScriptJob
@@ -54,24 +54,25 @@ def test_adapter_matches_the_concrete_pieces() -> Result[Void]
   end
 end
 
-## The port tells a capacity refusal by the scheduler's own texts, which stay byte for byte, and by the sealed-plan code.
-def test_the_port_tells_capacity_refusals_from_failures() -> Result[Void]
+## The port names a failure by its cause, not its text: a full queue or a plan that was not compiled is a capacity
+## refusal for the routes, anything else is not.
+def test_the_port_carries_the_cause_of_a_failure() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-    capacity = Qwen3Inference.from_servers([], tok, "chat-test", "qwen3", 64, 128, 512).capacity
-    for message in [
-      "serving: saturated, no room for another request",
-      "serving: the server is stopped",
-      "serving: queue wait expired",
-      "serving: the request may hold 5 blocks, the pool has 3",
-      "plan_not_warmed: the prompt of 25 tokens",
-    ]
-      try Test.assert(capacity.call(message), "#{message} is not a capacity refusal")
-    end
-
-    try Test.assert(!capacity.call("serving: cancelled"), "a cancel is a capacity refusal")
-    ok()
+    try heard(tok, Serving.Cause.Capacity, Inference.Cause.Capacity)
+    try heard(tok, Serving.Cause.NotWarmed, Inference.Cause.Capacity)
+    heard(tok, Serving.Cause.Other, Inference.Cause.Other)
   end
+end
+
+def heard(tok: Bpe.ByteLevelBpe, sent: Serving.Cause, want: Inference.Cause) -> Result[Void]
+  failing = script_server(Script.Tokens([], some(Serving.Event.Failed(sent, "any text"))))
+  inference = Qwen3Inference.from_servers([failing], tok, "chat-test", "qwen3", 64, 128, 512)
+  reply = Inference.open_reply(1)
+  try inference.submit.call([104], 1, none, reply)
+  try Test.eq(try Inference.recv(reply, FAKE_MS), Inference.Event.Failed(want, "any text"))
+  Inference.close(reply)
+  close_script(failing)
 end
 
 ## The adapter names the text that closes a turn for the qwen3 template only: the other models cannot continue a stored
@@ -140,14 +141,17 @@ end
 def test_events_translate_one_for_one() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-    failing = script_server(Script.Tokens([104], some("qwen3: the step failed")))
+    failing = script_server(
+      Script.Tokens([104], some(Serving.Event.Failed(Serving.Cause.Other, "qwen3: the step failed"))),
+    )
+
     inference = Qwen3Inference.from_servers([failing], tok, "chat-test", "qwen3", 64, 128, 512)
 
     reply = Inference.open_reply(2)
     try inference.submit.call([104], 2, none, reply)
     try Test.eq(try Inference.recv(reply, FAKE_MS), Inference.Event.Token(104))
     failure = try Inference.recv(reply, FAKE_MS)
-    try Test.eq(failure, Inference.Event.Failed("qwen3: the step failed"))
+    try Test.eq(failure, Inference.Event.Failed(Inference.Cause.Other, "qwen3: the step failed"))
     Inference.close(reply)
     try close_script(failing)
     ok()
@@ -161,7 +165,10 @@ end
 def test_a_failure_after_a_take_never_retries() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-    failing = script_server(Script.Tokens([104], some("qwen3: the step failed")))
+    failing = script_server(
+      Script.Tokens([104], some(Serving.Event.Failed(Serving.Cause.Other, "qwen3: the step failed"))),
+    )
+
     working = script_server(Script.Tokens([104, 105], none))
     inference = Qwen3Inference.from_servers([failing, working], tok, "chat-test", "qwen3", 64, 128, 512)
 
@@ -173,7 +180,7 @@ def test_a_failure_after_a_take_never_retries() -> Result[Void]
       second = try Inference.recv(reply, FAKE_MS)
       try Test.eq(first, Inference.Event.Token(104))
       case second
-        Inference.Event.Failed(message) ->
+        Inference.Event.Failed(_, message) ->
           try Test.eq(message, "qwen3: the step failed")
           failed += 1
         Inference.Event.Token(id) ->
@@ -283,7 +290,7 @@ def answer(reply: Address[Serving.Event], script: Script) -> Void
       end
 
       case failure
-        some(message) -> _ = reply.send(Serving.Event.Failed(message), FAKE_MS)
+        some(event) -> _ = reply.send(event, FAKE_MS)
         none -> _ = reply.send(Serving.Event.Done, FAKE_MS)
       end
   end

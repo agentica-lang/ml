@@ -146,7 +146,7 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
     case try reply.recv(TIMEOUT_MS)
       Serving.Event.Token(id) -> seen = seen.push(id)
       Serving.Event.Done -> return ok(seen)
-      Serving.Event.Failed(message) -> return error("the sequence failed: #{message}")
+      Serving.Event.Failed(_, message) -> return error("the sequence failed: #{message}")
     end
   end
 

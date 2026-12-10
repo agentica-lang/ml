@@ -118,7 +118,7 @@ end
 def test_a_failure_after_the_first_tokens_has_its_status_and_shape() -> Result[Void]
   try Replicas.with_chat do |dir|
     seen: Channel[Serving.Submit] = Channel.new(8)
-    serving = Scripted.scripted("hi", seen, "serving: queue wait expired")
+    serving = Scripted.scripted("hi", seen, "serving: queue wait expired", false, Serving.Cause.Capacity)
     result = Scripted.with_scripted(dir, serving, ->(port: Int) { overloaded(port) })
     try Scripted.close_scripted(serving)
     result

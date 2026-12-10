@@ -147,6 +147,10 @@ enum Head
   Draw(Int)
 end
 
+## Whether `message`, the error of a step (whole or inside a longer text), is the refusal of a plan that was not
+## compiled before serving.
+def not_warmed?(message: String) -> Bool = message.include?(NOT_WARMED)
+
 ## The first id of the maximum of `scores` (`[n]`) as `[1]` floats (exact in F32 below 2^24): `v` minus the
 ## largest of `v - id` over the ids that hold the maximum. A graph cannot answer an `I64` (what `argmax`
 ## makes) on ggml.

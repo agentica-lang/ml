@@ -39,17 +39,17 @@ TENSOR_SURFACE = {"tensor", "trace", "xla", "stablehlo_audit", "shape_rules"}
 
 BANDS = {
     # 0 natives and pure leaves, 1 types, 2 backend-neutral (recorder, reference semantics, StableHLO emitter),
-    # 3 backends and their helpers, 4 ggml lowering, 5 the facade, 6 windows, 7 trace.
+    # 3 backends and their helpers, 4 ggml lowering, 5 the facade, 6 windows, 7 trace and grad_rules.
     "tensor": {
         "native": 0, "ggml_native": 0, "xla_native": 0, "file_range": 0, "shape_rules": 0, "shapes": 0, "stablehlo_audit": 0,
         "stablehlo_conv": 0, "stablehlo_delta": 0, "stablehlo_pool": 0, "stablehlo_reduce": 0,
         "types": 1,
         "reference": 2, "graph": 2, "stablehlo": 2,
-        "ggml": 3, "torch": 3, "torch_dtypes": 3, "xla": 3, "xla_device": 3,
+        "ggml": 3, "torch": 3, "torch_dtypes": 3, "xla": 3, "xla_device": 3, "xla_emit": 3,
         "lower": 4, "xla_install": 4,
         "tensor": 5,
         "windows": 6,
-        "trace": 7,
+        "grad_rules": 7, "trace": 7,
     },
     # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators, 5 generate, 6 serving.
     "transformers": {
@@ -91,9 +91,7 @@ SERVER_TRANSFORMERS = {
 
 # (package, module, import) edges that go against a layer today, each with the PR that removes it. An import is a
 # module of its package ("graph") or the whole `pkg/...` string.
-DEBT = {
-    ("tensor", "stablehlo", "xla_device"): "the emitter reads the XLA device (ml#668 pure emitter)",
-}
+DEBT: dict[tuple[str, str, str], str] = {}
 
 IMPORT = re.compile(r'^[ \t]*import\b[^"]*?from\s+"([^"]+)"', re.M)
 

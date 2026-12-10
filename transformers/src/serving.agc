@@ -69,13 +69,6 @@ MAX_QUEUE_WAIT_MS = 86_400_000
 ## values, so a longer queue cannot be built. `check_limits` refuses it before the channel exists.
 MAX_PENDING = 1_048_575
 
-## The words of the failures that mean "no room, try again": a full queue, a stopped server, an expired queue wait, a
-## request past the block pool. A `Failed` or `submit` error says one of them, and `capacity?` tells such a message.
-SATURATED = "saturated"
-STOPPED = "stopped"
-QUEUE_WAIT_EXPIRED = "queue wait expired"
-POOL_TOO_SMALL = "blocks, the pool has"
-
 ## How many of the last step times the p50 and p95 of `Stats` come from.
 STEP_WINDOW = 256
 
@@ -123,13 +116,22 @@ struct Draft
   policy: SpecPolicy.Config
 end
 
+## Why a request failed, as a server answers it: `Capacity` is no room (a full queue, a stopped server, an expired
+## queue wait, a request past the block pool) and `NotWarmed` a step refused for a plan that was not compiled before
+## serving, both of which a client may retry later; `Other` is a failure of the request or of the run.
+enum Cause
+  Capacity
+  NotWarmed
+  Other
+end
+
 ## What a request hears: every new id in turn, then the end, or the reason it ended. `Done` carries no ids: the tokens
 ## before it are the whole answer (a stop id ends the sequence and is never a token). Nothing more arrives for a
 ## sequence lost to a full or closed channel: size `reply` for `max_new + 1` events and bound every wait.
 enum Event
   Token(Int)
   Done
-  Failed(String)
+  Failed(Cause, String)
 end
 
 ## A request: the prompt, how many new ids at most, the stop ids, where its events go, and when it was submitted
@@ -451,11 +453,6 @@ def check_limits(limits: Limits) -> Result[Void]
   ok()
 end
 
-## Whether `message`, the text of a `Failed` or of a `submit` error, is a capacity refusal: the caller may retry later.
-def capacity?(message: String) -> Bool
-  [SATURATED, STOPPED, QUEUE_WAIT_EXPIRED, POOL_TOO_SMALL].any? { |word| message.include?(word) }
-end
-
 ## Asks for `max_new` ids after `prompt` (greedy, or drawn under `sampling`), stopping before a `stop` id, with the
 ## tokens and the end on `reply` (one request's own channel). `ok` means the scheduler took the request, not that it
 ## runs yet: the answer, or a `Failed` with `saturated`, arrives on `reply`. An error means the queue is full
@@ -479,10 +476,10 @@ def submit(
 
   sent = s.inbox.send(Command.Request(submit), SUBMIT_WAIT_MS)
   return ok() if sent.ok?
-  return error("serving: the server is #{STOPPED}") if s.inbox.closed?
+  return error("serving: the server is stopped") if s.inbox.closed?
 
   bump_counter(s.inbox_rejected)
-  error("serving: #{SATURATED}, no room for another request")
+  error("serving: saturated, no room for another request")
 end
 
 ## Cancels the live or waiting sequence on `reply` (one request per channel: sharing a channel between live requests
@@ -491,7 +488,7 @@ end
 def cancel(s: Server, reply: Channel[Event]) -> Result[Void]
   sent = s.inbox.send(Command.Cancel(reply.address), COMMAND_WAIT_MS)
   return ok() if sent.ok?
-  return error("serving: the server is #{STOPPED}") if s.inbox.closed?
+  return error("serving: the server is stopped") if s.inbox.closed?
   error("serving: the server is not taking cancels")
 end
 
@@ -508,7 +505,7 @@ def stop(s: Server) -> Result[Void]
         case Task.await(s.task, 1)
           Await.Done(r) ->
             try r
-            return error("serving: the server is #{STOPPED}")
+            return error("serving: the server is stopped")
           _ -> return error("serving: the inbox is closed")
         end
       end
@@ -932,7 +929,7 @@ end
 ## or refused saturated.
 def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], stopped: Bool, stats: Stats) -> State
   if stopped
-    _ = s.reply.send(Event.Failed("serving: the server is #{STOPPED}"), 0)
+    _ = s.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
     return State(
       active: active,
       pending: pending,
@@ -942,7 +939,7 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
   end
 
   if s.max_new < 0
-    _ = s.reply.send(Event.Failed("serving: max_new is #{s.max_new}, needs 0 or more"), 0)
+    _ = s.reply.send(Event.Failed(Cause.Other, "serving: max_new is #{s.max_new}, needs 0 or more"), 0)
     return State(
       active: active,
       pending: pending,
@@ -955,7 +952,7 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
     some(drawing) ->
       why = sampling_refusal(drawing)
       if why != ""
-        _ = s.reply.send(Event.Failed(why), 0)
+        _ = s.reply.send(Event.Failed(Cause.Other, why), 0)
         return State(
           active: active,
           pending: pending,
@@ -988,7 +985,10 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
   need = needed(a, s)
   if need > a.limits.kv_blocks - 1 and a.limits.kv_blocks > 0
     _ = s.reply.send(
-      Event.Failed("serving: the request may hold #{need} #{POOL_TOO_SMALL} #{a.limits.kv_blocks - 1}"),
+      Event.Failed(
+        Cause.Capacity,
+        "serving: the request may hold #{need} blocks, the pool has #{a.limits.kv_blocks - 1}",
+      ),
       0,
     )
 
@@ -1003,7 +1003,7 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
   deadline = started + a.limits.max_queue_wait_ms
   if active.size < a.limits.max_active and pending.empty? and fits(a, active, need)
     if now >= deadline
-      _ = s.reply.send(Event.Failed("serving: #{QUEUE_WAIT_EXPIRED}"), 0)
+      _ = s.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
       return State(
         active: active,
         pending: pending,
@@ -1024,7 +1024,7 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
 
   if pending.size < a.limits.max_pending
     if now >= deadline
-      _ = s.reply.send(Event.Failed("serving: #{QUEUE_WAIT_EXPIRED}"), 0)
+      _ = s.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
       return State(
         active: active,
         pending: pending,
@@ -1038,7 +1038,10 @@ def requested(a: Args, s: Submit, active: List[Live], pending: List[Queued], sto
   end
 
   _ = s.reply.send(
-    Event.Failed("serving: #{SATURATED}, #{a.limits.max_active} active and #{a.limits.max_pending} pending"),
+    Event.Failed(
+      Cause.Capacity,
+      "serving: saturated, #{a.limits.max_active} active and #{a.limits.max_pending} pending",
+    ),
     0,
   )
 
@@ -1127,7 +1130,7 @@ def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], s
   for i in 0...active.size
     if active[i].want.reply == addr
       release(active[i])
-      _ = addr.send(Event.Failed("serving: cancelled"), 0)
+      _ = addr.send(Event.Failed(Cause.Other, "serving: cancelled"), 0)
       return State(
         active: active.take(i) + active.drop(i + 1),
         pending: pending,
@@ -1150,7 +1153,7 @@ def cancelled(addr: Address[Event], active: List[Live], pending: List[Queued], s
 
   next_stats = stats
   if dropped > 0
-    _ = addr.send(Event.Failed("serving: cancelled"), 0)
+    _ = addr.send(Event.Failed(Cause.Other, "serving: cancelled"), 0)
     next_stats = stats.with(cancelled_requests: stats.cancelled_requests + dropped)
   end
 
@@ -1161,11 +1164,11 @@ end
 def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: Stats) -> State
   for live in active
     release(live)
-    _ = live.want.reply.send(Event.Failed("serving: the server is #{STOPPED}"), 0)
+    _ = live.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
   end
 
   for q in pending
-    _ = q.want.reply.send(Event.Failed("serving: the server is #{STOPPED}"), 0)
+    _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
   end
 
   failed = stats.failed_requests + active.size + pending.size
@@ -1181,7 +1184,7 @@ def expire(st: State) -> State
   expired = 0
   for q in st.pending
     if now >= q.deadline_ms
-      _ = q.want.reply.send(Event.Failed("serving: #{QUEUE_WAIT_EXPIRED}"), 0)
+      _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
       expired += 1
     else
       kept = kept.push(q)
@@ -1212,7 +1215,7 @@ def admit(a: Args, st: State) -> State
 
     pending = pending.drop(1)
     if now >= q.deadline_ms
-      _ = q.want.reply.send(Event.Failed("serving: #{QUEUE_WAIT_EXPIRED}"), 0)
+      _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
       stats = stats.with(expired_requests: stats.expired_requests + 1)
     else
       wait_ms = [now - q.started_ms, 0].max.unwrap!
@@ -2283,7 +2286,7 @@ def lost(a: Args, st: State, why: String) -> State
   dead = st.active.select { |r| !sampled?(r) }
   for live in dead
     release(live)
-    _ = live.want.reply.send(Event.Failed(why), 0)
+    _ = live.want.reply.send(Event.Failed(stepped_cause(why), why), 0)
   end
 
   if a.slotted
@@ -2433,9 +2436,17 @@ def record_token(stats: Stats, r: Live, step_end_ms: Int) -> Stats
   )
 end
 
+## The cause of a failure that a step reported as text: a step refused for a plan that was not compiled before serving
+## is `NotWarmed`, any other step failure is `Other`.
+def stepped_cause(message: String) -> Cause
+  return Cause.NotWarmed if Stepping.not_warmed?(message)
+
+  Cause.Other
+end
+
 ## Fails the row `r` at `i` with `message`: its cache is already consumed, so there is nothing to finish.
 def fail_row(r: Live, message: String, i: Int, active: List[Live]) -> List[Live]
-  _ = r.want.reply.send(Event.Failed(message), 0)
+  _ = r.want.reply.send(Event.Failed(stepped_cause(message), message), 0)
   active.take(i) + active.drop(i + 1)
 end
 
