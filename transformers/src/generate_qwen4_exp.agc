@@ -24,73 +24,32 @@ import Qsa from "pkg/nn/qsa"
 import Tensor from "pkg/tensor/tensor"
 import KvDecoder from "kv_decoder"
 import Lift from "lift"
-import Sample from "sample"
 import Stepping from "stepping"
 import Qwen4Exp from "qwen4_exp"
 
-## A model and the compiled steps it has run (on `Ggml`), as `generate_qwen35.agc`'s `Generator`.
-struct Generator
-  model: Qwen4Exp.Qwen4Exp
-  plans: Channel[Stepping.Plans]
-  usable: Int
-  whole: Bool
-  ## See `KvDecoder.Core`.
-  switches: KvDecoder.Switches
-end
+export KvDecoder.compiles
+export KvDecoder.close
+export KvDecoder.start
+export KvDecoder.step
+export KvDecoder.step_picks
+export KvDecoder.step_logits
+export KvDecoder.step_top
+export KvDecoder.finish
+export KvDecoder.generate
+
+## The generator of a `Qwen4Exp`: its `KvDecoder.Core`, the compiled steps every sequence of the model shares (`close` ends
+## them before the weights they read are freed). The functions above are those of `kv_decoder.agc`.
+type Generator = KvDecoder.Core[Qwen4Exp.Qwen4Exp]
 
 type Cache = KvDecoder.Cache
 
 type Scored = KvDecoder.Scored
 
 ## The generator of `m`. `usable` is how many ids it may answer; the whole vocabulary when it is 0.
-def open(m: Qwen4Exp.Qwen4Exp, usable: Int = 0) -> Result[Generator]
-  c = try KvDecoder.open(m, stepper(m), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches))
-end
+def open(m: Qwen4Exp.Qwen4Exp, usable: Int = 0) -> Result[Generator] = KvDecoder.open(m, stepper(m), usable)
 
-## How many steps `g` has compiled.
-def compiles(g: Generator) -> Int = KvDecoder.compiles(core(g))
-
-## Ends the pins of the compiled steps of `g`. Call it before `Qwen4Exp.close_model(g.model)`.
-def close(g: Generator) -> Void
-  KvDecoder.close(core(g))
-end
-
-## The empty cache.
-def start() -> Cache = KvDecoder.start()
-
-## Feeds `ids` after the tokens of `cache`: a prompt when the cache is empty, one id after that. The cache that `step`
-## takes is dead afterwards (`KvDecoder.step`).
-def step(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Picked[Cache]]
-  KvDecoder.step(core(g), cache, ids)
-end
-
-## `step` with the logits of the last token fed, `[vocab_size]`, in place of the choice.
-def step_logits(g: Generator, cache: Cache, ids: List[Int]) -> Result[Scored]
-  KvDecoder.step_logits(core(g), cache, ids)
-end
-
-## `step_logits` for the `k` largest logits only.
-def step_top(g: Generator, cache: Cache, ids: List[Int], k: Int) -> Result[Stepping.Candidates[Cache]]
-  KvDecoder.step_top(core(g), cache, ids, k)
-end
-
-## Ends a sequence: closes the tensors of `cache`.
-def finish(cache: Cache) -> Void
-  KvDecoder.finish(cache)
-end
-
-## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id, greedy or sampled
-## (`Stepping.generate`).
-def generate(
-  g: Generator,
-  ids: List[Int],
-  max_new: Int,
-  stop: List[Int] = [],
-  sampling: Optional[Sample.Sampling] = none,
-) -> Result[List[Int]]
-  KvDecoder.generate(core(g), ids, max_new, stop, sampling)
-end
+## Rolls `cache` back to `length` valid tokens (`KvDecoder.rollback`).
+def rollback(g: Generator, cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(g.plans, cache, length)
 
 private
 
@@ -113,17 +72,6 @@ end
 struct Answered
   answer: Tensor.Tensor
   kvs: List[KvDecoder.Kv]
-end
-
-def core(g: Generator) -> KvDecoder.Core[Qwen4Exp.Qwen4Exp]
-  KvDecoder.Core(
-    model: g.model,
-    stepper: stepper(g.model),
-    plans: g.plans,
-    usable: g.usable,
-    whole: g.whole,
-    switches: g.switches,
-  )
 end
 
 def full?(l: Qwen4Exp.Layer) -> Bool

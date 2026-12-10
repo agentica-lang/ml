@@ -17,8 +17,11 @@ Qwen3.8-Flash-Next and Qwen4 MoE, from safetensors or GGUF) has its forward and 
 `kv_decoder.agc` follows `asr/`'s decoder (the padded-cache helpers are shared, `nn/src/kv.agc`; each model keeps its
 own forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
 `generate_granite_moe.agc`, `generate_lfm3.agc`, `generate_qwen35.agc`, `src/generate_llama.agc`) give it a `Stepper`
-(the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their `Generator`,
-`stepped` and `layer`. The cache of one sequence (`Cache`), the rules over it and its growth and rollback are
+(the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their `stepped` and
+`layer`. The `Generator` of every model but Qwen3 is the `KvDecoder.Core` of its model (`type Generator =
+KvDecoder.Core[Model]`), and the files re-export `step`, `step_picks`, `step_logits`, `step_top`, `generate` and the rest
+from `KvDecoder`; Qwen3's `Generator` stays its own struct in `generate.agc`, which also has the slots, batches and
+warm-up. The cache of one sequence (`Cache`), the rules over it and its growth and rollback are
 `kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls (`attend_cached`) are `kv_attend.agc`;
 the step over a contiguous cache (`advance`, the compiled or eager graph of one step) and the `step*` functions are
 `kv_step.agc`; the decode lanes are `kv_lane.agc`; the paged pool and its steps are `kv_paged.agc`; `KvDecoder`
