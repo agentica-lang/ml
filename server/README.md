@@ -10,17 +10,15 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 
 - `src/server.agc` — the composition root: `start` validates, opens the tokenizer, boots the replicas, then wires the
   inference adapter and starts the HTTP server; `stop` ends the server, then each scheduler, then its generator and
-  model. Also the command line (579 lines, down from 768 at the base of the replica lifecycle extraction).
+  model. Also the command line (613 lines). It no longer re-exports the names of the three modules below; import them.
 - `src/replica_runtime.agc` — the replica lifecycle: `boot` opens per replica the model and the generator in that
   order, lends each generator to its scheduler, whose task warms it up first (all replicas at once), then the
   readiness check, the compile-cache fetch/put timing and the sealed plans; `close_replicas`, `open_replica` and the
-  rollback helpers. A structural move from
-  `src/server.agc` with no behavior change.
+  rollback helpers.
 - `src/warmup_coord.agc` — the startup warm-up coordination: the per-replica entry (`warmed_into`), the grouped
   `--warm-context` plans (`warm_grouped`, `warm_jobs`, `precompiled`), the ordering and planning helpers (the KV
   rooms, the `--warm-jobs` sizing and the slot-capacity checks) and the replica meeting and readiness helpers
-  (`Meeting`, `meeting_of`, `meet`, `watch_ready`, `abandon`). A structural move from `src/server.agc`
-  with no behavior change.
+  (`Meeting`, `meeting_of`, `meet`, `watch_ready`, `abandon`).
 - `src/warmup_steps.agc` — the warm-up execution: the `WarmJob` plans (`Warmup` widths and compile counts), `run_job`
   with the slot fill/decode/lane, non-slot decode/lane and paged-width steps, and the cache cleanup. A structural
   move from `src/server.agc` with no behavior change.
