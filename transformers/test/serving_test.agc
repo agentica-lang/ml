@@ -16,8 +16,9 @@ import Xla from "pkg/tensor/xla"
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.
 TIMEOUT_MS = 30000
 
-## How many tokens a request asks for when a case needs it to be live while the test makes its checks: the scheduler
-## steps it for as long as the checks take, and the case cancels it once they are in, so that it costs no more steps
+## How many tokens a request asks for when a case needs it to be live while the test makes its checks: about 27 rounds
+## in which the later submits are drained, which is long in practice but not a guarantee (the scheduler never waits for
+## a reader, so it runs at its own speed). The case cancels it once the checks are in, so that it costs no more steps
 ## than those (the tiny model holds 32 positions: the prompt and `HOLD` ids fit).
 HOLD = 28
 
@@ -1316,7 +1317,7 @@ def saturated(dir: String) -> Result[Void]
   try Serving.submit(server, [1, 5, 2], HOLD, [], a_ch)
   first_a = try expect_token(a_ch)
   # B waits while A steps; C arrives with every slot taken and is refused on its own channel. A asks for `HOLD`
-  # ids, so it is live for all of that, and it is cancelled once the refusals are in.
+  # ids, so it is live for all of that in practice (not by construction), and it is cancelled once the refusals are in.
   try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
   try Serving.submit(server, [2, 7, 1], 5, [], c_ch)
   try expect_failed(c_ch, "saturated", Serving.Cause.Capacity)

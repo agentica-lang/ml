@@ -12,7 +12,9 @@ TIMEOUT_MS = 30000
 
 ## How many tokens a request asks for when a case needs it to be live while the test makes its checks: the scheduler
 ## steps it for as long as the checks take, and the case ends it (a cancel, a closed channel or the stop) once they are
-## in, so that it costs no more steps than those.
+## in, so that it costs no more steps than those. 60 fits the positions of the roomy model with room to spare, and it
+## keeps the request live for about 59 rounds after its first token, which is long in practice, not a guarantee: the
+## scheduler never waits for a reader.
 HOLD = 60
 
 ## `tokens_per_second` guards against zero elapsed time and zero tokens, and never divides by zero.
@@ -173,7 +175,8 @@ def test_serving_submit_fast_fail_saturation_counts_rejected_requests() -> Resul
     first_a = try expect_token(a_ch)
     # With `max_pending: 0`, inbox capacity is 1. Submitting B and C back-to-back while A is stepping fills the inbox
     # on B and triggers a fast-fail `Serving.submit` error on C (or a scheduler `saturated` refusal if B
-    # drained first).
+    # drained first). Either way A must still be active when the commands are drained, which `HOLD` makes likely, not
+    # certain.
     b_res = Serving.submit(server, [1, 2, 3], 1, [], b_ch)
     c_res = Serving.submit(server, [1, 2, 3], 1, [], c_ch)
     if b_res.ok?
