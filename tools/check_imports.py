@@ -43,13 +43,13 @@ BANDS = {
     "tensor": {
         "native": 0, "ggml_native": 0, "xla_native": 0, "file_range": 0, "shape_rules": 0, "shapes": 0, "stablehlo_audit": 0,
         "stablehlo_conv": 0, "stablehlo_delta": 0, "stablehlo_pool": 0, "stablehlo_reduce": 0,
-        "types": 1, "stablehlo_lines": 1, "stablehlo_text": 1,
-        "reference": 2, "graph": 2, "stablehlo": 2, "stablehlo_attention": 2,
-        "ggml": 3, "torch": 3, "torch_dtypes": 3, "xla": 3, "xla_device": 3, "xla_emit": 3,
+        "types": 1, "stablehlo/lines": 1, "stablehlo/text": 1,
+        "reference": 2, "graph": 2, "stablehlo": 2, "stablehlo/attention": 2,
+        "ggml": 3, "torch": 3, "torch_dtypes": 3, "xla": 3, "xla_device": 3, "xla/emit": 3,
         "lower": 4, "xla_install": 4,
         "tensor": 5,
         "windows": 6,
-        "grad_rules": 7, "trace": 7, "trace_diff": 7, "trace_eval": 7,
+        "trace": 7, "trace/grad_rules": 7, "trace/diff": 7, "trace/eval": 7,
     },
     # 0 tokenizer and pure leaves, 1 shared parts, 2 models, 3 decoder core, 4 generators and Qwen3's batch forwards, 5 generate, 6 serving and its parts.
     "transformers": {

@@ -2,12 +2,12 @@
 ## walk and the input helpers that `Trace` and `TraceDiff` share. `Lower` runs a graph on ggml as one graph of its own,
 ## and `XlaEmit` compiles it as one program on XLA; every other backend comes through `compute`.
 
-import Graph from "graph"
-import Lower from "lower"
-import Tensor from "tensor"
-import Types from "types"
-import Xla from "xla"
-import XlaEmit from "xla_emit"
+import Graph from "../graph"
+import Lower from "../lower"
+import Tensor from "../tensor"
+import Types from "../types"
+import Xla from "../xla"
+import XlaEmit from "../xla/emit"
 
 ## Runs the traced tensors `outs` on `backend`. `env` holds the value of every
 ## node already known (the inputs), keyed by node id; the walk stops there.

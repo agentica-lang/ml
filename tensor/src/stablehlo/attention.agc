@@ -2,13 +2,13 @@
 ## heads), and `attends_half?` and `half_cache?`, the policy that tells `stablehlo.agc` whether an attention reads its
 ## keys and values as `BF16`. `rope`, the attention block's position encoding (applied to its queries and keys), is
 ## kept here for that reason and not for shared helpers; it has its own (`put_columns`). They chain the `Lines`
-## builders of `stablehlo_lines.agc` and build on the text of `stablehlo_text.agc`.
+## builders of `stablehlo/lines.agc` and build on the text of `stablehlo/text.agc`.
 
 import IR from "pkg/agc-ir/ir"
-import Emit from "stablehlo_lines"
-import ShapeRules from "shape_rules"
-import Text from "stablehlo_text"
-import Types from "types"
+import Emit from "lines"
+import ShapeRules from "../shape_rules"
+import Text from "text"
+import Types from "../types"
 
 # An attention of an `F32` query over a `BF16` cache, which `attention` reads as it is stored, with products in `BF16`
 # and an `F32` result: the cache is never widened (ml#587).
