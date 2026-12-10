@@ -43,8 +43,9 @@ answers whether this machine has it, and the dispatch arm answers
 - `src/stablehlo_lines.agc` — the builders of one op's lines that several emitters share (`Lines`/`put*`, `slice_op`,
   `dot_numbers`, `compare_attrs`, the concat and broadcast dims, `bits_with`) and the split-aware reshape (`reshaped`,
   `per_value`).
-- `src/stablehlo_attention.agc` — the StableHLO emitters of attention and rope with their helpers, and the policy for
-  half-precision keys and values (`attends_half?`, `half_cache?`).
+- `src/stablehlo_attention.agc` — the StableHLO emitter of attention with its helpers, the policy for half-precision
+  keys and values (`attends_half?`, `half_cache?`), and `rope`, the attention block's position encoding, kept here for
+  that reason and not for shared helpers.
 - `src/reference.agc` — the reference backend, pure Agentica over
   `List[Float]`; the oracle every other backend is checked against.
 - `src/torch.agc` — the libtorch backend: the §3.1 primitives libtorch

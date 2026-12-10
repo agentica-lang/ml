@@ -1,7 +1,8 @@
-## The StableHLO emitters of `attention` and `rope` (`tensor/DESIGN.md` §12) with their helpers (the softmax, the halves
-## of the heads, the columns of a rope), and `attends_half?` and `half_cache?`, the policy that tells `stablehlo.agc`
-## whether an attention reads its keys and values as `BF16`. They chain the `Lines` builders of
-## `stablehlo_lines.agc` and build on the text of `stablehlo_text.agc`.
+## The StableHLO emitters of `attention` (`tensor/DESIGN.md` §12) with its helpers (the softmax, the halves of the
+## heads), and `attends_half?` and `half_cache?`, the policy that tells `stablehlo.agc` whether an attention reads its
+## keys and values as `BF16`. `rope`, the attention block's position encoding (applied to its queries and keys), is
+## kept here for that reason and not for shared helpers; it has its own (`put_columns`). They chain the `Lines`
+## builders of `stablehlo_lines.agc` and build on the text of `stablehlo_text.agc`.
 
 import IR from "pkg/agc-ir/ir"
 import Emit from "stablehlo_lines"
