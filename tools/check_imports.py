@@ -60,7 +60,7 @@ BANDS = {
         "sentence": 1, "lift": 1,
         "bert": 2, "clip": 2, "distilbert": 2, "vit": 2, "resnet": 2,
         "qwen3": 2, "qwen3_moe": 2, "qwen3_gguf": 2, "qwen3_5": 2, "qwen3_5_vision": 2,
-        "qwen4_exp": 2, "qwen4_gguf": 2, "llama": 2, "llama_gguf": 2, "granite_moe": 2, "lfm3": 2,
+        "qwen4_types": 2, "qwen4_exp": 2, "qwen4_gguf": 2, "llama": 2, "llama_gguf": 2, "granite_moe": 2, "lfm3": 2,
         "smolvlm_vision": 2,
         "stepping": 3, "kv_cache": 3, "kv_attend": 3, "kv_step": 3, "kv_lane": 3, "kv_paged": 3, "kv_decoder": 3, "speculative": 3,
         "generate_granite_moe": 4, "generate_lfm3": 4, "generate_llama": 4, "generate_qwen35": 4,
