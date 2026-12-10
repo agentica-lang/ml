@@ -2166,6 +2166,34 @@ def beam_search(logits: Types.Tensor, width: Int) -> Result[Types.Tensor]
   from_list(out, [width, steps], Types.Dtype.I64, logits.backend)
 end
 
+## Frees the native memory of `t` now on libtorch, ggml and XLA (a split XLA tensor frees every part); the reference
+## and traced tensors hold plain values the collector takes. Nothing may read `t` afterwards.
+def close(t: Types.Tensor) -> Void
+  case t.handle
+    Types.Handle.Native(h) -> Native.close(h)
+    Types.Handle.Ggml(h) -> Native.close(h)
+    Types.Handle.Xla(h) -> Native.close(h)
+    Types.Handle.XlaSplit(p) ->
+      for h in p.buffers
+        Native.close(h)
+      end
+
+    _ -> nil
+  end
+end
+
+## Whether `close` already freed the native memory of `t`; false for a tensor with none (`closed?` of a split tensor
+## is true when any part is closed).
+def closed?(t: Types.Tensor) -> Bool
+  case t.handle
+    Types.Handle.Native(h) -> Native.closed?(h)
+    Types.Handle.Ggml(h) -> Native.closed?(h)
+    Types.Handle.Xla(h) -> Native.closed?(h)
+    Types.Handle.XlaSplit(p) -> p.buffers.any? { |h| Native.closed?(h) }
+    _ -> false
+  end
+end
+
 private
 
 ## ggml holds every packed dtype; XLA holds F16 and BF16, and Torch holds BF16.

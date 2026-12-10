@@ -439,17 +439,7 @@ end
 ## Frees `t` now on the backends whose tensors hold native memory, so a load
 ## does not hold a weight twice.
 def close(t: Tensor.Tensor) -> Void
-  case t.handle
-    Tensor.Handle.Native(h) -> Native.close(h)
-    Tensor.Handle.Ggml(h) -> Native.close(h)
-    Tensor.Handle.Xla(h) -> Native.close(h)
-    Tensor.Handle.XlaSplit(p) ->
-      for h in p.buffers
-        Native.close(h)
-      end
-
-    _ -> nil
-  end
+  Tensor.close(t)
 end
 
 ## `{prefix}.bias` of `[rows]`, or `none` when the checkpoint has none.

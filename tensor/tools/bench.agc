@@ -52,17 +52,7 @@ end
 ## Releases the native tensor behind `t`, as a step would when it drops an
 ## intermediate; a `Plain` tensor has nothing to free.
 def free(t: Tensor.Tensor) -> Void
-  case t.handle
-    Tensor.Handle.Native(h) -> Native.close(h)
-    Tensor.Handle.Plain(_) -> puts("")
-    Tensor.Handle.Traced(_) -> puts("")
-    Tensor.Handle.Ggml(h) -> Native.close(h)
-    Tensor.Handle.Xla(h) -> Native.close(h)
-    Tensor.Handle.XlaSplit(p) ->
-      for h in p.buffers
-        Native.close(h)
-      end
-  end
+  Tensor.close(t)
 end
 
 def main() -> Void

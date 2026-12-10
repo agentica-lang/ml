@@ -241,21 +241,11 @@ def release(b: Batch) -> Void
 end
 
 ## True when a tensor of `b` was freed (`release`, `free`): the batch can no longer be read.
-def freed?(b: Batch) -> Bool = closed?(b.inputs) or closed?(b.targets)
+def freed?(b: Batch) -> Bool = Tensor.closed?(b.inputs) or Tensor.closed?(b.targets)
 
 ## Frees the native memory of `t` now on libtorch, ggml and XLA; the reference has none. Nothing may read `t` afterwards.
 def free(t: Tensor.Tensor) -> Void
-  case t.handle
-    Tensor.Handle.Native(h) -> Native.close(h)
-    Tensor.Handle.Ggml(h) -> Native.close(h)
-    Tensor.Handle.Xla(h) -> Native.close(h)
-    Tensor.Handle.XlaSplit(p) ->
-      for h in p.buffers
-        Native.close(h)
-      end
-
-    _ -> nil
-  end
+  Tensor.close(t)
 end
 
 private
@@ -355,16 +345,6 @@ end
 ## The rows `xs[2]` names of the inputs and the targets `xs[0]`, `xs[1]`.
 def gathered(xs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   ok([try Tensor.gather(xs[0], xs[2]), try Tensor.gather(xs[1], xs[2])])
-end
-
-def closed?(t: Tensor.Tensor) -> Bool
-  case t.handle
-    Tensor.Handle.Native(h) -> Native.closed?(h)
-    Tensor.Handle.Ggml(h) -> Native.closed?(h)
-    Tensor.Handle.Xla(h) -> Native.closed?(h)
-    Tensor.Handle.XlaSplit(p) -> p.buffers.any? { |h| Native.closed?(h) }
-    _ -> false
-  end
 end
 
 ## A state in `1...MODULUS` for a seed and an epoch, warmed past the first

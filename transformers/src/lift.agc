@@ -33,17 +33,7 @@ end
 ## the reference has nothing to close.
 def close(ts: List[Tensor.Tensor]) -> Void
   for t in ts
-    case t.handle
-      Tensor.Handle.Native(h) -> Native.close(h)
-      Tensor.Handle.Ggml(h) -> Native.close(h)
-      Tensor.Handle.Xla(h) -> Native.close(h)
-      Tensor.Handle.XlaSplit(p) ->
-        for h in p.buffers
-          Native.close(h)
-        end
-
-      _ -> nil
-    end
+    Tensor.close(t)
   end
 end
 

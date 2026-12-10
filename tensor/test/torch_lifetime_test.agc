@@ -70,6 +70,18 @@ def test_a_kept_result_does_not_keep_its_intermediates() -> Result[Void]
   Conform.expect_floats(out, [2.0, 2.0, 2.0, 2.0], "the result of the arena")
 end
 
+def test_tensor_close_frees_a_native_tensor_and_closed_reads_it() -> Result[Void]
+  return Conform.absent() if !Conform.available()
+
+  t = try Tensor.zeros([2], Tensor.Dtype.F32, Conform.TORCH)
+  plain = try Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Reference)
+  try Test.assert(!Tensor.closed?(t), "a live tensor reads as closed")
+  Tensor.close(t)
+  Tensor.close(plain)
+  try Test.assert(Tensor.closed?(t), "close left the tensor open")
+  Test.assert(!Tensor.closed?(plain), "a reference tensor reads as closed")
+end
+
 def test_a_struct_field_leaves_the_arena_too() -> Result[Void]
   return Conform.absent() if !Conform.available()
 
