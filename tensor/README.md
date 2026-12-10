@@ -40,6 +40,9 @@ answers whether this machine has it, and the dispatch arm answers
   `Target`; `src/xla_emit.agc` builds that from the process's environment (`XlaDevice`) for `Trace` and the tests.
 - `src/stablehlo_text.agc` — the part of the StableHLO text that depends on no op: element and tensor types, an op line, the
   literals of a constant, the types of a signature and the sharding of a split program.
+- `src/stablehlo_lines.agc` — the builders of one op's lines that several emitters share (`Lines`/`put*`, `slice_op`,
+  `dot_numbers`, `compare_attrs`, the concat and broadcast dims, `bits_with`) and the split-aware reshape (`reshaped`,
+  `per_value`).
 - `src/reference.agc` — the reference backend, pure Agentica over
   `List[Float]`; the oracle every other backend is checked against.
 - `src/torch.agc` — the libtorch backend: the §3.1 primitives libtorch
