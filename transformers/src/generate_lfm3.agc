@@ -14,92 +14,33 @@ import ShortConv from "pkg/nn/short_conv"
 import Tensor from "pkg/tensor/tensor"
 import KvDecoder from "kv_decoder"
 import Lfm3 from "lfm3"
-import Sample from "sample"
 import Stepping from "stepping"
 
-## A model and the compiled steps it has run (on `Ggml`), which every sequence of the model shares: the fields of a
-## `KvDecoder.Core` (see there), which `core` makes of it.
-struct Generator
-  model: Lfm3.Lfm3
-  plans: Channel[Stepping.Plans]
-  ## See `KvDecoder.Core`.
-  usable: Int
-  whole: Bool
-  ## See `KvDecoder.Core`.
-  switches: KvDecoder.Switches
-end
+export KvDecoder.compiles
+export KvDecoder.close
+export KvDecoder.start
+export KvDecoder.step
+export KvDecoder.step_logits
+export KvDecoder.step_top
+export KvDecoder.finish
+export KvDecoder.generate
+
+## A `Generator` is the `KvDecoder.Core` of a `Lfm3`, with the functions above from `kv_decoder.agc`: `step_top` takes
+## a `k` of at most the usable ids, and `start` and `generate` take a `sight`, which this model refuses. Call `close`
+## before `Lfm3.close_model(g.model)`.
+type Generator = KvDecoder.Core[Lfm3.Lfm3]
 
 ## The keys and values of the attention layers (in the order of the layers) and the states of the convolution layers.
 type Cache = KvDecoder.Cache
 
 type Scored = KvDecoder.Scored
 
-## The generator of `m`. `usable` is how many ids it may answer (see `Generator.usable`); the whole vocabulary when it
+## The generator of `m`. `usable` is how many ids it may answer (see `KvDecoder.Core.usable`); the whole vocabulary when it
 ## is 0. The tokenizer of LFM3 has 124,893 pieces and 140 added tokens (125,033) and the embedding 128,000 rows, so the
 ## ids in between have no text: pass `tok.pieces.size` to keep the sampler to ids that `Bpe.decode` accepts.
-def open(m: Lfm3.Lfm3, usable: Int = 0) -> Result[Generator]
-  c = try KvDecoder.open(m, stepper(m), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches))
-end
-
-## How many steps `g` has compiled: a shape it has seen compiles no more.
-def compiles(g: Generator) -> Int = KvDecoder.compiles(core(g))
-
-## Ends the pins of the compiled steps of `g`, which a later call compiles again. Call it before
-## `Lfm3.close_model(g.model)`.
-def close(g: Generator) -> Void
-  KvDecoder.close(core(g))
-end
-
-## The empty cache.
-def start() -> Cache = KvDecoder.start()
-
-## Feeds `ids` after the tokens of `cache`: a prompt of any length when the cache is empty, one id after that. The cache
-## that `step` takes is dead afterwards, even when the step fails (`KvDecoder.step`).
-def step(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Picked[Cache]]
-  KvDecoder.step(core(g), cache, ids)
-end
-
-## `step` with the logits of the last token fed, `[vocab_size]`, in place of the choice.
-def step_logits(g: Generator, cache: Cache, ids: List[Int]) -> Result[Scored]
-  KvDecoder.step_logits(core(g), cache, ids)
-end
-
-## `step_logits` for the `k` largest logits only: their ids and values, largest first, and the cache
-## (`KvDecoder.step_top`).
-def step_top(g: Generator, cache: Cache, ids: List[Int], k: Int) -> Result[Stepping.Candidates[Cache]]
-  KvDecoder.step_top(core(g), cache, ids, k)
-end
-
-## Ends a sequence: closes the tensors of `cache`.
-def finish(cache: Cache) -> Void
-  KvDecoder.finish(cache)
-end
-
-## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id (`stop`, such as `<|im_end|>`),
-## greedy or sampled (`Stepping.generate`). The prompt and the new ids must fit `max_position_embeddings`.
-def generate(
-  g: Generator,
-  ids: List[Int],
-  max_new: Int,
-  stop: List[Int] = [],
-  sampling: Optional[Sample.Sampling] = none,
-) -> Result[List[Int]]
-  KvDecoder.generate(core(g), ids, max_new, stop, sampling)
-end
+def open(m: Lfm3.Lfm3, usable: Int = 0) -> Result[Generator] = KvDecoder.open(m, stepper(m), usable)
 
 private
-
-def core(g: Generator) -> KvDecoder.Core[Lfm3.Lfm3]
-  KvDecoder.Core(
-    model: g.model,
-    stepper: stepper(g.model),
-    plans: g.plans,
-    usable: g.usable,
-    whole: g.whole,
-    switches: g.switches,
-  )
-end
 
 def conv_of(mixer: Lfm3.Mixer) -> Optional[ShortConv.ShortConv]
   case mixer

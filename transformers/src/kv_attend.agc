@@ -141,8 +141,9 @@ end
 
 ## What a generator of a model is for the decoder: the model, its `Stepper`, and the compiled steps it has run (on
 ## `Ggml`), which every sequence of the model shares: the channel holds one `Plans`, which a call takes to read or
-## change it and puts back at once, and a graph goes in as soon as it is made. A model file's `Generator` has the same
-## fields (without the `Stepper`) and is turned into a `Core` by its `core`.
+## change it and puts back at once, and a graph goes in as soon as it is made. Qwen3's `Generator` (`generate.agc`) is its
+## own struct with the same fields (without the `Stepper`), turned into a `Core` by its `core`; the `Generator` of every
+## other model is an alias of `Core`.
 struct Core[M]
   model: M
   stepper: Stepper[M]

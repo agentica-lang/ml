@@ -5,20 +5,24 @@ import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import KvDecoder from "kv_decoder"
 import Placement from "placement"
-import Sample from "sample"
 import Speculative from "speculative"
 import Stepping from "stepping"
 import Llama from "llama"
 
-struct Generator
-  model: Llama.Llama
-  plans: Channel[Stepping.Plans]
-  usable: Int
-  whole: Bool
-  ## See `KvDecoder.Core`.
-  switches: KvDecoder.Switches
-  kv: Placement.Kv
-end
+export KvDecoder.compiles
+export KvDecoder.close
+export KvDecoder.start
+export KvDecoder.step
+export KvDecoder.step_picks
+export KvDecoder.step_logits
+export KvDecoder.step_top
+export KvDecoder.finish
+export KvDecoder.generate
+
+## A `Generator` is the `KvDecoder.Core` of a `Llama`, with the functions above from `kv_decoder.agc` (its `kv` is
+## `g.stepper.kv`): `step_top` takes a `k` of at most the usable ids, and `start` and `generate` take a `sight`, which
+## this model refuses. Call `close` before `Llama.close_model(g.model)`.
+type Generator = KvDecoder.Core[Llama.Llama]
 
 type Cache = KvDecoder.Cache
 
@@ -26,59 +30,11 @@ type Scored = KvDecoder.Scored
 
 ## The generator of `m`. `usable` is how many ids it may answer; 0 means the whole vocabulary.
 def open(m: Llama.Llama, usable: Int = 0, kv: Placement.Kv = Placement.Kv.Device) -> Result[Generator]
-  c = try KvDecoder.open(m, stepper(m, kv), usable)
-  ok(Generator(model: m, plans: c.plans, usable: c.usable, whole: false, switches: c.switches, kv: kv))
-end
-
-## How many steps `g` has compiled.
-def compiles(g: Generator) -> Int = KvDecoder.compiles(core(g))
-
-## Ends the pins of the compiled steps of `g`. Call before `Llama.close_model(g.model)`.
-def close(g: Generator) -> Void
-  KvDecoder.close(core(g))
-end
-
-## The empty cache.
-def start() -> Cache = KvDecoder.start()
-
-## Feeds `ids` after `cache`: a prompt of any length when empty, one id after that.
-def step(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Picked[Cache]]
-  KvDecoder.step(core(g), cache, ids)
-end
-
-## `step` with the logits `[vocab_size]` of the last token fed.
-def step_logits(g: Generator, cache: Cache, ids: List[Int]) -> Result[Scored]
-  KvDecoder.step_logits(core(g), cache, ids)
-end
-
-## `step_logits` for the `k` largest logits only.
-def step_top(g: Generator, cache: Cache, ids: List[Int], k: Int) -> Result[Stepping.Candidates[Cache]]
-  KvDecoder.step_top(core(g), cache, ids, k)
-end
-
-## Feeds `ids` (one or more tokens) after `cache` and returns the greedy pick after each fed token.
-def step_picks(g: Generator, cache: Cache, ids: List[Int]) -> Result[Stepping.Picks[Cache]]
-  KvDecoder.step_picks(core(g), cache, ids)
+  KvDecoder.open(m, stepper(m, kv), usable)
 end
 
 ## Rolls `cache` back to `length` valid tokens (`KvDecoder.rollback`).
 def rollback(g: Generator, cache: Cache, length: Int) -> Result[Cache] = KvDecoder.rollback(g.plans, cache, length)
-
-## Ends a sequence: closes the tensors of `cache`.
-def finish(cache: Cache) -> Void
-  KvDecoder.finish(cache)
-end
-
-## Decoding from `ids`: at most `max_new` ids, stopping before a stop id.
-def generate(
-  g: Generator,
-  ids: List[Int],
-  max_new: Int,
-  stop: List[Int] = [],
-  sampling: Optional[Sample.Sampling] = none,
-) -> Result[List[Int]]
-  KvDecoder.generate(core(g), ids, max_new, stop, sampling)
-end
 
 ## Exact greedy decoding from `ids` using n-gram speculative drafting and batched verification.
 def generate_speculative(
@@ -88,21 +44,10 @@ def generate_speculative(
   stop: List[Int] = [],
   options: Speculative.Options = Speculative.Options(),
 ) -> Result[Speculative.Outcome]
-  Speculative.generate(core(g), ids, max_new, stop, options)
+  Speculative.generate(g, ids, max_new, stop, options)
 end
 
 private
-
-def core(g: Generator) -> KvDecoder.Core[Llama.Llama]
-  KvDecoder.Core(
-    model: g.model,
-    stepper: stepper(g.model, g.kv),
-    plans: g.plans,
-    usable: g.usable,
-    whole: g.whole,
-    switches: g.switches,
-  )
-end
 
 def stepper(m: Llama.Llama, kv: Placement.Kv) -> KvDecoder.Stepper[Llama.Llama]
   KvDecoder.Stepper(
