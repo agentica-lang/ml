@@ -48,7 +48,7 @@ def checks() -> Result[List[String]]
   kept = Xla.buffers()
   same = try Tensor.to_device(xs[0], devices[0])
   out = out.push("same device copies #{Xla.buffers() - kept}, #{Types.backend_name(Tensor.backend(same))}")
-  across = Xla.execute(programs.last.xla.unwrap!, [xs[0]])
+  across = Xla.execute(Trace.xla_program(programs.last).unwrap!, [xs[0]])
   out = out.push(across.message)
   stranger = Trace.compile(
     [Trace.spec_of(xs.last)],

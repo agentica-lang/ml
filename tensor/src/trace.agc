@@ -44,18 +44,21 @@ struct Spec
   split: Optional[Types.Split] = none
 end
 
+## What a compiled function runs, by backend: `Eager` the traced inputs and outputs, which `run` evaluates (the
+## reference and libtorch); `Ggml` the lowered program and, until `close` or `unpinned`, the pin that keeps its graph in
+## the cache; `Xla` the compiled program.
+enum Engine
+  Eager(List[Types.Tensor], List[Types.Tensor])
+  Ggml(Lower.Program, Optional[GgmlRaw.Pin])
+  Xla(Xla.Program)
+end
+
 ## A function traced and lowered once for inputs of fixed shapes (`compile`),
 ## to run any number of times (`run`).
 struct Compiled
   specs: List[Spec]
-  inputs: List[Types.Tensor]
-  outs: List[Types.Tensor]
   backend: Types.Backend
-  program: Optional[Lower.Program]
-  ## On ggml, the pin that keeps the graph in the cache (`close`).
-  pin: Optional[GgmlRaw.Pin]
-  ## On XLA, the compiled program.
-  xla: Optional[Xla.Program]
+  engine: Engine
 end
 
 ## A tensor from outside the function as a node of the trace: data, labels,
@@ -204,17 +207,7 @@ def compile(
       # The program is all `run` needs: it keeps no trace.
       p = try Lower.program(outs, inputs, device)
       held = try Lower.pin(p)
-      ok(
-        Compiled(
-          specs: specs,
-          inputs: [],
-          outs: [],
-          backend: backend,
-          program: some(Lower.pinned(p, held)),
-          pin: some(held),
-          xla: none,
-        ),
-      )
+      ok(Compiled(specs: specs, backend: backend, engine: Engine.Ggml(Lower.pinned(p, held), some(held))))
     Types.Backend.Xla(device) ->
       m = try XlaEmit.emit(
         inputs,
@@ -232,8 +225,8 @@ def compile(
       end
 
       p = try Xla.compile(m.text, m.constants, outs, m.donated, m.checked, on, m.flags, m.splits)
-      ok(Compiled(specs: specs, inputs: [], outs: [], backend: backend, program: none, pin: none, xla: some(p)))
-    _ -> ok(Compiled(specs: specs, inputs: inputs, outs: outs, backend: backend, program: none, pin: none, xla: none))
+      ok(Compiled(specs: specs, backend: backend, engine: Engine.Xla(p)))
+    _ -> ok(Compiled(specs: specs, backend: backend, engine: Engine.Eager(inputs, outs)))
   end
 end
 
@@ -312,18 +305,14 @@ def run(
   into: List[Optional[Types.Tensor]] = [],
 ) -> Result[List[Types.Tensor]]
   try matches(compiled.specs, args)
-  case compiled.xla
-    some(p) ->
+  case compiled.engine
+    Engine.Xla(p) ->
       return error("run: into needs a compiled ggml function") if !into.empty?
-      return Xla.execute(p, args)
-    none -> nil
-  end
-
-  case compiled.program
-    some(p) -> Lower.execute(p, args, "run", into)
-    none ->
+      Xla.execute(p, args)
+    Engine.Ggml(p, _) -> Lower.execute(p, args, "run", into)
+    Engine.Eager(inputs, outs) ->
       return error("run: into needs a compiled ggml function") if !into.empty?
-      evaluate(compiled.outs, TraceEval.bind(compiled.inputs, args), compiled.backend)
+      evaluate(outs, TraceEval.bind(inputs, args), compiled.backend)
   end
 end
 
@@ -332,9 +321,9 @@ end
 ## `checked: false`; the arguments follow the rules of `run`.
 def start(compiled: Compiled, args: List[Types.Tensor]) -> Result[Xla.Started]
   try matches(compiled.specs, args)
-  case compiled.xla
-    some(p) -> Xla.execute_start(p, args)
-    none -> error("start: a started run needs a function compiled on XLA")
+  case compiled.engine
+    Engine.Xla(p) -> Xla.execute_start(p, args)
+    _ -> error("start: a started run needs a function compiled on XLA")
   end
 end
 
@@ -344,9 +333,9 @@ def finish(started: Xla.Started) -> Result[Void] = Xla.finished(started)
 ## What the program of a function compiled on XLA does with its weights, the constants it read
 ## (`StablehloAudit.audit`, ml#555); a weight passed as an input is not counted as one.
 def audit(compiled: Compiled) -> Result[StablehloAudit.Audit]
-  case compiled.xla
-    some(p) -> StablehloAudit.audit(p.text, compiled.specs.size)
-    none -> error("an audit needs a function compiled on XLA")
+  case compiled.engine
+    Engine.Xla(p) -> StablehloAudit.audit(p.text, compiled.specs.size)
+    _ -> error("an audit needs a function compiled on XLA")
   end
 end
 
@@ -354,13 +343,10 @@ end
 ## `set_rows`, the moments of an `adam_step`), and not a new tensor: whoever freed the inputs of the run after it must
 ## not free that one. Only a compiled ggml function does it.
 def donated(compiled: Compiled) -> List[Bool]
-  case compiled.program
-    some(p) -> p.donates.map { |d| d >= 0 }
-    none ->
-      case compiled.xla
-        some(p) -> p.outs.map { |_| false }
-        none -> compiled.outs.map { |_| false }
-      end
+  case compiled.engine
+    Engine.Ggml(p, _) -> p.donates.map { |d| d >= 0 }
+    Engine.Xla(p) -> p.outs.map { |_| false }
+    Engine.Eager(_, outs) -> outs.map { |_| false }
   end
 end
 
@@ -369,14 +355,15 @@ end
 ## On XLA it lets go of the compiled program, which stays in the process's
 ## cache of programs, evictable, as a ggml graph does.
 def close(compiled: Compiled) -> Void
-  case compiled.pin
-    some(p) -> Native.close(p)
-    none -> nil
-  end
+  case compiled.engine
+    Engine.Ggml(_, pin) ->
+      case pin
+        some(p) -> Native.close(p)
+        none -> nil
+      end
 
-  case compiled.xla
-    some(x) -> Native.close(x.program)
-    none -> nil
+    Engine.Xla(x) -> Native.close(x.program)
+    Engine.Eager(_, _) -> nil
   end
 end
 
@@ -421,17 +408,13 @@ end
 ## constants are tensors somebody else still reads.
 def close_constants(compiled: Compiled) -> Void
   close(compiled)
-  case compiled.xla
-    some(p) ->
+  case compiled.engine
+    Engine.Xla(p) ->
       for t in p.constants
         Xla.close(t)
       end
 
-    none -> nil
-  end
-
-  case compiled.program
-    some(program) ->
+    Engine.Ggml(program, _) ->
       for leaf in program.leaves
         case leaf.fixed
           some(t) ->
@@ -444,7 +427,41 @@ def close_constants(compiled: Compiled) -> Void
         end
       end
 
-    none -> nil
+    Engine.Eager(_, _) -> nil
+  end
+end
+
+## `compiled` without its pin, as a copy to keep in a map: `close` of it ends nothing, and a run builds the graph again
+## if the cache lost it. The pin stays with whoever compiled. Anything but a ggml function is returned as it is.
+def unpinned(compiled: Compiled) -> Compiled
+  case compiled.engine
+    Engine.Ggml(p, _) -> compiled.with(engine: Engine.Ggml(p, none))
+    _ -> compiled
+  end
+end
+
+## The StableHLO text of a function compiled on XLA, none on the other backends: what two runs compare to show that
+## they compiled the same program.
+def plan_text(compiled: Compiled) -> Optional[String]
+  case compiled.engine
+    Engine.Xla(p) -> some(p.text)
+    _ -> none
+  end
+end
+
+## The XLA program of `compiled` (its `donated` outputs, its `text`, its `program` handle), none on the other backends.
+def xla_program(compiled: Compiled) -> Optional[Xla.Program]
+  case compiled.engine
+    Engine.Xla(p) -> some(p)
+    _ -> none
+  end
+end
+
+## The lowered ggml program of `compiled` (its pin id, its kept and fed slots), none on the other backends.
+def ggml_program(compiled: Compiled) -> Optional[Lower.Program]
+  case compiled.engine
+    Engine.Ggml(p, _) -> some(p)
+    _ -> none
   end
 end
 

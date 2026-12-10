@@ -4,6 +4,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## Unreleased
 
+- **Breaking:** `Trace.Compiled` is `Compiled(specs, backend, engine)` with `engine: Trace.Engine` (`Eager(inputs, outs)`, `Ggml(program, pin)` or `Xla(program)`); its `inputs`, `outs`, `program`, `pin` and `xla` fields are gone. Read a function's program through `Trace.xla_program` and `Trace.ggml_program`, its StableHLO text through `Trace.plan_text`, and keep a pin-less copy with `Trace.unpinned(compiled)` instead of `compiled.with(pin: none)` (ml#668).
 - `asr` frees its tensors through `Tensor.close`: on XLA, `Asr.close_model` now frees the weights (their buffers stayed open) and the log-mel, step and cache tensors are closed inside the call; on libtorch the log-mel inputs and outputs are closed inside the call too; the transcript is unchanged (ml#668).
 - **Breaking:** `Server` no longer re-exports the names of `ReplicaRuntime`, `WarmupCoord` and `WarmupSteps` (65 of them: `boot`, `warmed_into`, `run_job`, `Replica`, `WarmJob`, ...); import `replica_runtime`, `warmup_coord` or `warmup_steps` and call them there (ml#668).
 - **Breaking:** `KvDecoder.Core` and every model `Generator` carry a `switches` field read once at `open` (`KvDecoder.switches()`); a hand-built `Core` must pass it (ml#668).

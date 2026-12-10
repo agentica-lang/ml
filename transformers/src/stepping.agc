@@ -387,8 +387,8 @@ def texts(plans: Channel[Plans]) -> Result[Map[String, String]]
       _ = plans.send(p, 0)
       out: Map[String, String] = {}
       for key in p.graphs.keys
-        case p.graphs[key].xla
-          some(x) -> out = out.put(key, x.text)
+        case Trace.plan_text(p.graphs[key])
+          some(text) -> out = out.put(key, text)
           none -> nil
         end
       end
@@ -406,7 +406,7 @@ def audits(plans: Channel[Plans]) -> Result[Map[String, StablehloAudit.Audit]]
       _ = plans.send(p, 0)
       out: Map[String, StablehloAudit.Audit] = {}
       for key in p.graphs.keys
-        if p.graphs[key].xla.some?
+        if Trace.plan_text(p.graphs[key]).some?
           out = out.put(key, try Trace.audit(p.graphs[key]))
         end
       end

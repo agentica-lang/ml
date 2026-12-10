@@ -281,7 +281,7 @@ def attention_parity(backend: Tensor.Backend) -> Result[Void]
       q_ref = try Support.floats(Support.uniform(32, 13, 1.0), [1, 2, 2, 8], Support.REF)
       want = try attend(q_ref, k_wide, v_wide)
       return Support.close(got, want) if backend != Support.xla() or !XlaDevice.half_products?()
-      text = try compiled.xla.map { |p| p.text }.to_result("the attention was not compiled on XLA")
+      text = try Trace.plan_text(compiled).to_result("the attention was not compiled on XLA")
       try Test.assert(!text.include?("(tensor<1x1x3x8xbf16>) -> (tensor<1x1x3x8xf32>)"), "a cache widened to F32")
       try Test.assert(text.include?("xbf16>, tensor<1x1x3x8xbf16>) -> (tensor<"), "no product reads the cache in bf16")
       Support.close_within(got, want, HALVES)

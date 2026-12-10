@@ -55,7 +55,7 @@ end
 
 ## Whether the graph of `compiled` still holds the constants of `compiled` from an earlier run.
 def kept?(compiled: Trace.Compiled) -> Result[Bool]
-  p = compiled.program.unwrap!
+  p = Trace.ggml_program(compiled).unwrap!
   Native.arena do
     lease = try GgmlRaw.acquire(try Ggml.code_of(p.device, "test"), p.key, p.nodes.size + 1, p.keep)
     kept = GgmlRaw.resume(lease, p.pin)
@@ -64,10 +64,18 @@ def kept?(compiled: Trace.Compiled) -> Result[Bool]
   end
 end
 
+## Whether `compiled` holds the pin of its graph.
+def pinned?(compiled: Trace.Compiled) -> Bool
+  case compiled.engine
+    Trace.Engine.Ggml(_, pin) -> pin.some?
+    _ -> false
+  end
+end
+
 ## How many leaves the copies of the graph of `compiled` keep bound: the two that two tasks can have made. Nothing is
 ## asked of the graph, so what it keeps is left as it is.
 def kept_count(compiled: Trace.Compiled) -> Result[Int]
-  p = compiled.program.unwrap!
+  p = Trace.ggml_program(compiled).unwrap!
   code = try Ggml.code_of(p.device, "test")
   Native.arena do
     one = try GgmlRaw.acquire(code, p.key, p.nodes.size + 1, p.keep)
@@ -82,7 +90,7 @@ end
 ## One run of `compiled` over `x` that holds the pinned graph meanwhile: it takes the graph, says on `held` whether
 ## the constants are still bound there, and binds its input and runs once `go` has a value.
 def held_run(compiled: Trace.Compiled, x: Tensor.Tensor, held: Channel[Bool], go: Channel[Bool]) -> Result[List[Float]]
-  p = compiled.program.unwrap!
+  p = Trace.ggml_program(compiled).unwrap!
   Native.arena do
     lease = try GgmlRaw.acquire(try Ggml.code_of(p.device, "test"), p.key, p.nodes.size + 1, p.keep)
     try held.send(GgmlRaw.resume(lease, p.pin), 0)
@@ -154,6 +162,28 @@ def test_two_functions_of_one_graph_read_their_own_weights() -> Result[Void]
   ok()
 end
 
+## `Trace.unpinned` is the same function without its pin: the same program, and closing the copy ends no pin, so the
+## original stays pinned (its constants stay bound) and runs on.
+def test_an_unpinned_copy_ends_no_pin() -> Result[Void]
+  return ok() if !try Support.ggml_present()
+
+  k = 49
+  x = try floats(ramp(k, 1.0), [k])
+  want = products(ramp(k, 1.0), ramp(k, 2.0))
+  compiled = try scaled(k, try floats(ramp(k, 2.0), [k]))
+  try Test.eq(try run(compiled, x), want)
+  copy = Trace.unpinned(compiled)
+  try Test.eq(Trace.ggml_program(copy).unwrap!.key, Trace.ggml_program(compiled).unwrap!.key)
+  try Test.assert(pinned?(compiled) and !pinned?(copy), "the copy keeps the pin or the original lost it")
+  try Test.eq(try run(copy, x), want)
+  Trace.close(copy)
+  held = try kept?(compiled)
+  try Test.assert(held, "closing the copy ended the pin of the original")
+  try Test.eq(try run(compiled, x), want)
+  Trace.close(compiled)
+  ok()
+end
+
 ## Two functions of other graphs read one weight. Each keeps it for itself: the end of one changes nothing for the
 ## other, and once the weight is closed a run of either is an error, though the graph had it bound.
 def test_a_weight_closed_between_runs_is_an_error_for_every_function_that_kept_it() -> Result[Void]
@@ -190,7 +220,7 @@ def test_a_kept_leaf_bound_again_reads_the_new_tensor() -> Result[Void]
   other = try floats(ramp(k, -7.0), [k])
   compiled = try scaled(k, try floats(ramp(k, 5.0), [k]))
   try Test.eq(try run(compiled, x), products(ramp(k, 1.0), ramp(k, 5.0)))
-  p = compiled.program.unwrap!
+  p = Trace.ggml_program(compiled).unwrap!
   got: Result[List[Float]] = Native.arena do
     lease = try GgmlRaw.acquire(try Ggml.code_of(p.device, "test"), p.key, p.nodes.size + 1, p.keep)
     try Test.assert(GgmlRaw.resume(lease, p.pin), "a run left nothing bound")
@@ -349,7 +379,7 @@ def test_a_list_with_a_leaf_that_cannot_be_kept_keeps_nothing() -> Result[Void]
   x = try floats(ramp(k, 1.0), [k])
   ints = try Tensor.from_list((0...k).map { |i| Tensor.Values.Int(i) }, [k], Tensor.Dtype.I32, CPU)
   compiled = try scaled(k, w)
-  p = compiled.program.unwrap!
+  p = Trace.ggml_program(compiled).unwrap!
   counts: Result[List[Int]] = Native.arena do
     lease = try GgmlRaw.acquire(try Ggml.code_of(p.device, "test"), p.key, p.nodes.size + 1, p.keep)
     try GgmlRaw.bind(lease, p.kept[0], try Ggml.handle_of(w))
@@ -380,7 +410,7 @@ def test_a_run_that_did_not_resume_reads_no_kept_constant() -> Result[Void]
   compiled = try scaled(k, try floats(ramp(k, 2.0), [k]))
   try Test.eq(try run(compiled, x), products(ramp(k, 1.0), ramp(k, 2.0)))
   try Test.eq(try kept_count(compiled), 1)
-  p = compiled.program.unwrap!
+  p = Trace.ggml_program(compiled).unwrap!
   ran: Result[List[Float]] = Native.arena do
     lease = try GgmlRaw.acquire(try Ggml.code_of(p.device, "test"), p.key, p.nodes.size + 1, p.keep)
     try GgmlRaw.bind(lease, p.fed[0], try Ggml.handle_of(x))
