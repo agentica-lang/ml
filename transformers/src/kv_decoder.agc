@@ -9,13 +9,13 @@
 ## - The cache of a layer is `[1, kv_heads, rows, head_dim]`, the keys already normalized and rotated, padded with zero
 ##   rows to a capacity of 8, 16, 32 and so on (`capacity`), so a graph changes shape only when the capacity grows. The
 ##   model's `stepped` decides the dtype of what it keeps. A step writes the new rows with a product by a 0/1 matrix
-##   (`written`), and a mask hides the later positions and the padding.
+##   (`written`), and a mask hides the later positions and the padding. The step itself is `kv_step.agc`.
 ## - On `Ggml` and `Xla` each (tokens, rows, capacity) is one compiled graph, kept by the generator of the model: the prompt,
 ##   padded to a power-of-2 capacity (8, 16, ...), takes only its last hidden row to the head, and every later step is
 ##   one token. The choice of the next id runs in the graph, so one number leaves the device, not the logits. A
 ##   one-token step reads the rows of the cache in use, rounded up (`Padded.reach`), not the padding after them; each
-##   reach is a graph, and a capacity keeps the one of its largest.
-## - Elsewhere the same graph runs eagerly in an arena. On the reference backend attention needs `q * k` of at most
+##   reach is a graph, and a capacity keeps the one of its largest (`advance`, `compiled_step` in `kv_step.agc`).
+## - Elsewhere the same graph runs eagerly in an arena (`eager_step` in `kv_step.agc`). On the reference backend attention needs `q * k` of at most
 ##   1,048,576, which the padded prompt counts (a prompt of 600 tokens is padded to 1024). libtorch is not tested.
 ##
 ## A model with layers that keep a state (LFM3's short convolutions, Qwen3.5's linear attention) says so in its

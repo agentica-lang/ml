@@ -41,7 +41,7 @@ ends the compiled steps, before `Qwen3.close_model`. `Generate.open(m, usable = 
 (below, "The ids the tokenizer cannot decode"): the embedding of Qwen3 has 151,936 rows and its tokenizer 151,669
 tokens, so a caller with a tokenizer opens with `tok.pieces.size` and the sampler never gives an id that `Bpe.decode`
 rejects. The default 0 is no mask, as in Hugging Face. `Generate.open(m, usable, kv)` takes a `Placement.Kv`
-(`placement.agc`): with `Host`, `KvDecoder.hosted` copies the keys and values that a compiled step gives on a Vulkan
+(`placement.agc`): with `Host`, `hosted` of `kv_step.agc` copies the keys and values that a compiled step gives on a Vulkan
 device to `Ggml(Cpu)` and closes the old ones (the next steps write in place into the host tensors, and the scheduler
 runs the attention on the CPU, as a node that reads host memory does); `Device`, the default, leaves them where the step
 made them. Only the step of the prompt copies: it makes the whole cache on the card, at the capacity of the prompt, so
@@ -194,7 +194,7 @@ over an `I32` `[batch, seq]` tensor, `Qwen3.close_model(m)`.
 - `layers_on_device: n` (ml#310) loads the blocks from the `n`th on with the backend `Ggml(Cpu)` when the model is on a
   Vulkan device (`layer_backend` of `placement.agc`, which also has `placement`: the sides of the table and the head);
   nothing else changes in the model. The traced step reads those weights as constants on the CPU, the graph is mixed (`tensor/DESIGN.md` §7) and the keys and values that a CPU block makes are `Ggml(Cpu)`
-  tensors, which the next step takes as inputs and writes in place: `kv_decoder.agc` has no placement code. The
+  tensors, which the next step takes as inputs and writes in place: `kv_decoder.agc` has no placement code (the placement of a step's cache is `hosted` in `kv_step.agc`). The
   first `n` blocks stay on the device. With `n` below the number of blocks the embedding table is on the CPU, as in
   llama.cpp's `-ngl`, and from one block on the device the head and the final norm are on the device (ml#320, ml#327):
   llama.cpp's rule is `i_gpu_start = n_layer + 1 - ngl` with the output layer as layer `n_layer`, so the output layer
