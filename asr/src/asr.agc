@@ -14,7 +14,9 @@ import Backend from "backend"
 import Greedy from "greedy"
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
+import Lifted from "lifted"
 import Mel from "mel"
+import Plans from "plans"
 import Whisper from "model"
 import Tensor from "pkg/tensor/tensor"
 import Tokenizer from "tokenizer"
@@ -177,16 +179,16 @@ def encode(m: Whisper.Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
       if i == 0
         first = m.encoder[0]
         blocks = some(
-          try planned(
+          try Plans.planned(
             m,
             "encoder #{Tensor.shape(h)}",
-            ([h] + encoder_parts(first)).map { |t| Trace.spec_of(t) },
-            ->(xs: List[Tensor.Tensor]) { ok([try Nn.encoder_block(encoder_over(first, xs.drop(1)), xs[0])]) },
+            ([h] + Lifted.encoder_parts(first)).map { |t| Trace.spec_of(t) },
+            ->(xs: List[Tensor.Tensor]) { ok([try Nn.encoder_block(Lifted.encoder_over(first, xs.drop(1)), xs[0])]) },
           ),
         )
       end
 
-      ran = Trace.run(blocks.unwrap!, [h] + encoder_parts(m.encoder[i]))
+      ran = Trace.run(blocks.unwrap!, [h] + Lifted.encoder_parts(m.encoder[i]))
       case ran
         ok(xs) -> fresh = xs[0]
         error(e) ->
@@ -241,7 +243,7 @@ def close_model(m: Whisper.Model) -> Void
     none -> nil
   end
 
-  close(weights(m))
+  close(Lifted.weights(m))
 end
 
 ## The empty cache over `audio`, the `[1, frames, d_model]` output of
@@ -523,11 +525,6 @@ end
 
 private
 
-## How long a task waits for the model's map before it counts it as lost. A holder keeps it for a few VM steps, but a
-## compile in another task (minutes on Neuron) can hold up the holder far longer than that.
-PLANS_WAIT_MS = 10_000
-## How many times `put_plans` tries to put the map back when other maps keep taking its place.
-PUT_TRIES = 8
 ## 16 kHz audio, and one log-mel frame every 160 samples (`mel.agc`).
 SAMPLE_RATE = 16000
 HOP = 160
@@ -851,7 +848,7 @@ def run(
   f: Fn[Whisper.Model, List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
 ) -> Result[List[Tensor.Tensor]]
   if Backend.compiled(Tensor.backend(args[0]))
-    return Trace.eval_many(args, ->(xs: List[Tensor.Tensor]) { f.call(traced(m), xs) })
+    return Trace.eval_many(args, ->(xs: List[Tensor.Tensor]) { f.call(Lifted.traced(m), xs) })
   end
 
   f.call(m, args)
@@ -866,7 +863,7 @@ def staged(
   f: Fn[Whisper.Model, Tensor.Tensor, Result[Tensor.Tensor]],
 ) -> Result[Tensor.Tensor]
   if Backend.compiled(Tensor.backend(x))
-    return Trace.eval([x], ->(xs: List[Tensor.Tensor]) { f.call(traced(m), xs[0]) })
+    return Trace.eval([x], ->(xs: List[Tensor.Tensor]) { f.call(Lifted.traced(m), xs[0]) })
   end
 
   Native.arena do f.call(m, x) end
@@ -1005,59 +1002,6 @@ def stepped_graph(
   ok([head] + f.own.map { |kv| kv.key } + f.own.map { |kv| kv.value })
 end
 
-## `m` with every tensor a constant of the current trace.
-def traced(m: Whisper.Model) -> Whisper.Model
-  m.with(
-    conv1: m.conv1.with(weight: Trace.constant(m.conv1.weight), bias: lifted(m.conv1.bias)),
-    conv2: m.conv2.with(weight: Trace.constant(m.conv2.weight), bias: lifted(m.conv2.bias)),
-    encoder_positions: Nn.Embedding(table: Trace.constant(m.encoder_positions.table)),
-    encoder: m.encoder.map { |b| traced_encoder(b) },
-    encoder_norm: traced_norm(m.encoder_norm),
-    tokens: Nn.Embedding(table: Trace.constant(m.tokens.table)),
-    decoder_positions: Nn.Embedding(table: Trace.constant(m.decoder_positions.table)),
-    decoder: m.decoder.map { |b| traced_decoder(b) },
-    decoder_norm: traced_norm(m.decoder_norm),
-    logits: traced_dense(m.logits),
-  )
-end
-
-def traced_encoder(b: Nn.EncoderBlock) -> Nn.EncoderBlock
-  Nn.EncoderBlock(
-    norm1: traced_norm(b.norm1),
-    attention: traced_attention(b.attention),
-    norm2: traced_norm(b.norm2),
-    mlp: traced_mlp(b.mlp),
-  )
-end
-
-def traced_decoder(b: Nn.DecoderBlock) -> Nn.DecoderBlock
-  Nn.DecoderBlock(
-    norm1: traced_norm(b.norm1),
-    self_attention: traced_attention(b.self_attention),
-    norm2: traced_norm(b.norm2),
-    cross_attention: traced_attention(b.cross_attention),
-    norm3: traced_norm(b.norm3),
-    mlp: traced_mlp(b.mlp),
-  )
-end
-
-def traced_attention(a: Nn.Attention) -> Nn.Attention
-  a.with(
-    query: traced_dense(a.query),
-    key: traced_dense(a.key),
-    value: traced_dense(a.value),
-    output: traced_dense(a.output),
-  )
-end
-
-def traced_mlp(p: Nn.Mlp) -> Nn.Mlp = p.with(up: traced_dense(p.up), down: traced_dense(p.down))
-
-def traced_dense(p: Nn.Dense) -> Nn.Dense = p.with(w: Trace.constant(p.w), b: lifted(p.b))
-
-def traced_norm(p: Nn.LayerNorm) -> Nn.LayerNorm = p.with(gamma: Trace.constant(p.gamma), beta: Trace.constant(p.beta))
-
-def lifted(t: Optional[Tensor.Tensor]) -> Optional[Tensor.Tensor] = t.map { |x| Trace.constant(x) }
-
 ## `c` with every tensor a constant of the current trace.
 def traced_cache(c: Cache) -> Cache
   c.with(
@@ -1145,12 +1089,12 @@ def advance(
   if n == 1 and cache.length > 0
     key = "#{Tensor.shape(cache.own[0].key)[1]} #{room} #{picking} #{stamped(rules)}"
     if !graphs.has_key?(key)
-      built = planned(
+      built = Plans.planned(
         m,
         key,
         (fed + step_inputs(cache)).map { |t| Trace.spec_of(t) },
         ->(xs: List[Tensor.Tensor]) {
-          stepped_graph(traced(m), cache_over(cache, xs.drop(head)), xs.take(head), room, picking, rules)
+          stepped_graph(Lifted.traced(m), cache_over(cache, xs.drop(head)), xs.take(head), room, picking, rules)
         },
       )
 
@@ -1183,7 +1127,7 @@ def advance(
   else
     got = Trace.eval_many(
       fed,
-      ->(xs: List[Tensor.Tensor]) { stepped_graph(traced(m), traced_cache(cache), xs, room, picking, rules) },
+      ->(xs: List[Tensor.Tensor]) { stepped_graph(Lifted.traced(m), traced_cache(cache), xs, room, picking, rules) },
     )
   end
 
@@ -1204,76 +1148,6 @@ def fits(spare: List[Tensor.Tensor], cache: Cache, room: Int) -> Bool
   }
 end
 
-## The function `key` of `m` for `specs` (the key and the shapes and dtypes of the inputs name it), compiled with `f` on a
-## miss and put in the model's map, so that later transcriptions, in any task, find it. The copy kept has no pin, which
-## stays with the task that compiled; a run of it builds the graph again if the cache has lost it. Two tasks that miss the
-## same key both compile, and one copy is kept. The map has no bound: a caller that sends many shapes through `encode`
-## adds an entry for each. A task that is cancelled while it holds the map loses it, so a `recv` that times out puts a
-## new, empty map back. A holder that was only slow then puts its map back too: when it finds the channel full, it adds
-## its entries to the new map (`put_plans`); when another task is waiting, the two maps pass between tasks until a later
-## put finds the channel full and merges them. No entry is lost either way (ml#539).
-def planned(
-  m: Whisper.Model,
-  key: String,
-  specs: List[Trace.Spec],
-  f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
-) -> Result[Trace.Compiled]
-  named = "#{key} #{specs.map { |sp| "#{sp.shape} #{sp.dtype}" }.join(" ")}"
-  case take_plans(m)
-    some(known) ->
-      put_plans(m, known)
-      return ok(known[named]) if known.has_key?(named)
-    none -> nil
-  end
-
-  compiled = try Trace.compile(specs, f)
-  case take_plans(m)
-    some(kept) -> put_plans(m, kept.put(named, compiled.with(pin: none)))
-    none -> nil
-  end
-
-  ok(compiled)
-end
-
-## The model's map, whose token the caller must put back. When it cannot be taken in time, an empty map is put in the
-## channel in its place (see `planned`) and the answer is `none`; when the holder put it back just then, it is taken.
-def take_plans(m: Whisper.Model) -> Optional[Map[String, Trace.Compiled]]
-  taken = m.plans.recv(PLANS_WAIT_MS)
-  return some(taken.unwrap!) if taken.ok?
-
-  empty: Map[String, Trace.Compiled] = {}
-  return none if m.plans.send(empty, 0).ok?
-  late = m.plans.recv(0)
-  return some(late.unwrap!) if late.ok?
-  none
-end
-
-## Puts `plans` back in the model's channel. When a new map took its place meanwhile (`take_plans`), that map is taken
-## and the entries of both go back as one, again until a send finds room.
-def put_plans(m: Whisper.Model, plans: Map[String, Trace.Compiled]) -> Void
-  held = plans
-  for _ in 0...PUT_TRIES
-    return if m.plans.send(held, 0).ok?
-    case m.plans.recv(0)
-      ok(newer) -> held = merged(newer, held)
-      error(_) -> nil
-    end
-  end
-
-  IO.warn("asr: #{held.size} compiled steps could not be put back in the model's map")
-end
-
-## `newer` with the entries of `older` it lacks.
-def merged(newer: Map[String, Trace.Compiled], older: Map[String, Trace.Compiled]) -> Map[String, Trace.Compiled]
-  out = newer
-  for name in older.keys
-    next if out.has_key?(name)
-    out = out.put(name, older[name])
-  end
-
-  out
-end
-
 ## What identifies the timestamp rules in the key of a compiled step.
 def stamped(rules: Optional[Greedy.Rules]) -> String
   case rules
@@ -1291,92 +1165,6 @@ end
 ## Number `k` of `state`, repeated `v` times.
 def state_at(state: Tensor.Tensor, k: Int, v: Int) -> Result[Tensor.Tensor]
   Tensor.broadcast_to(try Tensor.slice(state, [k], [k + 1]), [v])
-end
-
-## Every tensor of `m`.
-def weights(m: Whisper.Model) -> List[Tensor.Tensor]
-  out: List[Tensor.Tensor] = []
-  for c in [m.conv1, m.conv2]
-    out = out + [c.weight] + c.bias.map { |b| [b] }.unwrap_or([])
-  end
-
-  out = out + [m.encoder_positions.table] + m.encoder.flat_map { |b| encoder_parts(b) }
-  out = out + norm_parts(m.encoder_norm) + [m.tokens.table, m.decoder_positions.table]
-  out = out + m.decoder.flat_map { |b| decoder_weights(b) } + norm_parts(m.decoder_norm)
-  out + dense_parts(m.logits)
-end
-
-def decoder_weights(b: Nn.DecoderBlock) -> List[Tensor.Tensor]
-  [
-    norm_parts(b.norm1),
-    attention_weights(b.self_attention),
-    norm_parts(b.norm2),
-    attention_weights(b.cross_attention),
-    norm_parts(b.norm3),
-    dense_parts(b.mlp.up),
-    dense_parts(b.mlp.down),
-  ].flat_map { |part| part }
-end
-
-def attention_weights(a: Nn.Attention) -> List[Tensor.Tensor]
-  [dense_parts(a.query), dense_parts(a.key), dense_parts(a.value), dense_parts(a.output)].flat_map { |part| part }
-end
-
-## The weights of an encoder block, in the order `encoder_over` reads them.
-def encoder_parts(b: Nn.EncoderBlock) -> List[Tensor.Tensor]
-  a = b.attention
-  [
-    norm_parts(b.norm1),
-    dense_parts(a.query),
-    dense_parts(a.key),
-    dense_parts(a.value),
-    dense_parts(a.output),
-    norm_parts(b.norm2),
-    dense_parts(b.mlp.up),
-    dense_parts(b.mlp.down),
-  ].flat_map { |part| part }
-end
-
-## `b` with its weights replaced, in the order of `encoder_parts`, by `xs`.
-def encoder_over(b: Nn.EncoderBlock, xs: List[Tensor.Tensor]) -> Nn.EncoderBlock
-  a = b.attention
-  at = 2
-  query = dense_over(a.query, xs, at)
-  at += dense_parts(a.query).size
-  key = dense_over(a.key, xs, at)
-  at += dense_parts(a.key).size
-  value = dense_over(a.value, xs, at)
-  at += dense_parts(a.value).size
-  output = dense_over(a.output, xs, at)
-  at += dense_parts(a.output).size
-  second = b.norm2.with(gamma: xs[at], beta: xs[at + 1])
-  at += 2
-  up = dense_over(b.mlp.up, xs, at)
-  at += dense_parts(b.mlp.up).size
-  down = dense_over(b.mlp.down, xs, at)
-  Nn.EncoderBlock(
-    norm1: b.norm1.with(gamma: xs[0], beta: xs[1]),
-    attention: a.with(query: query, key: key, value: value, output: output),
-    norm2: second,
-    mlp: b.mlp.with(up: up, down: down),
-  )
-end
-
-def norm_parts(p: Nn.LayerNorm) -> List[Tensor.Tensor] = [p.gamma, p.beta]
-
-def dense_parts(p: Nn.Dense) -> List[Tensor.Tensor]
-  case p.b
-    some(bias) -> [p.w, bias]
-    none -> [p.w]
-  end
-end
-
-## `p` with its weight and bias read from `xs` at `at`.
-def dense_over(p: Nn.Dense, xs: List[Tensor.Tensor], at: Int) -> Nn.Dense
-  case p.b
-    some(_) -> p.with(w: xs[at], b: some(xs[at + 1]))
-    none -> p.with(w: xs[at], b: none)
-  end
 end
 
 def floats(t: Tensor.Tensor) -> Result[List[Float]]
