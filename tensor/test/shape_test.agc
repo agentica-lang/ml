@@ -1,9 +1,18 @@
 ## Shape ops: values and error paths.
 
+import Shapes from "../src/shapes"
 import Support from "support"
 import Tensor from "../src/tensor"
 
 private
+
+def test_volume_counts_elements_and_rejects_overflow_and_negative_dimensions() -> Result[Void]
+  try Test.eq(try Shapes.volume([2, 3]), 6)
+  try Test.eq(try Shapes.volume([]), 1)
+  try Test.eq(try Shapes.volume([4294967296, 4294967296, 0]), 0)
+  try Test.error?(Shapes.volume([4294967296, 4294967296]))
+  Test.error?(Shapes.volume([2, -1]))
+end
 
 def test_reshape_reorders_the_same_values() -> Result[Void]
   t = try Support.f32([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [2, 3])
