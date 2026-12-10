@@ -64,6 +64,14 @@ def kept?(compiled: Trace.Compiled) -> Result[Bool]
   end
 end
 
+## Whether `compiled` holds the pin of its graph.
+def pinned?(compiled: Trace.Compiled) -> Bool
+  case compiled.engine
+    Trace.Engine.Ggml(_, pin) -> pin.some?
+    _ -> false
+  end
+end
+
 ## How many leaves the copies of the graph of `compiled` keep bound: the two that two tasks can have made. Nothing is
 ## asked of the graph, so what it keeps is left as it is.
 def kept_count(compiled: Trace.Compiled) -> Result[Int]
@@ -151,6 +159,28 @@ def test_two_functions_of_one_graph_read_their_own_weights() -> Result[Void]
   try Test.eq(try Lower.compiles(), before + 1)
   Trace.close(first)
   Trace.close(second)
+  ok()
+end
+
+## `Trace.unpinned` is the same function without its pin: the same program, and closing the copy ends no pin, so the
+## original stays pinned (its constants stay bound) and runs on.
+def test_an_unpinned_copy_ends_no_pin() -> Result[Void]
+  return ok() if !try Support.ggml_present()
+
+  k = 49
+  x = try floats(ramp(k, 1.0), [k])
+  want = products(ramp(k, 1.0), ramp(k, 2.0))
+  compiled = try scaled(k, try floats(ramp(k, 2.0), [k]))
+  try Test.eq(try run(compiled, x), want)
+  copy = Trace.unpinned(compiled)
+  try Test.eq(Trace.ggml_program(copy).unwrap!.key, Trace.ggml_program(compiled).unwrap!.key)
+  try Test.assert(pinned?(compiled) and !pinned?(copy), "the copy keeps the pin or the original lost it")
+  try Test.eq(try run(copy, x), want)
+  Trace.close(copy)
+  held = try kept?(compiled)
+  try Test.assert(held, "closing the copy ended the pin of the original")
+  try Test.eq(try run(compiled, x), want)
+  Trace.close(compiled)
   ok()
 end
 
