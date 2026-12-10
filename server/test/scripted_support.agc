@@ -22,6 +22,8 @@ struct Script
   seen: Channel[Serving.Submit]
   ## What to fail the sequence with after its tokens, instead of ending it.
   fail: String
+  ## Why that failure is (a capacity refusal is a 503, anything else a 500).
+  cause: Serving.Cause
   ## Send the tags of the fixture's tokenizer (`TAGS`) as their one id each, not as bytes.
   tagged: Bool
 end
@@ -54,7 +56,13 @@ end
 
 ## A `Serving.Server` that answers each request with the bytes of `text` as tokens and then `Done`, and reports it on
 ## `seen`.
-def scripted(text: String, seen: Channel[Serving.Submit], fail: String = "", tagged: Bool = false) -> Serving.Server
+def scripted(
+  text: String,
+  seen: Channel[Serving.Submit],
+  fail: String = "",
+  tagged: Bool = false,
+  cause: Serving.Cause = Serving.Cause.Other,
+) -> Serving.Server
   inbox: Channel[Serving.Command] = Channel.new(8)
   metrics: Channel[Serving.Stats] = Channel.new(1)
   _ = metrics.send(Serving.Stats(), FAKE_MS)
@@ -62,7 +70,10 @@ def scripted(text: String, seen: Channel[Serving.Submit], fail: String = "", tag
   _ = rejected.send(0, FAKE_MS)
   Serving.Server(
     inbox: inbox,
-    task: Task.spawn(&script_serve, Script(inbox: inbox, text: text, seen: seen, fail: fail, tagged: tagged)),
+    task: Task.spawn(
+      &script_serve,
+      Script(inbox: inbox, text: text, seen: seen, fail: fail, cause: cause, tagged: tagged),
+    ),
     limits: Serving.Limits(),
     metrics: metrics,
     inbox_rejected: rejected,
@@ -87,7 +98,7 @@ def script_serve(script: Script) -> Result[Void]
         if script.fail.empty?
           _ = request.reply.send(Serving.Event.Done, FAKE_MS)
         else
-          _ = request.reply.send(Serving.Event.Failed(script.fail), FAKE_MS)
+          _ = request.reply.send(Serving.Event.Failed(script.cause, script.fail), FAKE_MS)
         end
 
       ok(Serving.Command.Stop) -> return ok()

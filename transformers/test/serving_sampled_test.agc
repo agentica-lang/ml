@@ -362,7 +362,7 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(id)) -> seen = seen.push(id)
       ok(Serving.Event.Done) -> return ok(seen)
-      ok(Serving.Event.Failed(message)) -> return error("the sequence failed: #{message}")
+      ok(Serving.Event.Failed(_, message)) -> return error("the sequence failed: #{message}")
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
     end
   end
@@ -385,7 +385,7 @@ def expect_failed(reply: Channel[Serving.Event], needle: String) -> Result[Void]
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(_)) -> nil
       ok(Serving.Event.Done) -> return error("the sequence ended instead of failing")
-      ok(Serving.Event.Failed(message)) ->
+      ok(Serving.Event.Failed(_, message)) ->
         return Test.assert(message.include?(needle), "the failure #{message} does not hold #{needle}")
       error(e) -> return error("no failure in #{TIMEOUT_MS}ms: #{e.message}")
     end

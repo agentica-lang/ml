@@ -512,7 +512,7 @@ def expect_token(reply: Channel[Serving.Event]) -> Result[Int]
   case try reply.recv(TIMEOUT_MS)
     Serving.Event.Token(id) -> ok(id)
     Serving.Event.Done -> error("the sequence ended before its first token")
-    Serving.Event.Failed(message) -> error("the sequence failed: #{message}")
+    Serving.Event.Failed(_, message) -> error("the sequence failed: #{message}")
   end
 end
 
@@ -523,7 +523,7 @@ def until_failed(reply: Channel[Serving.Event], needle: String) -> Result[List[I
     case try reply.recv(TIMEOUT_MS)
       Serving.Event.Token(id) -> seen = seen.push(id)
       Serving.Event.Done -> return error("the sequence ended instead of failing")
-      Serving.Event.Failed(message) ->
+      Serving.Event.Failed(_, message) ->
         try Test.assert(message.include?(needle), "#{message} lacks #{needle}")
         return ok(seen)
     end
@@ -539,7 +539,7 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
     case try reply.recv(TIMEOUT_MS)
       Serving.Event.Token(id) -> seen = seen.push(id)
       Serving.Event.Done -> return ok(seen)
-      Serving.Event.Failed(message) -> return error("the sequence failed: #{message}")
+      Serving.Event.Failed(_, message) -> return error("the sequence failed: #{message}")
     end
   end
 

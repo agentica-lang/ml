@@ -230,7 +230,7 @@ def drained(reply: Channel[Serving.Event]) -> Result[List[Int]]
   while true
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(id)) -> seen = seen.push(id)
-      ok(Serving.Event.Failed(_)) -> return ok(seen)
+      ok(Serving.Event.Failed(_, _)) -> return ok(seen)
       ok(Serving.Event.Done) -> return error("the request ended before the cancel")
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
     end
@@ -246,7 +246,7 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(id)) -> seen = seen.push(id)
       ok(Serving.Event.Done) -> return ok(seen)
-      ok(Serving.Event.Failed(message)) -> return error("the sequence failed: #{message}")
+      ok(Serving.Event.Failed(_, message)) -> return error("the sequence failed: #{message}")
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
     end
   end

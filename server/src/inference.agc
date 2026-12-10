@@ -43,12 +43,19 @@ end
 ## `{"type": "function", "function": {"name": ..., "description": ..., "parameters": ...}}`.
 type Tool = Map[String, JSON.Value]
 
+## Why a request failed, as the routes answer it: `Capacity` is no room, a refusal a client may retry later (a 503),
+## `Other` a failure of the request or of the run (a 500).
+enum Cause
+  Capacity
+  Other
+end
+
 ## What one request hears: every new id in turn, then the end, or the reason it ended. A stop id ends the sequence
 ## and is never a token. Mirrors the scheduler's event one for one; `recv` translates inline.
 enum Event
   Token(Int)
   Done
-  Failed(String)
+  Failed(Cause, String)
 end
 
 ## The per-request reply handle: the channel of one request's scheduler events, owned by its pump task. A small
@@ -72,8 +79,6 @@ struct Inference
   ## The text that closes an assistant turn before the turns of a continuation (the stop id never becomes a token, so a
   ## stored answer has no end of its own); empty for a model whose template cannot continue a stored answer.
   turn_end: String
-  ## Whether the text of a `Failed` or of a `submit` error is a capacity refusal (a 503), not a failure of the request.
-  capacity: Fn[String, Bool]
   apply: Fn[List[Turn], List[Tool], Result[String]]
   encode: Fn[String, Result[List[Int]]]
   decode: Fn[List[Int], Result[String]]
@@ -100,12 +105,20 @@ end
 ## on it.
 def open_reply(max_tokens: Int) -> Reply = Reply(chan: Channel.new(max_tokens + 1))
 
+def cause_of(cause: Serving.Cause) -> Cause
+  case cause
+    Serving.Cause.Capacity -> Cause.Capacity
+    Serving.Cause.NotWarmed -> Cause.Capacity
+    Serving.Cause.Other -> Cause.Other
+  end
+end
+
 ## One event off `reply`, translated at once; an error means the scheduler stalled within `timeout_ms`.
 def recv(reply: Reply, timeout_ms: Int) -> Result[Event]
   case reply.chan.recv(timeout_ms)
     ok(Serving.Event.Token(id)) -> ok(Event.Token(id))
     ok(Serving.Event.Done) -> ok(Event.Done)
-    ok(Serving.Event.Failed(message)) -> ok(Event.Failed(message))
+    ok(Serving.Event.Failed(cause, message)) -> ok(Event.Failed(cause_of(cause), message))
     error(e) -> error(e.message)
   end
 end

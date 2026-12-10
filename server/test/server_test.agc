@@ -647,7 +647,10 @@ end
 ## stream: a saturated or stopped engine is a 503, anything else a 500, each with the scheduler's own reason.
 def test_a_refused_request_is_a_status_not_a_stream() -> Result[Void]
   with_chat do |dir|
-    try with_fake(dir, Fake.Refuse("serving: saturated, no room for another request")) do |live|
+    try with_fake(
+      dir,
+      Fake.Refuse(Serving.Cause.Capacity, "serving: saturated, no room for another request"),
+    ) do |live|
       response = try post(live, request_body("hi", 4))
       try Test.eq(response.status, 503)
       text = try HTTP.text(response.body, response.headers)
@@ -655,7 +658,7 @@ def test_a_refused_request_is_a_status_not_a_stream() -> Result[Void]
       Test.eq(header_value(response, "content-type").include?("text/event-stream"), false)
     end
 
-    try with_fake(dir, Fake.Refuse("serving: queue wait expired")) do |live|
+    try with_fake(dir, Fake.Refuse(Serving.Cause.Capacity, "serving: queue wait expired")) do |live|
       response = try post(live, request_body("hi", 4))
       try Test.eq(response.status, 503)
       text = try HTTP.text(response.body, response.headers)
@@ -663,7 +666,7 @@ def test_a_refused_request_is_a_status_not_a_stream() -> Result[Void]
       Test.eq(header_value(response, "content-type").include?("text/event-stream"), false)
     end
 
-    try with_fake(dir, Fake.Refuse("qwen3: the step failed")) do |live|
+    try with_fake(dir, Fake.Refuse(Serving.Cause.Other, "qwen3: the step failed")) do |live|
       response = try post(live, request_body("hi", 4))
       try Test.eq(response.status, 500)
       text = try HTTP.text(response.body, response.headers)
@@ -678,7 +681,7 @@ end
 ## closed, so `Serving.submit` says the server is stopped before the head.
 def test_a_closed_queue_is_a_503_at_once() -> Result[Void]
   with_chat do |dir|
-    serving = fake_server(Fake.Refuse("unused"))
+    serving = fake_server(Fake.Refuse(Serving.Cause.Other, "unused"))
     serving.inbox.close
     result = with_scripted(dir, serving) do |live|
       response = try post(live, request_body("hi", 4))
@@ -807,7 +810,7 @@ end
 # the tokenizer has no piece for (a model whose vocab outruns its tokenizer, which `Bpe.decode` must refuse). Nothing
 # steps a model: each is a thing a scheduler can say that the relay owes an honest answer to.
 enum Fake
-  Refuse(String)
+  Refuse(Serving.Cause, String)
   TokenThen(String)
   BadFirst(Int)
   BadAfter(Int)
@@ -1067,10 +1070,10 @@ end
 
 def answer(reply: Address[Serving.Event], script: Fake) -> Void
   case script
-    Fake.Refuse(message) -> _ = reply.send(Serving.Event.Failed(message), FAKE_MS)
+    Fake.Refuse(cause, message) -> _ = reply.send(Serving.Event.Failed(cause, message), FAKE_MS)
     Fake.TokenThen(message) ->
       _ = reply.send(Serving.Event.Token(104), FAKE_MS)
-      _ = reply.send(Serving.Event.Failed(message), FAKE_MS)
+      _ = reply.send(Serving.Event.Failed(Serving.Cause.Other, message), FAKE_MS)
     Fake.BadFirst(id) -> _ = reply.send(Serving.Event.Token(id), FAKE_MS)
     Fake.BadAfter(id) ->
       _ = reply.send(Serving.Event.Token(104), FAKE_MS)

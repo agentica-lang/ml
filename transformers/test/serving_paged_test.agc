@@ -75,7 +75,7 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(id)) -> seen = seen.push(id)
       ok(Serving.Event.Done) -> return ok(seen)
-      ok(Serving.Event.Failed(message)) -> return error("the sequence failed: #{message}")
+      ok(Serving.Event.Failed(_, message)) -> return error("the sequence failed: #{message}")
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
     end
   end
@@ -89,7 +89,7 @@ def failure(reply: Channel[Serving.Event]) -> Result[String]
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(_)) -> nil
       ok(Serving.Event.Done) -> return error("the sequence ended instead of failing")
-      ok(Serving.Event.Failed(message)) -> return ok(message)
+      ok(Serving.Event.Failed(_, message)) -> return ok(message)
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
     end
   end
