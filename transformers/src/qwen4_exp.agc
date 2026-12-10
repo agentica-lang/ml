@@ -31,8 +31,8 @@ import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Lift from "lift"
-import Qwen3 from "qwen3"
 import Source from "tokenizer/source"
+import Weights from "weights"
 
 ## The prefix of the text weights.
 PREFIX = "model.language_model."
@@ -208,7 +208,7 @@ end
 
 ## The model in `dir`, which holds `config.json` and `model.safetensors` (or a `model.safetensors.index.json`).
 def open(dir: String, backend: Tensor.Backend) -> Result[Qwen4Exp]
-  load(try Qwen3.checkpoint(dir), try read_config(dir), backend)
+  load(try Weights.checkpoint(dir), try read_config(dir), backend)
 end
 
 ## The text config of the model folder `dir`: `full_attention` layers read as `indexed_attention`, `eos_token_id` as one
@@ -453,8 +453,7 @@ end
 
 ## Loader helper shared with `Qwen4Gguf` to check that `t` has shape `want`.
 def build_expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
+  Weights.expect_shape(name, t, want)
 end
 
 ## Loader helper shared with `Qwen4Gguf` to extract floats from a host tensor.

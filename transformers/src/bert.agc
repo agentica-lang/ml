@@ -15,6 +15,7 @@ import Source from "tokenizer/source"
 import Lift from "lift"
 import Named from "named"
 import Sentence from "sentence"
+import Weights from "weights"
 
 ## The fields of `config.json` that the model reads.
 struct Config
@@ -82,11 +83,16 @@ def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[B
     e = "#{prefix}embeddings."
     eps = config.layer_norm_eps
     words = try Load.embedding(c, "#{e}word_embeddings.weight", backend)
-    try expect_shape("#{e}word_embeddings.weight", words.table, [config.vocab_size, width])
+    try Weights.expect_shape("#{e}word_embeddings.weight", words.table, [config.vocab_size, width])
     positions = try Load.embedding(c, "#{e}position_embeddings.weight", backend)
-    try expect_shape("#{e}position_embeddings.weight", positions.table, [config.max_position_embeddings, width])
+    try Weights.expect_shape(
+      "#{e}position_embeddings.weight",
+      positions.table,
+      [config.max_position_embeddings, width],
+    )
+
     types = try Load.embedding(c, "#{e}token_type_embeddings.weight", backend)
-    try expect_shape("#{e}token_type_embeddings.weight", types.table, [config.type_vocab_size, width])
+    try Weights.expect_shape("#{e}token_type_embeddings.weight", types.table, [config.type_vocab_size, width])
     blocks: List[Nn.EncoderBlock] = []
     for i in 0...config.num_hidden_layers
       block = try Load.encoder_block(
@@ -314,11 +320,6 @@ def activation_of(name: String) -> Result[Nn.Activation]
     "relu" -> ok(Nn.Activation.Relu)
     _ -> error("hidden_act #{name} is not supported")
   end
-end
-
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
 end
 
 ## The model over `batch`: the hidden state, and the pooler with `pool`.

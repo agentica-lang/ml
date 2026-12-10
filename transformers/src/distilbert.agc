@@ -14,6 +14,7 @@ import Nn from "pkg/nn/nn"
 import Sentence from "sentence"
 import Source from "tokenizer/source"
 import Tensor from "pkg/tensor/tensor"
+import Weights from "weights"
 import WordPiece from "tokenizer/wordpiece"
 
 ## The `eps` of every layer norm: Hugging Face's DistilBERT has it in the code, not in the config.
@@ -68,9 +69,14 @@ def load(c: Hub.Checkpoint, config: Config, backend: Tensor.Backend) -> Result[D
 
     e = "#{prefix}embeddings."
     words = try Load.embedding(c, "#{e}word_embeddings.weight", backend)
-    try expect_shape("#{e}word_embeddings.weight", words.table, [config.vocab_size, width])
+    try Weights.expect_shape("#{e}word_embeddings.weight", words.table, [config.vocab_size, width])
     positions = try Load.embedding(c, "#{e}position_embeddings.weight", backend)
-    try expect_shape("#{e}position_embeddings.weight", positions.table, [config.max_position_embeddings, width])
+    try Weights.expect_shape(
+      "#{e}position_embeddings.weight",
+      positions.table,
+      [config.max_position_embeddings, width],
+    )
+
     blocks: List[Nn.EncoderBlock] = []
     for i in 0...config.n_layers
       block = try Load.encoder_block(
@@ -224,11 +230,6 @@ def block_names(p: String) -> Load.BlockNames
     up: "#{p}ffn.lin1",
     down: "#{p}ffn.lin2",
   )
-end
-
-def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
-  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
-  ok()
 end
 
 def pooling_of(normalize: Bool) -> Pooling

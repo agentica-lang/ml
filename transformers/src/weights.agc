@@ -1,6 +1,6 @@
 ## The tensors of a model checkpoint by name, for the models whose layers `Load` has no helper for: the names and
 ## shapes are checked first, then every tensor is loaded (and all closed again if one fails), and the layers are built
-## from the map.
+## from the map. The loader helpers every model shares (`checkpoint`, `expect_shape`, `rms`) live here too.
 
 import Hub from "pkg/hub/hub"
 import Load from "pkg/hub/load"
@@ -34,6 +34,35 @@ def load(c: Hub.Checkpoint, specs: List[Spec], backend: Tensor.Backend) -> Resul
 
     ok(out)
   end
+end
+
+## The weights of the model folder `dir`: its `model.safetensors`, or the `model.safetensors.index.json` of a sharded one.
+def checkpoint(dir: String) -> Result[Hub.Checkpoint]
+  file = "#{dir}/model.safetensors"
+  if not Path.real(file).ok?
+    file = "#{dir}/model.safetensors.index.json"
+  end
+
+  Hub.open(file)
+end
+
+## An error unless `t` has the shape `want`.
+def expect_shape(name: String, t: Tensor.Tensor, want: List[Int]) -> Result[Void]
+  return error("#{name}: needs #{want}, got #{Tensor.shape(t)}") if Tensor.shape(t) != want
+  ok()
+end
+
+## An RMS norm of `{prefix}.weight`: `beta` is unused, so zeros stand in.
+def rms(c: Hub.Checkpoint, prefix: String, eps: Float, backend: Tensor.Backend) -> Result[Nn.LayerNorm]
+  gamma = try Load.weight(c, "#{prefix}.weight", 1, backend)
+  ok(
+    Nn.LayerNorm(
+      gamma: gamma,
+      beta: try Tensor.zeros(Tensor.shape(gamma), Tensor.Dtype.F32, backend),
+      eps: eps,
+      rms: true,
+    ),
+  )
 end
 
 ## The tensor `name`, which `check` has checked and `load` has loaded.
