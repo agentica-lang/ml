@@ -118,6 +118,7 @@ Draft-model speculation (`Generate.generate_drafted`: a small model of the same 
 The chat server of the `server` package (its README has the routes and the options) is meant to serve a Qwen3 model on the NeuronCores with `--backend xla`: one replica per core that `NEURON_RT_VISIBLE_CORES` shows, each a copy of the model with its own scheduler, and the requests go round them in turn. A NeuronCore takes one process, so one server process holds both cores. From the `server` folder, with the variables set and both cores visible:
 
 ```sh
+cd server
 export NEURON_RT_VISIBLE_CORES=0-1
 agentica src/server.agc --model ~/models/qwen3-0.6b --backend xla --port 8080 --max-active 4 --max-batch 4 --warm-context 128
 ```
