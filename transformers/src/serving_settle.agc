@@ -208,26 +208,6 @@ def settle_row(
   )
 end
 
-## Records one delivered token and, when `r` has not yet emitted a token (`not r.fed`), its time to first token.
-def record_token(stats: ServingStats.Stats, r: Live, step_end_ms: Int) -> ServingStats.Stats
-  next_stats = stats.with(generated_tokens: stats.generated_tokens + 1)
-  return next_stats if r.fed
-
-  ttft_ms = [step_end_ms - r.started_ms, 0].max.unwrap!
-  next_stats.with(
-    first_token_requests: next_stats.first_token_requests + 1,
-    total_ttft_ms: next_stats.total_ttft_ms + ttft_ms,
-  )
-end
-
-## The cause of a failure that a step reported as text: a step refused for a plan that was not compiled before serving
-## is `NotWarmed`, any other step failure is `Other`.
-def stepped_cause(message: String) -> Cause
-  return Cause.NotWarmed if Stepping.not_warmed?(message)
-
-  Cause.Other
-end
-
 ## Fails the row `r` at `i` with `message`: its cache is already consumed, so there is nothing to finish.
 def fail_row(r: Live, message: String, i: Int, active: List[Live]) -> List[Live]
   _ = r.want.reply.send(Event.Failed(stepped_cause(message), message), 0)
@@ -291,4 +271,26 @@ def noted(a: Args, took: Int, made: Fn[ServingStats.StepNote], before: Stepping.
     puts(ServingStats.step_line(number, "#{a.g.model.device}", made.call(), before, Generate.counters(a.g)))
     IO.flush()
   end
+end
+
+private
+
+## Records one delivered token and, when `r` has not yet emitted a token (`not r.fed`), its time to first token.
+def record_token(stats: ServingStats.Stats, r: Live, step_end_ms: Int) -> ServingStats.Stats
+  next_stats = stats.with(generated_tokens: stats.generated_tokens + 1)
+  return next_stats if r.fed
+
+  ttft_ms = [step_end_ms - r.started_ms, 0].max.unwrap!
+  next_stats.with(
+    first_token_requests: next_stats.first_token_requests + 1,
+    total_ttft_ms: next_stats.total_ttft_ms + ttft_ms,
+  )
+end
+
+## The cause of a failure that a step reported as text: a step refused for a plan that was not compiled before serving
+## is `NotWarmed`, any other step failure is `Other`.
+def stepped_cause(message: String) -> Cause
+  return Cause.NotWarmed if Stepping.not_warmed?(message)
+
+  Cause.Other
 end

@@ -180,6 +180,8 @@ def plain_round(a: Args, st: State) -> State
   st.with(active: active, stats: stats, pool: pool, ended: ended, slots: slots)
 end
 
+private
+
 ## Over slots, the prompts of two or more rows that have not run yet go into free slots in one graph
 ## (`Generate.prefill_slots`, ml#587): the first of them in the order of `active`, as many as there are free slots and
 ## the widest count `prefill_widths` allows (so one long prompt among the first stops the short ones behind it from
