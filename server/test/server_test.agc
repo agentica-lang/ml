@@ -13,6 +13,8 @@ import Qwen3Inference from "../src/qwen3_inference"
 import CompileCache from "../src/compile_cache"
 import CompletionStream from "../src/completion_stream"
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
+import WarmupCoord from "../src/warmup_coord"
 import Bond from "pkg/bond/bond"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"
@@ -217,7 +219,7 @@ def test_half_weights_are_refused_on_the_reference_backend() -> Result[Void]
   with_chat do |dir|
     refused = Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, weights: Tensor.Dtype.BF16)
     try Test.assert(!refused.ok? and refused.message.include?("needs --backend xla"), refused.message)
-    loaded = Server.open_replica("#{dir}/chat", Tensor.Backend.Reference, Tensor.Dtype.BF16)
+    loaded = ReplicaRuntime.open_replica("#{dir}/chat", Tensor.Backend.Reference, Tensor.Dtype.BF16)
     Test.assert(!loaded.ok? and loaded.message.include?("BF16"), loaded.message)
   end
 end
@@ -1447,21 +1449,21 @@ end
 ## `slot_fit` (ml#558): slots that grow are not checked, a cache split over a group counts per device, and one that
 ## does not fit the free memory is refused with the device in the error.
 def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
-  need = Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2)
-  try Server.slot_fit("dev", Server.SlotNeed(slots: 4, room: 0, bytes: 0, parts: 1), some(1))
-  try Server.slot_fit("dev", need, none)
-  try Server.slot_fit("dev", need, some(50))
-  try Test.error?(Server.slot_fit("dev", need, some(49)))
-  refused = Server.slot_fit("dev", need.with(parts: 1), some(99))
+  need = WarmupCoord.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 2)
+  try WarmupCoord.slot_fit("dev", WarmupCoord.SlotNeed(slots: 4, room: 0, bytes: 0, parts: 1), some(1))
+  try WarmupCoord.slot_fit("dev", need, none)
+  try WarmupCoord.slot_fit("dev", need, some(50))
+  try Test.error?(WarmupCoord.slot_fit("dev", need, some(49)))
+  refused = WarmupCoord.slot_fit("dev", need.with(parts: 1), some(99))
   try Test.error?(refused)
   try Test.assert(refused.message.start_with?("dev: "), refused.message)
   try Test.assert(refused.message.include?("10% headroom"), refused.message)
-  try Test.eq(Server.with_headroom(Server.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 1)).bytes, 110)
+  try Test.eq(WarmupCoord.with_headroom(WarmupCoord.SlotNeed(slots: 4, room: 64, bytes: 100, parts: 1)).bytes, 110)
   group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]))
-  try Test.eq(Server.parts_of(group), 2)
-  try Test.eq(Server.parts_of(Tensor.Backend.Reference), 1)
-  try Test.eq(try Server.free_of(group, 0), none)
-  Test.eq(try Server.free_of(Tensor.Backend.Reference, 64), none)
+  try Test.eq(WarmupCoord.parts_of(group), 2)
+  try Test.eq(WarmupCoord.parts_of(Tensor.Backend.Reference), 1)
+  try Test.eq(try WarmupCoord.free_of(group, 0), none)
+  Test.eq(try WarmupCoord.free_of(Tensor.Backend.Reference, 64), none)
 end
 
 ## `slot_need`: the slots of a run are its batch width, of the room of its limits, in the bytes `Generate.slot_bytes`
@@ -1471,8 +1473,8 @@ def test_slot_need_is_the_batch_width_of_the_room() -> Result[Void]
     model = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
     g = try Generate.open(model)
     limits = Serving.Limits(max_active: 2, max_batch: 4, slot_room: 16)
-    need = Server.slot_need(g, limits, Tensor.Backend.Reference)
-    want = Server.SlotNeed(slots: 2, room: 16, bytes: Generate.slot_bytes(g, 2, 16), parts: 1)
+    need = WarmupCoord.slot_need(g, limits, Tensor.Backend.Reference)
+    want = WarmupCoord.SlotNeed(slots: 2, room: 16, bytes: Generate.slot_bytes(g, 2, 16), parts: 1)
     Generate.close(g)
     Qwen3.close_model(model)
     try Test.eq(need, want)

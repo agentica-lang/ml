@@ -1013,7 +1013,7 @@ the room (the slots grow in the plain step), a width that shrinks (`slot_width` 
 sequence that ends in the lane (stop id, `max_new`, cancel) needs nothing of the device: its slot is reclaimed on the host and
 the state of the lane keeps stepping it harmlessly until the next drain. So a steady decode round costs no upload, one
 readback and one run, and an admission costs a drain, a prompt and an upload of the state. A step that fails loses the slots,
-as a plain step does. The warm-up compiles the lane plan for every width and room (`Server.slot_laned_decode`); `Stats.lane_opens`
+as a plain step does. The warm-up compiles the lane plan for every width and room (`WarmupSteps.slot_laned_decode`); `Stats.lane_opens`
 and `lane_handovers` count the opens and the drains; `AGENTICA_ML_LANE=0` turns the lane off.
 
 `lane_ready?` asks for the worst case, every room the sequence can reach (`cache.length + remaining`), so a sequence

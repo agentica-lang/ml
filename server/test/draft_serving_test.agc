@@ -6,6 +6,7 @@
 ## flags and the counts; `draft_plans_test.agc` the plans that the warm-up holds. Run from `server/`.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"
@@ -50,7 +51,13 @@ def compiles_nothing(dir: String, backend: Tensor.Backend) -> Result[Void]
   try Server.stop(plain)
   for streams in [1, 0]
     policy = SpecPolicy.config().with(max_streams: streams, resume_streams: [1, streams].min.unwrap!)
-    running = try serve_on(backend, "#{dir}/chat", some(Server.DraftModel(dir: "#{dir}/draft", policy: policy)), 32)
+    running = try serve_on(
+      backend,
+      "#{dir}/chat",
+      some(ReplicaRuntime.DraftModel(dir: "#{dir}/draft", policy: policy)),
+      32,
+    )
+
     server = running.replicas[0].serving
     before = Xla.compiles()
     plans_before = Replicas.plan_compiles(running)
@@ -86,7 +93,12 @@ end
 
 ## A server of three slots over `dir` on the XLA `backend`, warmed for `warm` tokens (none: what it needs compiles on
 ## demand), drafting with `d`.
-def serve_on(backend: Tensor.Backend, dir: String, d: Optional[Server.DraftModel], warm: Int) -> Result[Server.Running]
+def serve_on(
+  backend: Tensor.Backend,
+  dir: String,
+  d: Optional[ReplicaRuntime.DraftModel],
+  warm: Int,
+) -> Result[Server.Running]
   Server.start(
     dir,
     "chat-test",

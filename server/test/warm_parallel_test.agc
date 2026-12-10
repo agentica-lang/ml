@@ -4,6 +4,7 @@
 ## (`AGENTICA_ML_XLA_CPU_DEVICES=2`); with fewer XLA devices it checks nothing. Run from `server/`.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
@@ -150,7 +151,7 @@ def with_server(
     0,
     limits,
     Server.Auth(),
-    Server.xla_backends(),
+    ReplicaRuntime.xla_backends(),
     warm: warm,
     compile_on_demand: on_demand,
   )

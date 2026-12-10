@@ -8,7 +8,7 @@
 ## (ownership of the generator returns to the caller), then its generator and model. A model lives as long as any
 ## relay can name its scheduler. The replica lifecycle (`boot`, `close_replicas`) lives in `replica_runtime`, the
 ## startup warm-up coordination (`warmed_into`, `warm_grouped`, the replica meetings and the planning helpers) in
-## `warmup_coord`, both re-exported as `Server.*` with the per-shape execution of `warmup_steps`.
+## `warmup_coord`, with the per-shape execution of `warmup_steps`.
 
 import Bond from "pkg/bond/bond"
 import HTTP from "std/http"
@@ -20,14 +20,7 @@ import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
 import CompileCache from "compile_cache"
 import ReplicaRuntime from "replica_runtime"
-import WarmupSteps from "warmup_steps"
-import {Warmup, WarmJob, warmup, run_job, label, warmed_by, prefill_jobs} from "warmup_steps"
-import WarmupCoord from "warmup_coord"
-import {
-  Opened, Meeting, SlotNeed, warmed_into, warm_grouped, warm_jobs, precompiled, log_audits, jobs_for, auto_jobs,
-  machine_jobs, cpus_of, memory_gb_of, meeting_of, meet, watch_ready, abandon_any, abandon, kv_fits, slot_need,
-  parts_of, free_of, slot_fit, warm_rooms, neuron?, precompile_job, with_headroom,
-} from "warmup_coord"
+import {jobs_for} from "warmup_coord"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"
@@ -36,72 +29,6 @@ import Tensor from "pkg/tensor/tensor"
 ## The default of `--draft-max-streams`: one, since a drafting sequence steps alone, outside the slots, so at two streams
 ## the slot lane serves each faster than drafting does until the verify step runs in the slots (ml#603).
 DRAFT_MAX_STREAMS = 1
-
-export WarmupSteps.Warmup
-export WarmupSteps.WarmJob
-export WarmupSteps.warmup
-export WarmupSteps.run_job
-export WarmupSteps.label
-export WarmupSteps.warmed_by
-export WarmupSteps.prefill_jobs
-export WarmupSteps.drafted_jobs
-export WarmupSteps.drawn_jobs
-export WarmupSteps.read_jobs
-export WarmupSteps.drafts?
-export WarmupSteps.verify_widths
-export WarmupSteps.draft_widths
-export WarmupSteps.verified
-export WarmupSteps.decoded
-export WarmupSteps.laned_decode
-export WarmupSteps.filled_slot
-export WarmupSteps.slot_decoded
-export WarmupSteps.slot_laned_decode
-export WarmupCoord.MEET_MS
-export WarmupCoord.MAX_WARM_JOBS
-export WarmupCoord.Meeting
-export WarmupCoord.Opened
-export WarmupCoord.WarmDraft
-export WarmupCoord.warm_draft
-export WarmupCoord.SlotNeed
-export ReplicaRuntime.Replica
-export ReplicaRuntime.Startup
-export ReplicaRuntime.Booted
-export ReplicaRuntime.DraftModel
-export ReplicaRuntime.Drafted
-export ReplicaRuntime.draft_backend
-export ReplicaRuntime.check_draft
-export ReplicaRuntime.check_weights
-export ReplicaRuntime.boot
-export ReplicaRuntime.open_replica
-export ReplicaRuntime.undo_started
-export ReplicaRuntime.close_opened
-export ReplicaRuntime.close_replicas
-export ReplicaRuntime.undone
-export ReplicaRuntime.xla_backends
-export WarmupCoord.warmed_into
-export WarmupCoord.neuron?
-export WarmupCoord.warm_grouped
-export WarmupCoord.warm_jobs
-export WarmupCoord.precompiled
-export WarmupCoord.precompile_job
-export WarmupCoord.log_audits
-export WarmupCoord.jobs_for
-export WarmupCoord.auto_jobs
-export WarmupCoord.machine_jobs
-export WarmupCoord.cpus_of
-export WarmupCoord.memory_gb_of
-export WarmupCoord.meeting_of
-export WarmupCoord.meet
-export WarmupCoord.watch_ready
-export WarmupCoord.abandon_any
-export WarmupCoord.abandon
-export WarmupCoord.kv_fits
-export WarmupCoord.with_headroom
-export WarmupCoord.slot_need
-export WarmupCoord.parts_of
-export WarmupCoord.free_of
-export WarmupCoord.slot_fit
-export WarmupCoord.warm_rooms
 
 ## How the server checks its clients (ml#457). With `api_key` every route needs `Authorization: Bearer <key>`; without
 ## it nothing is checked, for a server behind a proxy or an app that does the auth. A host that is not loopback needs a

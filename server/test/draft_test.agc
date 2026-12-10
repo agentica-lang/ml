@@ -4,6 +4,9 @@
 ## (`transformers/test/serving_draft_test.agc`); `xla_serve_test.agc` serves a draft on XLA. Run from `server/`.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
+import WarmupCoord from "../src/warmup_coord"
+import WarmupSteps from "../src/warmup_steps"
 import Replicas from "replicas_support"
 import OP from "std/option_parser"
 import Generate from "pkg/transformers/generate"
@@ -50,14 +53,14 @@ def test_start_refuses_a_draft_it_cannot_serve() -> Result[Void]
     chat = "#{dir}/chat"
     d = draft(chat)
     group = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Neuron(0), Tensor.Device.Neuron(1)]))
-    split = Server.Startup(
+    split = ReplicaRuntime.Startup(
       dir: chat,
       backends: [group],
       limits: Serving.Limits(max_active: 2, max_batch: 2),
       draft: some(d),
     )
 
-    try Server.check_draft(split, false)
+    try ReplicaRuntime.check_draft(split, false)
     half = start(chat, [Tensor.Backend.Reference], d.with(weights: Tensor.Dtype.BF16), none)
     try Test.assert(half.message.include?("--draft-weights"), half.message)
     sealed = start(chat, [Tensor.Backend.Reference], d, some(false))
@@ -73,13 +76,17 @@ end
 ## The draft of a replica runs on one device: its backend, or the first device of its group with `--split` (ml#603).
 def test_the_draft_runs_on_one_device_of_the_replica() -> Result[Void]
   cores = [Tensor.Device.Neuron(2), Tensor.Device.Neuron(3)]
-  try Test.eq(Server.draft_backend(Tensor.Backend.Xla(Tensor.Device.Group(cores))), Tensor.Backend.Xla(cores[0]))
-  try Test.eq(Server.draft_backend(Tensor.Backend.Xla(cores[1])), Tensor.Backend.Xla(cores[1]))
-  try Test.eq(Server.draft_backend(Tensor.Backend.Reference), Tensor.Backend.Reference)
+  try Test.eq(
+    ReplicaRuntime.draft_backend(Tensor.Backend.Xla(Tensor.Device.Group(cores))),
+    Tensor.Backend.Xla(cores[0]),
+  )
+
+  try Test.eq(ReplicaRuntime.draft_backend(Tensor.Backend.Xla(cores[1])), Tensor.Backend.Xla(cores[1]))
+  try Test.eq(ReplicaRuntime.draft_backend(Tensor.Backend.Reference), Tensor.Backend.Reference)
   nested = Tensor.Backend.Xla(Tensor.Device.Group([Tensor.Device.Group(cores), Tensor.Device.Neuron(4)]))
-  try Test.eq(Server.draft_backend(nested), Tensor.Backend.Xla(cores[0]))
+  try Test.eq(ReplicaRuntime.draft_backend(nested), Tensor.Backend.Xla(cores[0]))
   empty = Tensor.Backend.Xla(Tensor.Device.Group([]))
-  Test.eq(Server.draft_backend(empty), empty)
+  Test.eq(ReplicaRuntime.draft_backend(empty), empty)
 end
 
 ## A replica with a draft of its own model answers as the one without, and `/metrics` counts the rounds, the drafts (all
@@ -155,23 +162,23 @@ end
 ## (a step on the reference one): the warm-up of a model and its draft completes, and over no slots it holds no read.
 def test_the_warm_up_of_a_draft_follows_its_policy() -> Result[Void]
   one = SpecPolicy.config().with(max_streams: 1, resume_streams: 1)
-  try Test.eq(Server.verify_widths(one), [3, 5])
-  try Test.eq(Server.draft_widths(one), [2, 1])
-  try Test.eq(Server.draft_widths(one.with(max_streams: 2)), [4, 2, 1])
-  try Test.assert(Server.drafts?(one), "one stream drafts")
-  try Test.assert(!Server.drafts?(one.with(max_streams: 0, resume_streams: 0)), "no stream does not draft")
-  try Test.assert(!Server.drafts?(one.with(widths: [0], verify_cost: [1.0])), "no length above 0 does not draft")
+  try Test.eq(WarmupSteps.verify_widths(one), [3, 5])
+  try Test.eq(WarmupSteps.draft_widths(one), [2, 1])
+  try Test.eq(WarmupSteps.draft_widths(one.with(max_streams: 2)), [4, 2, 1])
+  try Test.assert(WarmupSteps.drafts?(one), "one stream drafts")
+  try Test.assert(!WarmupSteps.drafts?(one.with(max_streams: 0, resume_streams: 0)), "no stream does not draft")
+  try Test.assert(!WarmupSteps.drafts?(one.with(widths: [0], verify_cost: [1.0])), "no length above 0 does not draft")
   Replicas.with_chat do |dir|
     backend = Tensor.Backend.Reference
     target = try Qwen3.open("#{dir}/chat", backend)
     drafter = try Qwen3.open("#{dir}/draft", backend)
     g = try Generate.open(target)
     gd = try Generate.open(drafter)
-    o = Server.Opened(model: target, generator: g, backend: backend)
-    d = Server.WarmDraft(opened: Server.Opened(model: drafter, generator: gd, backend: backend), policy: one)
+    o = WarmupCoord.Opened(model: target, generator: g, backend: backend)
+    d = WarmupCoord.WarmDraft(opened: WarmupCoord.Opened(model: drafter, generator: gd, backend: backend), policy: one)
     limits = Serving.Limits(max_active: 2, max_batch: 2, slot_room: 8)
-    warmed = Server.warm_draft(o, d, limits, 8, 1)
-    reads = Server.read_jobs(g, limits, [8])
+    warmed = WarmupCoord.warm_draft(o, d, limits, 8, 1)
+    reads = WarmupSteps.read_jobs(g, limits, [8])
     Generate.close(g)
     Generate.close(gd)
     Qwen3.close_model(target)
@@ -183,7 +190,7 @@ end
 
 private
 
-def from(parsed: OP.Parsed, weights: Tensor.Dtype) -> Result[Optional[Server.DraftModel]]
+def from(parsed: OP.Parsed, weights: Tensor.Dtype) -> Result[Optional[ReplicaRuntime.DraftModel]]
   Server.draft_from(
     OP.optional_string(parsed, "draft-model"),
     OP.optional_string(parsed, "draft-weights"),
@@ -194,7 +201,7 @@ def from(parsed: OP.Parsed, weights: Tensor.Dtype) -> Result[Optional[Server.Dra
 end
 
 ## The chat model of `dir` as its own draft, drafting from the first round.
-def draft(dir: String) -> Server.DraftModel
+def draft(dir: String) -> ReplicaRuntime.DraftModel
   policy = SpecPolicy.config().with(
     verify_cost: [1.0, 1.0, 1.0],
     draft_cost: 0.0,
@@ -203,19 +210,19 @@ def draft(dir: String) -> Server.DraftModel
     switch_margin: 0.0,
   )
 
-  Server.DraftModel(dir: dir, policy: policy)
+  ReplicaRuntime.DraftModel(dir: dir, policy: policy)
 end
 
 ## A server of one or two sequences over `dir` on `backends`, with `d` as its draft when `drafting`.
 def start(
   dir: String,
   backends: List[Tensor.Backend],
-  d: Server.DraftModel,
+  d: ReplicaRuntime.DraftModel,
   on_demand: Optional[Bool],
   drafting: Bool = true,
   kv_blocks: Int = 0,
 ) -> Result[Server.Running]
-  chosen: Optional[Server.DraftModel] = none
+  chosen: Optional[ReplicaRuntime.DraftModel] = none
   if drafting
     chosen = some(d)
   end

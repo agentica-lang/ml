@@ -3,6 +3,7 @@
 ## `draft_test.agc`. Run from `server/`.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
 import Serving from "pkg/transformers/serving"
@@ -68,7 +69,7 @@ def warmed_plans(device: Tensor.Device, dir: String, max_streams: Int, warm: Int
     [Tensor.Backend.Xla(device)],
     warm: warm,
     compile_on_demand: some(true),
-    draft: some(Server.DraftModel(dir: "#{dir}/draft", policy: policy)),
+    draft: some(ReplicaRuntime.DraftModel(dir: "#{dir}/draft", policy: policy)),
   )
 
   replica = running.replicas[0]

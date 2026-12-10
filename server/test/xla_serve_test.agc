@@ -5,6 +5,7 @@
 ## products), it serves on both NeuronCores. Run from `server/`.
 
 import Server from "../src/server"
+import ReplicaRuntime from "../src/replica_runtime"
 import Replicas from "replicas_support"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/spec_policy"
@@ -16,7 +17,7 @@ def test_the_routes_on_xla_answer_as_the_reference_does() -> Result[Void]
   Replicas.with_chat do |dir|
     want = try with_server("#{dir}/chat", [Tensor.Backend.Reference]) do |port| Replicas.answer(port) end
     try Test.assert(!want.empty?, "the reference answer has no text")
-    with_server("#{dir}/chat", Server.xla_backends()) do |port|
+    with_server("#{dir}/chat", ReplicaRuntime.xla_backends()) do |port|
       try Test.eq(try Replicas.answer(port), want)
       usage = try Replicas.stream(port, "/v1/chat/completions", with_usage())
       try Test.assert(usage.include?("\"completion_tokens\":2"), usage)
@@ -78,7 +79,7 @@ end
 def test_a_draft_model_on_xla_answers_as_without_one() -> Result[Void]
   return ok() if !try Replicas.xla_present(Tensor.xla_device())
   Replicas.with_chat do |dir|
-    on = Server.xla_backends()
+    on = ReplicaRuntime.xla_backends()
     want = try with_server("#{dir}/chat", on) do |port| long_answer(port) end
     with_server("#{dir}/chat", on, draft: some(drafting("#{dir}/chat"))) do |port|
       for _ in 0...on.size
@@ -118,7 +119,7 @@ end
 private
 
 ## The chat model of `dir` as its own draft, drafting from the first round.
-def drafting(dir: String) -> Server.DraftModel
+def drafting(dir: String) -> ReplicaRuntime.DraftModel
   policy = SpecPolicy.config().with(
     verify_cost: [1.0, 1.0, 1.0],
     draft_cost: 0.0,
@@ -127,7 +128,7 @@ def drafting(dir: String) -> Server.DraftModel
     switch_margin: 0.0,
   )
 
-  Server.DraftModel(dir: dir, policy: policy)
+  ReplicaRuntime.DraftModel(dir: dir, policy: policy)
 end
 
 def long_answer(port: Int) -> Result[String] = Replicas.answer_to(port, "hi", 6)
@@ -138,7 +139,7 @@ def with_server[T](
   backends: List[Tensor.Backend],
   body: Fn[Int, Result[T]],
   warm: Int = 0,
-  draft: Optional[Server.DraftModel] = none,
+  draft: Optional[ReplicaRuntime.DraftModel] = none,
   on_demand: Optional[Bool] = none,
 ) -> Result[T]
   limits = Serving.Limits(max_active: 2, max_batch: 2)
