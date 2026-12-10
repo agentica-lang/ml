@@ -37,7 +37,7 @@ def prompts_run(a: Args, st: State, own: Bool) -> State
 
     r = active[i]
     before = counted_before(a)
-    t0 = Time.monotonic_ms()
+    t0 = a.now.call()
     case prefill(a, pool, slots, r)
       ok(p) ->
         case p.lost
@@ -46,7 +46,7 @@ def prompts_run(a: Args, st: State, own: Bool) -> State
         end
 
         slots = p.slots
-        t1 = Time.monotonic_ms()
+        t1 = a.now.call()
         prefill_ms = [t1 - t0, 0].max.unwrap!
         pool = p.pool
         stats = stats.with(
@@ -153,10 +153,10 @@ def plain_round(a: Args, st: State) -> State
   for t in ready
     r = active[t - off]
     before = counted_before(a)
-    t0 = Time.monotonic_ms()
+    t0 = a.now.call()
     case Generate.step(a.g, r.cache, [r.last])
       ok(p) ->
-        t1 = Time.monotonic_ms()
+        t1 = a.now.call()
         decode_ms = [t1 - t0, 0].max.unwrap!
         stats = stats.with(decode_steps: stats.decode_steps + 1, total_decode_ms: stats.total_decode_ms + decode_ms)
         moved = Moved(ids: [p.id], caches: [p.cache], tables: [r.table], pool: pool)
@@ -218,12 +218,12 @@ def prefilled_together(a: Args, st: State) -> State
   prompts = (0...rows.size).map { |j| Generate.SlotPrompt(slot: free[j], ids: st.active[rows[j]].want.prompt) }
   return st if !Generate.prefill_ready?(a.g, q, prompts)
   before = counted_before(a)
-  t0 = Time.monotonic_ms()
+  t0 = a.now.call()
   done = Generate.prefill_slots(a.g, q, prompts)
   return lost(a, st.with(slots: none), "serving: the slots are lost: #{done.message}") if not done.ok?
   step = done.unwrap!
 
-  t1 = Time.monotonic_ms()
+  t1 = a.now.call()
   stats = st.stats
   tokens = rows.map { |k| st.active[k].want.prompt.size }.sum
   stats = stats.with(
@@ -395,10 +395,10 @@ def stepped_rows(
   stats: ServingStats.Stats,
 ) -> Batched
   before = counted_before(a)
-  t0 = Time.monotonic_ms()
+  t0 = a.now.call()
   case decode(a, pool, slots, active, indices)
     ok(m) ->
-      t1 = Time.monotonic_ms()
+      t1 = a.now.call()
       decode_ms = [t1 - t0, 0].max.unwrap!
       rows = indices.map { |i| active[i] }
       number = stats.prefill_requests + stats.decode_steps + 1

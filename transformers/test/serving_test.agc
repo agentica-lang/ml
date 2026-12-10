@@ -7,6 +7,7 @@
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
+import C from "clock_support"
 import S from "support"
 import Serving from "../src/serving"
 import Stepping from "../src/stepping"
@@ -762,7 +763,8 @@ def test_expired_pending_request_fails_without_affecting_active_or_leaking_capac
     m = try Qwen3.open("#{dir}/roomy", S.REF)
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 1, max_pending: 1, max_batch: 1, max_queue_wait_ms: 10)
-    server = try Serving.start(g, limits)
+    clock = try C.fake()
+    server = try Serving.start(g, limits, pace: some(C.pace(clock)))
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     d_ch: Channel[Serving.Event] = Channel.new(32)
@@ -770,6 +772,7 @@ def test_expired_pending_request_fails_without_affecting_active_or_leaking_capac
     first_a = try expect_token(a_ch)
     # No saturated check here: B may expire before a third request arrives (the 10_000 ms case below checks it).
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 4, [], b_ch)
+    try C.advance(clock, 10)
     try expect_failed(b_ch, "queue wait expired", Serving.Cause.Capacity)
     # Pending slot is free again while A is still stepping: a new request is not refused as saturated.
     e_ch: Channel[Serving.Event] = Channel.new(32)
@@ -822,15 +825,15 @@ def test_expired_pending_slot_accepts_new_request_without_false_saturation() -> 
     m = try Qwen3.open("#{dir}/roomy", S.REF)
     g = try Generate.open(m)
     limits = Serving.Limits(max_active: 1, max_pending: 1, max_batch: 1, max_queue_wait_ms: 10)
-    server = try Serving.start(g, limits)
+    clock = try C.fake()
+    server = try Serving.start(g, limits, pace: some(C.pace(clock)))
     a_ch: Channel[Serving.Event] = Channel.new(32)
     b_ch: Channel[Serving.Event] = Channel.new(32)
     c_ch: Channel[Serving.Event] = Channel.new(32)
     try Serving.submit(server, [1, 5, 2], 15, [], a_ch)
     first_a = try expect_token(a_ch)
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 2, [], b_ch)
-    wait_ch: Channel[Bool] = Channel.new(1)
-    _ = wait_ch.recv(20)
+    try C.advance(clock, 10)
     try Serving.submit(server, [1, 2, 3], 2, [], c_ch)
     try expect_failed(b_ch, "queue wait expired", Serving.Cause.Capacity)
     try settle_or_expire(c_ch)

@@ -92,6 +92,20 @@ def settled(port: Int, completed: Int) -> Result[Metrics]
   error("unreachable")
 end
 
+## Waits until the scheduler of `serving` holds `n` waiting requests (its published stats): an event, with `WAIT_MS` only
+## as the bound of a stuck run.
+def waiting(serving: Serving.Server, n: Int) -> Result[Void]
+  deadline = Time.monotonic_ms() + WAIT_MS
+  while true
+    return ok() if (try Serving.stats(serving)).pending_requests == n
+    return error("the scheduler did not hold #{n} waiting requests in #{WAIT_MS}ms") if Time.monotonic_ms() > deadline
+    pause: Channel[Int] = Channel.new(1)
+    _ = pause.recv(5)
+  end
+
+  error("unreachable")
+end
+
 ## The summed `/metrics` once `n` requests ended.
 def summed(port: Int, n: Int = 1) -> Result[Serving.Stats]
   _ = try settled(port, n)

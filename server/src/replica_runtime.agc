@@ -52,6 +52,8 @@ struct Startup
   dir: String
   backends: List[Tensor.Backend]
   limits: Serving.Limits
+  ## What a test replaces in the schedulers and their warm-up (the clock).
+  pace: Optional[Serving.Pace] = none
   warm: Int = 0
   warm_jobs: Int = 0
   weights: Tensor.Dtype = Tensor.Dtype.F32
@@ -149,12 +151,18 @@ def boot(cfg: Startup) -> Result[Booted]
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
-    warm_draft = warm_draft_of(cfg.draft, drafts, i)
+    warm_draft = warm_draft_of(cfg.draft, drafts, i, cfg.pace)
     prepare = ->(g: Generate.Generator) {
-      warmed_into(o.with(generator: g), run_limits, cfg.warm, i, meeting, out, at_once, warm_draft)
+      warmed_into(o.with(generator: g, pace: cfg.pace), run_limits, cfg.warm, i, meeting, out, at_once, warm_draft)
     }
 
-    case Serving.start(o.generator, run_limits, prepare: some(prepare), draft: serving_draft(cfg.draft, drafts, i))
+    case Serving.start(
+      o.generator,
+      run_limits,
+      prepare: some(prepare),
+      draft: serving_draft(cfg.draft, drafts, i),
+      pace: cfg.pace,
+    )
       ok(serving) ->
         started = started.push(serving)
         outs = outs.push(out)
@@ -327,9 +335,14 @@ def serving_draft(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Op
 end
 
 ## The draft model of replica `i` to warm with its target, none without one.
-def warm_draft_of(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Optional[WarmDraft]
+def warm_draft_of(
+  dm: Optional[DraftModel],
+  drafts: List[Drafted],
+  i: Int,
+  pace: Optional[Serving.Pace],
+) -> Optional[WarmDraft]
   return none if dm.none? or i >= drafts.size
-  opened = Opened(model: drafts[i].model, generator: drafts[i].generator, backend: drafts[i].backend)
+  opened = Opened(model: drafts[i].model, generator: drafts[i].generator, backend: drafts[i].backend, pace: pace)
   some(WarmDraft(opened: opened, policy: dm.unwrap!.policy))
 end
 

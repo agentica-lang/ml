@@ -39,7 +39,7 @@ def lanes_suspended(a: Args, st: State) -> State
 
     case Generate.lane_suspend(r.lane.unwrap!)
       ok(h) ->
-        now = Time.monotonic_ms()
+        now = a.now.call()
         stats = stats.with(lane_handovers: stats.lane_handovers + 1)
         active = active.set(i, r.with(lane: none, cache: h.cache))
         removed = false
@@ -76,12 +76,12 @@ def lane_pass(a: Args, st: State) -> State
   while i < active.size
     r = active[i]
     before = counted_before(a)
-    t0 = Time.monotonic_ms()
+    t0 = a.now.call()
     case Generate.lane_next(r.lane.unwrap!)
       ok(p) ->
         case p.id
           some(id) ->
-            t1 = Time.monotonic_ms()
+            t1 = a.now.call()
             decode_ms = [t1 - t0, 0].max.unwrap!
             stats = stats.with(
               decode_steps: stats.decode_steps + 1,
@@ -131,7 +131,7 @@ def slot_unlane(a: Args, st: State) -> State
       active = st.active
       stats = st.stats.with(lane_handovers: st.stats.lane_handovers + 1)
       ended = st.ended
-      now = Time.monotonic_ms()
+      now = a.now.call()
       for ids in back.ahead
         settled = slot_settled(active, ids, stats, now)
         active = settled.active
@@ -237,12 +237,12 @@ end
 def slot_lane_pass(a: Args, st: State) -> State
   lane = st.slot_lane.unwrap!
   before = counted_before(a)
-  t0 = Time.monotonic_ms()
+  t0 = a.now.call()
   case Generate.slot_lane_next(lane)
     ok(p) ->
       case p.ids
         some(ids) ->
-          t1 = Time.monotonic_ms()
+          t1 = a.now.call()
           rows = st.active.select { |r| r.slot >= 0 and r.slot < ids.size and ids[r.slot] >= 0 }
           stats = st.stats.with(
             decode_steps: st.stats.decode_steps + 1,

@@ -55,6 +55,7 @@ import {
   Event,
   Limits,
   Moved,
+  Pace,
   State,
   Submit,
   batch_width,
@@ -78,6 +79,7 @@ export ServingRun.DEFAULT_MAX_QUEUE_WAIT_MS
 export ServingRun.Draft
 export ServingRun.Event
 export ServingRun.Limits
+export ServingRun.Pace
 export ServingRun.PREFILL_BATCH_TOKENS
 export ServingRun.Submit
 export ServingRun.batch_width
@@ -116,6 +118,8 @@ struct Server
   metrics: Channel[ServingStats.Stats]
   inbox_rejected: Channel[Int]
   prepared: Channel[String]
+  ## What a test replaces in the run (`start`), none for the real one.
+  pace: Optional[Pace] = none
 end
 
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
@@ -124,12 +128,13 @@ end
 ## with `kv_blocks` the pool is opened next (on a backend that batches, `Generate.pairs`), and the scheduler closes it
 ## when it ends. `prepare` (a warm-up) runs in the scheduler's task before it serves, so the plans it compiles live as
 ## long as the scheduler: a plan compiled in a task that ends is closed with it. `ready` waits for it; when it fails the
-## scheduler ends with its error and the pool is not opened.
+## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix (the clock).
 def start(
   g: Generate.Generator,
   limits: Limits,
   prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none,
   draft: Optional[Draft] = none,
+  pace: Optional[Pace] = none,
 ) -> Result[Server]
   try check_limits(limits)
   try check_width(g, limits)
@@ -184,14 +189,31 @@ def start(
           prepare: prepare,
           prepared: prepared,
           draft: draft,
+          now: clock(pace),
         ),
       ),
       limits: limits,
       metrics: metrics,
       inbox_rejected: inbox_rejected,
       prepared: prepared,
+      pace: pace,
     ),
   )
+end
+
+## The time a run with `pace` works by, in ms: its `clock`, else `Time.monotonic_ms`.
+def clock(pace: Optional[Pace]) -> Fn[Int]
+  case pace
+    some(p) ->
+      case p.clock
+        some(f) -> return f
+        none -> nil
+      end
+
+    none -> nil
+  end
+
+  -> { Time.monotonic_ms() }
 end
 
 ## Waits until the `prepare` of `start` ended: its error when it failed, once the scheduler's task has ended (`g` is
@@ -276,7 +298,7 @@ def submit(
     max_new: max_new,
     stop: stop,
     reply: reply.address,
-    submitted_ms: Time.monotonic_ms(),
+    submitted_ms: clock(s.pace).call(),
     sampling: sampling,
   )
 
@@ -425,7 +447,7 @@ def serve(a: Args) -> Result[Void]
 
   while true
     if not st.pending.empty?
-      st = expire(st)
+      st = expire(a, st)
     end
 
     st = reclaim(a, drain(a, st))
@@ -548,10 +570,10 @@ def sampled_round(a: Args, st: State) -> State
     end
 
     before = counted_before(a)
-    t0 = Time.monotonic_ms()
+    t0 = a.now.call()
     case Generate.step_sampled(a.g, r.cache, ids, r.want.sampling.unwrap!, r.draw)
       ok(p) ->
-        t1 = Time.monotonic_ms()
+        t1 = a.now.call()
         spent = [t1 - t0, 0].max.unwrap!
         if r.fed
           stats = stats.with(decode_steps: stats.decode_steps + 1, total_decode_ms: stats.total_decode_ms + spent)
