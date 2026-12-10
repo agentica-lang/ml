@@ -41,8 +41,8 @@
 
 import FileRange from "file_range"
 import Raw from "native"
+import Shapes from "shapes"
 import TorchDtypes from "torch_dtypes"
-import TorchShapes from "torch_shapes"
 import Types from "types"
 
 ## True when the native module is loaded. `[native.torch] optional = true` in
@@ -135,7 +135,7 @@ def from_list(
   dtype: Types.Dtype,
 ) -> Result[Types.Tensor]
   _ = try ready(device, "from_list", dtype)
-  n = try TorchShapes.volume(shape)
+  n = try Shapes.volume(shape)
   return error("from_list needs #{n} values for #{shape}, got #{data.size}") if data.size != n
   values: List[Float] = []
   for v in data
@@ -485,9 +485,9 @@ def sum(
 ) -> Result[Types.Tensor]
   _ = try ready(device, "sum")
   _ = try float_only(t, "sum")
-  axs = try TorchShapes.normalize_axes(axes, t.shape.size, "sum")
+  axs = try Shapes.normalize_axes(axes, t.shape.size, "sum")
   h = try handle_of(t)
-  one(device, t.dtype, TorchShapes.reduced_shape(t.shape, axs, keep_dims)) do Raw.sum(h, axs, keep_dims) end
+  one(device, t.dtype, Shapes.reduced_shape(t.shape, axs, keep_dims)) do Raw.sum(h, axs, keep_dims) end
 end
 
 ## `sum` divided by the reduced count, float only; reducing zero elements is
@@ -500,10 +500,10 @@ def mean(
 ) -> Result[Types.Tensor]
   _ = try ready(device, "mean")
   _ = try float_only(t, "mean")
-  axs = try TorchShapes.normalize_axes(axes, t.shape.size, "mean")
-  return error("mean of zero elements is an error") if TorchShapes.reduced_count(t.shape, axs) == 0
+  axs = try Shapes.normalize_axes(axes, t.shape.size, "mean")
+  return error("mean of zero elements is an error") if Shapes.reduced_count(t.shape, axs) == 0
   h = try handle_of(t)
-  one(device, t.dtype, TorchShapes.reduced_shape(t.shape, axs, keep_dims)) do Raw.mean(h, axs, keep_dims) end
+  one(device, t.dtype, Shapes.reduced_shape(t.shape, axs, keep_dims)) do Raw.mean(h, axs, keep_dims) end
 end
 
 ## The largest value per reduced block, float only; an empty tensor is an
@@ -516,9 +516,9 @@ def max(
 ) -> Result[Types.Tensor]
   _ = try ready(device, "max")
   _ = try float_only(t, "max")
-  axs = try TorchShapes.normalize_axes(axes, t.shape.size, "max")
+  axs = try Shapes.normalize_axes(axes, t.shape.size, "max")
   h = try handle_of(t)
-  one(device, t.dtype, TorchShapes.reduced_shape(t.shape, axs, keep_dims)) do Raw.max(h, axs, keep_dims) end
+  one(device, t.dtype, Shapes.reduced_shape(t.shape, axs, keep_dims)) do Raw.max(h, axs, keep_dims) end
 end
 
 ## The first position of the largest value per reduced block, as `I64`, with
@@ -531,16 +531,16 @@ def argmax(
 ) -> Result[Types.Tensor]
   _ = try ready(device, "argmax")
   _ = try float_only(t, "argmax")
-  axs = try TorchShapes.normalize_axes(axes, t.shape.size, "argmax")
+  axs = try Shapes.normalize_axes(axes, t.shape.size, "argmax")
   h = try handle_of(t)
-  one(device, Types.Dtype.I64, TorchShapes.reduced_shape(t.shape, axs, keep_dims)) do Raw.argmax(h, axs, keep_dims) end
+  one(device, Types.Dtype.I64, Shapes.reduced_shape(t.shape, axs, keep_dims)) do Raw.argmax(h, axs, keep_dims) end
 end
 
 ## The same values with `shape`; the element counts must agree.
 def reshape(device: Types.Device, t: Types.Tensor, shape: List[Int]) -> Result[Types.Tensor]
   _ = try ready(device, "reshape")
-  n = try TorchShapes.volume(shape)
-  m = try TorchShapes.volume(t.shape)
+  n = try Shapes.volume(shape)
+  m = try Shapes.volume(t.shape)
   return error("reshape needs #{n} values for #{shape}, got #{m}") if m != n
   h = try handle_of(t)
   one(device, t.dtype, shape) do Raw.reshape(h, shape) end
@@ -559,7 +559,7 @@ def squeeze(device: Types.Device, t: Types.Tensor, axis: Optional[Int]) -> Resul
   end
 
   h = try handle_of(t)
-  one(device, t.dtype, TorchShapes.squeezed_shape(t.shape, axs)) do Raw.squeeze(h, axs) end
+  one(device, t.dtype, Shapes.squeezed_shape(t.shape, axs)) do Raw.squeeze(h, axs) end
 end
 
 ## Inserts a size-1 dimension at `axis`.
@@ -567,7 +567,7 @@ def unsqueeze(device: Types.Device, t: Types.Tensor, axis: Int) -> Result[Types.
   _ = try ready(device, "unsqueeze")
   return error("unsqueeze needs an axis in 0...#{t.shape.size}, got #{axis}") if axis < 0 or axis > t.shape.size
   h = try handle_of(t)
-  one(device, t.dtype, TorchShapes.unsqueezed_shape(t.shape, axis)) do Raw.unsqueeze(h, axis) end
+  one(device, t.dtype, Shapes.unsqueezed_shape(t.shape, axis)) do Raw.unsqueeze(h, axis) end
 end
 
 ## The `[starts[i], ends[i])` window per axis (no steps in M1).
@@ -629,7 +629,7 @@ end
 ## Views `t` as `shape`: trailing axes align, size-1 dimensions widen.
 def broadcast_to(device: Types.Device, t: Types.Tensor, shape: List[Int]) -> Result[Types.Tensor]
   _ = try ready(device, "broadcast_to")
-  _ = try TorchShapes.volume(shape)
+  _ = try Shapes.volume(shape)
   rank = t.shape.size
   return error("broadcast_to cannot drop axes, got #{t.shape} into #{shape}") if shape.size < rank
   lead = shape.size - rank
@@ -653,7 +653,7 @@ def gather(device: Types.Device, source: Types.Tensor, indices: Types.Tensor) ->
 
   hs = try handle_of(source)
   hi = try handle_of(indices)
-  one(device, source.dtype, TorchShapes.gathered_shape(source.shape, indices.shape)) do Raw.gather(hs, hi) end
+  one(device, source.dtype, Shapes.gathered_shape(source.shape, indices.shape)) do Raw.gather(hs, hi) end
 end
 
 ## The inverse of `gather`: `updates` added into `rows` rows at integer
@@ -675,7 +675,7 @@ def scatter_add(device: Types.Device, indices: Types.Tensor, updates: Types.Tens
 
   hi = try handle_of(indices)
   hu = try handle_of(updates)
-  shape = TorchShapes.scattered_shape(rows, indices.shape, updates.shape)
+  shape = Shapes.scattered_shape(rows, indices.shape, updates.shape)
   one(device, updates.dtype, shape) do Raw.scatter_add(hi, hu, rows) end
 end
 
@@ -786,7 +786,7 @@ def conv1d(
 
   hi = try handle_of(input)
   hw = try handle_of(weight)
-  out_shape = TorchShapes.conv1d_output_shape(input.shape, weight.shape[0], kernel, stride, padding)
+  out_shape = Shapes.conv1d_output_shape(input.shape, weight.shape[0], kernel, stride, padding)
   one(device, input.dtype, out_shape) do Raw.conv1d(hi, hw, stride, padding) end
 end
 
@@ -816,7 +816,7 @@ def avg_pool1d(
   end
 
   h = try handle_of(input)
-  out_shape = TorchShapes.avg_pool1d_output_shape(input.shape, kernel, stride, padding)
+  out_shape = Shapes.avg_pool1d_output_shape(input.shape, kernel, stride, padding)
   one(device, input.dtype, out_shape) do Raw.avg_pool1d(h, kernel, stride, padding) end
 end
 
@@ -832,7 +832,7 @@ def conv2d(
   _ = try ready(device, "conv2d")
   hi = try handle_of(input)
   hw = try handle_of(weight)
-  out_shape = TorchShapes.conv2d_output_shape(
+  out_shape = Shapes.conv2d_output_shape(
     input.shape,
     weight.shape[0],
     weight.shape[2],
@@ -854,7 +854,7 @@ def max_pool2d(
 ) -> Result[Types.Tensor]
   _ = try ready(device, "max_pool2d")
   h = try handle_of(input)
-  out_shape = TorchShapes.pool2d_output_shape(input.shape, kernel, stride, padding)
+  out_shape = Shapes.pool2d_output_shape(input.shape, kernel, stride, padding)
   one(device, input.dtype, out_shape) do Raw.max_pool2d(h, kernel, stride, padding) end
 end
 
@@ -868,7 +868,7 @@ def avg_pool2d(
 ) -> Result[Types.Tensor]
   _ = try ready(device, "avg_pool2d")
   h = try handle_of(input)
-  out_shape = TorchShapes.pool2d_output_shape(input.shape, kernel, stride, padding)
+  out_shape = Shapes.pool2d_output_shape(input.shape, kernel, stride, padding)
   one(device, input.dtype, out_shape) do Raw.avg_pool2d(h, kernel, stride, padding) end
 end
 
@@ -931,7 +931,7 @@ end
 ## crosses, so the element count has no cap.
 def filled(op: String, device: Types.Device, shape: List[Int], dtype: Types.Dtype, x: Float) -> Result[Types.Tensor]
   _ = try usable(op)
-  _ = try TorchShapes.volume(shape)
+  _ = try Shapes.volume(shape)
   Native.arena do
     h = try Raw.fill(shape, x, TorchDtypes.code(dtype))
     ok(tensor_of(device, shape, dtype, h))
@@ -993,7 +993,7 @@ def concat_two(device: Types.Device, a: Types.Tensor, b: Types.Tensor, axis: Int
 
   ha = try handle_of(a)
   hb = try handle_of(b)
-  one(device, a.dtype, TorchShapes.concatenated_shape(a.shape, b.shape, axis)) do Raw.concat(ha, hb, axis) end
+  one(device, a.dtype, Shapes.concatenated_shape(a.shape, b.shape, axis)) do Raw.concat(ha, hb, axis) end
 end
 
 ## Two tensors share their dtype.

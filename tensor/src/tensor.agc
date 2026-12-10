@@ -72,6 +72,7 @@ import Ggml from "ggml"
 import Graph from "graph"
 import Reference from "reference"
 import ShapeRules from "shape_rules"
+import Shapes from "shapes"
 import Torch from "torch"
 import Types from "types"
 import Xla from "xla"
@@ -936,7 +937,7 @@ end
 ## row-major tensor.
 def permute(t: Types.Tensor, axes: List[Int]) -> Result[Types.Tensor]
   return error("permute needs one axis per dimension of #{t.shape}, got #{axes}") if axes.size != t.shape.size
-  _ = try check_axes(axes, t.shape.size, "permute")
+  _ = try Shapes.check_axes(axes, t.shape.size, "permute")
   case t.backend
     Types.Backend.Reference -> Reference.permute(t, axes)
     Types.Backend.Torch(device) -> Torch.permute(device, t, axes)
@@ -2525,20 +2526,10 @@ end
 def normalize_axes_option(axes: Optional[List[Int]], rank: Int, op: String) -> Result[Optional[List[Int]]]
   case axes
     some(given) ->
-      _ = try check_axes(given, rank, op)
+      _ = try Shapes.check_axes(given, rank, op)
       ok(some(given.sort))
     none -> ok(none)
   end
-end
-
-## Every entry of `axes` names a distinct axis of a rank-`rank` tensor.
-def check_axes(axes: List[Int], rank: Int, op: String) -> Result[Bool]
-  for ax in axes
-    return error("#{op} needs axes in 0...#{rank}, got #{ax}") if ax < 0 or ax >= rank
-  end
-
-  return error("#{op} names an axis twice, got #{axes}") if axes.uniq.size != axes.size
-  ok(true)
 end
 
 ## The named axis exists and is `1`, or every axis when `none`.

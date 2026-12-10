@@ -6,7 +6,7 @@
 ## an argument always has a smaller id than its user: sorting by id is a
 ## topological order, and two uses of one value are one node.
 
-import Shapes from "torch_shapes"
+import Shapes from "shapes"
 import Types from "types"
 
 ## The id no node has, for a tensor that is not traced.

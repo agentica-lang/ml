@@ -26,6 +26,7 @@
 import Binary from "std/binary"
 import FileRange from "file_range"
 import ShapeRules from "shape_rules"
+import Shapes from "shapes"
 import Types from "types"
 
 ## Natural log of two, double precision.
@@ -608,21 +609,6 @@ def clamp(t: Types.Tensor, lo: Float, hi: Float) -> Result[Types.Tensor]
   ok(out)
 end
 
-## Reduction axes: `none` is every axis, otherwise each entry names an axis
-## once; the order of the answer never depends on the order given.
-def normalize_axes(axes: Optional[List[Int]], rank: Int, op: String) -> Result[List[Int]]
-  case axes
-    some(given) ->
-      for ax in given
-        return error("#{op} needs axes in 0...#{rank}, got #{ax}") if ax < 0 or ax >= rank
-      end
-
-      return error("#{op} names an axis twice, got #{given}") if given.uniq.size != given.size
-      ok(given)
-    none -> ok((0...rank).to_a)
-  end
-end
-
 ## Sums every element into the reduced shape.
 def sum_axes(t: Types.Tensor, axes: List[Int], keep_dims: Bool) -> Result[Types.Tensor]
   shape = t.shape
@@ -655,14 +641,14 @@ end
 ## Reduces `t` over `axes` (`none` is every element) to a float tensor.
 def sum(t: Types.Tensor, axes: Optional[List[Int]], keep_dims: Bool) -> Result[Types.Tensor]
   return error("sum needs a float dtype, got #{Types.dtype_name(t.dtype)}") if !Types.is_float_dtype(t.dtype)
-  axs = try normalize_axes(axes, t.shape.size, "sum")
+  axs = try Shapes.normalize_axes(axes, t.shape.size, "sum")
   sum_axes(t, axs, keep_dims)
 end
 
 ## `sum` divided by the reduced count; reducing zero elements is an error.
 def mean(t: Types.Tensor, axes: Optional[List[Int]], keep_dims: Bool) -> Result[Types.Tensor]
   return error("mean needs a float dtype, got #{Types.dtype_name(t.dtype)}") if !Types.is_float_dtype(t.dtype)
-  axs = try normalize_axes(axes, t.shape.size, "mean")
+  axs = try Shapes.normalize_axes(axes, t.shape.size, "mean")
   count = Types.reduced_count(t.shape, axs)
   return error("mean of zero elements is an error") if count == 0
   total = try sum_axes(t, axs, keep_dims)
@@ -677,7 +663,7 @@ end
 ## The largest value per reduced block; an empty block is an error.
 def max(t: Types.Tensor, axes: Optional[List[Int]], keep_dims: Bool) -> Result[Types.Tensor]
   return error("max needs a float dtype, got #{Types.dtype_name(t.dtype)}") if !Types.is_float_dtype(t.dtype)
-  axs = try normalize_axes(axes, t.shape.size, "max")
+  axs = try Shapes.normalize_axes(axes, t.shape.size, "max")
   return error("max of zero elements is an error") if try Types.volume(t.shape) == 0
   shape = t.shape
   out_shape = Types.reduced_shape(shape, axs, keep_dims)
@@ -715,7 +701,7 @@ end
 ## reduced block; ties keep the first index. An empty block is an error.
 def argmax(t: Types.Tensor, axes: Optional[List[Int]], keep_dims: Bool) -> Result[Types.Tensor]
   return error("argmax needs a float dtype, got #{Types.dtype_name(t.dtype)}") if !Types.is_float_dtype(t.dtype)
-  axs = try normalize_axes(axes, t.shape.size, "argmax")
+  axs = try Shapes.normalize_axes(axes, t.shape.size, "argmax")
   return error("argmax of zero elements is an error") if try Types.volume(t.shape) == 0
   shape = t.shape
   out_shape = Types.reduced_shape(shape, axs, keep_dims)

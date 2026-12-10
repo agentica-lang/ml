@@ -50,6 +50,14 @@ def test_reshape_with_a_negative_dimension_is_an_error_on_both_backends() -> Res
   Test.error?(Tensor.reshape(try Conform.on_ref(data, [2]), [2, -1]))
 end
 
+def test_reshape_to_a_shape_that_overflows_an_int_is_an_error_on_both_backends() -> Result[Void]
+  return Conform.absent() if !Conform.available()
+
+  data = [1.0, 2.0]
+  try Test.error?(Tensor.reshape(try Conform.on_torch(data, [2]), [4294967296, 4294967296]))
+  Test.error?(Tensor.reshape(try Conform.on_ref(data, [2]), [4294967296, 4294967296]))
+end
+
 def test_squeeze_dropping_every_size_one_axis_agrees() -> Result[Void]
   return Conform.absent() if !Conform.available()
 

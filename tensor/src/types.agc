@@ -18,6 +18,7 @@
 
 import GgmlRaw from "ggml_native"
 import Raw from "native"
+import Shapes from "shapes"
 import XlaRaw from "xla_native"
 
 enum Dtype
@@ -234,20 +235,7 @@ struct TopK
 end
 
 ## The number of elements `shape` names: `1` for `[]`, the product otherwise.
-def volume(shape: List[Int]) -> Result[Int]
-  for d in shape
-    return error("a shape holds no negative dimension, got #{shape}") if d < 0
-  end
-
-  return ok(0) if shape.include?(0)
-  total = 1
-  for d in shape
-    return error("a shape of #{shape} holds more elements than an Int counts") if total > 9223372036854775807 / d
-    total = total * d
-  end
-
-  ok(total)
-end
+def volume(shape: List[Int]) -> Result[Int] = Shapes.volume(shape)
 
 ## The values and the bytes of one block of a quantized `format`: Q8_0 32 values in 34 bytes, Q5_0 32 in 22, Q4_K and
 ## Q6_K 256 values in 144 and 210. `none` for a format that is not quantized.
@@ -547,28 +535,11 @@ end
 
 ## The shape left after reducing `axes`: dropped, or `1` with `keep_dims`.
 def reduced_shape(shape: List[Int], axes: List[Int], keep_dims: Bool) -> List[Int]
-  out: List[Int] = []
-  for i in 0...shape.size
-    next if !keep_dims and axes.include?(i)
-    if axes.include?(i)
-      out = out.push(1)
-    else
-      out = out.push(shape[i])
-    end
-  end
-
-  out
+  Shapes.reduced_shape(shape, axes, keep_dims)
 end
 
 ## The product of the reduced dimensions (the count `mean` divides by).
-def reduced_count(shape: List[Int], axes: List[Int]) -> Int
-  total = 1
-  for ax in axes
-    total = total * shape[ax]
-  end
-
-  total
-end
+def reduced_count(shape: List[Int], axes: List[Int]) -> Int = Shapes.reduced_count(shape, axes)
 
 ## The name of `op` in error messages.
 def op_name(op: Op) -> String
