@@ -2030,6 +2030,26 @@ def test_a_generator_obeys_the_switches_it_holds() -> Result[Void]
   end
 end
 
+## With none of the variables set, `KvDecoder.switches()` has the defaults, and `kv_f32` turns off the `BF16` cache of a
+## model of half weights in the stepper that `core` makes (ml#491).
+def test_the_switches_default_and_kv_f32_sets_the_cache_dtype() -> Result[Void]
+  try Test.eq(KvDecoder.switches(), KvDecoder.Switches())
+  with_peer do |dir|
+    for backend in try S.xla_backends()
+      m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
+      g = try Generate.open(m)
+      half = g.with(switches: g.switches.with(kv_f32: false))
+      full = g.with(switches: g.switches.with(kv_f32: true))
+      try Test.eq(Generate.core(half).stepper.half_kv, true)
+      try Test.eq(Generate.core(full).stepper.half_kv, false)
+      Generate.close(g)
+      Qwen3.close_model(m)
+    end
+
+    ok()
+  end
+end
+
 ## The last line `test/lane_depth_probe.agc` prints with `AGENTICA_ML_LANE_DEPTH` set to `depth`.
 def probed(dir: String, depth: String, serve: Bool = false) -> Result[String]
   words = [dir]

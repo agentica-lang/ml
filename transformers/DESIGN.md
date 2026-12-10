@@ -950,7 +950,9 @@ away. The decode steps are compiled without the flag of an index outside the row
 on the host, so a step reads one value back and no run waits for a flag. The
 ggml backend, whose run is synchronous, fits the same `Device`. `generate` falls
 back to the loop one step behind (`step_held`) with `AGENTICA_ML_LANE=0`, and to
-reading each id before the next step with `AGENTICA_ML_READ_BEHIND=0`.
+reading each id before the next step with `AGENTICA_ML_READ_BEHIND=0`. These variables, `AGENTICA_ML_HOST_DRAW`,
+`AGENTICA_ML_KV_F32` and `AGENTICA_ML_LANE_DEPTH` are read when the generator opens (`KvDecoder.switches`, kept in
+`Core.switches`), not at each call.
 `tools/bench_xla_host.agc` counts, per decode step, the uploads, readbacks, runs
 and buffers made (`Xla.stats`) and the host time outside the plugin's calls.
 

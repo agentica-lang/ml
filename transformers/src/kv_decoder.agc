@@ -203,14 +203,17 @@ def switches() -> Switches
 end
 
 ## The `Core` of `model`. `usable` is how many ids it may answer (see `Core.usable`); the whole vocabulary when it is 0.
-## `read` is the `switches` the caller read to make `stepper` (`Stepper.half_kv`); `switches()` when none.
+## `read` is the `switches` the caller read to make `stepper` (`Stepper.half_kv`); `switches()` is read here when there is none.
 def open[M](model: M, stepper: Stepper[M], usable: Int = 0, read: Optional[Switches] = none) -> Result[Core[M]]
   ids = try Stepping.usable_ids(usable, stepper.vocab)
   cell: Channel[Stepping.Plans] = Channel.new(1)
   try cell.send(Stepping.Plans(graphs: {}, counters: Stepping.Counters()), 1000)
-  ok(
-    Core(model: model, stepper: stepper, plans: cell, usable: ids, whole: false, switches: read.unwrap_or(switches())),
-  )
+  held = case read
+    some(r) -> r
+    none -> switches()
+  end
+
+  ok(Core(model: model, stepper: stepper, plans: cell, usable: ids, whole: false, switches: held))
 end
 
 ## How many steps `g` has compiled: a shape it has seen compiles no more.
@@ -455,7 +458,8 @@ def lane[M](g: Core[M], first: Cache, r: Stepping.LaneRun) -> Result[DecodeLane.
 end
 
 ## Whether the decode of `g` may run in a lane (`lane`, `lane_open`): its steps may leave the id on the device
-## (`holds?`) and neither `AGENTICA_ML_READ_BEHIND=0` nor `AGENTICA_ML_LANE=0` is set.
+## (`holds?`) and neither `AGENTICA_ML_READ_BEHIND=0` nor `AGENTICA_ML_LANE=0` was set when the generator opened
+## (`Core.switches`).
 def lanes?[M](g: Core[M]) -> Bool = holds?(g) and g.switches.read_behind and g.switches.lane
 
 ## The part of the key of a lane step's plan that follows `Stepping.plan_key(1, room, room, room, Head.Pick)`.
