@@ -19,7 +19,7 @@ hash = "sha256:a7255bec0bd06e970ee16346a6bea4a5431a59b62d567e1f814352eadbb87a63"
 name = "hub"
 git = "https://github.com/agentica-lang/ml"
 subdir = "hub"
-tag = "hub-0.9.0"
+tag = "hub-0.10.0-beta.1"
 workspace = true
 
 [[package]]
@@ -34,7 +34,7 @@ hash = "sha256:fe2c24d565d80375887b791bbf8d89968f1af128e086b3881989ae629166d301"
 name = "nn"
 git = "https://github.com/agentica-lang/ml"
 subdir = "nn"
-tag = "nn-0.9.0"
+tag = "nn-0.10.0-beta.1"
 workspace = true
 
 [[package]]
@@ -73,5 +73,5 @@ hash = "sha256:b51040fbd042a30fd442fa03ad261eeb77b05b6348d33f3abc3ec65653df5e4c"
 name = "tensor"
 git = "https://github.com/agentica-lang/ml"
 subdir = "tensor"
-tag = "tensor-0.9.0"
+tag = "tensor-0.10.0-beta.1"
 workspace = true
