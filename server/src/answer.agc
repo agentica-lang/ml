@@ -1,9 +1,10 @@
-## What an answer is, apart from the route that asks for it and the stream that carries it: the name of an answer
-## (`Ident`, `Turn`, `Wire`), the events of a whole answer read into text, ids and a reason (`collect`, `Collected`,
-## `Collection`), and the JSON body of a whole answer in each wire (`whole_completion`, `whole_response`,
-## `whole_message`, with the shapes `Message`, `Choice`, `Completed`, `Usage`, `CallOut`, `FunctionOut`) and the
-## response and the turn the store keeps (`response`, `completed_response`, `kept`, `Stored`). It names neither the
-## routes nor `Api`, so `api.agc` imports it and not the other way round.
+## What an answer is, apart from the route that asks for it and the stream that carries it: the constants the readers of
+## an answer share (`PIECE_WAIT_MS`, `REPLACEMENT`, `STALLED`), its name (`Ident`, `Turn`, `Wire`), the events of a whole
+## answer read into text, ids and a reason (`collect`, `Collected`, `Collection`, `failure_status`), the JSON body of a
+## whole answer in each wire (`whole_completion`, `whole_response`, `whole_message`), and the response and the turn the
+## store keeps (`response`, `completed_response`, `kept`, `stored`, `Stored`). The builders (`response`, `item_id`,
+## `completed_response`) are shared with the stream relay. It names neither the routes nor `Api`, so `api.agc` imports
+## it and not the other way round.
 
 import Anthropic from "anthropic"
 import CompletionStream from "completion_stream"
@@ -11,6 +12,7 @@ import Inference from "inference"
 import ToolCalls from "tool_calls"
 import Cache from "std/cache"
 
+## How long a read of the next event waits once the head of a stream is out: every wait after the head is bounded.
 PIECE_WAIT_MS = 60_000
 
 ## The replacement character `Bpe.decode` writes for bytes that are not complete UTF-8 yet: held back, never edited.
@@ -60,7 +62,8 @@ enum Wire
   Anthropic
 end
 
-# What names an answer: its id (a chat answer has none until its first event is in, see `identified`), when it was made
+# What names an answer: its id (a chat answer has none until its first event is in; the routes build it), when it
+# was made
 # and by which model, how many tokens its prompt holds, and, for a Responses answer, its `Turn`. The events and the
 # JSON body of an answer are made from it alone.
 struct Ident
@@ -72,6 +75,15 @@ struct Ident
   wire: Wire = Wire.Chat
   ## Where the reading of tool calls starts when the request offered tools, none when it did not.
   walk: Optional[ToolCalls.Walk] = none
+end
+
+# What a whole answer holds: the text (cut before the first stop string), its ids, and why it ended.
+struct Collected
+  text: String
+  generated: List[Int]
+  reason: String
+  ## The stop string that matched, empty when none did.
+  matched: String = ""
 end
 
 # How the events of a whole answer ended: it is whole, the scheduler failed the sequence with a message, or it stopped
@@ -286,16 +298,27 @@ def kept(responses: Optional[Cache.Store], ident: Ident, generated: List[Int]) -
   end
 end
 
-private
+# The stored response `id` when it belongs to `scope`. A response of another scope is as absent as an unknown one.
+def stored(responses: Optional[Cache.Store], id: String, scope: String) -> Optional[Stored]
+  case responses
+    some(store) ->
+      case Cache.get(store, id)
+        some(text) ->
+          case JSON.decode(text, Stored)
+            ok(found) -> return some(found) if found.scope == scope
+            error(_) -> nil
+          end
 
-# What a whole answer holds: the text (cut before the first stop string), its ids, and why it ended.
-struct Collected
-  text: String
-  generated: List[Int]
-  reason: String
-  ## The stop string that matched, empty when none did.
-  matched: String = ""
+        none -> nil
+      end
+
+    none -> nil
+  end
+
+  none
 end
+
+private
 
 # The wire shape of a whole chat answer: its one message and choice, and the usage.
 struct Message

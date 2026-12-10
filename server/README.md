@@ -27,7 +27,7 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
   Anthropic wire: the request read as turns and a draw, and the message, the stream events and the errors.
 - `src/answer.agc` — what an answer is, apart from the route and the stream: its `Ident`, the events of a whole answer
   read into text, ids and a reason (`collect`), and the JSON body of a whole answer in each wire (chat completion,
-  response, message); `api.agc` imports it and the relay of the stream will.
+  response, message), and the store's `Stored` reader and writer; `api.agc` imports it.
 - `src/metrics.agc` — what `/metrics` reports: the status of every replica made into one (the counts added, the slowest
   replica's step percentile, the draft rates made again from the sums); `src/auth.agc` — the check of the API key
   (`Authorization: Bearer` or `x-api-key`) in constant time, and the 401 in each wire's shape.

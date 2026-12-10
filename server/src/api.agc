@@ -5,7 +5,7 @@
 ## `seed`) and, on the chat route, `stop` strings (ml#636); with none of them the answer is greedy. A value out of its
 ## range, or a field this server cannot honour, is a bounded 400 that names it, and a queue with no room is a 503,
 ## never a wait. `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636) are a second adapter over the same
-## engine events, in the Anthropic wire (`Anthropic`); `Wire` names the spelling of an answer.
+## engine events, in the Anthropic wire (`Anthropic`); `Wire` (in `answer.agc`) names the spelling of an answer.
 ## The chat and Anthropic routes take `tools` and read the `<tool_call>` blocks of a reply as calls (`ToolCalls`,
 ## parse-only, no guarantee): the hold-back of the tag is that of a stop string (`ToolCalls.advance` over what the
 ## stream core owes).
@@ -51,9 +51,9 @@
 import Anthropic from "anthropic"
 import Auth from "auth"
 import {
-  PIECE_WAIT_MS, REPLACEMENT, STALLED, Wire, Turn, Ident, Collection, Usage, CallOut, FunctionOut, Stored,
-  failure_status, collect, whole_completion, whole_message, whole_response, response_status, completed_response,
-  response, item_id, kept,
+  PIECE_WAIT_MS, REPLACEMENT, STALLED, Wire, Turn, Ident, Collection, Usage, CallOut, FunctionOut, failure_status,
+  collect, whole_completion, whole_message, whole_response, response_status, completed_response, response, item_id,
+  kept,
 } from "answer"
 import Answer from "answer"
 import ChatRequestWire from "chat_request"
@@ -359,7 +359,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
         )
       end
 
-      case stored(api, id, scope)
+      case Answer.stored(api.responses, id, scope)
         some(found) -> history = found.tokens
         none -> return ok(Bond.halt(conn, 404, "previous_response_id names no response of this client"))
       end
@@ -661,26 +661,6 @@ def scope_of(conn: Bond.Conn) -> String
     ok(value) -> OpenSSL.Digest.sha256_hexdigest(value.bytes)
     error(_) -> ""
   end
-end
-
-# The stored response `id` when it belongs to `scope`. A response of another scope is as absent as an unknown one.
-def stored(api: Api, id: String, scope: String) -> Optional[Stored]
-  case api.responses
-    some(store) ->
-      case Cache.get(store, id)
-        some(text) ->
-          case JSON.decode(text, Stored)
-            ok(found) -> return some(found) if found.scope == scope
-            error(_) -> nil
-          end
-
-        none -> nil
-      end
-
-    none -> nil
-  end
-
-  none
 end
 
 # A failure that is the bad input it names, as a 400.
