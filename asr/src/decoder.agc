@@ -1,6 +1,6 @@
 ## The decoder's steps with a KV cache: `listen` projects the encoder output once, `step` and `step_pick` feed token ids
 ## through the decoder blocks and return the logits or the pick, eagerly or, on `Ggml` and XLA, as one compiled graph
-## (`advance`). `guard` closes what a failed step still held.
+## (`advance`).
 
 import Backend from "backend"
 import Greedy from "greedy"
@@ -55,7 +55,7 @@ def step(
   ids: List[Int],
   spare: List[Tensor.Tensor] = [],
 ) -> Result[StepCache.Stepped]
-  try guard(checked(m, cache, ids), spare)
+  try Backend.guard(checked(m, cache, ids), spare)
   backend = Tensor.backend(m.tokens.table)
   if Backend.compiled(backend)
     a = try advance(m, cache, ids, none, spare, none)
@@ -99,7 +99,7 @@ def step_pick(
   spare: List[Tensor.Tensor] = [],
   stamps: Optional[StepCache.Stamps] = none,
 ) -> Result[StepCache.Picked]
-  try guard(checked(m, cache, ids), spare)
+  try Backend.guard(checked(m, cache, ids), spare)
   backend = Tensor.backend(m.tokens.table)
   want = [m.config.vocab_size]
   if Tensor.shape(mask) != want or Tensor.dtype(mask) != Tensor.Dtype.F32
@@ -156,16 +156,6 @@ def step_pick(
       cache: StepCache.Cache(cross: cache.cross, own: g.own, length: cache.length + ids.size, graphs: {}),
     ),
   )
-end
-
-## `r`, closing `held` first when it is an error.
-def guard[T](r: Result[T], held: List[Tensor.Tensor]) -> Result[T]
-  case r
-    ok(v) -> ok(v)
-    error(e) ->
-      Backend.close(held)
-      error(e)
-  end
 end
 
 private
@@ -331,7 +321,7 @@ def advance(
     ok([at, try Tensor.from_list(where, [n], Tensor.Dtype.I32, backend)])
   end
 
-  fed = try guard(made, spare)
+  fed = try Backend.guard(made, spare)
   head = 2
   picking = false
   rules: Optional[Greedy.Rules] = none

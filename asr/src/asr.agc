@@ -358,7 +358,7 @@ def decide(
     size = m.config.vocab_size
     first = try masked(Greedy.mask(rules, size, true), backend)
     rest = try masked(Greedy.mask(rules, size, false), backend)
-    picked = try Decoder.guard(pick_next(m, rules, cache, prompt, first, [], emitted), [first, rest])
+    picked = try Backend.guard(pick_next(m, rules, cache, prompt, first, [], emitted), [first, rest])
     while emitted.size < limit
       logprob += picked.logprob
       break if picked.id == tok.eot
@@ -409,7 +409,7 @@ def pick_next(
   emitted: List[Int],
 ) -> Result[StepCache.Picked]
   return Decoder.step_pick(m, cache, ids, mask, spare) if not rules.timestamps
-  state = try Decoder.guard(masked(Greedy.state(rules, emitted), Tensor.backend(mask)), spare)
+  state = try Backend.guard(masked(Greedy.state(rules, emitted), Tensor.backend(mask)), spare)
   got = Decoder.step_pick(m, cache, ids, mask, spare, some(StepCache.Stamps(rules: rules, state: state)))
   Backend.close([state])
   got
