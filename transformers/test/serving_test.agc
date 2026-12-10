@@ -16,6 +16,14 @@ import Xla from "pkg/tensor/xla"
 ## How long a wait for an event may take. The reference steps are quick; the bound only fails a stuck run.
 TIMEOUT_MS = 30000
 
+## The refusal of a plan that was not compiled before serving is told by the code of `Stepping`, whole or inside the
+## text a scheduler wraps it in, and no other step failure is.
+def test_a_refused_plan_is_told_by_its_code() -> Result[Void]
+  try Test.assert(Stepping.not_warmed?("#{Stepping.NOT_WARMED}: the plan x was not compiled before serving"), "bare")
+  try Test.assert(Stepping.not_warmed?("serving: the slots are lost: #{Stepping.NOT_WARMED}: the plan x"), "wrapped")
+  Test.assert(!Stepping.not_warmed?("serving: the slots are lost: the step failed"), "another failure")
+end
+
 ## A and B, admitted together, decode in the same rounds: both answers match the standalone greedy ids of their prompts.
 def test_interleaved_sequences_match_standalone_generation() -> Result[Void] = with_peer do |dir| interleaved(dir) end
 
@@ -512,8 +520,8 @@ def test_cancel_and_stop_with_steps_in_flight_in_a_slot_lane_on_xla() -> Result[
       _ = try expect_token(x_ch)
       _ = try expect_token(y_ch)
       try Serving.stop(server)
-      try expect_failed(x_ch, "stopped")
-      try expect_failed(y_ch, "stopped")
+      try expect_failed(x_ch, "stopped", Serving.Cause.Capacity)
+      try expect_failed(y_ch, "stopped", Serving.Cause.Capacity)
       Generate.close(g)
       try Test.eq(Xla.buffers(), before)
       Qwen3.close_model(m)
@@ -712,7 +720,7 @@ def stopped_with_a_lane(g: Generate.Generator) -> Result[Void]
   try expect_token(a_ch)
   try await_lane(server)
   try Serving.stop(server)
-  expect_failed(a_ch, "stop")
+  expect_failed(a_ch, "stop", Serving.Cause.Capacity)
 end
 
 ## The scheduler has opened a lane: the stats it publishes after each round are read until they say so.
@@ -756,7 +764,7 @@ def test_expired_pending_request_fails_without_affecting_active_or_leaking_capac
     first_a = try expect_token(a_ch)
     # No saturated check here: B may expire before a third request arrives (the 10_000 ms case below checks it).
     try Serving.submit(server, [4, 4, 9, 2, 7, 1], 4, [], b_ch)
-    try expect_failed(b_ch, "queue wait expired")
+    try expect_failed(b_ch, "queue wait expired", Serving.Cause.Capacity)
     # Pending slot is free again while A is still stepping: a new request is not refused as saturated.
     e_ch: Channel[Serving.Event] = Channel.new(32)
     try Serving.submit(server, [1, 2, 3], 2, [], e_ch)
@@ -816,7 +824,7 @@ def test_expired_pending_slot_accepts_new_request_without_false_saturation() -> 
     wait_ch: Channel[Bool] = Channel.new(1)
     _ = wait_ch.recv(20)
     try Serving.submit(server, [1, 2, 3], 2, [], c_ch)
-    try expect_failed(b_ch, "queue wait expired")
+    try expect_failed(b_ch, "queue wait expired", Serving.Cause.Capacity)
     try settle_or_expire(c_ch)
     got_a = [first_a] + try collect(a_ch)
     try Serving.stop(server)
@@ -1303,7 +1311,7 @@ def saturated(dir: String) -> Result[Void]
   # B waits while A steps; C arrives with every slot taken and is refused on its own channel.
   try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
   try Serving.submit(server, [2, 7, 1], 5, [], c_ch)
-  try expect_failed(c_ch, "saturated")
+  try expect_failed(c_ch, "saturated", Serving.Cause.Capacity)
   # D is refused either at the queue or on its own channel, whichever fills first.
   try expect_rejected(server, [1, 2, 3], 6, d_ch)
   got_a = [first_a] + try collect(a_ch)
@@ -1326,8 +1334,8 @@ def shutdown(dir: String) -> Result[Void]
   # B waits while A steps; the stop fails them both and ends the task.
   try Serving.submit(server, [4, 4, 9], 5, [], b_ch)
   try Serving.stop(server)
-  try expect_failed(a_ch, "the server is stopped")
-  try expect_failed(b_ch, "the server is stopped")
+  try expect_failed(a_ch, "the server is stopped", Serving.Cause.Capacity)
+  try expect_failed(b_ch, "the server is stopped", Serving.Cause.Capacity)
   # The sequential orderings around the stop, not a true race: a submit buffered before the stop hears the stop,
   # and a submit after the stop is refused at once (the post-stop case is also checked on `server` below).
   g2 = try Generate.open(m)
@@ -1335,7 +1343,7 @@ def shutdown(dir: String) -> Result[Void]
   x_ch: Channel[Serving.Event] = Channel.new(8)
   try Serving.submit(server2, [1, 5, 2], 5, [], x_ch)
   try Serving.stop(server2)
-  try expect_failed(x_ch, "the server is stopped")
+  try expect_failed(x_ch, "the server is stopped", Serving.Cause.Capacity)
 
   Generate.close(g2)
   Generate.close(g)
@@ -1356,15 +1364,20 @@ def expect_token(reply: Channel[Serving.Event]) -> Result[Int]
       case ev
         Serving.Event.Token(id) -> ok(id)
         Serving.Event.Done -> error("the sequence ended before its first token")
-        Serving.Event.Failed(message) -> error("the sequence failed: #{message}")
+        Serving.Event.Failed(_, message) -> error("the sequence failed: #{message}")
       end
 
     error(e) -> error("no token in #{TIMEOUT_MS}ms: #{e.message}")
   end
 end
 
-## A failure holding `needle` arrives on `reply`, after any tokens still on the way.
-def expect_failed(reply: Channel[Serving.Event], needle: String) -> Result[Void]
+## A failure holding `needle`, of the cause `cause` (`Other` unless a capacity refusal), arrives on `reply`, after any
+## tokens still on the way.
+def expect_failed(
+  reply: Channel[Serving.Event],
+  needle: String,
+  cause: Serving.Cause = Serving.Cause.Other,
+) -> Result[Void]
   going = true
   while going
     case reply.recv(TIMEOUT_MS)
@@ -1372,8 +1385,9 @@ def expect_failed(reply: Channel[Serving.Event], needle: String) -> Result[Void]
         case ev
           Serving.Event.Token(_) -> nil
           Serving.Event.Done -> return error("the sequence ended instead of failing")
-          Serving.Event.Failed(message) ->
+          Serving.Event.Failed(got, message) ->
             try Test.assert(message.include?(needle), "the failure #{message} does not hold #{needle}")
+            try Test.eq(got, cause)
             going = false
         end
 
@@ -1394,7 +1408,7 @@ def collect(reply: Channel[Serving.Event]) -> Result[List[Int]]
         case ev
           Serving.Event.Token(id) -> seen = seen.push(id)
           Serving.Event.Done -> going = false
-          Serving.Event.Failed(message) -> return error("the sequence failed: #{message}")
+          Serving.Event.Failed(_, message) -> return error("the sequence failed: #{message}")
         end
 
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
@@ -1421,7 +1435,7 @@ end
 ## A submission the server must refuse: either fail-fast at the queue or a failure on its own channel.
 def expect_rejected(s: Serving.Server, prompt: List[Int], max_new: Int, reply: Channel[Serving.Event]) -> Result[Void]
   case Serving.submit(s, prompt, max_new, [], reply)
-    ok(_) -> expect_failed(reply, "saturated")
+    ok(_) -> expect_failed(reply, "saturated", Serving.Cause.Capacity)
     error(e) -> Test.assert(e.message.include?("saturated"), "the refusal #{e.message} does not say saturated")
   end
 end
@@ -1432,7 +1446,7 @@ def settle_or_expire(reply: Channel[Serving.Event]) -> Result[Void]
     case reply.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(_)) -> nil
       ok(Serving.Event.Done) -> return ok()
-      ok(Serving.Event.Failed(message)) ->
+      ok(Serving.Event.Failed(_, message)) ->
         return Test.assert(message.include?("queue wait expired"), "unexpected failure: #{message}")
       error(e) -> return error("no event in #{TIMEOUT_MS}ms: #{e.message}")
     end

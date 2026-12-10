@@ -133,10 +133,10 @@ end
 ## A whole answer whose sequence the scheduler fails after its first tokens answers the status of the failure, as the
 ## head of a stream does: a capacity refusal is a 503, anything else a 500.
 def test_a_whole_answer_that_the_scheduler_fails_midway_has_the_status_of_the_failure() -> Result[Void]
-  for failure in [["serving: queue wait expired", "503"], ["serving: broke", "500"]]
+  for failure in [["serving: queue wait expired", "503", "capacity"], ["serving: broke", "500", "other"]]
     try Replicas.with_chat do |dir|
       seen: Channel[Serving.Submit] = Channel.new(8)
-      serving = Scripted.scripted("hi", seen, failure[0])
+      serving = Scripted.scripted("hi", seen, failure[0], false, cause_named(failure[2]))
       result = Scripted.with_scripted(dir, serving, ->(port: Int) { failed_midway(port, failure[1]) })
       try Scripted.close_scripted(serving)
       result
@@ -357,4 +357,10 @@ end
 ## The finish reason of the first choice of a chat answer.
 def finish_of(answer: JSON.Value) -> Result[String]
   (try (try (try answer.get("choices")).at(0)).get("finish_reason")).string
+end
+
+def cause_named(name: String) -> Serving.Cause
+  return Serving.Cause.Capacity if name == "capacity"
+
+  Serving.Cause.Other
 end

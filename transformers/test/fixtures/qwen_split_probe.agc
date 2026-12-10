@@ -221,7 +221,7 @@ def token(reply: Channel[Serving.Event]) -> Result[Int]
   case try reply.recv(60000)
     Serving.Event.Token(id) -> ok(id)
     Serving.Event.Done -> error("done before a token")
-    Serving.Event.Failed(why) -> error("failed: #{why}")
+    Serving.Event.Failed(_, why) -> error("failed: #{why}")
   end
 end
 

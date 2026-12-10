@@ -157,7 +157,7 @@ end
 def expect_failed(ch: Channel[Serving.Event], part: String) -> Result[Void]
   while true
     case ch.recv(TIMEOUT_MS)
-      ok(Serving.Event.Failed(msg)) ->
+      ok(Serving.Event.Failed(_, msg)) ->
         return error("expected failure containing #{part}, got #{msg}") if not msg.include?(part)
 
         return ok()
@@ -187,7 +187,7 @@ def collect(ch: Channel[Serving.Event]) -> Result[List[Int]]
     case ch.recv(TIMEOUT_MS)
       ok(Serving.Event.Token(id)) -> ids = ids.push(id)
       ok(Serving.Event.Done) -> return ok(ids)
-      ok(Serving.Event.Failed(msg)) -> return error("unexpected failure: #{msg}")
+      ok(Serving.Event.Failed(_, msg)) -> return error("unexpected failure: #{msg}")
       error(_) -> return error("timed out collecting tokens")
     end
   end

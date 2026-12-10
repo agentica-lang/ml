@@ -271,8 +271,6 @@ struct Pump
   ident: Ident
   include_usage: Bool
   max_tokens: Int
-  ## `Inference.capacity`, which tells a capacity refusal (a 503) from a failure (a 500).
-  capacity: Fn[String, Bool]
   ## The strings that end the answer where they first appear.
   stop: List[String] = []
   settled: Bool = false
@@ -299,7 +297,7 @@ end
 # answering.
 enum Collection
   Whole(Collected)
-  Refused(String)
+  Refused(Inference.Cause, String)
   Stalled
 end
 
@@ -801,14 +799,12 @@ def identified(api: Api, ident: Ident) -> Ident
   ident.with(id: "chatcmpl-#{api.counters.add("requests", 1)}")
 end
 
-# The status of a sequence that the scheduler failed with `message`: a 503 for a capacity refusal, a 500 otherwise.
-def failure_status(api: Api, message: String) -> Int = status_of(message, api.inference.capacity)
-
-# `failure_status` from the classifier of the port, for the pump, which holds no `Api`.
-def status_of(message: String, capacity: Fn[String, Bool]) -> Int
-  return 503 if capacity.call(message)
-
-  500
+# The status of a sequence that the scheduler failed for `cause`: a 503 for a capacity refusal, a 500 otherwise.
+def failure_status(cause: Inference.Cause) -> Int
+  case cause
+    Inference.Cause.Capacity -> 503
+    Inference.Cause.Other -> 500
+  end
 end
 
 # Waits for the first event: a `Failed` is a `failure_status`, a scheduler that does not answer a 504. The reply is
@@ -817,9 +813,9 @@ def head_of(api: Api, conn: Bond.Conn, reply: Inference.Reply, wire: Wire) -> He
   case Inference.recv(reply, api.answer_timeout_ms)
     ok(first) ->
       case first
-        Inference.Event.Failed(message) ->
+        Inference.Event.Failed(cause, message) ->
           Inference.close(reply)
-          Head.Refused(halted(conn, wire, failure_status(api, message), message))
+          Head.Refused(halted(conn, wire, failure_status(cause), message))
         _ -> Head.Taken(first)
       end
 
@@ -863,7 +859,6 @@ def stream_answer(
         max_tokens: max_tokens,
         stop: stop,
         responses: api.responses,
-        capacity: api.inference.capacity,
       )
 
       # Owning: the task owns `reply` and `events`, so a crash of the pump closes them and the response ends.
@@ -898,7 +893,7 @@ def whole_answer(
             Wire.Chat -> ok(Bond.json(conn, 200, whole_completion(ident, done)))
           end
 
-        ok(Collection.Refused(message)) -> ok(halted(conn, ident.wire, failure_status(api, message), message))
+        ok(Collection.Refused(cause, message)) -> ok(halted(conn, ident.wire, failure_status(cause), message))
         ok(Collection.Stalled) -> ok(halted(conn, ident.wire, 504, STALLED))
         error(e) -> ok(halted(conn, ident.wire, 500, e.message))
       end
@@ -945,7 +940,7 @@ def collect(
             Collected(text: owed.sent, generated: stream.generated, reason: why, matched: owed.matched),
           ),
         )
-      Inference.Event.Failed(message) -> return ok(Collection.Refused(message))
+      Inference.Event.Failed(cause, message) -> return ok(Collection.Refused(cause, message))
     end
 
     case Inference.recv(reply, PIECE_WAIT_MS)
@@ -967,7 +962,7 @@ def pump_after(pump: Pump, first: Inference.Event) -> Pump
       pump.with(generated: stream.generated)
     Inference.Event.Done -> pump.with(settled: true)
     # A first `Failed` is the route's own answer (a 503 or a 500), never a pump's: the enum asks for the arm.
-    Inference.Event.Failed(_) -> pump
+    Inference.Event.Failed(_, _) -> pump
   end
 end
 
@@ -1024,9 +1019,9 @@ def relay(pump: Pump) -> Void
             settle(pump, now, decode)
             return
 
-          Inference.Event.Failed(message) ->
+          Inference.Event.Failed(cause, message) ->
             # The head went out as a 200: all that is left is an error event, and no `[DONE]`.
-            send_error(pump, message, status_of(message, pump.capacity))
+            send_error(pump, message, failure_status(cause))
             return
         end
 
