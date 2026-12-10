@@ -2,8 +2,8 @@
 ## Qwen3.5 (`generate_qwen35.agc`) and Qwen4-Exp (`src/generate_qwen4_exp.agc`) share, over a key-value cache
 ## (`transformers/DESIGN.md`), the design of `asr/`'s decoder (`asr/src/asr.agc`); the cache helpers are shared in
 ## `nn/src/kv.agc`. A model gives a `Stepper`: its sizes, its backend, `traced` and its `stepped` function, the graph of
-## one step; the cache of a sequence, its growth and its rollback are `kv_cache.agc` (re-exported here), and everything
-## else is here:
+## one step; the cache of a sequence, its growth and its rollback are `kv_cache.agc`, the `Stepper`, `Request` and the
+## attention a model calls are `kv_attend.agc` (both re-exported here), and everything else is here:
 ##
 ## - The cache of a layer is `[1, kv_heads, rows, head_dim]`, the keys already normalized and rotated, padded with zero
 ##   rows to a capacity of 8, 16, 32 and so on (`capacity`), so a graph changes shape only when the capacity grows. The
@@ -35,16 +35,15 @@
 import Padded from "pkg/nn/kv"
 import Paged from "pkg/nn/paged"
 import Delta from "pkg/nn/delta"
-import Nn from "pkg/nn/nn"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
 import DecodeLane from "decode_lane"
 import Lift from "lift"
 import Mrope from "mrope"
+import KvAttend from "kv_attend"
 import KvCache from "kv_cache"
 import {
-  HEADS,
   Cache,
   Sight,
   start,
@@ -57,8 +56,8 @@ import {
   finish,
   grown,
   grow_key,
-  kept,
 } from "kv_cache"
+import {Request, Pages, Splice, Stepper, Core} from "kv_attend"
 import Placement from "placement"
 import Sample from "sample"
 import Stepping from "stepping"
@@ -85,140 +84,19 @@ export KvCache.grown
 export KvCache.rollback_plan
 export KvCache.grow_key
 export KvCache.padded_all
-
-## One step to run: `xs` are the ids `[width]`, their positions, the one-hot `[1, width]` of the row whose prediction is
-## wanted, for a prompt of a model with `taps` the `valid` and `keep` of its `Delta.Padding`, and per layer the keys then
-## the values, then the states. The cache the step leaves has `room` rows, of which the attention
-## reads the first `reach`; `in_place` writes the new row into the tensors of the old cache, and `half` is the dtype
-## the step keeps the cache in (`cache_dtype`: `F16` on ggml, `BF16` on XLA for half weights), none for `F32`. `usable` and `mode` are those of the generator
-## and of the call (`Stepping.Head`).
-struct Request
-  usable: Int
-  xs: List[Tensor.Tensor]
-  room: Int
-  reach: Int
-  mode: Stepping.Head
-  in_place: Bool
-  half: Optional[Tensor.Dtype]
-  ## What the attention layers turn by when it is not `xs[1]`: `[3, width]`, the three axes of a prompt with images, or
-  ## `[width]` for the token after one (its index plus the `Cache.delta`).
-  rotary: Optional[Tensor.Tensor] = none
-  ## The image rows of a prompt with images (`spliced`).
-  splice: Optional[Splice] = none
-  ## The pool rows of a step over a paged cache (`step_paged`): the keys and values of `xs` are then the pool's.
-  pages: Optional[Pages] = none
-  ## The step runs on a group of XLA devices (`grouped?`): the cache it makes lies split by heads.
-  split: Bool = false
-end
-
-## Where a step over a paged cache writes and reads: `slots` (`I32` `[width]`) are the pool rows of the new tokens, and
-## `rows` (`I32` `[reach]`) the pool rows the attention reads, in the order of the positions. With `Request.in_place`
-## they are the rows after the write; without it they are the rows of the tokens before the step (none for a prompt),
-## and the new rows join them in `F32`, as a contiguous step that is not in place reads them.
-struct Pages
-  slots: Tensor.Tensor
-  rows: Optional[Tensor.Tensor]
-end
-
-## The rows of the images of a prompt: `at` (`[n]`, `I32`) the prompt rows that are image tokens, and the `n` rows
-## `features` (`[n, width]`) that take their place.
-struct Splice
-  at: Tensor.Tensor
-  features: Tensor.Tensor
-end
-
-## The old keys and values of one layer, which a step reads and (in place) writes.
-struct Kv
-  key: Tensor.Tensor
-  value: Tensor.Tensor
-end
-
-## What a layer of a step gives: its hidden rows and its new keys and values.
-struct Layer
-  hidden: Tensor.Tensor
-  key: Tensor.Tensor
-  value: Tensor.Tensor
-end
-
-## What the attention layers of one step read, built once per step (`reading`): the positions of the new rows, the mask
-## over the cache (the first `Request.reach` rows) and, when the step is not in place, the `Padded.spread_of` the
-## positions that writes the new rows. A model whose layers have more than one mask (LFM3's sliding window) gives each
-## layer its own `mask` (`with`). A model with a sectioned rope gives the `axes` of its masks (`Nn.axis_masks`), built
-## once for all its layers.
-struct Reading
-  positions: Tensor.Tensor
-  mask: Tensor.Tensor
-  spread: Optional[Tensor.Tensor]
-  axes: List[Tensor.Tensor] = []
-end
-
-## What `attend_cached` gives: the answer of the attention (not yet added to the stream) and the keys and values of the
-## cache after the step, in the dtype of the old ones; a model that keeps them in `F16` on ggml converts them
-## (`Stepping.cached`).
-struct Attended
-  answer: Tensor.Tensor
-  key: Tensor.Tensor
-  value: Tensor.Tensor
-end
-
-## What a model gives the decoder, `M` being its type. `stepped(model, request)` is the graph of a step: its outputs are
-## the head (the logits `[vocab]`, the choice `[1]` or the candidates, by `request.mode`), then the keys and the values
-## of every layer with a cache, then its states. `traced` is the model with its tensors as `Trace` constants.
-struct Stepper[M]
-  ## The layers with a cache of keys and values.
-  layers: Int
-  ## The positions of the model (`max_position_embeddings`).
-  limit: Int
-  vocab: Int
-  ## The backend of the model, which the ids and the inputs of a step are made on (the one its table is on, unless the
-  ## table is on the CPU under a model on a Vulkan device).
-  backend: Tensor.Backend
-  ## How many state tensors a step takes and gives, after the keys and the values (0 for a model with none).
-  states: Int = 0
-  ## The taps of the convolution of a model with states: a prompt (more than one row) is given a `Delta.Padding` for
-  ## them (its `valid` is for the recurrent state of Qwen3.5; LFM3 reads only `keep`). 0 for a model with no convolution.
-  taps: Int = 0
-  ## Whether `stepped` reads `Request.splice` (and `Request.rotary`, if `rotated`): only then may a cache start from
-  ## a `Sight`.
-  sighted: Bool = false
-  ## Where the cache is kept (`Placement.Kv`): `Host` moves the keys and the values of a step on a Vulkan device to
-  ## the CPU.
-  kv: Placement.Kv = Placement.Kv.Device
-  ## Whether the rope of the model turns by more than the index of a token (Qwen3.5's three axes and `Cache.delta`). A
-  ## model with one position per token (`false`) is given no `rotary`, and a `Sight` for it must be a plain one
-  ## (`plain_sight`): any other layout is an error.
-  rotated: Bool = true
-  ## The `[kv_heads, head_dim]` of the keys and values of a layer, for a paged cache (`open_pool`); empty for a model
-  ## that has no paged cache.
-  kv_shape: List[Int] = []
-  ## Whether a compiled step on XLA keeps the cache in `BF16` (`cache_dtype`): a model of `BF16` weights, unless
-  ## `AGENTICA_ML_KV_F32=1` when the stepper is made (ml#491).
-  half_kv: Bool = false
-  ## More inputs of a step that the host makes from token ids (Qwen4-Exp's hashed n-grams): called with the ids fed
-  ## before (`Cache.fed`), the ids of the step and its width (a prompt is padded to it), its tensors go after the ids,
-  ## the positions, the one-hot and the padding of a prompt, and are closed after the step.
-  inputs: Optional[Fn[List[Int], List[Int], Int, Tensor.Backend, Result[List[Tensor.Tensor]]]] = none
-  traced: Fn[M, M]
-  stepped: Fn[M, Request, Result[List[Tensor.Tensor]]]
-end
-
-## What a generator of a model is for the decoder: the model, its `Stepper`, and the compiled steps it has run (on
-## `Ggml`), which every sequence of the model shares: the channel holds one `Plans`, which a call takes to read or
-## change it and puts back at once, and a graph goes in as soon as it is made. A model file's `Generator` has the same
-## fields (without the `Stepper`) and is turned into a `Core` by its `core`.
-struct Core[M]
-  model: M
-  stepper: Stepper[M]
-  plans: Channel[Stepping.Plans]
-  ## How many ids a step may answer: the ids from `usable` on get a logit of `Nn.MASKED`. The embedding of a model can
-  ## have more rows than its tokenizer has tokens (Qwen3: 151,936 and 151,669); with the tokenizer's count here
-  ## (`tok.pieces.size`) the sampler cannot give an id that `Bpe.decode` rejects. `vocab_size` (the default of `open`)
-  ## is no mask, as in Hugging Face.
-  usable: Int
-  ## Every step reads the whole capacity of the cache, not only the rows in use. The tests set it to have the logits of
-  ## the other way of reading the same cache.
-  whole: Bool
-end
+export KvAttend.Request
+export KvAttend.Pages
+export KvAttend.Splice
+export KvAttend.Kv
+export KvAttend.Layer
+export KvAttend.Reading
+export KvAttend.Attended
+export KvAttend.Stepper
+export KvAttend.Core
+export KvAttend.answered
+export KvAttend.reading
+export KvAttend.spliced
+export KvAttend.attend_cached
 
 ## `step_logits`: the logits after the last token fed, and the cache.
 struct Scored
@@ -327,14 +205,6 @@ def cache_dtype[M](s: Stepper[M]) -> Optional[Tensor.Dtype]
       none
     _ -> none
   end
-end
-
-## The cache `t` a step without `in_place` wrote, as the step answers it: on a group of XLA devices already in the dtype
-## it is kept in (`Request.half`) and kept split by heads, so the split mark is on the tensor the step answers (ml#491);
-## elsewhere `t`, which the model converts (`Stepping.cached`).
-def answered(t: Tensor.Tensor, req: Request) -> Result[Tensor.Tensor]
-  return ok(t) if !req.split or req.in_place or req.half.none?
-  kept(try Stepping.cached(t, req.half), true)
 end
 
 ## Finishes every cache of `caches`.
@@ -709,110 +579,6 @@ end
 ## Whether a step on `backend` draws a sampled id in its graph (`step_draw`): on XLA (`buckets?`), whose `top_ids` are
 ## in order.
 def draws?(backend: Tensor.Backend) -> Bool = buckets?(backend)
-
-## The `Reading` of the step `req` under `mask` (of the dtype of the stream), whose positions are the second input.
-def reading(req: Request, mask: Tensor.Tensor) -> Result[Reading]
-  positions = req.xs[1]
-  spread: Optional[Tensor.Tensor] = none
-  if not req.in_place
-    spread = some(try Padded.spread_of(Padded.Slots(positions: positions, capacity: req.room), Tensor.dtype(mask)))
-  end
-
-  ok(Reading(positions: positions, mask: mask, spread: spread))
-end
-
-## The embeddings `h` (`[1, width, d]`) with the rows of the images of `req.splice` in place of the rows `at` names: the
-## other rows are kept as they are.
-def spliced(h: Tensor.Tensor, req: Request) -> Result[Tensor.Tensor]
-  case req.splice
-    none -> ok(h)
-    some(images) ->
-      shape = Tensor.shape(h)
-      width = shape[1]
-      n = Tensor.shape(images.at)[0]
-      backend = Tensor.backend(h)
-      dtype = Tensor.dtype(h)
-      grid = [width, n]
-      rows = try Tensor.broadcast_to(
-        try Tensor.reshape(try Tensor.arange(0, width, 1, Tensor.Dtype.I32, backend), [width, 1]),
-        grid,
-      )
-
-      hit = try Tensor.to_dtype(
-        try Tensor.eq(rows, try Tensor.broadcast_to(try Tensor.reshape(images.at, [1, n]), grid)),
-        dtype,
-      )
-
-      covered = try Tensor.matmul(hit, try Tensor.ones([n, 1], dtype, backend))
-      keep = try Tensor.sub(try Tensor.ones([width, 1], dtype, backend), covered)
-      kept = try Tensor.mul(try Tensor.reshape(h, [width, shape[2]]), try Tensor.broadcast_to(keep, [width, shape[2]]))
-
-      placed = try Tensor.add(kept, try Tensor.matmul(hit, images.features))
-      Tensor.reshape(placed, [1, width, shape[2]])
-  end
-end
-
-## The attention `a` of a layer over the new rows `x` `[1, width, d]` (its input, normed): the keys and values of the
-## rows are written into the `old` ones of the cache (`Tensor.set_rows` in the tensors themselves when `req.in_place`,
-## else `Padded.written`), then the query attends over the first `req.reach` rows under the mask of `reading`. `old` is
-## none for a prompt, which has no cache.
-def attend_cached(
-  a: Nn.Attention,
-  x: Tensor.Tensor,
-  old: Optional[Kv],
-  reading: Reading,
-  req: Request,
-) -> Result[Attended]
-  heads = try Nn.project(a, x, x, some(req.rotary.unwrap_or(reading.positions)), axes: reading.axes)
-  case req.pages
-    some(p) -> return attend_paged(a, heads, old.unwrap!, p, reading, req)
-    none -> nil
-  end
-
-  key = heads.key
-  value = heads.value
-  if req.in_place
-    key = try Tensor.set_rows(old.unwrap!.key, heads.key, reading.positions)
-    value = try Tensor.set_rows(old.unwrap!.value, heads.value, reading.positions)
-  else
-    heads_axis: Optional[Int] = none
-    if req.split
-      heads_axis = some(HEADS)
-    end
-
-    key = try Padded.written(
-      try Stepping.widened(old.map { |kv| kv.key }),
-      heads.key,
-      reading.spread.unwrap!,
-      2,
-      split: heads_axis,
-    )
-
-    value = try Padded.written(
-      try Stepping.widened(old.map { |kv| kv.value }),
-      heads.value,
-      reading.spread.unwrap!,
-      2,
-      split: heads_axis,
-    )
-
-    # a cache made here lies split by heads over a group of devices; one written in place lies as the cache it was
-    # written into
-    key = try kept(key, req.split)
-    value = try kept(value, req.split)
-  end
-
-  seen = try Nn.attend(
-    a,
-    heads.query,
-    try Padded.reached(key, req.reach),
-    try Padded.reached(value, req.reach),
-    some(reading.mask),
-    gate: heads.gate,
-  )
-
-  ok(Attended(answer: seen, key: try answered(key, req), value: try answered(value, req)))
-end
 
 ## Decoding from the prompt `ids`: at most `max_new` ids, stopping before a stop id (`stop`, such as `<|im_end|>`).
 ## Greedy (the choice runs in the graph) unless `sampling` says how to draw (`Stepping.generate`): then each step reads
@@ -1996,71 +1762,6 @@ def eager_paged[M](
   end
 
   ran
-end
-
-## The attention of `attend_cached` over a paged cache: the new keys and values of `heads` are written into the pools
-## `old` at `p.slots`, and the query attends over the rows `p.rows` names, as `attend_cached` reads a contiguous cache
-## (see `advance_paged`). The keys and values it gives are the pools.
-def attend_paged(
-  a: Nn.Attention,
-  heads: Nn.Heads,
-  old: Kv,
-  p: Pages,
-  reading: Reading,
-  req: Request,
-) -> Result[Attended]
-  shape = Tensor.shape(heads.key)
-  key_pool = try Tensor.set_rows(old.key, try flat_rows(heads.key), p.slots)
-  value_pool = try Tensor.set_rows(old.value, try flat_rows(heads.value), p.slots)
-  key = heads.key
-  value = heads.value
-  if req.in_place
-    rows = p.rows.unwrap!
-    key = try Stepping.cached(try gathered(key_pool, rows, shape), req.half)
-    value = try Stepping.cached(try gathered(value_pool, rows, shape), req.half)
-  else
-    before_key: Optional[Tensor.Tensor] = none
-    before_value: Optional[Tensor.Tensor] = none
-    case p.rows
-      some(rows) ->
-        before_key = some(try gathered(key_pool, rows, shape))
-        before_value = some(try gathered(value_pool, rows, shape))
-      none -> nil
-    end
-
-    key = try Padded.written(before_key, heads.key, reading.spread.unwrap!, 2)
-    value = try Padded.written(before_value, heads.value, reading.spread.unwrap!, 2)
-  end
-
-  seen = try Nn.attend(
-    a,
-    heads.query,
-    try Padded.reached(key, req.reach),
-    try Padded.reached(value, req.reach),
-    some(reading.mask),
-    gate: heads.gate,
-  )
-
-  ok(Attended(answer: seen, key: key_pool, value: value_pool))
-end
-
-## The heads `t` (`[1, kv_heads, width, head_dim]`) as the rows of a pool: `[width, kv_heads * head_dim]`.
-def flat_rows(t: Tensor.Tensor) -> Result[Tensor.Tensor]
-  shape = Tensor.shape(t)
-  Tensor.reshape(try Tensor.permute(t, [0, 2, 1, 3]), [shape[2], shape[1] * shape[3]])
-end
-
-## The rows `rows` (`[reach]`) of a pool as the heads of a cache, `[1, kv_heads, reach, head_dim]` in `F32`; `shape` is
-## the one of the new heads.
-def gathered(pool: Tensor.Tensor, rows: Tensor.Tensor, shape: List[Int]) -> Result[Tensor.Tensor]
-  reach = Tensor.shape(rows)[0]
-  picked = try Tensor.gather(pool, rows)
-  if Tensor.dtype(picked) != Tensor.Dtype.F32
-    picked = try Tensor.to_dtype(picked, Tensor.Dtype.F32)
-  end
-
-  split = try Tensor.reshape(picked, [reach, shape[1], shape[3]])
-  Tensor.reshape(try Tensor.permute(split, [1, 0, 2]), [1, shape[1], reach, shape[3]])
 end
 
 ## The `DecodeLane.Device` of `g` on XLA: a step is `lane_step`, a run is waited for with `Trace.finish`, the id of a head
