@@ -11,6 +11,7 @@
 import Api from "../src/api"
 import Qwen3Inference from "../src/qwen3_inference"
 import CompileCache from "../src/compile_cache"
+import CompletionStream from "../src/completion_stream"
 import Server from "../src/server"
 import Bond from "pkg/bond/bond"
 import Bpe from "pkg/transformers/tokenizer/bpe"
@@ -455,39 +456,44 @@ def test_usage_chunk_reports_counts() -> Result[Void]
   end
 end
 
+## The text the decoded `generated` adds after `sent`, through the tokenizer `tok`.
+def emit_text(tok: Bpe.ByteLevelBpe, sent: String, generated: List[Int], final: Bool) -> Result[CompletionStream.Owed]
+  CompletionStream.emit_with(->(ids: List[Int]) { Bpe.decode(tok, ids) }, Api.REPLACEMENT, sent, generated, final)
+end
+
 ## The incremental decoder holds back the whole trailing run of replacement characters until the next tokens resolve
 ## it, flushes it whole on the final call, and recovers when the completion replaces part of what was held.
 def test_emit_text_holds_partial_characters() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
     # Byte 195 alone is half of `é`: held back, then completed by byte 169.
-    held = try Api.emit_text(tok, "", [195], false)
+    held = try emit_text(tok, "", [195], false)
     try Test.eq(held.emit, "")
     try Test.eq(held.sent, "")
-    done = try Api.emit_text(tok, held.sent, [195, 169], false)
+    done = try emit_text(tok, held.sent, [195, 169], false)
     try Test.eq(done.emit, "é")
     try Test.eq(done.sent, "é")
     try Test.eq(done.count, 2)
     # The final call flushes even the half character.
-    flushed = try Api.emit_text(tok, "", [195], true)
+    flushed = try emit_text(tok, "", [195], true)
     try Test.eq(flushed.emit, "�")
     # Two halves scrub to two replacements and the run of both waits: the second may still complete, the first is
     # one byte of a character of its own. Nothing of the run goes out while it is trailing.
-    two = try Api.emit_text(tok, "", [195, 195], false)
+    two = try emit_text(tok, "", [195, 195], false)
     try Test.eq(two.emit, "")
     try Test.eq(two.sent, "")
-    healed = try Api.emit_text(tok, two.sent, [195, 195, 169], false)
+    healed = try emit_text(tok, two.sent, [195, 195, 169], false)
     try Test.eq(healed.emit, "�é")
     try Test.eq(healed.sent, "�é")
     # Plain text passes through, and the count is the tokens so far.
-    plain = try Api.emit_text(tok, "", [104, 105], false)
+    plain = try emit_text(tok, "", [104, 105], false)
     try Test.eq(plain.emit, "hi")
     try Test.eq(plain.count, 2)
-    more = try Api.emit_text(tok, plain.sent, [104, 105, 33], false)
+    more = try emit_text(tok, plain.sent, [104, 105, 33], false)
     try Test.eq(more.emit, "!")
     try Test.eq(more.sent, "hi!")
     # What was never sent cannot extend it.
-    try Test.error?(Api.emit_text(tok, "bye", [104, 105], false))
+    try Test.error?(emit_text(tok, "bye", [104, 105], false))
     ok()
   end
 end
@@ -609,7 +615,7 @@ end
 def test_stop_ids_names_the_end_tokens() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-    try Test.eq(Api.stop_ids(tok), [257, 258])
+    try Test.eq(Qwen3Inference.stop_ids(tok), [257, 258])
     ok()
   end
 end
@@ -1383,7 +1389,7 @@ def emitted_split(tok: Bpe.ByteLevelBpe, bytes: List[Int]) -> Result[String]
   steps: List[String] = []
   for i in 0...bytes.size
     ids = ids.push(bytes[i])
-    owed = try Api.emit_text(tok, sent, ids, false)
+    owed = try emit_text(tok, sent, ids, false)
     acc = acc + owed.emit
     sent = owed.sent
     steps = steps.push(acc)
@@ -1393,7 +1399,7 @@ def emitted_split(tok: Bpe.ByteLevelBpe, bytes: List[Int]) -> Result[String]
     end
   end
 
-  final = try Api.emit_text(tok, sent, ids, true)
+  final = try emit_text(tok, sent, ids, true)
   acc = acc + final.emit
   full = try Bpe.decode(tok, ids)
   try Test.eq(acc, full)
@@ -1425,7 +1431,7 @@ end
 
 def standalone(dir: String, content: String, max_new: Int) -> Result[String]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  stops = Api.stop_ids(tok)
+  stops = Qwen3Inference.stop_ids(tok)
   m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
   g = try Generate.open(m)
   ids = try Generate.generate(g, try prompt_ids(dir, content), max_new, stops)

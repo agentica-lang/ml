@@ -15,6 +15,9 @@ import Stepping from "pkg/transformers/stepping"
 import Chat from "pkg/transformers/chat"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 
+## The text that closes the assistant turn of a stored response, for the models of the qwen3 template.
+TURN_END = "<|im_end|>\n"
+
 ## The stop words of a chat answer, as added tokens of the tokenizer.
 STOP_WORDS = ["<|im_end|>", "<|endoftext|>"]
 
@@ -45,6 +48,11 @@ def from_servers(
 ) -> Inference.Inference
   ends = stop.unwrap_or(stop_ids(tok))
   not_warmed = Stepping.NOT_WARMED
+  turn_end = ""
+  if model_type == "qwen3" or model_type == "qwen3_moe"
+    turn_end = TURN_END
+  end
+
   placed: ATS[String, Int] = ATS.new()
   Inference.Inference(
     model_name: model_name,
@@ -53,6 +61,7 @@ def from_servers(
     default_max_tokens: default_max_tokens,
     max_max_tokens: max_max_tokens,
     not_warmed: not_warmed,
+    turn_end: turn_end,
     capacity: ->(message: String) { Serving.capacity?(message) or message.include?(not_warmed) },
     apply: ->(turns: List[Inference.Turn], tools: List[Inference.Tool]) {
       messages = turns.map do |t|

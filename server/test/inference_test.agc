@@ -6,7 +6,6 @@
 
 import Inference from "../src/inference"
 import Qwen3Inference from "../src/qwen3_inference"
-import Api from "../src/api"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"
 import Serving from "pkg/transformers/serving"
@@ -47,7 +46,6 @@ def test_adapter_matches_the_concrete_pieces() -> Result[Void]
     marked = [Inference.Turn(role: "user", content: "a <|im_start|> marker")]
     special = inference.special_text.call(marked, [])
     try Test.assert(special != "" and special.include?("special token"), "no refusal for #{marked}")
-    try Test.eq(Qwen3Inference.stop_ids(tok), Api.stop_ids(tok))
     try Test.eq(inference.not_warmed, Stepping.NOT_WARMED)
     try Test.eq(inference.model_name, "chat-test")
     try Test.eq(inference.model_type, "qwen3")
@@ -72,6 +70,20 @@ def test_the_port_tells_capacity_refusals_from_failures() -> Result[Void]
     end
 
     try Test.assert(!capacity.call("serving: cancelled"), "a cancel is a capacity refusal")
+    ok()
+  end
+end
+
+## The adapter names the text that closes a turn for the qwen3 template only: the other models cannot continue a stored
+## answer, and the route says so.
+def test_the_turn_end_is_the_qwen3_templates() -> Result[Void]
+  with_chat do |dir|
+    tok = try Bpe.open("#{dir}/chat/tokenizer.json")
+    for model_type in ["qwen3", "qwen3_moe"]
+      try Test.eq(Qwen3Inference.from_servers([], tok, "chat-test", model_type, 64, 128, 512).turn_end, "<|im_end|>\n")
+    end
+
+    try Test.eq(Qwen3Inference.from_servers([], tok, "chat-test", "llama", 64, 128, 512).turn_end, "")
     ok()
   end
 end

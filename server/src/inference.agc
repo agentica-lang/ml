@@ -69,6 +69,9 @@ struct Inference
   max_max_tokens: Int
   ## The sealed-plan code a request past the warmed tokens names (`Stepping.NOT_WARMED` for the scheduler).
   not_warmed: String
+  ## The text that closes an assistant turn before the turns of a continuation (the stop id never becomes a token, so a
+  ## stored answer has no end of its own); empty for a model whose template cannot continue a stored answer.
+  turn_end: String
   ## Whether the text of a `Failed` or of a `submit` error is a capacity refusal (a 503), not a failure of the request.
   capacity: Fn[String, Bool]
   apply: Fn[List[Turn], List[Tool], Result[String]]
