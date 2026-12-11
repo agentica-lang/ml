@@ -244,6 +244,12 @@ script writes `libtensor_ggml.a`: a linker script naming ggml's archives, plus
 the CUDA runtime, cuBLAS and the driver stub for the CUDA entry. `agentica.toml` links
 that one name, so one build table serves every entry, and `native/ggml.c` finds
 Vulkan and CUDA through ggml's backend registries at run time, so it has no `#ifdef`.
+
+Verified scope of the CUDA entry (ml#89): one RTX 4060 Laptop (sm_89, CUDA 13.4) — the ggml tests with
+`TENSOR_REQUIRE_CUDA=1`, and `transformers/tools/bench_qwen.agc <Qwen3-0.6B> cuda` generating end to end in
+the default mode (flash attention taken, F32 weights; about 6.1k tok/s of prompt and 80 tok/s of decode in
+three runs). No CI job builds the `cuda` entry yet (there is no GPU runner, and installing the toolkit in CI
+is not cheap), so that path rests on the local run; aarch64 and multi-GPU CUDA are unverified.
 The entry lives outside the checkout, in
 `${AGENTICA_ML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/agentica-ml}/ggml/<key>/`,
 and the key is the ggml commit, the action, a hash of the cmake flags, a

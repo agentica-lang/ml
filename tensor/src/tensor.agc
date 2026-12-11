@@ -164,10 +164,11 @@ end
 
 ## Chooses fp16 (`true`, the default) or F32 (`false`) `mul_mat` for every
 ## Vulkan device of the ggml backend in this process. ggml fixes the choice
-## at the process's first ggml call (a CPU one, or `available` of a Vulkan
+## at the process's first ggml call (a CPU one, or `available` of a ggml GPU
 ## device, included), so a different choice after that is an error:
 ## `vulkan_fp16(false)` goes first in a check that must be exact. On a build without Vulkan it changes nothing
-## for Vulkan products (on CUDA `false` skips flash attention, whose kernel rounds F32 inputs); without the ggml
+## for Vulkan products (on CUDA `false` skips flash attention, whose kernel rounds F32 inputs, so
+## `VULKAN_FP16=0` through `Load.vulkan_fp16_from_env` selects exact mode there too); without the ggml
 ## module it changes nothing either. fp16 is about 1.7 times faster for the products of a model and
 ## changes gradients by up to about 10 % at MLP sizes (`tensor/README.md`,
 ## "The ggml backend"), and it does not keep the ids of Hugging Face's

@@ -50,8 +50,8 @@
 #
 # The CUDA build needs a CUDA toolkit (`nvcc`, cuBLAS) in `$CUDA_HOME`
 # (default `/usr/local/cuda`); `CUDA_ARCHS` optionally pins
-# `CMAKE_CUDA_ARCHITECTURES` (e.g. `89` for an RTX 40xx). On aarch64 it works
-# like elsewhere; the Vulkan build is x86_64 only.
+# `CMAKE_CUDA_ARCHITECTURES` (e.g. `89` for an RTX 40xx). On aarch64 the same
+# flags apply (the CUDA build is unverified there); the Vulkan build is x86_64 only.
 #
 # It prints:
 #
@@ -264,7 +264,7 @@ libs="$(archive ggml) $(archive ggml-cpu) $(archive ggml-base)"
 if [ "$action" = vulkan ]; then
   libs="$libs $(archive ggml-vulkan) $vulkan_lib"
 elif [ "$action" = cuda ]; then
-  libs="$libs $(archive ggml-cuda)$cuda_libs"
+  libs="$libs $(archive ggml-cuda) $cuda_libs"
 fi
 printf '/* ggml for the tensor/ native module: tools/build-engine.sh %s */\nGROUP ( %s )\n' "$action" "$libs" > "$tmp/libtensor_ggml.a"
 

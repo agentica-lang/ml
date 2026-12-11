@@ -720,7 +720,7 @@ end
 - The ggml module is `[native.ggml]`, `optional = true`, built from
   `native/ggml.c` and `native/ggml_graph.c` against the pinned
   `third_party/ggml`, which `tools/build-engine.sh` builds CPU-only (CI), with
-  Vulkan or with CUDA (local), into a cache outside the checkout. The build table names one library, a linker script that script
+  Vulkan or with CUDA (local; no CI job builds that entry yet — verified on one RTX 4060, `README.md`), into a cache outside the checkout. The build table names one library, a linker script that script
   writes, so one table links every entry; the C layer finds Vulkan and CUDA devices
   through ggml's backend registries at run time.
   `Tensor.available(Backend.Ggml(device))` is `true` when the module is built

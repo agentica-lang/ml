@@ -1,18 +1,13 @@
 ## Helpers of the tests that write a file for ggml to read (not a test file itself).
 
+import Support from "support"
 import Tensor from "../src/tensor"
 
 ## The ggml devices of `wanted` that are there. With none, the ggml checks pass by asserting nothing, unless
 ## `TENSOR_REQUIRE_GGML` is set (CI sets it): then a missing module is an error.
 def devices(wanted: List[Tensor.Device]) -> Result[List[Tensor.Device]]
   found = wanted.select { |d: Tensor.Device| Tensor.available(Tensor.Backend.Ggml(d)) }
-  cuda_flag = System.env("TENSOR_REQUIRE_CUDA")
-  if cuda_flag.ok? and try cuda_flag != ""
-    if !Tensor.available(Tensor.Backend.Ggml(Tensor.Device.Cuda(0)))
-      return error("a CUDA device is required but not available (TENSOR_REQUIRE_CUDA is set)")
-    end
-  end
-
+  try Support.require_cuda()
   return ok(found) if !found.empty?
   flag = System.env("TENSOR_REQUIRE_GGML")
   return ok([]) if !flag.ok?
