@@ -144,7 +144,7 @@ def open(
   load(found.checkpoint, found.config, backend, weights, layers_on_device, compute: compute, experts: experts)
 end
 
-## The `layers_on_device` for `open` on a Vulkan device that fills the card: the most blocks whose layout, with the
+## The `layers_on_device` for `open` on a ggml GPU device (Vulkan or CUDA) that fills the card: the most blocks whose layout, with the
 ## KV cache of `context` tokens (`F32`) for each, fits the free memory of the device (`Tensor.device_memory`) less
 ## `reserve` bytes for the compute buffers, and not more than `max_device_bytes` when it is `some`. `none` on any other
 ## backend, where `layers_on_device` changes nothing. With `kv: Placement.Kv.Host` the cache is in host memory and counts
@@ -161,6 +161,7 @@ def layers_that_fit(
 ) -> Result[Optional[Int]]
   case backend
     Tensor.Backend.Ggml(Tensor.Device.Vulkan(_)) -> nil
+    Tensor.Backend.Ggml(Tensor.Device.Cuda(_)) -> nil
     _ -> return ok(none)
   end
 

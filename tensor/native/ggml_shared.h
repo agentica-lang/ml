@@ -55,7 +55,7 @@ struct ggml_TensorHandle_state {
   struct ggml_context *ctx;
   struct ggml_tensor *t;
   ggml_backend_buffer_t buffer;
-  bool vulkan;
+  bool gpu; /* on a Vulkan or CUDA device (not the CPU): buffer operations take the device lock, loads copy through the host */
   struct tg_storage *store; /* owns ctx and buffer; NULL for a handle that was never made */
 };
 
@@ -80,9 +80,8 @@ void tg_defer(struct deferred *d);
 
 an_term tg_error(an_env *env, const char *message);
 
-/* The backend of `device` (-1: CPU, i >= 0: Vulkan device i), opened once
-   for the process, or NULL with the reason in `why`. Call under the device
-   lock. */
+/* The backend of `device` (a code above), opened once for the process, or
+   NULL with the reason in `why`. Call under the device lock. */
 ggml_backend_t tg_backend(int64_t device, char *why, size_t len);
 
 /* Whether the process chose fp16 products on Vulkan (`ggml_vulkan_fp16`, true by default). */
@@ -103,6 +102,16 @@ bool tg_new_tensor(an_env *env, int64_t device, const int64_t ne[4], enum ggml_t
    `src` on the host, which then is not read back from its device. Call under
    the device lock. */
 const char *tg_copy(struct ggml_tensor *src, struct ggml_tensor *dst, const int32_t *mirror);
+
+/* Device codes crossing from Agentica (`src/ggml.agc`): -1 is the CPU, a
+   Vulkan device i is i (0...TG_VULKAN_MAX-1) and a CUDA device i is
+   TG_CUDA_BASE + i (0...TG_CUDA_MAX-1). A code's slot in the per-device
+   tables (`backends` in `ggml.c`, `devices` in `ggml_graph.c`) is code + 1,
+   so both tables have TG_SLOTS entries. */
+#define TG_VULKAN_MAX 8
+#define TG_CUDA_BASE TG_VULKAN_MAX
+#define TG_CUDA_MAX 8
+#define TG_SLOTS (1 + TG_VULKAN_MAX + TG_CUDA_MAX)
 
 /* A held graph of the cache (`ggml_graph.c`). */
 struct entry;

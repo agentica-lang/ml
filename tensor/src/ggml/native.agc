@@ -16,8 +16,10 @@
 ## agentica deps/native-gen/cli.agc src/ggml/native.agc --output native/ggml_native.h
 ## ```
 ##
-## A device crosses as an `Int`: `-1` is ggml's CPU backend and `i >= 0` the
-## Vulkan device `i`. A tensor is stored as F32, or as I32 when `int32` says
+## A device crosses as an `Int` code: `-1` is ggml's CPU backend, a Vulkan
+## device `i` is `i` (0-7) and a CUDA device `i` is `8 + i` (the code layout
+## is `TG_*` in `native/ggml_shared.h`, which `src/ggml.agc` owns). A tensor
+## is stored as F32, or as I32 when `int32` says
 ## so (`src/ggml.agc` picks it from the dtype). The calls may allocate, copy or
 ## compute on a device, so they run on the compute pool.
 
@@ -30,6 +32,10 @@ extern module "ggml"
   ## device (a software rasterizer): 0 when ggml was built without its Vulkan
   ## backend (`tools/build-engine.sh cpu`). It opens no device.
   compute def vulkan_devices() -> Int
+  ## How many CUDA devices this build of ggml sees: 0 when ggml was built
+  ## without its CUDA backend (`tools/build-engine.sh cpu` or `vulkan`). It
+  ## opens no device.
+  compute def cuda_devices() -> Int
   ## `[free, total]` bytes of the memory of `device` (`ggml_backend_dev_memory`): what its buffers can hold, the host's
   ## RAM for the CPU. It opens no backend; an unknown device is an error.
   compute def device_memory(device: Int) -> Result[List[Int]]

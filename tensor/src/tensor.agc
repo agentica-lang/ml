@@ -145,7 +145,7 @@ def xla_scratchpad(bytes: Int) -> Result[Int] = Xla.scratchpad(bytes)
 ## True when `backend` can run on this machine: `Reference` always can, `Torch`
 ## when the native libtorch module is built (`[native.torch] optional = true` in
 ## `agentica.toml`), `Ggml` when the native ggml module is built and, for
-## `Vulkan(i)`, ggml sees that device, `Xla(Cpu)` when the XLA plugin loads
+## `Vulkan(i)` or `Cuda(i)`, ggml sees that device, `Xla(Cpu)` when the XLA plugin loads
 ## (`tools/install_xla.agc`), `Xla(Neuron(i))` when the plugin of
 ## `AGENTICA_ML_NEURON_PLUGIN` loads and serves core `i`, or `Xla(Cuda(i))` when the plugin of
 ## `AGENTICA_ML_CUDA_PLUGIN` loads and serves GPU `i` (`xla_devices`). A caller that needs to work on both asks

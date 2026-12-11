@@ -76,6 +76,7 @@ All packages are released together at one version, each on its own tag, `<packag
 - The server's chat and Responses routes share their token-budget and context/admission policy (`server/src/completion.agc`): the default versus explicit budget, the exact context boundary, and the warmed clamp and refusal are one transport-neutral admission, with the wire validation, messages and statuses byte-identical.
 
 - **Breaking:** `Tensor.Device` has a new variant, `Cuda(Int)`, so an exhaustive `case` over it needs its arm (ml#249): `AGENTICA_ML_CUDA_PLUGIN` loads the official PJRT CUDA plugin in place of our CPU plugin and the devices are `Device.Cuda(i)`, one per GPU the plugin sees; a plugin that refuses the `cpu_device_count` client option is created without options.
+- The ggml backend runs on CUDA too (ml#89): `tools/build-engine.sh cuda` builds ggml with `GGML_CUDA=ON` (the toolkit in `CUDA_HOME`, `CUDA_ARCHS` pins the GPU architectures, NCCL off) into its own cache entry, and `Backend.Ggml(Device.Cuda(i))` is CUDA device `i`. Fixes from the CUDA spike (ml#248): a broadcast whose source is a view with a size-1 axis is copied with packed strides first (ggml-cuda's repeat read that axis's stride), half-weight `mul_mat`s ask `GGML_PREC_F32`, and flash attention is skipped on CUDA where exact F32 was chosen (`Tensor.vulkan_fp16(false)`); a composed attention still comes back about 1e-3 absolute off on CUDA, which the ggml tests state as their CUDA tolerance.
 
 ## [0.9.0] - 2026-12-04
 

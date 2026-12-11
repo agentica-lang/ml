@@ -9,6 +9,7 @@ import Tensor from "../src/tensor"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+CUDA = Tensor.Backend.Ggml(Tensor.Device.Cuda(0))
 Q5_0 = Tensor.FloatFormat.Q5_0
 
 struct Golden
@@ -23,7 +24,7 @@ private
 def golden() -> Result[Golden] = JSON.decode(try File.read_text("test/fixtures/q5_0.json"), Golden)
 
 def backends() -> List[Tensor.Backend]
-  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, Tensor.Backend.Xla(Tensor.xla_device())]
+  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, CUDA, Tensor.Backend.Xla(Tensor.xla_device())]
   all.select { |b: Tensor.Backend| Tensor.available(b) }
 end
 

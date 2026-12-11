@@ -236,7 +236,7 @@ static int64_t graph_run_count; /* every attempted graph execution on a device, 
 CC_LOCK_LEVEL(2) CC_NO_SYSCALL_UNDER() static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct entry *cache[MAX_ENTRIES];
 static int64_t compile_count = 0, tick = 0, pin_count = 0;
-static struct device_state devices[9]; /* under the device lock */
+static struct device_state devices[TG_SLOTS]; /* under the device lock, one per device code's slot */
 
 /* Points a leaf or an output at nothing and lets go of its memory, so no call's tensor stays reachable from it. */
 static void unbind(struct entry *e, struct port *port) {
@@ -308,8 +308,8 @@ static void destroy(struct entry *e) {
 
   int64_t i;
 
-  if (d >= 0 && d < 9 && devices[d].planned == e) devices[d].planned = NULL;
-  if (d >= 0 && d < 9 && devices[d].sched_planned == e) devices[d].sched_planned = NULL;
+  if (d >= 0 && d < TG_SLOTS && devices[d].planned == e) devices[d].planned = NULL;
+  if (d >= 0 && d < TG_SLOTS && devices[d].sched_planned == e) devices[d].sched_planned = NULL;
   drop_kept(e);
   for (i = 0; e->leaves != NULL && i < e->leaf_count; i++) {
     if (e->leaves[i].own != NULL) ggml_backend_buffer_free(e->leaves[i].own);
@@ -520,8 +520,24 @@ static struct ggml_tensor *full_of(struct entry *p, const struct gnode *n) {
   return ggml_repeat_4d(p->ctx, n->t, n->ne[0], n->ne[1], n->ne[2], n->ne[3]);
 }
 
+/* Whether `t`'s strides are the packed ones, every dimension's included.
+   `ggml_is_contiguous` does not check a size-1 dimension's stride, and a view can carry any stride there (a permute
+   that moved a size-1 axis): ggml-cuda's repeat and binary-broadcast kernels read that stride as if it were real and
+   answer wrong values (ml#248, `ggml_views_test` on CUDA), so a copy is made unless the strides are packed outright. */
+static bool packed_strides(const struct ggml_tensor *t) {
+  size_t nb = ggml_type_size(t->type);
+  int i;
+
+  if (t->nb[0] != nb) return false;
+  for (i = 1; i < GGML_MAX_DIMS; i++) {
+    nb *= (size_t)t->ne[i - 1];
+    if (t->nb[i] != nb) return false;
+  }
+  return true;
+}
+
 static struct ggml_tensor *contiguous(struct entry *p, struct ggml_tensor *t) {
-  return ggml_is_contiguous(t) ? t : ggml_cont(p->ctx, t);
+  return packed_strides(t) ? t : ggml_cont(p->ctx, t);
 }
 
 /* `t` as a tensor that starts at the beginning of its buffer: a view at an offset (a value of the fill store, a slice) is
@@ -801,8 +817,26 @@ static struct ggml_tensor *rows_of(struct entry *p, const struct gnode *n) {
   return t->nb[0] == ggml_type_size(t->type) ? t : ggml_cont(p->ctx, t);
 }
 
-static bool on_vulkan(const struct entry *p) {
-  return ggml_backend_dev_type(ggml_backend_get_device(p->backend)) != GGML_BACKEND_DEVICE_TYPE_CPU;
+/* The graph's device (`p->device`, a code of `ggml_shared.h`): a GPU one,
+   and which kind. The backend is that device's (`ggml_acquire`), so the
+   code says it without asking ggml. */
+static bool on_gpu(const struct entry *p) { return p->device >= 0; }
+
+static bool on_vulkan(const struct entry *p) { return on_gpu(p) && p->device < TG_CUDA_BASE; }
+
+static bool on_cuda(const struct entry *p) { return p->device >= TG_CUDA_BASE; }
+
+/* `ggml_mul_mat(weight, input)` with F32 accumulation asked of ggml-cuda when the weight is half: cuBLAS otherwise
+   computes in fp16 and a long reduction comes back about 1% off (ml#248, `ggml_half_test` on CUDA). On Vulkan the
+   fp16 choice is the process's (`ggml_vulkan_fp16`) and is left alone; quantized weights accumulate in F32 in their
+   own kernels, so they need no asking either. */
+static struct ggml_tensor *mul_mat_acc(struct entry *p, struct ggml_tensor *weight, struct ggml_tensor *input) {
+  struct ggml_tensor *t = ggml_mul_mat(p->ctx, weight, input);
+
+  if (on_cuda(p) && (weight->type == GGML_TYPE_F16 || weight->type == GGML_TYPE_BF16)) {
+    ggml_prec_set_acc(t, GGML_PREC_F32);
+  }
+  return t;
 }
 
 /* The mask as F16 for flash attention, once for every layer that reads it. The lowering lets flash attention take a
@@ -829,6 +863,10 @@ static struct ggml_tensor *flash(struct entry *p, const struct gnode *q, const s
   /* Vulkan multiplies in fp16 by default, and then the two products beat the F32 kernel of flash attention over
      many queries (3.07 s against 3.12 s for ten prompts of 128 tokens); one query is faster flash. */
   if (on_vulkan(p) && tg_fp16() && q->ne[1] > 1) return NULL;
+  /* ggml-cuda's flash kernel rounds F32 q, k and v through fp16 tensor cores (its prec tag is not read there), so
+     where the process chose exact F32 products the two mul_mat of `attention` give the exact answer instead
+     (ml#248: a causal attention of 70 queries on CUDA was 1.2e-4 off, past the exact tolerance). */
+  if (on_cuda(p) && !tg_fp16()) return NULL;
   bias = mask != NULL ? half_mask(p, mask) : NULL;
   out = ggml_flash_attn_ext(p->ctx, rows_of(p, q), rows_of(p, k), rows_of(p, v), bias, scale, 0.0f, 0.0f);
 
@@ -853,10 +891,10 @@ static struct ggml_tensor *attention(struct entry *p, const struct gnode *q, con
     keys = ggml_cast(p->ctx, keys, GGML_TYPE_F32);
     values = ggml_cast(p->ctx, values, GGML_TYPE_F32);
   }
-  scores = ggml_mul_mat(p->ctx, keys, operand(p, q)); /* [Sk, Sq, H, B] */
+  scores = mul_mat_acc(p, keys, operand(p, q)); /* [Sk, Sq, H, B] */
   weights = ggml_soft_max_ext(p->ctx, scores, mask != NULL ? dense(p, mask) : NULL, scale, 0.0f);
   rows = ggml_cont(p->ctx, ggml_permute(p->ctx, values, 1, 0, 2, 3)); /* [Sk, Dv, Hkv, B] */
-  return ggml_mul_mat(p->ctx, rows, weights); /* [Dv, Sq, H, B] */
+  return mul_mat_acc(p, rows, weights); /* [Dv, Sq, H, B] */
 }
 
 /* The double whose bits `ggml/lower.agc` sent as an int. */
@@ -942,8 +980,8 @@ static struct ggml_tensor *conv1d(struct entry *p, const struct gnode *input, co
   struct ggml_tensor *kernel = dense(p, weight);
   struct ggml_tensor *cols = ggml_im2col(p->ctx, kernel, dense(p, input), stride, 0, padding, 0, 1, 0, false, GGML_TYPE_F32);
   int64_t out_len = cols->ne[1], batch = cols->ne[2], out_channels = kernel->ne[2];
-  struct ggml_tensor *t = ggml_mul_mat(p->ctx, ggml_reshape_2d(p->ctx, cols, cols->ne[0], out_len * batch),
-                                       ggml_reshape_2d(p->ctx, kernel, kernel->ne[0] * kernel->ne[1], out_channels));
+  struct ggml_tensor *t = mul_mat_acc(p, ggml_reshape_2d(p->ctx, cols, cols->ne[0], out_len * batch),
+                                      ggml_reshape_2d(p->ctx, kernel, kernel->ne[0] * kernel->ne[1], out_channels));
 
   t = ggml_reshape_3d(p->ctx, t, out_len, batch, out_channels);
   if (batch > 1) t = ggml_cont(p->ctx, ggml_permute(p->ctx, t, 0, 2, 1, 3));
@@ -1126,7 +1164,7 @@ an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_
         weight = ggml_cont(p->ctx, ggml_transpose(p->ctx, dense(p, b)));
       }
       if (weight->type == GGML_TYPE_BF16) weight = ggml_cast(p->ctx, weight, GGML_TYPE_F32);
-      t = ggml_mul_mat(p->ctx, weight, operand(p, a));
+      t = mul_mat_acc(p, weight, operand(p, a));
       break;
     }
     case OP_TRANSPOSE:
@@ -1532,7 +1570,7 @@ an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_
         return tg_error(env, "batch_matmul takes [B..., m, k] and [B..., k, n]");
       }
       /* like matmul: a · b is mul_mat(bᵀ, a), per batch */
-      t = ggml_mul_mat(p->ctx, ggml_cont(p->ctx, ggml_permute(p->ctx, dense(p, b), 1, 0, 2, 3)), operand(p, a));
+      t = mul_mat_acc(p, ggml_cont(p->ctx, ggml_permute(p->ctx, dense(p, b), 1, 0, 2, 3)), operand(p, a));
       break;
     case OP_CONV1D:
       if (nints != 2 || ints[0] < 1 || ints[1] < 0) return tg_error(env, "conv1d takes a stride >= 1 and a padding >= 0");
@@ -1549,8 +1587,8 @@ an_term ggml_node(an_env *env, struct ggml_Lease_state *lease, int64_t op, ggml_
         return tg_error(env, "conv2d takes an input [B, C, H, W] and a weight [O, C / groups, KH, KW]");
       }
       /* ggml's direct kernel on the CPU works in 16 MiB (GGML_IM2COL_WORK_SIZE) and aborts when one patch of
-         KW * KH * C_in floats and its C_out answers do not fit. Vulkan has no such limit. */
-      if (!on_vulkan(p) && ((size_t)(b->ne[0] * b->ne[1] * b->ne[2] + b->ne[3] / ints[2]) * sizeof(float)) > 16u * 1024 * 1024) {
+         KW * KH * C_in floats and its C_out answers do not fit. A GPU backend has no such limit. */
+      if (!on_gpu(p) && ((size_t)(b->ne[0] * b->ne[1] * b->ne[2] + b->ne[3] / ints[2]) * sizeof(float)) > 16u * 1024 * 1024) {
         return tg_error(env, "conv2d on the ggml CPU backend needs (KW * KH * C_in per group + C_out per group) * 4 bytes to fit in 16 MiB");
       }
       if (!room(p, 6 * (size_t)ints[2])) return tg_error(env, "conv2d: the groups lower to more ggml tensors than the graph has room for");
@@ -1786,7 +1824,7 @@ an_term ggml_compile(an_env *env, struct ggml_Lease_state *lease, ggml_list_Int 
   return ggml_result_Void_ok(env, an_void(env));
 }
 
-/* Layers across a device and the CPU. A leaf in host memory under a graph of a Vulkan device (a weight or a KV cache
+/* Layers across a device and the CPU. A leaf in host memory under a graph of a GPU device (a weight or a KV cache
    that the loader put on the CPU) makes the graph "mixed": `place` gives every node a side, 0 the device and 1 the CPU,
    from where its operands are, and `compute_mixed` runs the graph through a scheduler over the two backends, which
    copies the activations where the sides meet. A graph whose leaves are all in device memory is never touched by any of
@@ -2047,7 +2085,7 @@ an_term ggml_bind(an_env *env, struct ggml_Lease_state *lease, int64_t slot, str
   leaf = &p->leaves[slot];
   if (ggml_nelements(t->t) != ggml_nelements(leaf->t)) return tg_error(env, "a bound tensor has another element count than its leaf");
   if (!ggml_backend_supports_buft(p->backend, ggml_backend_buffer_get_type(t->buffer)) &&
-      !(p->device >= 0 && !t->vulkan && ggml_backend_buffer_is_host(t->buffer))) {
+      !(p->device >= 0 && !t->gpu && ggml_backend_buffer_is_host(t->buffer))) {
     return tg_error(env, "a bound tensor lives on another device than its graph");
   }
   if (leaf->t->type != t->t->type && (leaf->t->type != GGML_TYPE_F32 || t->t->type != GGML_TYPE_I32)) {
@@ -2100,7 +2138,7 @@ an_term ggml_output_into(an_env *env, struct ggml_Lease_state *lease, int64_t ou
   }
   tg_lock_device();
   why = place(p);
-  if (why == NULL && ggml_backend_buffer_is_host(t->buffer) && !t->vulkan && p->device >= 0) {
+  if (why == NULL && ggml_backend_buffer_is_host(t->buffer) && !t->gpu && p->device >= 0) {
     /* a tensor on the CPU is the output of a node that runs there */
     if (!p->mixed || p->outs[output].writer == NULL || side_get(p, p->outs[output].writer) != CPU_SIDE) {
       why = "an output tensor lives on another device than its graph";
@@ -2178,7 +2216,7 @@ an_term ggml_pin(an_env *env, struct ggml_Lease_state *lease) {
   return ggml_result_Pin_ok(env, term);
 }
 
-an_term ggml_on_cpu(an_env *env, struct ggml_TensorHandle_state *t) { return an_bool(env, !t->vulkan); }
+an_term ggml_on_cpu(an_env *env, struct ggml_TensorHandle_state *t) { return an_bool(env, !t->gpu); }
 
 /* A pin that holds nothing has id 0, which keeps nothing. */
 an_term ggml_pin_id(an_env *env, struct ggml_Pin_state *pin) { return an_int(env, pin->id); }

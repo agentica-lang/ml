@@ -152,6 +152,11 @@ an_term ggml_result_Pin_ok(an_env *env, an_term value);
    backend (`tools/build-engine.sh cpu`). It opens no device. */
 an_term ggml_vulkan_devices(an_env *env);
 
+/* How many CUDA devices this build of ggml sees: 0 when ggml was built
+   without its CUDA backend (`tools/build-engine.sh cpu` or `vulkan`). It
+   opens no device. */
+an_term ggml_cuda_devices(an_env *env);
+
 /* `[free, total]` bytes of the memory of `device` (`ggml_backend_dev_memory`): what its buffers can hold, the host's
    RAM for the CPU. It opens no backend; an unknown device is an error. */
 an_term ggml_device_memory(an_env *env, int64_t device);
@@ -526,6 +531,12 @@ static an_term ggml_native_vulkan_devices(an_env *env, int argc, const an_term *
   return ggml_vulkan_devices(env);
 }
 
+static an_term ggml_native_cuda_devices(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  (void)argv;
+  return ggml_cuda_devices(env);
+}
+
 static an_term ggml_native_device_memory(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   int64_t a0;
@@ -888,6 +899,7 @@ static an_term ggml_native_vulkan_fp16(an_env *env, int argc, const an_term *arg
 
 static const an_function ggml_native_functions[] = {
   {"vulkan_devices", "() -> Int", ggml_native_vulkan_devices, AN_DIRTY},
+  {"cuda_devices", "() -> Int", ggml_native_cuda_devices, AN_DIRTY},
   {"device_memory", "(Int) -> Result[List[Int]]", ggml_native_device_memory, AN_DIRTY},
   {"upload", "(Int, List[Int], List[Float], Bool) -> Result[TensorHandle]", ggml_native_upload, AN_DIRTY},
   {"load", "(Int, String, Int, List[Int], Int, Int) -> Result[TensorHandle]", ggml_native_load, AN_DIRTY},
@@ -930,5 +942,5 @@ static const an_function ggml_native_functions[] = {
     {"Lease", sizeof(struct ggml_Lease_state), GGML_Lease_FREE}, \
     {"Pin", sizeof(struct ggml_Pin_state), GGML_Pin_FREE}, \
   }; \
-  AN_MODULE_TABLES("ggml", ggml_native_functions, 33, NULL, 0, ggml_native_resources, 3, LOAD)
+  AN_MODULE_TABLES("ggml", ggml_native_functions, 34, NULL, 0, ggml_native_resources, 3, LOAD)
 #endif

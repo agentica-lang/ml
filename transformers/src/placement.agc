@@ -71,11 +71,13 @@ def placement(backend: Tensor.Backend, blocks: Int, layers_on_device: Optional[I
   )
 end
 
-## The backend of block `i`: the CPU from block `layers_on_device` on when the model is on a Vulkan device.
+## The backend of block `i`: the CPU from block `layers_on_device` on when the model is on a ggml GPU device
+## (Vulkan or CUDA).
 def layer_backend(backend: Tensor.Backend, i: Int, layers_on_device: Optional[Int]) -> Tensor.Backend
   return backend if layers_on_device.none? or i < layers_on_device.unwrap!
   case backend
     Tensor.Backend.Ggml(Tensor.Device.Vulkan(_)) -> Tensor.Backend.Ggml(Tensor.Device.Cpu)
+    Tensor.Backend.Ggml(Tensor.Device.Cuda(_)) -> Tensor.Backend.Ggml(Tensor.Device.Cpu)
     _ -> backend
   end
 end
@@ -252,10 +254,10 @@ def names(root: String, blocks: Int, tied_head: Bool) -> Names
 end
 
 ## What the host holds of a load of `names` on `backend` under `weights`, as `[shared, experts]` bytes, or `none` when it is
-## not counted. Counted: on the ggml CPU backend every weight (`resident`), the experts apart; on a ggml Vulkan device what
-## `layers_on_device` leaves on the CPU (the blocks from the `n`th on, the table and the head where `placement` puts them
-## there) plus the largest tensor, which the host holds while it is copied over. Not counted yet (ml#657): any other ggml
-## device, and XLA, Torch and the reference, so no floor applies to them; the weights of the CPU ones are in host memory
+## not counted. Counted: on the ggml CPU backend every weight (`resident`), the experts apart; on a ggml GPU device
+## (Vulkan or CUDA) what `layers_on_device` leaves on the CPU (the blocks from the `n`th on, the table and the head
+## where `placement` puts them there) plus the largest tensor, which the host holds while it is copied over. Not
+## counted yet (ml#657): any other backend, so no floor applies to it; the weights of the CPU ones are in host memory
 ## too, but an unmeasured count could refuse a load that works.
 def host_bytes(
   c: Hub.Checkpoint,
@@ -268,7 +270,8 @@ def host_bytes(
     Tensor.Backend.Ggml(Tensor.Device.Cpu) ->
       experts = try expert_bytes(c, names, weights)
       ok(some([resident(try footprint_of(c, names, weights)) - experts, experts]))
-    Tensor.Backend.Ggml(Tensor.Device.Vulkan(_)) ->
+    _ ->
+      return ok(none) if !ggml_gpu?(backend)
       fp = try footprint_of(c, names, weights)
       side = placement(backend, names.blocks, layers_on_device)
       held = try largest(c, names, weights)
@@ -291,7 +294,6 @@ def host_bytes(
       end
 
       ok(some([held, 0]))
-    _ -> ok(none)
   end
 end
 
@@ -400,15 +402,28 @@ def kv_of(host: Bool) -> Kv
   Kv.Device
 end
 
-## The backend a cache tensor made on `backend` is kept on under `kv`: `Host` moves a tensor of a Vulkan device to the
-## CPU; any other tensor stays where it is.
+## The backend a cache tensor made on `backend` is kept on under `kv`: `Host` moves a tensor of a ggml GPU device
+## (Vulkan or CUDA) to the CPU; any other tensor stays where it is.
 def cache_backend(kv: Kv, backend: Tensor.Backend) -> Tensor.Backend
   case kv
     Kv.Device -> backend
     Kv.Host ->
       case backend
         Tensor.Backend.Ggml(Tensor.Device.Vulkan(_)) -> Tensor.Backend.Ggml(Tensor.Device.Cpu)
+        Tensor.Backend.Ggml(Tensor.Device.Cuda(_)) -> Tensor.Backend.Ggml(Tensor.Device.Cpu)
         _ -> backend
       end
+  end
+end
+
+private
+
+## True when `backend` is a ggml GPU device (Vulkan or CUDA): the ones whose blocks `layers_on_device` can leave
+## on the CPU, and whose host side `host_bytes` counts.
+def ggml_gpu?(backend: Tensor.Backend) -> Bool
+  case backend
+    Tensor.Backend.Ggml(Tensor.Device.Vulkan(_)) -> true
+    Tensor.Backend.Ggml(Tensor.Device.Cuda(_)) -> true
+    _ -> false
   end
 end

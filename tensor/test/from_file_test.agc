@@ -13,6 +13,7 @@ import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+CUDA = Tensor.Backend.Ggml(Tensor.Device.Cuda(0))
 
 ## Three padding bytes, then 3 F32 (1.5, -2.25, 0.0) at 3, 5 F16 (1.0, -2.0,
 ## 0.5, the smallest subnormal, 65504.0) at 15, and 3 BF16 (1.0, -3.0, 0.5) at 25.
@@ -23,7 +24,7 @@ BYTES = [
 private
 
 def backends() -> List[Tensor.Backend]
-  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, Tensor.Backend.Xla(Tensor.xla_device())]
+  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, CUDA, Tensor.Backend.Xla(Tensor.xla_device())]
   all.select { |b: Tensor.Backend| Tensor.available(b) }
 end
 

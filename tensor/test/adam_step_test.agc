@@ -7,6 +7,7 @@ import S from "support"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+CUDA = Tensor.Backend.Ggml(Tensor.Device.Cuda(0))
 
 WEIGHT = [0.5, -0.25, 1.0, 2.0, 0.0, -1.5]
 GRAD = [0.1, -0.2, 0.3, 0.0, 0.05, -0.4]
@@ -28,10 +29,22 @@ private
 ## one the Vulkan cases below do not run and pass; with `TENSOR_REQUIRE_VULKAN` set a missing device is an error).
 def ggml_backends() -> Result[List[Tensor.Backend]]
   return ok([]) if !try S.ggml_present()
-  return ok([CPU, VULKAN]) if Tensor.available(VULKAN)
+  out = [CPU]
+  vulkan_there = Tensor.available(VULKAN)
+  if vulkan_there
+    out = out.push(VULKAN)
+  end
+
+  if Tensor.available(CUDA)
+    out = out.push(CUDA)
+  end
+
   flag = System.env("TENSOR_REQUIRE_VULKAN")
-  return error("a Vulkan device is required (TENSOR_REQUIRE_VULKAN is set)") if flag.ok? and try flag != ""
-  ok([CPU])
+  if flag.ok? and try flag != "" and !vulkan_there
+    return error("a Vulkan device is required (TENSOR_REQUIRE_VULKAN is set)")
+  end
+
+  ok(out)
 end
 
 def tensors(backend: Tensor.Backend, dtype: Tensor.Dtype) -> Result[List[Tensor.Tensor]]

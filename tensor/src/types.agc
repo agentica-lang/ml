@@ -67,7 +67,7 @@ end
 ## (ggml's numbering), the NeuronCore of that index among the ones
 ## `NEURON_RT_VISIBLE_CORES` shows (XLA through Neuron's plugin only), or the
 ## CUDA GPU of that index among the ones the CUDA plugin sees (XLA through
-## that plugin only, ml#249).
+## that plugin, ml#249) or ggml's CUDA backend sees (ggml, ml#89).
 ## `Reference` and `Torch` serve `Cpu` only. `Group` is several XLA devices
 ## that one program runs over, split by XLA's SPMD partitioner (ml#250): a
 ## tensor made there is whole on each, and a split one (`Tensor.split_over`)
@@ -438,18 +438,20 @@ def ggml_cpu?(backend: Backend) -> Bool
   end
 end
 
-## True when a graph on the backend `lead` may read tensors that live on `b`: its own backend, or, on a Vulkan device,
-## the ggml CPU (the layers of a model that the device hands to the CPU, with their weights and caches in host memory).
+## True when a graph on the backend `lead` may read tensors that live on `b`: its own backend, or, on a ggml GPU
+## device (Vulkan or CUDA), the ggml CPU (the layers of a model that the device hands to the CPU, with their weights
+## and caches in host memory).
 def reads?(lead: Backend, b: Backend) -> Bool
   return true if b == lead
   case lead
     Backend.Ggml(Device.Vulkan(_)) -> ggml_cpu?(b)
+    Backend.Ggml(Device.Cuda(_)) -> ggml_cpu?(b)
     _ -> false
   end
 end
 
-## The backend a graph over tensors on `backends` (at least one) runs on: the one they all share, or the Vulkan device
-## when the others are the ggml CPU (`reads?`); an error naming the first that does not fit.
+## The backend a graph over tensors on `backends` (at least one) runs on: the one they all share, or the ggml GPU
+## device when the others are the ggml CPU (`reads?`); an error naming the first that does not fit.
 def shared_backend(backends: List[Backend]) -> Result[Backend]
   lead = backends[0]
   for b in backends

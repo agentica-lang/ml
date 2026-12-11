@@ -13,14 +13,23 @@ import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+CUDA = Tensor.Backend.Ggml(Tensor.Device.Cuda(0))
 REF = Tensor.Backend.Reference
 
 private
 
 def engines() -> Result[List[Tensor.Backend]]
   return ok([]) if !try Support.ggml_present()
-  return ok([CPU, VULKAN]) if Tensor.available(VULKAN)
-  ok([CPU])
+  out = [CPU]
+  if Tensor.available(VULKAN)
+    out = out.push(VULKAN)
+  end
+
+  if Tensor.available(CUDA)
+    out = out.push(CUDA)
+  end
+
+  ok(out)
 end
 
 def agree(
@@ -51,8 +60,21 @@ def agree_end(
   want = try Support.floats_of(try Trace.eval(args, f))
   got = try Support.floats_of(try Trace.eval(moved, f))
   try Test.eq(got.size, want.size)
+  # ggml-cuda's attention rounds through tensor cores even in exact F32 mode (the products of a composed
+  # attention come back ~1e-3 absolute off, ml#248); every other backend here is exact at 1e-4 relative.
+  # The CUDA bound is absolute because the error does not shrink with the result (a weighted sum that
+  # cancels still carries the rounding of its terms).
+  abs_tol = 0.00001
+  tol = 0.0001
+  case backend
+    Tensor.Backend.Ggml(Tensor.Device.Cuda(_)) ->
+      abs_tol = 0.001
+      tol = 0.002
+    _ -> nil
+  end
+
   for i in 0...want.size
-    if (got[i] - want[i]).abs > 0.00001 + 0.0001 * want[i].abs
+    if (got[i] - want[i]).abs > abs_tol + tol * want[i].abs
       return error("#{what} on #{backend}: value #{i} is #{got[i]}, expected #{want[i]}")
     end
   end

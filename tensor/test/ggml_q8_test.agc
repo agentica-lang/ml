@@ -15,6 +15,7 @@ import Trace from "../src/trace"
 
 CPU = Tensor.Device.Cpu
 VULKAN = Tensor.Device.Vulkan(0)
+CUDA = Tensor.Device.Cuda(0)
 Q8_0 = Tensor.FloatFormat.Q8_0
 ROWS = 4
 COLS = 64
@@ -30,7 +31,7 @@ VALUES = [0.5, 0.25, 1.0, -0.75, 0.0625, 0.125, 0.00390625, 0.03125]
 
 private
 
-def devices() -> Result[List[Tensor.Device]] = Files.devices([CPU, VULKAN])
+def devices() -> Result[List[Tensor.Device]] = Files.devices([CPU, VULKAN, CUDA])
 
 def with_file(data: Bytes, body: Fn[String, Result[Void]]) -> Result[Void] = Files.with_file("q8", data, body)
 
