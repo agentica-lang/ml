@@ -9,7 +9,6 @@ import Trace from "pkg/tensor/trace"
 
 REF = Tensor.Backend.Reference
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
-TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 
 ## `t` as a `Trace` constant of `dtype`: the weights of a layer that is
 ## traced, not differentiated.
@@ -196,13 +195,6 @@ def ggml_present() -> Result[Bool]
   flag = System.env("TENSOR_REQUIRE_GGML")
   return ok(false) if !flag.ok? or try flag == ""
   error("ggml required but not built (TENSOR_REQUIRE_GGML is set)")
-end
-
-## Ok when libtorch is not built, unless `TENSOR_REQUIRE_TORCH` is set (the torch job of CI): then an error, never a pass.
-def torch_missing() -> Result[Void]
-  flag = System.env("TENSOR_REQUIRE_TORCH")
-  return ok() if !flag.ok? or try flag == ""
-  error("libtorch required but not built (TENSOR_REQUIRE_TORCH is set)")
 end
 
 def f32(data: List[Float], shape: List[Int], backend: Tensor.Backend = REF) -> Result[Tensor.Tensor]

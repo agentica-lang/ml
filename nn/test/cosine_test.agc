@@ -110,7 +110,7 @@ def native() -> Result[List[Tensor.Backend]]
     return error("ggml required but not built (TENSOR_REQUIRE_GGML is set)") if flag.ok? and try flag != ""
   end
 
-  ok([S.TORCH, CPU, VULKAN].select { |b: Tensor.Backend| Tensor.available(b) })
+  ok([CPU, VULKAN].select { |b: Tensor.Backend| Tensor.available(b) })
 end
 
 def test_the_traced_cosine_runs_on_libtorch_and_ggml() -> Result[Void]

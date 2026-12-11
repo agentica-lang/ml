@@ -8,7 +8,6 @@ import Shards from "../src/shard"
 import Tensor from "pkg/tensor/tensor"
 
 REF = Tensor.Backend.Reference
-TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 GGML = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
 XLA = Tensor.Backend.Xla(Tensor.Device.Cpu)
@@ -16,7 +15,7 @@ XLA = Tensor.Backend.Xla(Tensor.Device.Cpu)
 ## The backends of this machine that read a float range from the file in C.
 def native() -> Result[List[Tensor.Backend]]
   try Tensor.vulkan_fp16(false)
-  ok([TORCH, GGML, VULKAN].select { |b: Tensor.Backend| Tensor.available(b) })
+  ok([GGML, VULKAN].select { |b: Tensor.Backend| Tensor.available(b) })
 end
 
 ## The ggml backends of this machine: none when ggml is not built, an error when it is required

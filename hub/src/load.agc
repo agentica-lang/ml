@@ -517,8 +517,7 @@ def checked(weights: Tensor.Dtype, backend: Tensor.Backend) -> Result[Bool]
       case backend
         Tensor.Backend.Xla(_) -> ok(true)
         Tensor.Backend.Ggml(_) -> ok(true)
-        Tensor.Backend.Torch(_) -> ok(true)
-        _ -> error("weights: BF16 needs the ggml, Torch or XLA backend")
+        _ -> error("weights: BF16 needs the ggml or XLA backend")
       end
 
     Tensor.Dtype.Q8_0 ->
