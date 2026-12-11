@@ -3,7 +3,7 @@
 ## steps after it. Prints `RESULT load_ms prompt_tokens_per_s decode_tokens_per_s`, and on the CPU `THREADS n` first (the
 ## threads of the ggml CPU backend: `TENSOR_THREADS`, else the physical cores). Run from `transformers/`:
 ##
-##   agentica tools/bench_qwen.agc MODEL_DIR [cpu|vulkan|xla]
+##   agentica tools/bench_qwen.agc MODEL_DIR [cpu|vulkan|cuda|xla]
 ##
 ## `xla` runs on `Backend.Xla` with the plugin of the cache, or on a NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`.
 ## `BATCH=n` (n > 1) decodes `n` rows together with `Generate.step_batch` (prompts that differ in their last id), and
@@ -14,7 +14,7 @@
 ## stays on the device as the next step's input (`Generate.step_held`, ml#493), greedy or with `SAMPLE=1`. `WEIGHTS=f16` (or `bf16`) loads the big matrices as half weights
 ## (off by default) and `VULKAN_FP16=0` makes Vulkan multiply in exact `float32` (fp16 is the default).
 ## `AGENTICA_ML_KV=host` keeps the KV cache in host memory (`Placement.Kv.Host`). `AGENTICA_ML_MAX_DEVICE_BYTES=n` puts
-## on a Vulkan device the most blocks that fit `n` bytes of it (`Qwen3.layers_that_fit`, printed as `LAYERS`), and it
+## on a ggml GPU device (Vulkan or CUDA) the most blocks that fit `n` bytes of it (`Qwen3.layers_that_fit`, printed as `LAYERS`), and it
 ## excludes `AGENTICA_ML_LAYERS_ON_DEVICE`.
 
 import Generate from "../src/generate"
@@ -32,13 +32,17 @@ NEW = 64
 def main() -> Void
   args = System.args
   if args.size < 1
-    puts("usage: bench_qwen.agc MODEL_DIR [cpu|vulkan|xla]")
+    puts("usage: bench_qwen.agc MODEL_DIR [cpu|vulkan|cuda|xla]")
     System.exit(2)
   end
 
   device = Tensor.Device.Cpu
   if args.size > 1 and args[1] == "vulkan"
     device = Tensor.Device.Vulkan(0)
+  end
+
+  if args.size > 1 and args[1] == "cuda"
+    device = Tensor.Device.Cuda(0)
   end
 
   backend = Tensor.Backend.Ggml(device)

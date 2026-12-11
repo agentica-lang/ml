@@ -1,5 +1,5 @@
 ## The ggml backend of `tensor/`: tensors on ggml's CPU backend or on a Vulkan
-## device, called from the `Backend.Ggml(device)` arms of `tensor.agc`
+## or CUDA device, called from the `Backend.Ggml(device)` arms of `tensor.agc`
 ## (`tensor/DESIGN.md` §2, §7, §8). It lives inside `tensor/` for the reason
 ## `src/torch.agc` does: `Handle.Ggml` names the resource of `ggml/native.agc`.
 ##
@@ -23,14 +23,14 @@ import GgmlRaw from "ggml/native"
 import Types from "types"
 
 ## True when `device` can hold ggml tensors here: the module is built and, for
-## `Vulkan(i)`, ggml sees a Vulkan device `i`. Opens no device.
+## `Vulkan(i)` or `Cuda(i)`, ggml sees a device `i` of that kind. Opens no device.
 def available(device: Types.Device) -> Bool
   return false if !Native.load("ggml").ok?
   case device
     Types.Device.Cpu -> true
-    Types.Device.Vulkan(i) -> i >= 0 and i < GgmlRaw.vulkan_devices()
+    Types.Device.Vulkan(i) -> i >= 0 and i < GPU_DEVICES_MAX and i < GgmlRaw.vulkan_devices()
     Types.Device.Neuron(_) -> false
-    Types.Device.Cuda(_) -> false
+    Types.Device.Cuda(i) -> i >= 0 and i < GPU_DEVICES_MAX and i < GgmlRaw.cuda_devices()
     Types.Device.Group(_) -> false
   end
 end
@@ -197,8 +197,8 @@ def append_file(t: Types.Tensor, path: String) -> Result[Void]
   GgmlRaw.append_file(try handle_of(t), path)
 end
 
-## `t` copied to `device`: between ggml's CPU and a Vulkan device, or between
-## two Vulkan devices.
+## `t` copied to `device`: between ggml's CPU and a GPU device, or between
+## two GPU devices (of either kind).
 def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
   code = try code_of(device, "to_device")
   h = try handle_of(t)
@@ -249,17 +249,26 @@ def convert_file(
 end
 
 ## The device's code for the native calls: `-1` for `Cpu`, the index for
-## `Vulkan`; the module must be loaded.
+## `Vulkan`, `8 + i` for `Cuda(i)` (the layout of `native/ggml_shared.h`);
+## the module must be loaded.
 def code_of(device: Types.Device, op: String) -> Result[Int]
   _ = try usable(op)
   case device
     Types.Device.Cpu -> ok(-1)
     Types.Device.Vulkan(i) ->
-      return error("#{op}: a Vulkan device index is >= 0, got #{i}") if i < 0
+      if i < 0 or i > GPU_DEVICES_MAX - 1
+        return error("#{op}: a Vulkan device index is 0...#{GPU_DEVICES_MAX - 1}, got #{i}")
+      end
+
       ok(i)
-    Types.Device.Neuron(i) -> error("#{op}: ggml runs on Cpu or Vulkan, got Neuron(#{i})")
-    Types.Device.Cuda(i) -> error("#{op}: ggml runs on Cpu or Vulkan, got Cuda(#{i})")
-    Types.Device.Group(_) -> error("#{op}: ggml runs on Cpu or Vulkan, got #{Types.device_name(device)}")
+    Types.Device.Neuron(i) -> error("#{op}: ggml runs on Cpu, Vulkan or Cuda, got Neuron(#{i})")
+    Types.Device.Cuda(i) ->
+      if i < 0 or i > GPU_DEVICES_MAX - 1
+        return error("#{op}: a CUDA device index is 0...#{GPU_DEVICES_MAX - 1}, got #{i}")
+      end
+
+      ok(CUDA_CODE_BASE + i)
+    Types.Device.Group(_) -> error("#{op}: ggml runs on Cpu, Vulkan or Cuda, got #{Types.device_name(device)}")
   end
 end
 
@@ -277,6 +286,12 @@ def tensor_of(device: Types.Device, shape: List[Int], dtype: Types.Dtype, h: Ggm
 end
 
 private
+
+## The per-kind device index bound and the CUDA code base of `native/ggml_shared.h` (`TG_VULKAN_MAX` and
+## `TG_CUDA_BASE`): Vulkan codes are 0...7 and CUDA codes are that base plus 0...7, so the two kinds can
+## never alias each other's codes.
+GPU_DEVICES_MAX = 8
+CUDA_CODE_BASE = 8
 
 def upload(
   device: Types.Device,
@@ -308,7 +323,7 @@ def made(
 end
 
 ## The module is loaded, the dtype and rank fit ggml, and the device's code
-## for the native calls: `-1` for `Cpu`, the index for `Vulkan`.
+## for the native calls (`code_of`).
 def ready(device: Types.Device, shape: List[Int], dtype: Types.Dtype, op: String) -> Result[Int]
   _ = try usable(op)
   _ = try storable(dtype, op)

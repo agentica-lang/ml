@@ -9,6 +9,7 @@ import Trace from "../src/trace"
 
 CPU = Tensor.Device.Cpu
 VULKAN = Tensor.Device.Vulkan(0)
+CUDA = Tensor.Device.Cuda(0)
 TOL = 0.000004
 STEP = 0.00048828125
 SCALE_STEP = 0.00048828125
@@ -77,7 +78,7 @@ def exps_kinds() -> Result[List[Kind]]
   ])
 end
 
-def devices() -> Result[List[Tensor.Device]] = Files.devices([CPU, VULKAN])
+def devices() -> Result[List[Tensor.Device]] = Files.devices([CPU, VULKAN, CUDA])
 
 def file_of(b: Block) -> Result[Bytes]
   ok(Bytes.concat([Bytes.from_list([9, 9, 9]).unwrap!, try OpenSSL.Digest.hexdecode(b.hex)]))

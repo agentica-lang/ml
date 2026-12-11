@@ -14,6 +14,7 @@ import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+CUDA = Tensor.Backend.Ggml(Tensor.Device.Cuda(0))
 REF = Tensor.Backend.Reference
 ## The largest gap allowed, relative to the largest reference value of a tensor.
 TOL = 0.000001
@@ -29,6 +30,10 @@ def present(backend: Tensor.Backend) -> Result[Bool]
   name = "TENSOR_REQUIRE_VULKAN"
   if backend == CPU
     name = "TENSOR_REQUIRE_GGML"
+  end
+
+  if backend == CUDA
+    name = "TENSOR_REQUIRE_CUDA"
   end
 
   flag = System.env(name)
@@ -356,7 +361,7 @@ end
 def test_joins_and_whisper_ops_match_the_reference() -> Result[Void]
   return ok() if !try present(CPU)
 
-  for backend in [CPU, VULKAN]
+  for backend in [CPU, VULKAN, CUDA]
     next if !Tensor.available(backend)
     try forward_parity(backend, [[2, 3, 4], [2, 3, 4]], &joins)
     try forward_parity(backend, [[3, 8], [4, 3, 3], [6, 8], [4, 6], [5, 5], [1, 5, 4]], &whisper_ops)
@@ -699,7 +704,7 @@ end
 
 ## The cap of one graph: `MAX_OUTPUTS` of `ggml_graph.c`.
 def test_a_graph_returns_512_outputs_and_refuses_one_more() -> Result[Void]
-  for backend in [CPU, VULKAN]
+  for backend in [CPU, VULKAN, CUDA]
     next if !try present(backend)
     x = try floats([1.0, -2.0], [2], backend)
     outs = try Trace.eval_many([x], shifted(512))
@@ -715,14 +720,21 @@ end
 ## `gelu` (`gelu_tanh_approx`), forward and backward, matches the reference on CPU and Vulkan.
 def test_gelu_tanh_approx_matches_the_reference() -> Result[Void]
   points = [-10.0, -3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 3.0, 10.0]
-  for backend in [CPU, VULKAN]
+  for backend in [CPU, VULKAN, CUDA]
     next if !try present(backend)
+    # ggml-cuda is built with -use_fast_math: its tanh is the fast approximation, ~3e-6 off here.
+    tol = TOL
+    case backend
+      Tensor.Backend.Ggml(Tensor.Device.Cuda(_)) -> tol = 0.00001
+      _ -> nil
+    end
+
     p_ref = try floats(points, [9], REF)
     p_dev = try floats(points, [9], backend)
     y_ref = try Trace.eval([p_ref], ->(a: List[Tensor.Tensor]) { Tensor.gelu(a[0]) })
     y_dev = try Trace.eval([p_dev], ->(a: List[Tensor.Tensor]) { Tensor.gelu(a[0]) })
     g_pts = try gap(y_dev, y_ref)
-    return error("gelu points gap #{g_pts} is above #{TOL}") if g_pts > TOL
+    return error("gelu points gap #{g_pts} is above #{tol}") if g_pts > tol
 
     for shape in [[6], [2, 3], [2, 2, 3]]
       try forward_parity(backend, [shape], ->(a: List[Tensor.Tensor]) { ok([try Tensor.gelu(a[0])]) })
@@ -733,7 +745,7 @@ def test_gelu_tanh_approx_matches_the_reference() -> Result[Void]
       g_ref = try Trace.grad([x_ref]) do |xs| Tensor.sum(try Tensor.gelu(xs[0])) end
       g_dev = try Trace.grad([x_dev]) do |xs| Tensor.sum(try Tensor.gelu(xs[0])) end
       g = try gap(g_dev[0], g_ref[0])
-      return error("gelu grad #{shape}: gap #{g} is above #{TOL}") if g > TOL
+      return error("gelu grad #{shape}: gap #{g} is above #{tol}") if g > tol
     end
   end
 

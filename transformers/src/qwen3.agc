@@ -114,8 +114,8 @@ end
 ## the `model.safetensors.index.json` of a sharded one), or in the `.gguf` file
 ## `dir` names, whose key-values give the config.
 ## `layers_on_device: n` loads the weights of the blocks from the `n`th on on the CPU (`Ggml(Cpu)`), and a step runs
-## those blocks there, with their KV cache in host memory (`kv_decoder.agc`); the first `n` blocks stay on the Vulkan
-## device. With `n` below the number of blocks the embedding table is on the CPU, as in llama.cpp's `-ngl`, and the head
+## those blocks there, with their KV cache in host memory (`kv_decoder.agc`); the first `n` blocks stay on the ggml GPU
+## device (Vulkan or CUDA). With `n` below the number of blocks the embedding table is on the CPU, as in llama.cpp's `-ngl`, and the head
 ## and the final norm are on the device (a tied head is a second copy of the table there) so that the CPU does not do
 ## the product with the vocabulary and the card is idle less; with `n` of 0 they are on the CPU too. `none` keeps every
 ## block, the table and the head on the device, and on any other backend, or with an `n` of the number of blocks or
@@ -144,7 +144,7 @@ def open(
   load(found.checkpoint, found.config, backend, weights, layers_on_device, compute: compute, experts: experts)
 end
 
-## The `layers_on_device` for `open` on a Vulkan device that fills the card: the most blocks whose layout, with the
+## The `layers_on_device` for `open` on a ggml GPU device (Vulkan or CUDA) that fills the card: the most blocks whose layout, with the
 ## KV cache of `context` tokens (`F32`) for each, fits the free memory of the device (`Tensor.device_memory`) less
 ## `reserve` bytes for the compute buffers, and not more than `max_device_bytes` when it is `some`. `none` on any other
 ## backend, where `layers_on_device` changes nothing. With `kv: Placement.Kv.Host` the cache is in host memory and counts
@@ -161,6 +161,7 @@ def layers_that_fit(
 ) -> Result[Optional[Int]]
   case backend
     Tensor.Backend.Ggml(Tensor.Device.Vulkan(_)) -> nil
+    Tensor.Backend.Ggml(Tensor.Device.Cuda(_)) -> nil
     _ -> return ok(none)
   end
 

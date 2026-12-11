@@ -8,6 +8,7 @@ import Trace from "../src/trace"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
+CUDA = Tensor.Backend.Ggml(Tensor.Device.Cuda(0))
 REF = Tensor.Backend.Reference
 
 private
@@ -16,8 +17,16 @@ private
 ## `TENSOR_REQUIRE_GGML` unset, none.
 def engines() -> Result[List[Tensor.Backend]]
   return ok([]) if !try Support.ggml_present()
-  return ok([CPU, VULKAN]) if Tensor.available(VULKAN)
-  ok([CPU])
+  out = [CPU]
+  if Tensor.available(VULKAN)
+    out = out.push(VULKAN)
+  end
+
+  if Tensor.available(CUDA)
+    out = out.push(CUDA)
+  end
+
+  ok(out)
 end
 
 ## Two backends agree on every node of `f`, which has at least `nodes` of them.

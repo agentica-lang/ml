@@ -3,8 +3,9 @@
 
    It creates tensors in a backend buffer of a device and reads them back;
    nothing here computes. Devices come from ggml's backend registry, so the
-   same file builds against the CPU-only tree (CI) and the Vulkan tree: there
-   the registry has no "Vulkan" entry and every Vulkan device is an error.
+   same file builds against the CPU-only tree (CI), the Vulkan tree and the
+   CUDA tree: there the registries that were not built have no entry and
+   their devices are errors. Device codes are in `ggml_shared.h`.
 
    Layout: a row-major shape [d0, ..., dk] is a ggml tensor with ne[0] = dk,
    ne[1] = dk-1, ..., so the bytes are the same row-major order.
@@ -67,13 +68,13 @@ void tg_lock_device(void) {
 
 void tg_unlock_device(void) { pthread_mutex_unlock(&tg_device_lock); }
 
-/* A CPU buffer is plain memory: Vulkan buffer operations take the lock, CPU
-   uploads and readbacks do not, so CPU tensors move while a graph runs. Making
-   a tensor (`tg_new_tensor`) waits for the lock even on the CPU, to look the
-   device up. */
-CC_ACQUIRES_IF(tg_device_lock, *held) static void lock_for(bool vulkan, bool *held) {
-  *held = vulkan;
-  if (vulkan) tg_lock_device();
+/* A CPU buffer is plain memory: GPU (Vulkan or CUDA) buffer operations take
+   the lock, CPU uploads and readbacks do not, so CPU tensors move while a
+   graph runs. Making a tensor (`tg_new_tensor`) waits for the lock even on
+   the CPU, to look the device up. */
+CC_ACQUIRES_IF(tg_device_lock, *held) static void lock_for(bool gpu, bool *held) {
+  *held = gpu;
+  if (gpu) tg_lock_device();
 }
 
 CC_RELEASES_IF(tg_device_lock, held) static void unlock_for(bool held) {
@@ -81,7 +82,8 @@ CC_RELEASES_IF(tg_device_lock, held) static void unlock_for(bool held) {
 }
 
 /* Bounded free list of small Vulkan tensor buffers (at most VK_FREELIST_MAX_BYTES requested size,
-   at most VK_FREELIST_MAX_ENTRIES cached entries). All access is under `tg_device_lock`. */
+   at most VK_FREELIST_MAX_ENTRIES cached entries). All access is under `tg_device_lock`. CUDA
+   buffers are not cached here: they are freed for real (the CUDA caching allocator reuses them). */
 #define VK_FREELIST_MAX_BYTES 4096
 #define VK_FREELIST_MAX_ENTRIES 32
 
@@ -110,7 +112,8 @@ static void vk_freelist_drain(void) {
 
 /* Caches a small Vulkan buffer for reuse under `tg_device_lock`; returns false when the caller must free it. */
 static bool vk_freelist_push(int64_t device, size_t size_asked, ggml_backend_buffer_t buffer) {
-  if (vk_freelist_closed || device < 0 || size_asked == 0 || size_asked > VK_FREELIST_MAX_BYTES) return false;
+  if (vk_freelist_closed || device < 0 || device >= TG_CUDA_BASE || size_asked == 0 || size_asked > VK_FREELIST_MAX_BYTES)
+    return false;
   if (vk_freelist_len >= VK_FREELIST_MAX_ENTRIES) return false;
   if (!vk_freelist_atexit_registered) {
     if (atexit(vk_freelist_drain) != 0) return false;
@@ -127,7 +130,8 @@ static bool vk_freelist_push(int64_t device, size_t size_asked, ggml_backend_buf
 static ggml_backend_buffer_t vk_freelist_pop(int64_t device, size_t size_asked) {
   size_t i;
 
-  if (vk_freelist_closed || device < 0 || size_asked == 0 || size_asked > VK_FREELIST_MAX_BYTES) return NULL;
+  if (vk_freelist_closed || device < 0 || device >= TG_CUDA_BASE || size_asked == 0 || size_asked > VK_FREELIST_MAX_BYTES)
+    return NULL;
   for (i = vk_freelist_len; i > 0; i--) {
     size_t idx = i - 1;
 
@@ -209,22 +213,23 @@ static void fix_precision(void) {
   precision_fixed = true;
 }
 
-/* The CPU and up to eight Vulkan devices, opened once for the process. */
-#define MAX_DEVICES 9
-static ggml_backend_t backends[MAX_DEVICES];
+/* The CPU and up to eight Vulkan and eight CUDA devices, opened once for
+   the process, in the slots of their codes (`ggml_shared.h`). */
+static ggml_backend_t backends[TG_SLOTS];
 
 an_term tg_error(an_env *env, const char *message) { return an_error(env, message, strlen(message)); }
 
-/* The Vulkan device `index`, counting only devices that are not a CPU (a
-   software rasterizer), or NULL; `count` gets how many there are. NULL in a
-   CPU-only build. Call under the lock. */
-static ggml_backend_dev_t vulkan_device(size_t index, size_t *count) {
+/* The `index`-th device of the registry `reg_name`, counting only devices
+   that are not a CPU (a software rasterizer), or NULL; `count` gets how
+   many there are. NULL when ggml was built without that backend. Call under
+   the lock. */
+static ggml_backend_dev_t gpu_device(const char *reg_name, size_t index, size_t *count) {
   ggml_backend_reg_t reg;
   ggml_backend_dev_t found = NULL, dev;
   size_t i, n;
 
   fix_precision();
-  reg = ggml_backend_reg_by_name("Vulkan");
+  reg = ggml_backend_reg_by_name(reg_name);
   n = reg == NULL ? 0 : ggml_backend_reg_dev_count(reg);
   *count = 0;
   for (i = 0; i < n; i++) {
@@ -240,31 +245,55 @@ an_term ggml_vulkan_devices(an_env *env) {
   size_t n;
 
   tg_lock_device();
-  vulkan_device(SIZE_MAX, &n);
+  gpu_device("Vulkan", SIZE_MAX, &n);
   tg_unlock_device();
   return an_int(env, (int64_t)n);
 }
 
-/* The ggml device of `device` (-1: CPU, i >= 0: Vulkan device i), or NULL
-   with the reason in `why`. Call under the device lock. */
+an_term ggml_cuda_devices(an_env *env) {
+  size_t n;
+
+  tg_lock_device();
+  gpu_device("CUDA", SIZE_MAX, &n);
+  tg_unlock_device();
+  return an_int(env, (int64_t)n);
+}
+
+/* The ggml device of `device` (a code of `ggml_shared.h`), or NULL with the
+   reason in `why`. Call under the device lock. */
 static ggml_backend_dev_t device_of(int64_t device, char *why, size_t len) {
   ggml_backend_dev_t dev = NULL;
   size_t n = 0;
+  const char *reg_name, *kind;
+  int64_t index;
 
   fix_precision();
   if (device == -1) {
     dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if (dev == NULL) snprintf(why, len, "this ggml build has no CPU backend");
-  } else if (device < 0 || (dev = vulkan_device((size_t)device, &n)) == NULL) {
-    if (ggml_backend_reg_by_name("Vulkan") == NULL) {
-      snprintf(why, len, "no Vulkan device %lld: this ggml build has no Vulkan backend (`tools/build-engine.sh vulkan`)",
-               (long long)device);
+    return dev;
+  }
+  if (device >= 0 && device < TG_CUDA_BASE) {
+    reg_name = "Vulkan";
+    kind = "Vulkan";
+    index = device;
+  } else if (device >= TG_CUDA_BASE && device < TG_CUDA_BASE + TG_CUDA_MAX) {
+    reg_name = "CUDA";
+    kind = "CUDA";
+    index = device - TG_CUDA_BASE;
+  } else {
+    snprintf(why, len, "no ggml device %lld: codes are -1 (CPU), 0...%d (Vulkan) and %d...%d (CUDA)", (long long)device,
+             TG_VULKAN_MAX - 1, TG_CUDA_BASE, TG_CUDA_BASE + TG_CUDA_MAX - 1);
+    return NULL;
+  }
+  dev = gpu_device(reg_name, (size_t)index, &n);
+  if (dev == NULL) {
+    if (ggml_backend_reg_by_name(reg_name) == NULL) {
+      snprintf(why, len, "no %s device %lld: this ggml build has no %s backend (`tools/build-engine.sh %s`)",
+               kind, (long long)index, kind, device < TG_CUDA_BASE ? "vulkan" : "cuda");
     } else {
-      snprintf(why, len, "no Vulkan device %lld: ggml sees %zu", (long long)device, n);
+      snprintf(why, len, "no %s device %lld: ggml sees %zu", kind, (long long)index, n);
     }
-  } else if (device >= MAX_DEVICES - 1) {
-    snprintf(why, len, "Vulkan device %lld: this backend opens devices 0...%d", (long long)device, MAX_DEVICES - 1);
-    dev = NULL;
   }
   return dev;
 }
@@ -357,8 +386,9 @@ static int cpu_threads = 0; /* set under the device lock when the CPU backend op
 ggml_backend_t tg_backend(int64_t device, char *why, size_t len) {
   ggml_backend_dev_t dev;
   ggml_backend_t backend;
+  int64_t slot = device + 1; /* a code's slot (`ggml_shared.h`) */
 
-  if (device >= -1 && device < MAX_DEVICES - 1 && backends[device + 1] != NULL) return backends[device + 1];
+  if (slot >= 0 && slot < TG_SLOTS && backends[slot] != NULL) return backends[slot];
   if ((dev = device_of(device, why, len)) == NULL) return NULL;
   backend = ggml_backend_dev_init(dev, NULL);
   if (backend == NULL) {
@@ -369,7 +399,7 @@ ggml_backend_t tg_backend(int64_t device, char *why, size_t len) {
     cpu_threads = cpu_threads_choice();
     ggml_backend_cpu_set_n_threads(backend, cpu_threads);
   }
-  backends[device + 1] = backend;
+  backends[slot] = backend;
   return backend;
 }
 
@@ -431,7 +461,7 @@ bool tg_new_tensor(an_env *env, int64_t device, const int64_t ne[4], enum ggml_t
   tg_unlock_device();
   if (dev == NULL) return failed(env, failure, why);
   if (buft == NULL) return failed(env, failure, "the device has no buffer type");
-  state->vulkan = device >= 0;
+  state->gpu = device >= 0;
   state->store = (struct tg_storage *)calloc(1, sizeof *state->store);
   if (state->store == NULL) return failed(env, failure, "out of memory");
   state->store->refs = 1;
@@ -450,14 +480,14 @@ bool tg_new_tensor(an_env *env, int64_t device, const int64_t ne[4], enum ggml_t
     return failed(env, failure, "the tensor is larger than the device's largest buffer");
   }
   if (size < ggml_backend_buft_get_alignment(buft)) size = ggml_backend_buft_get_alignment(buft);
-  lock_for(state->vulkan, &held);
-  state->buffer = state->vulkan ? vk_freelist_pop(device, size) : NULL;
+  lock_for(state->gpu, &held);
+  state->buffer = state->gpu ? vk_freelist_pop(device, size) : NULL;
   if (state->buffer == NULL) state->buffer = ggml_backend_buft_alloc_buffer(buft, size);
   state->store->buffer = state->buffer;
   placed = state->buffer == NULL ? GGML_STATUS_ALLOC_FAILED
                                  : ggml_backend_tensor_alloc(state->buffer, state->t,
                                                              ggml_backend_buffer_get_base(state->buffer));
-  if (placed == GGML_STATUS_SUCCESS && state->vulkan) state->store->size_asked = size;
+  if (placed == GGML_STATUS_SUCCESS && state->gpu) state->store->size_asked = size;
   unlock_for(held);
   if (state->buffer == NULL) return failed(env, failure, "the device could not allocate the tensor");
   if (placed != GGML_STATUS_SUCCESS) return failed(env, failure, "the device could not place the tensor in its buffer");
@@ -565,7 +595,7 @@ static void mirror(struct tg_storage *s, const void *bytes, size_t n) {
 static an_term store(an_env *env, struct ggml_TensorHandle_state *state, void *bytes, an_term term) {
   bool held;
 
-  lock_for(state->vulkan, &held);
+  lock_for(state->gpu, &held);
   ggml_backend_tensor_set(state->t, bytes, 0, ggml_nbytes(state->t));
   unlock_for(held);
   if (state->t->type == GGML_TYPE_I32 && ggml_nbytes(state->t) <= MIRROR_MAX) {
@@ -687,7 +717,7 @@ static an_term load_from(an_env *env, int64_t device, ggml_list_Int shape, const
     return tg_error(env, "a range of blocks is read as F32 or kept as the blocks of its own type, and nothing else");
   }
   if (!make_tensor(env, device, &shape, type, state, &failure)) return failure;
-  in_place = !state->vulkan && ggml_backend_buffer_is_host(state->buffer);
+  in_place = !state->gpu && ggml_backend_buffer_is_host(state->buffer);
   host = in_place ? state->t->data : host_bytes(state->t);
   if (host == NULL) return tg_error(env, "out of memory");
   if (ggml_is_quantized(type)) {
@@ -727,7 +757,7 @@ static an_term load_from(an_env *env, int64_t device, ggml_list_Int shape, const
     return tg_error(env, why);
   }
   if (!in_place) {
-    lock_for(state->vulkan, &locked);
+    lock_for(state->gpu, &locked);
     ggml_backend_tensor_set(state->t, host, 0, ggml_nbytes(state->t));
     unlock_for(locked);
     free(host);
@@ -795,7 +825,7 @@ an_term ggml_map(an_env *env, int64_t device, ng_str path, int64_t offset, ggml_
   if (base == MAP_FAILED) return tg_error(env, "the file could not be mapped");
   state->store->map = base;
   state->store->read_only = true;
-  state->vulkan = false;
+  state->gpu = false;
   state->buffer = ggml_backend_cpu_buffer_from_ptr(base, state->store->map_len);
   if (state->buffer == NULL) return tg_error(env, "out of memory");
   state->store->buffer = state->buffer;
@@ -845,7 +875,7 @@ an_term ggml_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset,
     free(row_ids);
     return failure;
   }
-  in_place = !state->vulkan && ggml_backend_buffer_is_host(state->buffer);
+  in_place = !state->gpu && ggml_backend_buffer_is_host(state->buffer);
   host = in_place ? state->t->data : host_bytes(state->t);
   if (host == NULL) {
     free(row_ids);
@@ -859,7 +889,7 @@ an_term ggml_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset,
     return tg_error(env, why);
   }
   if (!in_place) {
-    lock_for(state->vulkan, &locked);
+    lock_for(state->gpu, &locked);
     ggml_backend_tensor_set(state->t, host, 0, ggml_nbytes(state->t));
     unlock_for(locked);
     free(host);
@@ -1011,12 +1041,12 @@ an_term ggml_filled(an_env *env, int64_t device, ggml_list_Int shape, double val
 an_term ggml_transfer(an_env *env, struct ggml_TensorHandle_state *t, int64_t device) {
   an_term term, failure;
   struct ggml_TensorHandle_state *state = ggml_TensorHandle_new(env, &term);
-  bool vulkan, held;
+  bool gpu, held;
 
   if (t->t == NULL) return tg_error(env, "transfer of a tensor that was never made");
   if (!tg_new_tensor(env, device, t->t->ne, t->t->type, state, &failure)) return failure;
-  vulkan = t->vulkan || state->vulkan;
-  lock_for(vulkan, &held);
+  gpu = t->gpu || state->gpu;
+  lock_for(gpu, &held);
   ggml_backend_tensor_copy(t->t, state->t);
   unlock_for(held);
   return ggml_result_TensorHandle_ok(env, term);
@@ -1033,7 +1063,7 @@ an_term ggml_readback(an_env *env, struct ggml_TensorHandle_state *t) {
   count = ggml_nelements(t->t);
   bytes = host_bytes(t->t);
   if (bytes == NULL) return tg_error(env, "out of memory");
-  lock_for(t->vulkan, &held);
+  lock_for(t->gpu, &held);
   ggml_backend_tensor_get(t->t, bytes, 0, ggml_nbytes(t->t));
   unlock_for(held);
   if (ggml_is_quantized(t->t->type)) {
@@ -1067,12 +1097,12 @@ an_term ggml_append_file(an_env *env, struct ggml_TensorHandle_state *t, ng_str 
   if (t->t == NULL) return tg_error(env, "append_file of a tensor that was never made");
   if (t->t->type != GGML_TYPE_F32) return tg_error(env, "append_file writes an F32 tensor");
   /* A host buffer is written from where it is. */
-  if (!t->vulkan && ggml_backend_buffer_is_host(t->buffer)) {
+  if (!t->gpu && ggml_backend_buffer_is_host(t->buffer)) {
     ok = ff_append(path.data, path.len, t->t->data, ggml_nbytes(t->t), why, sizeof why);
   } else {
     bytes = host_bytes(t->t);
     if (bytes == NULL) return tg_error(env, "out of memory");
-    lock_for(t->vulkan, &held);
+    lock_for(t->gpu, &held);
     ggml_backend_tensor_get(t->t, bytes, 0, ggml_nbytes(t->t));
     unlock_for(held);
     ok = ff_append(path.data, path.len, bytes, ggml_nbytes(t->t), why, sizeof why);

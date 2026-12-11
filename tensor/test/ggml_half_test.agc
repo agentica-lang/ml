@@ -13,6 +13,7 @@ import Trace from "../src/trace"
 
 CPU = Tensor.Device.Cpu
 VULKAN = Tensor.Device.Vulkan(0)
+CUDA = Tensor.Device.Cuda(0)
 ## One F16 mantissa step: the relative error of rounding an activation to F16.
 STEP = 0.00048828125
 ## The load reads this many values at a time (`FF_VALUES` of `native/float_file.h`).
@@ -29,14 +30,7 @@ LIMITS = [0, 224, 127, 71, 0, 224, 127, 199]
 
 private
 
-def devices() -> Result[List[Tensor.Device]]
-  found = [CPU, VULKAN].select { |d: Tensor.Device| Tensor.available(Tensor.Backend.Ggml(d)) }
-  return ok(found) if !found.empty?
-  flag = System.env("TENSOR_REQUIRE_GGML")
-  return ok([]) if !flag.ok?
-  return ok([]) if try flag == ""
-  error("ggml required but not built (TENSOR_REQUIRE_GGML is set)")
-end
+def devices() -> Result[List[Tensor.Device]] = Files.devices([CPU, VULKAN, CUDA])
 
 def with_file(data: List[Bytes], body: Fn[String, Result[Void]]) -> Result[Void]
   dir = "/tmp/agentica-half-#{Random.int(0, 999999999)}"

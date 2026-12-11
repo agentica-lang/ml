@@ -44,7 +44,7 @@ without them, see §1).
 
 ```text
 Dtype   = F32 | F16 | BF16 | F64 | I8 | I16 | I32 | I64 | U8 | Bool | Q8_0 | Q4_K | Q6_K   # the last three: quantized weights of ggml only (§7)
-Device  = Cpu | Vulkan(Int) | Neuron(Int) | Cuda(Int)          # enum; Vulkan(i): ggml's device i
+Device  = Cpu | Vulkan(Int) | Neuron(Int) | Cuda(Int)          # enum; Vulkan(i)/Cuda(i): ggml's device i (Cuda also XLA's, §7)
 Shape   = List[Int]                                            # static ints, row-major C-order
 Values  = Float(Float) | Int(Int) | Bool(Bool)                 # enum, dtype-tagged
 Backend = Reference | Torch(Device) | Trace | Ggml(Device) | Xla(Device)   # enum, see §7, §10
@@ -58,7 +58,7 @@ Tensor  = { shape: Shape, dtype: Dtype, backend: Backend, handle: Handle }
   an NVIDIA GPU.
   `Backend.Torch(Device)`, `Backend.Ggml(Device)` and every backend function
   take the device explicitly (§4). `Torch` and `Reference` serve `Cpu` only;
-  `Ggml` serves `Cpu` and `Vulkan`; `Xla` serves `Cpu` or, under
+  `Ggml` serves `Cpu`, `Vulkan` and `Cuda`; `Xla` serves `Cpu` or, under
   `AGENTICA_ML_NEURON_PLUGIN` or `AGENTICA_ML_CUDA_PLUGIN` (ml#249), every
   `Neuron(i)` or `Cuda(i)` the process sees (§7).
 - `Tensor` values are **immutable**; every op returns a new `Tensor`.
@@ -526,8 +526,8 @@ end
   are in use or pinned) gets a pin that holds nothing and runs as an ordinary
   graph, so a compile never fails for want of a slot. The pin ends with the
   task that made it, or at `Trace.close`.
-- **Locks.** Builds, runs and Vulkan buffer operations hold one device lock,
-  so CPU and Vulkan graphs run one at a time (enough for one iGPU; a lock per
+- **Locks.** Builds, runs and GPU (Vulkan or CUDA) buffer operations hold one device lock,
+  so CPU and GPU graphs run one at a time (enough for one iGPU; a lock per
   device can come later). The cache's own lock is held briefly, and a free
   hook (a lease, a tensor) takes only that one: what it must free under the
   device lock is queued for the lock's next holder, so no task's free waits
@@ -700,12 +700,16 @@ end
   ggml reads `GGML_VK_DISABLE_F16` once per process, when it first enumerates
   its devices, and the C layer sets it (only when exact `F32` was asked for)
   before its first registry call (any ggml call, a CPU one, or
-  `Tensor.available` of a Vulkan device, included; a `GGML_VK_DISABLE_F16` the
+  `Tensor.available` of a ggml GPU device, included; a `GGML_VK_DISABLE_F16` the
   user exported and no `vulkan_fp16` call keep F32). `Tensor.vulkan_fp16(false)`
   before that opts out to exact `F32` `mul_mat`, process-wide (it is ggml's
   choice per process, not per tensor, the one exception to §4's "never a
   global"); a different choice after it is an error, and on a build without
-  Vulkan or without the module it changes nothing. fp16 is faster for the products (about 1.8× for
+  Vulkan it changes nothing for Vulkan products (without the module, nothing either). On CUDA the objects differ: cuBLAS computes a half weight
+  in fp16 unless the op asks `GGML_PREC_F32` (our half-weight `mul_mat`s ask, ml#248), flash attention rounds
+  F32 inputs through fp16 tensor cores and is skipped where exact `F32` was chosen, and a composed attention
+  still comes back about 1e-3 absolute off, which the ggml tests state as their CUDA tolerance; ggml-cuda is
+  also built `-use_fast_math`, so its tanh is the fast approximation. fp16 is faster for the products (about 1.8× for
   a large one in ggml's own perf test: `benchmarks/README.md`, fp16), 1.1–1.5×
   from batch 256 to 4096 in the spike, and changes gradients by up to about
   10 % at MLP sizes ([the spike's run B](https://github.com/agentica-lang/ml/blob/bb056e75b3004706cffb7c851fa94b5e8a3b9253/spike/ggml-graph/README.md)). It does
@@ -715,12 +719,12 @@ end
   tests of the packages through their `support.agc`.
 - The ggml module is `[native.ggml]`, `optional = true`, built from
   `native/ggml.c` and `native/ggml_graph.c` against the pinned
-  `third_party/ggml`, which `tools/build-engine.sh` builds CPU-only (CI) or with
-  Vulkan (local), into a cache outside the checkout. The build table names one library, a linker script that script
-  writes, so one table links either entry; the C layer finds Vulkan devices
-  through ggml's backend registry at run time.
+  `third_party/ggml`, which `tools/build-engine.sh` builds CPU-only (CI), with
+  Vulkan or with CUDA (local; no CI job builds that entry yet — verified on one RTX 4060, `README.md`), into a cache outside the checkout. The build table names one library, a linker script that script
+  writes, so one table links every entry; the C layer finds Vulkan and CUDA devices
+  through ggml's backend registries at run time.
   `Tensor.available(Backend.Ggml(device))` is `true` when the module is built
-  and, for `Vulkan(i)`, ggml sees device `i`; it opens no device. ggml stores
+  and, for `Vulkan(i)` or `Cuda(i)`, ggml sees device `i` of that kind; it opens no device. ggml stores
   `F32` and `I32`; `Bool`, `I8`, `I16` and `U8` are stored as `F32` (exact for
   them), `F64`, `I64` and a rank above 4 are refused, and `F16` and the quantized
   dtypes are stored only as a half or quantized weight (§7).

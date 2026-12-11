@@ -13,6 +13,7 @@ import Trace from "../src/trace"
 
 CPU = Tensor.Device.Cpu
 VULKAN = Tensor.Device.Vulkan(0)
+CUDA = Tensor.Device.Cuda(0)
 ROWS = 2
 COLS = 512
 ## The values of the blocks stay under 16 and float32 holds them to 2^-20 at most: the readback of the peer's float32 and
@@ -52,7 +53,7 @@ def kinds() -> Result[List[Kind]]
   ])
 end
 
-def devices() -> Result[List[Tensor.Device]] = Files.devices([CPU, VULKAN])
+def devices() -> Result[List[Tensor.Device]] = Files.devices([CPU, VULKAN, CUDA])
 
 ## Three padding bytes, then the blocks of the peer.
 def file_of(k: Kind) -> Result[Bytes]

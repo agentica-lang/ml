@@ -94,7 +94,7 @@ struct Stepper[M]
   limit: Int
   vocab: Int
   ## The backend of the model, which the ids and the inputs of a step are made on (the one its table is on, unless the
-  ## table is on the CPU under a model on a Vulkan device).
+  ## table is on the CPU under a model on a ggml GPU device).
   backend: Tensor.Backend
   ## How many state tensors a step takes and gives, after the keys and the values (0 for a model with none).
   states: Int = 0
@@ -104,8 +104,8 @@ struct Stepper[M]
   ## Whether `stepped` reads `Request.splice` (and `Request.rotary`, if `rotated`): only then may a cache start from
   ## a `Sight`.
   sighted: Bool = false
-  ## Where the cache is kept (`Placement.Kv`): `Host` moves the keys and the values of a step on a Vulkan device to
-  ## the CPU.
+  ## Where the cache is kept (`Placement.Kv`): `Host` moves the keys and the values of a step on a ggml GPU device
+  ## (Vulkan or CUDA) to the CPU.
   kv: Placement.Kv = Placement.Kv.Device
   ## Whether the rope of the model turns by more than the index of a token (Qwen3.5's three axes and `Cache.delta`). A
   ## model with one position per token (`false`) is given no `rotary`, and a `Sight` for it must be a plain one

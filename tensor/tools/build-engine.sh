@@ -8,12 +8,13 @@
 #
 #   eval "$(sh tools/build-engine.sh | grep '^export ')"          # CPU only (CI)
 #   eval "$(sh tools/build-engine.sh vulkan | grep '^export ')"   # CPU + Vulkan
+#   eval "$(sh tools/build-engine.sh cuda | grep '^export ')"     # CPU + CUDA (needs a CUDA toolkit)
 #   JOBS=2 sh tools/build-engine.sh vulkan                        # parallel jobs
 #   ENGINE_REBUILD=1 sh tools/build-engine.sh vulkan              # ignore the cache
 #
 # ggml is the pinned submodule and nothing else: no source is copied into the
-# package. The build trees land in `third_party/ggml/build-tensor-cpu` and
-# `build-tensor-vulkan` (ignored by ggml's own .gitignore), but what the
+# package. The build trees land in `third_party/ggml/build-tensor-<action>`
+# (ignored by ggml's own .gitignore), but what the
 # module links lives outside the checkout, in a cache shared by every
 # worktree:
 #
@@ -36,15 +37,21 @@
 # The module's build table names one library, `tensor_ggml`. This script
 # writes it into the cache entry as a GNU ld linker script that lists ggml's
 # static archives: the CPU entry lists ggml, ggml-cpu and ggml-base; the Vulkan
-# entry adds ggml-vulkan and the Vulkan loader. So one `agentica.toml` links
+# entry adds ggml-vulkan and the Vulkan loader; the CUDA entry adds ggml-cuda
+# and the CUDA runtime, cuBLAS and the driver stub. So one `agentica.toml` links
 # either entry, CI needs no Vulkan, and the C module picks Vulkan up through
-# ggml's backend registry at run time (no `#ifdef`). The two entries have
+# ggml's backend registry at run time (no `#ifdef`). The entries have
 # different `LIBRARY_PATH`s, so the package cache keeps one module per entry.
 #
 # The Vulkan build needs the Vulkan headers and loader (`libvulkan-dev`),
 # `glslc` and `SPIRV-Headers`, looked for in `$VULKAN_SDK`, then
 # `$HOME/.local/vulkan-sdk/usr`, then `/usr`. Missing ones are listed and the
 # script exits 1.
+#
+# The CUDA build needs a CUDA toolkit (`nvcc`, cuBLAS) in `$CUDA_HOME`
+# (default `/usr/local/cuda`); `CUDA_ARCHS` optionally pins
+# `CMAKE_CUDA_ARCHITECTURES` (e.g. `89` for an RTX 40xx). On aarch64 the same
+# flags apply (the CUDA build is unverified there); the Vulkan build is x86_64 only.
 #
 # It prints:
 #
@@ -56,9 +63,9 @@ set -eu
 
 action=${1:-cpu}
 case "$action" in
-  cpu | vulkan) ;;
+  cpu | vulkan | cuda) ;;
   *)
-    echo "build-engine.sh: unknown argument '$action' (cpu or vulkan)" >&2
+    echo "build-engine.sh: unknown argument '$action' (cpu, vulkan or cuda)" >&2
     exit 2
     ;;
 esac
@@ -98,6 +105,8 @@ esac
 flags="-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_NATIVE=$native -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF"
 targets="ggml ggml-base ggml-cpu"
 vulkan_lib=
+cuda_home=
+cuda_libs=
 
 if [ "$action" = vulkan ]; then
   [ "$machine" = Linux/x86_64 ] || {
@@ -139,6 +148,34 @@ if [ "$action" = vulkan ]; then
   export VULKAN_SDK PATH LD_LIBRARY_PATH
   flags="$flags -DGGML_VULKAN=ON -DCMAKE_PREFIX_PATH=$sdk"
   targets="$targets ggml-vulkan"
+elif [ "$action" = cuda ]; then
+  cuda_home=${CUDA_HOME:-/usr/local/cuda}
+  [ -x "$cuda_home/bin/nvcc" ] || {
+    echo "build-engine.sh: ggml's CUDA backend needs the CUDA toolkit (nvcc)" >&2
+    echo "  (looked for $cuda_home/bin/nvcc; set CUDA_HOME to the toolkit, e.g. /opt/cuda)" >&2
+    exit 1
+  }
+  for lib in cudart cublas cublasLt; do
+    [ -f "$cuda_home/lib64/lib$lib.so" ] || {
+      echo "build-engine.sh: no $cuda_home/lib64/lib$lib.so (the CUDA toolkit is incomplete)" >&2
+      exit 1
+    }
+    cuda_libs="$cuda_libs $cuda_home/lib64/lib$lib.so"
+  done
+  [ -f "$cuda_home/lib64/stubs/libcuda.so" ] || {
+    echo "build-engine.sh: no $cuda_home/lib64/stubs/libcuda.so (the CUDA toolkit is incomplete)" >&2
+    exit 1
+  }
+  cuda_libs="$cuda_libs $cuda_home/lib64/stubs/libcuda.so"
+  # GGML_CUDA_NCCL=OFF: every graph here runs on one backend, so NCCL's multi-GPU
+  # collectives inside ggml are never used, and off keeps the cache entry the same
+  # on machines with and without NCCL. CUDA_ARCHS pins the GPU architectures
+  # (75 for a T4, 89 for an RTX 40xx); unset, ggml's defaults for the toolkit apply.
+  flags="$flags -DGGML_VULKAN=OFF -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DCUDAToolkit_ROOT=$cuda_home -DCMAKE_CUDA_COMPILER=$cuda_home/bin/nvcc"
+  if [ -n "${CUDA_ARCHS:-}" ]; then
+    flags="$flags -DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCHS"
+  fi
+  targets="$targets ggml-cuda"
 else
   flags="$flags -DGGML_VULKAN=OFF"
 fi
@@ -152,6 +189,12 @@ short_hash() { sha256sum | cut -c1-8; }
 flags_hash=$(printf 'v1 %s' "$flags" | short_hash)
 cc_hash=$({ cc --version | head -n 1; c++ --version | head -n 1; } 2> /dev/null | short_hash)
 key="$(printf '%s' "$rev" | cut -c1-12)-$action-$flags_hash-$cc_hash"
+# A CUDA entry is also tied to the toolkit: another nvcc (a different CUDA major)
+# with the same flags would otherwise hit the entry built by the first.
+if [ "$action" = cuda ]; then
+  nvcc_hash=$("$cuda_home/bin/nvcc" --version 2> /dev/null | grep -E 'release' | head -n 1 | short_hash)
+  key="$key-$nvcc_hash"
+fi
 # A native build runs only on CPUs with the features of the one that built it (an
 # entry copied to an older machine would die with SIGILL), so the key of an
 # aarch64 entry holds the implementer, part and feature flags of the first core.
@@ -167,6 +210,12 @@ print_exports() {
   echo "export C_INCLUDE_PATH=\"$engine/include\${C_INCLUDE_PATH:+:\$C_INCLUDE_PATH}\""
   echo "export CPLUS_INCLUDE_PATH=\"$engine/include\${CPLUS_INCLUDE_PATH:+:\$CPLUS_INCLUDE_PATH}\""
   echo "export LIBRARY_PATH=\"$entry\${LIBRARY_PATH:+:\$LIBRARY_PATH}\""
+  # The CUDA entry links the toolkit's shared libraries by absolute path, but
+  # they in turn need their own (libcudart needs nothing, libcuda resolves to
+  # the driver's); say where they live so run time finds them anywhere.
+  if [ "$action" = cuda ]; then
+    echo "export LD_LIBRARY_PATH=\"$cuda_home/lib64\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\""
+  fi
 }
 
 # One lock per key, held to the end: a second script waits, then hits.
@@ -214,6 +263,8 @@ archive() {
 libs="$(archive ggml) $(archive ggml-cpu) $(archive ggml-base)"
 if [ "$action" = vulkan ]; then
   libs="$libs $(archive ggml-vulkan) $vulkan_lib"
+elif [ "$action" = cuda ]; then
+  libs="$libs $(archive ggml-cuda) $cuda_libs"
 fi
 printf '/* ggml for the tensor/ native module: tools/build-engine.sh %s */\nGROUP ( %s )\n' "$action" "$libs" > "$tmp/libtensor_ggml.a"
 

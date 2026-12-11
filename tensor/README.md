@@ -3,8 +3,8 @@
 Functional tensors over pluggable backends: the public API (`tensor.agc`), a
 pure-Agentica **reference** backend that is the oracle, and the **libtorch
 (CPU, eager)** backend behind `extern module "torch"` and a thin C++ layer over
-libtorch's C++ API (as `tch-rs` is, in spirit), and the **ggml** backend (CPU
-and Vulkan) behind `extern module "ggml"`, which runs a traced function as one
+libtorch's C++ API (as `tch-rs` is, in spirit), and the **ggml** backend (CPU,
+Vulkan and CUDA) behind `extern module "ggml"`, which runs a traced function as one
 compiled graph. The contract is [`DESIGN.md`](DESIGN.md).
 
 libtorch is a **system dependency**, never vendored and never downloaded by
@@ -66,11 +66,11 @@ answers whether this machine has it, and the dispatch arm answers
   `LIBRARY_PATH`, `LD_LIBRARY_PATH`). Without a libtorch it exits 1 and says
   what it looked for.
 - `src/ggml.agc`, `src/ggml/native.agc`, `native/ggml.c` — the ggml backend
-  (CPU and Vulkan): creation, upload and readback over the pinned
+  (CPU, Vulkan and CUDA): creation, upload and readback over the pinned
   `third_party/ggml`; see "The ggml backend" below.
 - `src/ggml/lower.agc`, `native/ggml_graph.c` — `Trace.evaluate` on `Ggml`: the
   traced graph lowered to one ggml graph, with the structural cache.
-- `tools/build-engine.sh` — builds ggml (CPU, or CPU + Vulkan) into a cache
+- `tools/build-engine.sh` — builds ggml (CPU, CPU + Vulkan or CPU + CUDA) into a cache
   shared by every worktree and prints its exports; CI runs it.
 - `src/xla.agc`, `src/xla/device.agc`, `src/xla/native.agc`, `native/xla.c` — the XLA backend (CPU, or a NeuronCore):
   XLA's PJRT plugin loaded with `dlopen`, a `Trace.compile` emitted as
@@ -207,15 +207,17 @@ run**.
 
 ## The ggml backend
 
-`Backend.Ggml(Device.Cpu)` is ggml's CPU backend and
+`Backend.Ggml(Device.Cpu)` is ggml's CPU backend,
 `Backend.Ggml(Device.Vulkan(i))` the Vulkan device `i` (on this machine, the
-Vega iGPU through RADV). ggml is the pinned submodule `third_party/ggml`, built
+Vega iGPU through RADV) and `Backend.Ggml(Device.Cuda(i))` the CUDA device `i`.
+ggml is the pinned submodule `third_party/ggml`, built
 here and never vendored:
 
 ```sh
 git -C .. submodule update --init third_party/ggml
 eval "$(sh tools/build-engine.sh | grep '^export ')"          # CPU only, about a minute cold
 eval "$(JOBS=2 sh tools/build-engine.sh vulkan | grep '^export ')"   # CPU + Vulkan, about 25 minutes cold
+eval "$(CUDA_HOME=/opt/cuda sh tools/build-engine.sh cuda | grep '^export ')"   # CPU + CUDA (a CUDA toolkit; CUDA_ARCHS=89 pins the GPU architecture)
 eval "$(sh tools/build-torch.sh)"   # optional, after it: both modules then build with g++
 agentica test --max-steps 10000000
 ```
@@ -228,16 +230,30 @@ machine that runs it (an entry copied to another CPU is a miss). The Vulkan
 build is x86_64 only. The Vulkan build needs the Vulkan headers and loader, `glslc` and
 `SPIRV-Headers` (`libvulkan-dev`, `glslc`, `spirv-headers`, or a Vulkan SDK in
 `$VULKAN_SDK` or `$HOME/.local/vulkan-sdk/usr`); the script lists what is
-missing. The exports are `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH` (g++ ignores
-the first) and `LIBRARY_PATH`. The last one points at the cache entry, where the
+missing. The CUDA build needs a toolkit (`nvcc`, cuBLAS) in `$CUDA_HOME`
+(default `/usr/local/cuda`); `CUDA_ARCHS` optionally pins
+`CMAKE_CUDA_ARCHITECTURES` for the GPUs it will run on (unset, ggml's defaults
+for the toolkit apply). It builds with `GGML_CUDA_NCCL=OFF`: every graph here
+runs on one backend, so ggml's multi-GPU collectives are never used, and off
+keeps the cache entry the same with and without NCCL. The exports are
+`C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH` (g++ ignores
+the first) and `LIBRARY_PATH` (plus `LD_LIBRARY_PATH` with the toolkit's
+`lib64` for the CUDA entry). The last one points at the cache entry, where the
 script writes `libtensor_ggml.a`: a linker script naming ggml's archives, plus
-`ggml-vulkan` and the Vulkan loader for the Vulkan entry. `agentica.toml` links
-that one name, so one build table serves both entries, and `native/ggml.c` finds
-Vulkan through ggml's backend registry at run time, so it has no `#ifdef`.
+`ggml-vulkan` and the Vulkan loader for the Vulkan entry, or `ggml-cuda` and
+the CUDA runtime, cuBLAS and the driver stub for the CUDA entry. `agentica.toml` links
+that one name, so one build table serves every entry, and `native/ggml.c` finds
+Vulkan and CUDA through ggml's backend registries at run time, so it has no `#ifdef`.
+
+Verified scope of the CUDA entry (ml#89): one RTX 4060 Laptop (sm_89, CUDA 13.4) — the ggml tests with
+`TENSOR_REQUIRE_CUDA=1`, and `transformers/tools/bench_qwen.agc <Qwen3-0.6B> cuda` generating end to end in
+the default mode (flash attention taken, F32 weights; about 6.1k tok/s of prompt and 80 tok/s of decode in
+three runs). No CI job builds the `cuda` entry yet (there is no GPU runner, and installing the toolkit in CI
+is not cheap), so that path rests on the local run; aarch64 and multi-GPU CUDA are unverified.
 The entry lives outside the checkout, in
 `${AGENTICA_ML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/agentica-ml}/ggml/<key>/`,
-and the key is the ggml commit, the action, a hash of the cmake flags and a
-hash of the compiler versions. Every worktree of the same pin finds the entry
+and the key is the ggml commit, the action, a hash of the cmake flags, a
+hash of the compiler versions and, for CUDA, a hash of the `nvcc` release. Every worktree of the same pin finds the entry
 and compiles nothing (the Vulkan shaders are the slow part, and the entry
 holds them already compiled); a new commit, other flags or another compiler is
 a new entry, built through `ccache` when it is installed. `ENGINE_REBUILD=1`
@@ -294,9 +310,13 @@ other op, a dtype `F32` does not hold exactly and an output that is not
 finite are errors. Vulkan multiplies in fp16 by default, which is about 1.7 times
 faster for the products of a model and changes gradients by up to about 10 % at
 MLP sizes; `Tensor.vulkan_fp16(false)`, before any other ggml call (a CPU one, or
-`Tensor.available` of a Vulkan device, included), switches the whole process to exact `F32`
-`mul_mat` (on a build without Vulkan it changes nothing), and the checks against
-Hugging Face and whisper.cpp do. ggml
+`Tensor.available` of a ggml GPU device, included), switches the whole process to exact `F32`
+`mul_mat` (on a build without Vulkan it changes nothing for Vulkan products), and the checks against
+Hugging Face and whisper.cpp do. On CUDA the same choice skips flash attention
+(whose kernel rounds F32 inputs through fp16 tensor cores) and half weights
+accumulate in F32 (`GGML_PREC_F32`); a composed attention still comes back
+about 1e-3 absolute off on CUDA, which the ggml tests state as their CUDA
+tolerance (ml#248). ggml
 holds `F32` and `I32`; `Bool`, `I8`, `I16` and `U8` are held as `F32`, which is
 exact for them; `F64` and `I64` are refused, `F16` and the quantized dtypes (`Q8_0`, `Q4_K`, `Q6_K`) are held only as a weight from `from_file` (or an `F16` cache), and a rank above 4 is refused. A
 fill is made in C, so it has no `List.repeat` cap. Vulkan buffer operations

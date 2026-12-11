@@ -5,7 +5,9 @@
 ## `mul_mat` took effect. The exact opt-out is `ggml_vulkan_mlp_test.agc`.
 ##
 ## Local only: without the module or a Vulkan device it passes and says so on
-## stderr. On a build without Vulkan the choice changes nothing.
+## stderr. On a build without Vulkan the choice changes nothing; in particular
+## a CUDA build skips it, because ggml-cuda's `mul_mat` precision is not this
+## Vulkan default (ml#248).
 
 import Model from "vulkan_mlp"
 import Tensor from "../src/tensor"

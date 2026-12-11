@@ -19,16 +19,30 @@ GELU_ERF_SLOPES = [
 ]
 
 ## True when the ggml CPU backend is there; with `TENSOR_REQUIRE_GGML` set, a missing one is an error, never a pass
-## (as in `ggml_compile_test.agc`).
+## (as in `ggml_compile_test.agc`), and with `TENSOR_REQUIRE_CUDA` set, so is a missing CUDA device.
 def ggml_present() -> Result[Bool]
   # The tests check Vulkan against the other backends in exact `float32`: the choice belongs to the process, so it goes
   # before the first ggml call.
   try Tensor.vulkan_fp16(false)
+  try require_cuda()
   return ok(true) if Tensor.available(Tensor.Backend.Ggml(Tensor.Device.Cpu))
   flag = System.env("TENSOR_REQUIRE_GGML")
   return ok(false) if !flag.ok?
   return ok(false) if try flag == ""
   error("ggml required but not built (TENSOR_REQUIRE_GGML is set)")
+end
+
+## An error when `TENSOR_REQUIRE_CUDA` is set and no CUDA device is there: the CUDA run of the ggml suite
+## (`TENSOR_REQUIRE_CUDA=1`) must not pass with the CUDA cases skipped.
+def require_cuda() -> Result[Void]
+  flag = System.env("TENSOR_REQUIRE_CUDA")
+  if flag.ok? and try flag != ""
+    if !Tensor.available(Tensor.Backend.Ggml(Tensor.Device.Cuda(0)))
+      return error("a CUDA device is required but not available (TENSOR_REQUIRE_CUDA is set)")
+    end
+  end
+
+  ok()
 end
 
 ## `data` as an `F32` tensor of `shape` on the reference backend.

@@ -162,11 +162,11 @@ def test_every_op_points_at_trace_and_bad_storage_is_refused() -> Result[Void]
   try refused(Tensor.arange(0, 3, 1, Tensor.Dtype.I64, CPU), "no I64 tensor")
   try refused(Tensor.zeros([1, 1, 1, 1, 1], Tensor.Dtype.F32, CPU), "rank 4 at most")
   try refused(Tensor.zeros([1048576, 1048576, 1048576], Tensor.Dtype.F32, CPU), "too large")
-  try refused(Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Ggml(Tensor.Device.Vulkan(-1))), ">= 0")
-  try refused(
-    Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Ggml(Tensor.Device.Vulkan(64))),
-    "no Vulkan device 64",
-  )
+  try refused(Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Ggml(Tensor.Device.Vulkan(-1))), "0...7")
+  try refused(Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Ggml(Tensor.Device.Cuda(-1))), "0...7")
+  try refused(Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Ggml(Tensor.Device.Vulkan(8))), "0...7")
+  try refused(Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Ggml(Tensor.Device.Cuda(8))), "0...7")
+  try refused(Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Ggml(Tensor.Device.Vulkan(64))), "0...7")
 
   ref = try Conform.on_ref([1.0, 2.0], [2])
   try refused(Tensor.add(t, ref), "Ggml(Cpu) and Reference")
@@ -189,7 +189,7 @@ def test_to_device_copies_and_leaves_the_source_readable() -> Result[Void]
   try Test.eq(Tensor.dtype(copied), Tensor.Dtype.I32)
   try Test.eq(try Tensor.to_list(copied), labels)
   try Test.eq(try Tensor.to_list(i32), labels)
-  refused(Tensor.to_device(f32, Tensor.Device.Vulkan(99)), "no Vulkan device")
+  refused(Tensor.to_device(f32, Tensor.Device.Vulkan(99)), "0...7")
 end
 
 def test_fp16_is_the_default_and_is_fixed_by_the_first_ggml_call() -> Result[Void]

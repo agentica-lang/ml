@@ -122,7 +122,7 @@ def kv_host_of(text: String) -> Result[Bool]
   end
 end
 
-## Vulkan's fp16 or F32 `mul_mat` (`Tensor.vulkan_fp16`) for a tool, before any ggml call: `VULKAN_FP16=1` or `0` says, and
+## Vulkan's fp16 or F32 `mul_mat` (`Tensor.vulkan_fp16`) for a tool, before any ggml call: `VULKAN_FP16=1` or `0` says (on CUDA, `0` also skips flash attention), and
 ## when it is not set `default` does. A check against Hugging Face or whisper.cpp leaves `default` false (exact `float32`);
 ## a benchmark passes true (the library default).
 def vulkan_fp16_from_env(default: Bool = false) -> Result[Void]

@@ -177,7 +177,7 @@ def backends() -> Result[List[Run]]
   end
 
   if try Support.ggml_present()
-    for device in [Tensor.Device.Cpu, Tensor.Device.Vulkan(0)]
+    for device in [Tensor.Device.Cpu, Tensor.Device.Vulkan(0), Tensor.Device.Cuda(0)]
       b = Tensor.Backend.Ggml(device)
       if Tensor.available(b)
         runs = runs.push(Run(backend: b, dtype: Tensor.Dtype.F32, tolerance: 0.0001, eager: false))
