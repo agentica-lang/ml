@@ -113,7 +113,7 @@ end
 
 def run(args: List[String]) -> Result[Void]
   if args.size < 3 or args.size > 8
-    return error("usage: MODEL_DIR DATA_DIR OUT_DIR [cpu|vulkan|xla|torch [ROWS [EPOCHS [VALIDATION [SECONDS]]]]]")
+    return error("usage: MODEL_DIR DATA_DIR OUT_DIR [cpu|vulkan|xla [ROWS [EPOCHS [VALIDATION [SECONDS]]]]]")
   end
 
   options = try options_of(args)
