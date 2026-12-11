@@ -75,6 +75,8 @@ All packages are released together at one version, each on its own tag, `<packag
 - `--draft-model` works with `--split N`: the target stays split by heads, with its verify steps, rollbacks and slot moves split, the draft runs on the first device of the group, and the warm-up holds the same plans as on one device; `tools/neuron_emit.agc` and `make neuron-compile-check` also compile the split verify step, rollback, growth and slot read (ml#603).
 - The server's chat and Responses routes share their token-budget and context/admission policy (`server/src/completion.agc`): the default versus explicit budget, the exact context boundary, and the warmed clamp and refusal are one transport-neutral admission, with the wire validation, messages and statuses byte-identical.
 
+- **Breaking:** `Tensor.Device` has a new variant, `Cuda(Int)`, so an exhaustive `case` over it needs its arm (ml#249): `AGENTICA_ML_CUDA_PLUGIN` loads the official PJRT CUDA plugin in place of our CPU plugin and the devices are `Device.Cuda(i)`, one per GPU the plugin sees; a plugin that refuses the `cpu_device_count` client option is created without options.
+
 ## [0.9.0] - 2026-12-04
 
 ### tensor

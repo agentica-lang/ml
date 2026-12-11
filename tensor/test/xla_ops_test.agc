@@ -345,7 +345,7 @@ end
 ## Heads that share keys (a group of 2), a mask of each shape, the causal mask, a scale, and one head per key.
 def test_attention_matches_the_reference() -> Result[Void]
   return ok() if !try Support.present()
-  agrees(
+  agrees_tf32(
     ->(b: Tensor.Backend) {
       ok([
         try Support.floats(Support.uniform(2 * 4 * 3 * 8, 41, 1.0), [2, 4, 3, 8], b),
@@ -600,10 +600,28 @@ def agrees(
   make: Fn[Tensor.Backend, Result[List[Tensor.Tensor]]],
   f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
 ) -> Result[Void]
+  agrees_with(make, f, false)
+end
+
+## As `agrees`, with the tolerance a TF32 matmul needs on a CUDA GPU (`Support.close_tf32`): for the
+## comparisons whose reference side is a matmul, like attention's scores (ml#249).
+def agrees_tf32(
+  make: Fn[Tensor.Backend, Result[List[Tensor.Tensor]]],
+  f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
+) -> Result[Void]
+  agrees_with(make, f, true)
+end
+
+def agrees_with(
+  make: Fn[Tensor.Backend, Result[List[Tensor.Tensor]]],
+  f: Fn[List[Tensor.Tensor], Result[List[Tensor.Tensor]]],
+  tf32: Bool,
+) -> Result[Void]
   inputs = try make.call(Support.xla())
   compiled = try Trace.compile(inputs.map { |t| Trace.spec_of(t) }, f)
   got = try Trace.run(compiled, inputs)
   want = try f.call(try make.call(Support.REF))
+  return Support.close_tf32(got, want) if tf32
   Support.close(got, want)
 end
 

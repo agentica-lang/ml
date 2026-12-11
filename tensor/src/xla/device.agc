@@ -1,10 +1,15 @@
-## The device `Backend.Xla` serves in this process, from `AGENTICA_ML_NEURON_PLUGIN`. Shared by the backend
+## The device `Backend.Xla` serves in this process, from `AGENTICA_ML_NEURON_PLUGIN` or
+## `AGENTICA_ML_CUDA_PLUGIN` (ml#249). Shared by the backend
 ## (`xla.agc`) and the lowering (`stablehlo.agc`), so a traced `to_device` and an eager one agree.
 
 import Types from "../types"
 
 ## The variable that names the PJRT plugin of AWS Neuron (`libneuronpjrt.so`), loaded in place of our CPU plugin.
 PLUGIN_ENV = "AGENTICA_ML_NEURON_PLUGIN"
+
+## The variable that names the PJRT plugin of CUDA (`xla_cuda_plugin.so` of the official
+## `jax-cuda<number>-pjrt` wheel), loaded in place of our CPU plugin.
+CUDA_PLUGIN_ENV = "AGENTICA_ML_CUDA_PLUGIN"
 
 ## The flag NxD Inference passes for a transformer, which shortens the compile of a big module (ml#508).
 MODULAR_FLOW = "--internal-hlo2tensorizer-options=--modular-flow-mac-threshold=10"
@@ -19,11 +24,32 @@ DECODE_FLAGS_ENV = "AGENTICA_ML_NEURON_DECODE_FLAGS"
 ## The file of `AGENTICA_ML_NEURON_PLUGIN`, or "" when it is unset or empty.
 def plugin_override() -> String = env(PLUGIN_ENV)
 
-## `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN` (the first NeuronCore that `NEURON_RT_VISIBLE_CORES` shows), else
-## `Cpu`.
+## The file of `AGENTICA_ML_CUDA_PLUGIN`, or "" when it is unset or empty.
+def cuda_override() -> String = env(CUDA_PLUGIN_ENV)
+
+## `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN` (the first NeuronCore that `NEURON_RT_VISIBLE_CORES` shows),
+## else `Cuda(0)` under `AGENTICA_ML_CUDA_PLUGIN` (the first GPU the CUDA plugin sees), else
+## `Cpu`. Neuron wins when both name a plugin, as `plugin_path` does.
 def device() -> Types.Device
   return Types.Device.Neuron(0) if not plugin_override().empty?
+  return Types.Device.Cuda(0) if not cuda_override().empty?
   Types.Device.Cpu
+end
+
+## Whether this process serves NeuronCores (`device` is a `Neuron`).
+def neuron?() -> Bool
+  case device()
+    Types.Device.Neuron(_) -> true
+    _ -> false
+  end
+end
+
+## Whether this process serves CUDA GPUs (`device` is a `Cuda`).
+def cuda?() -> Bool
+  case device()
+    Types.Device.Cuda(_) -> true
+    _ -> false
+  end
 end
 
 ## The host devices to ask a CPU plugin for (`AGENTICA_ML_XLA_CPU_DEVICES`), 0 for its default: with our CPU plugin
@@ -115,7 +141,7 @@ def half_products?() -> Bool = env("AGENTICA_ML_HALF_BITS") != "1"
 ## that is `none`.
 def half_by_bits?(flags: String) -> Bool
   return true if env("AGENTICA_ML_HALF_BITS") == "1"
-  return false if device() == Types.Device.Cpu
+  return false if !neuron?()
   auto_cast(words(flags)) == "none"
 end
 

@@ -82,7 +82,7 @@ static int64_t now_ns(void) {
    after it; a compile with the opened flags leaves the environment alone. While the variable is set, another thread's
    `getenv` races the `setenv` (no lock orders them), and a process started then inherits it: the cost of the one way
    to pass the flags that the plugin has. `opened_cc_flags` is the variable when the plugin opened; both are set by `xla_open`.
-   A CPU plugin reads no such variable: `sets_cc_flags` is false and the environment is left alone, unless
+   A CPU or CUDA plugin reads no such variable: `sets_cc_flags` is false and the environment is left alone, unless
    AGENTICA_ML_XLA_CC_FLAGS=1 asks for it (a test, `xla_flags_test.agc`). NEURON_SCRATCHPAD_PAGE_SIZE, which
    `xla_scratchpad` sets before the plugin opens, races other threads' `getenv` the same way. */
 static char *opened_cc_flags;
@@ -639,6 +639,19 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
                                   .create_options = cpu_devices > 0 ? &count : NULL,
                                   .num_options = cpu_devices > 0 ? 1 : 0};
     err = a->PJRT_Client_Create(&cc);
+    /* Retry once without options when the plugin `AGENTICA_ML_CUDA_PLUGIN` names fails to create its client
+       (it refuses `cpu_device_count`): only for that plugin (a CPU plugin that fails here keeps its error
+       rather than silently opening with the default device count) and only when host devices were asked for
+       (`cpu_devices > 0`, the `AGENTICA_ML_XLA_CPU_DEVICES` test knob; the usual ask is 0, no options at all).
+       The first error is discarded on purpose and, if the retry fails too, its error is the one reported below. */
+    const char *cuda_plugin = getenv("AGENTICA_ML_CUDA_PLUGIN");
+    if (err != NULL && cpu_devices > 0 && cuda_plugin != NULL && strcmp(cuda_plugin, path) == 0) {
+      PJRT_Error_Destroy_Args d = {.struct_size = PJRT_Error_Destroy_Args_STRUCT_SIZE, .error = err};
+      a->PJRT_Error_Destroy(&d);
+      cc.create_options = NULL;
+      cc.num_options = 0;
+      err = a->PJRT_Client_Create(&cc);
+    }
     if (err == NULL) {
       err = list_devices(a, cc.client, &problem);
       if (err == NULL && problem == NULL) {
@@ -652,8 +665,9 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
         }
         /* An unnamed plugin is taken as Neuron's: a plugin that does not read the variable ignores it. */
         const char *forced = getenv("AGENTICA_ML_XLA_CC_FLAGS");
-        sets_cc_flags = pn.platform_name == NULL || pn.platform_name_size != 3 ||
-                        memcmp(pn.platform_name, "cpu", 3) != 0 || (forced != NULL && strcmp(forced, "1") == 0);
+        sets_cc_flags = pn.platform_name == NULL ||
+                        (pn.platform_name_size == 6 && memcmp(pn.platform_name, "neuron", 6) == 0) ||
+                        (forced != NULL && strcmp(forced, "1") == 0);
         /* Neuron's plugin compiles a portable program but cannot run it on a core past the first ("cannot reserve
            thunk execution on a null device", inf2.xlarge, neuronx-cc 2.28, ml#508): each core compiles its own.
            AGENTICA_ML_XLA_PORTABLE=1 tries portable programs anyway. */

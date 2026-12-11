@@ -239,7 +239,7 @@ def parser() -> OP.Parser
         name: "backend",
         default: "reference",
         help: (
-          "reference, ggml (CPU), or xla: a replica per XLA device (each NeuronCore under AGENTICA_ML_NEURON_PLUGIN)"
+          "reference, ggml (CPU), or xla: a replica per XLA device (each NeuronCore or GPU under its AGENTICA_ML_*_PLUGIN)"
         ),
       ),
       Opt(

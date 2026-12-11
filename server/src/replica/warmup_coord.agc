@@ -321,7 +321,8 @@ end
 
 ## The tasks of each replica for `--warm-jobs` (`precompiled`): `n` when given; else on a NeuronCore the tasks the
 ## machine holds (`machine`, read only then: `machine_jobs`) shared by the replicas, which warm up at once, at least 1;
-## else 1.
+## else 1. A `Cuda` backend also gets 1: parallel warm-up is not measured on CUDA yet
+## (it caps only via `--warm-jobs`).
 def jobs_for(n: Int, backends: List[Tensor.Backend], machine: Fn[Int]) -> Result[Int]
   return error("--warm-jobs is #{n}: 0 (the default) to #{MAX_WARM_JOBS}") if n < 0 or n > MAX_WARM_JOBS
   return ok(n) if n > 0

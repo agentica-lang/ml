@@ -73,10 +73,11 @@ def vjp(t: Types.Tensor, n: Types.Node, ct: Types.Tensor, i: Int) -> Result[Opti
     Types.Op.Copy -> ok(some(ct))
     Types.Op.Contiguous -> ok(some(ct))
     Types.Op.KeepSplit(_) -> ok(some(ct))
-    # A compiled program runs on one device, `Cpu` or a NeuronCore, so a move
+    # A compiled program runs on one device, `Cpu`, a NeuronCore or a Cuda GPU, so a move
     # there stays on its device.
     Types.Op.ToDevice(Types.Device.Cpu) -> ok(some(ct))
     Types.Op.ToDevice(Types.Device.Neuron(_)) -> ok(some(ct))
+    Types.Op.ToDevice(Types.Device.Cuda(_)) -> ok(some(ct))
     Types.Op.ToDevice(_) -> error("to_device has no backward rule across devices yet")
     Types.Op.Eq -> ok(none)
     Types.Op.Argmax(_, _) -> ok(none)

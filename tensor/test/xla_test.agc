@@ -15,7 +15,7 @@ def test_an_mlp_forward_compiled_by_xla_matches_the_reference() -> Result[Void]
   return ok() if !try Support.present()
   got = try run_forward(Support.xla())
   want = try run_forward(Support.REF)
-  Support.close(got, want)
+  Support.close_tf32(got, want)
 end
 
 ## Three chained SGD steps (the loss, then the new parameters, fed back in): the step of `Train.fit`, without the
@@ -24,7 +24,7 @@ def test_chained_training_steps_compiled_by_xla_match_the_reference() -> Result[
   return ok() if !try Support.present()
   got = try train(Support.xla())
   want = try train(Support.REF)
-  Support.close(got, want)
+  Support.close_tf32(got, want)
 end
 
 ## `floats32` uploads a packed list: the tensor `floats` makes of the same values, widened.
@@ -46,7 +46,7 @@ def test_value_and_grad_on_xla_matches_the_reference() -> Result[Void]
   ys = [0, 3, 1, 2, 3, 0]
   got = try Trace.value_and_grad(try mlp_args(Support.xla()), mlp_loss(try Support.labels(ys, Support.xla())))
   want = try Trace.value_and_grad(try mlp_args(Support.REF), mlp_loss(try Support.labels(ys, Support.REF)))
-  Support.close([got.value] + got.grads, [want.value] + want.grads)
+  Support.close_tf32([got.value] + got.grads, [want.value] + want.grads)
 end
 
 ## The program text of a function compiled on XLA is `Trace.plan_text`, the same as its program's `text`; the pin-less
@@ -377,7 +377,7 @@ end
 def test_a_device_other_than_the_cpu_is_an_error() -> Result[Void]
   r = Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Tensor.Device.Vulkan(0)))
   try Test.assert(!r.ok?, "XLA made a tensor on Vulkan")
-  try Test.assert(r.message.include?("the XLA backend runs on Cpu or a NeuronCore"), r.message)
+  try Test.assert(r.message.include?("the XLA backend runs on Cpu, a NeuronCore or a Cuda GPU"), r.message)
   Test.assert(!Tensor.available(Tensor.Backend.Xla(Tensor.Device.Vulkan(0))), "XLA says it has a Vulkan device")
 end
 

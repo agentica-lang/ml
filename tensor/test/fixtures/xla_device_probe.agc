@@ -10,4 +10,10 @@ def main() -> Void
     ok(_) -> puts("made")
     error(e) -> puts(e.message)
   end
+
+  puts("devices #{Tensor.xla_devices().map { |d| Types.device_name(d) }.join(" ")}")
+  case Tensor.zeros([2], Tensor.Dtype.F32, Tensor.Backend.Xla(Types.Device.Cuda(9999)))
+    ok(_) -> puts("cuda1 made")
+    error(e) -> puts("cuda1 #{e.message}")
+  end
 end
