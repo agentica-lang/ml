@@ -1,7 +1,7 @@
 ## `conv2d`, `max_pool2d` and `avg_pool2d` against `conv2d_peer.py`, which writes eleven cases with plain loops in
-## doubles: the answer, and the gradient of `sum(out * ct)` for the input and the weight. The reference (in doubles),
-## libtorch and ggml (CPU, and Vulkan when it is there) each run the forward pass as a trace, and the reference and
-## libtorch also run it eagerly; every backend's gradient comes from the backward rules of `trace/grad_rules.agc`. Run from
+## doubles: the answer, and the gradient of `sum(out * ct)` for the input and the weight. The reference (in doubles)
+## and ggml (CPU, and Vulkan when it is there) each run the forward pass as a trace, and the reference also
+## runs it eagerly; every backend's gradient comes from the backward rules of `trace/grad_rules.agc`. Run from
 ## `tensor/`.
 
 import Support from "support"

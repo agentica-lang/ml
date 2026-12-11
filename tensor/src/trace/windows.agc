@@ -7,7 +7,7 @@
 ##   with the weight flipped on both kernel axes and its two channel axes swapped.
 ## - The gradient of the weight is a convolution of the input, its batch and channel axes swapped, with the spread `ct`
 ##   as the weight; the first `KH` by `KW` positions of its answer are the gradient.
-## - A max pool sends each `ct` to the first position of its window that holds the maximum (as libtorch does), by
+## - A max pool sends each `ct` to the first position of its window that holds the maximum (the first one), by
 ##   looking at every one of the `kernel * kernel` offsets of the window in turn.
 ## - An average pool is a convolution of every plane with a kernel of `1 / kernel^2`.
 

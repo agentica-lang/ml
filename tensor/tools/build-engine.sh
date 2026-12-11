@@ -30,9 +30,8 @@
 # it is on PATH) and then publishes the entry whole (a temp dir, then `mv`),
 # under a lock per key, so two scripts that need the same entry build it once.
 # `ENGINE_REBUILD=1` wipes the tree and rebuilds the entry. An inherited `CC` or
-# `CXX` (`tools/build-torch.sh` sets `CC=g++` for the torch module) is ignored
-# here: ggml is configured and built with the default `cc` and `c++`, so the
-# key and the entry are the same whether or not torch was set up first.
+# `CXX` is ignored here: ggml is configured and built with the default `cc` and
+# `c++`, so the key and the entry are the same whatever `CC`/`CXX` the caller set.
 #
 # The module's build table names one library, `tensor_ggml`. This script
 # writes it into the cache entry as a GNU ld linker script that lists ggml's
@@ -56,8 +55,7 @@
 # It prints:
 #
 #   export C_INCLUDE_PATH="third_party/ggml/include:..."      ggml's headers (gcc)
-#   export CPLUS_INCLUDE_PATH="third_party/ggml/include:..."  the same for g++, which
-#                                                             tools/build-torch.sh makes CC
+#   export CPLUS_INCLUDE_PATH="third_party/ggml/include:..."  the same for g++
 #   export LIBRARY_PATH="<cache>/ggml/<key>:..."              libtensor_ggml.a
 set -eu
 

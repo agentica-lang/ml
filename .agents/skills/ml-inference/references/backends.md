@@ -7,23 +7,22 @@ A tensor carries its backend. An op over tensors of two backends is an error.
 | `Backend.Reference` | Agentica code; the oracle the others are checked against; slow | nothing |
 | `Backend.Ggml(Device.Cpu)` | ggml on the CPU, one compiled graph per traced function | the ggml module, built once |
 | `Backend.Ggml(Device.Vulkan(0))` | ggml on the first Vulkan device that is not a CPU (an iGPU counts) | ggml built with Vulkan |
-| `Backend.Torch(Device.Cpu)` | libtorch, one op at a time | libtorch 2.4.1 |
+| `Backend.Ggml(Device.Cuda(0))` | ggml on the first CUDA device | ggml built with CUDA |
 | `Backend.Xla(Device.Cpu)` | XLA on the CPU, one compiled function at a time | the XLA plugin, installed once |
+| `Backend.Xla(Device.Cuda(0))` | XLA on CUDA, one compiled function at a time | CUDA's plugin, named by `AGENTICA_ML_CUDA_PLUGIN` |
 
 Which to use:
 
 - A model (Qwen3, BERT, DistilBERT, Whisper): ggml, on Vulkan when the machine has a GPU, else on the CPU. These
-  models are tested on `Reference` and ggml; libtorch is tested for the gradient and `Train.fit` of BERT and
-  DistilBERT only.
+  models are tested on `Reference` and ggml, the gradient and `Train.fit` of BERT and
+  DistilBERT on ggml included.
 - A test or a check against a known answer: `Reference`.
 - Training an MLP-sized model on the CPU: XLA (`ml-training`). XLA runs only what the StableHLO emitter covers (the ops
   of an MLP and its gradients), so it does not run the model packages.
 
 `Tensor.available(backend)` says whether a backend works on this machine. A native module that is not built prints
 `warning: native module ggml not built` when the program starts, and its ops answer `error("backend not available")`.
-The same goes for `warning: native module torch not built` when libtorch is absent: it comes with about 20 lines of
-compiler errors from `deps/tensor/native/torch.c` (and `ggml.c` for the ggml warning). They are expected and harmless
-when you do not use that backend.
+It is expected and harmless when you do not use that backend.
 
 ## Build ggml (Linux x86_64)
 
@@ -36,21 +35,14 @@ git clone --depth 1 --branch tensor-0.10.0-beta.1 https://github.com/agentica-la
 git -C ~/src/ml submodule update --init --depth 1 third_party/ggml
 eval "$(sh ~/src/ml/tensor/tools/build-engine.sh | grep '^export ')"                # CPU, about a minute
 eval "$(JOBS=2 sh ~/src/ml/tensor/tools/build-engine.sh vulkan | grep '^export ')"  # CPU and Vulkan, long the first time
+eval "$(sh ~/src/ml/tensor/tools/build-engine.sh cuda | grep '^export ')"          # CPU and CUDA (needs a CUDA toolkit)
 agentica app.agc
 ```
 
 The Vulkan build needs the Vulkan headers and loader, `glslc` and SPIRV-Headers (Debian: `libvulkan-dev glslc
-spirv-headers`); the script lists what is missing. The result is cached in `~/.cache/agentica-ml`, so a second run builds
-nothing. A CPU build is enough to run on the CPU; the Vulkan build serves both.
-
-## libtorch
-
-```sh
-export TORCH_DIR="$HOME/opt/libtorch"        # libtorch 2.4.1+cpu, shared library release; or Debian's libtorch-dev
-eval "$(sh ~/src/ml/tensor/tools/build-torch.sh)"
-```
-
-If you built ggml too, run the torch line after it: both modules then build with `g++`.
+spirv-headers`); the script lists what is missing. The CUDA build needs a CUDA toolkit (`CUDA_HOME`, by default
+`/usr/local/cuda`). The result is cached in `~/.cache/agentica-ml`, so a second run builds
+nothing. A CPU build is enough to run on the CPU; the Vulkan and CUDA builds serve CPU too.
 
 ## XLA
 

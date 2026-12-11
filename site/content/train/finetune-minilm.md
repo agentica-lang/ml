@@ -186,8 +186,7 @@ def backend_of(name: String) -> Result[Tensor.Backend]
       try Tensor.vulkan_fp16(false)
       available(Tensor.Backend.Ggml(Tensor.Device.Vulkan(0)), name)
     "xla" -> available(Tensor.Backend.Xla(Tensor.Device.Cpu), name)
-    "torch" -> available(Tensor.Backend.Torch(Tensor.Device.Cpu), name)
-    _ -> error("the backend is cpu, vulkan, xla or torch, not #{name}")
+    _ -> error("the backend is cpu, vulkan or xla, not #{name}")
   end
 end
 
@@ -552,7 +551,7 @@ agentica tools/finetune_stsb.agc data/all-minilm-l6-v2 data/stsb out torch 2000 
 
 With a last argument, the training time budget, the run stops after the first step past that many seconds and goes on to measure, save and reload what it has trained: `... out cpu 2000 2 500 90` trains for 90 seconds at most. The budget counts only the training steps (and the batches they take), not the measuring. It is at least 1 second. Without it, the run goes through all the epochs.
 
-`cpu` and `vulkan` are ggml on the CPU and on the first Vulkan device, `xla` is XLA on the CPU (`tensor/tools/install_xla.agc` installs its plugin) and `torch` is libtorch on the CPU (`tensor/tools/build-torch.sh`). A backend that is not on the machine is an `error` that names it.
+`cpu` and `vulkan` are ggml on the CPU and on the first Vulkan device, and `xla` is XLA on the CPU (`tensor/tools/install_xla.agc` installs its plugin). A backend that is not on the machine is an `error` that names it.
 
 ## What it prints
 
@@ -564,11 +563,11 @@ After the training comes one fixed line that a benchmark can parse:
 trained STEPS steps in MS ms, RATE pairs/s, RATE_AFTER_FIRST pairs/s after the first step
 ```
 
-`MS` runs from the start of the training to the end of its last step, and the rates are the pairs of the steps divided by those times. The first step holds the compile and the warmup of the backend (XLA and libtorch compile there), so `pairs/s after the first step` leaves it out. Then come `training loss of each epoch: [...]` (the last epoch of a stopped run is the mean over the steps it ran), `after:` and `loaded:`, with the same two numbers as `before:`.
+`MS` runs from the start of the training to the end of its last step, and the rates are the pairs of the steps divided by those times. The first step holds the compile and the warmup of the backend (XLA compiles there), so `pairs/s after the first step` leaves it out. Then come `training loss of each epoch: [...]` (the last epoch of a stopped run is the mean over the steps it ran), `after:` and `loaded:`, with the same two numbers as `before:`.
 
 `loaded` equals `after` to 1e-6 because the program fails when they differ, and `out` then holds `model.safetensors`, `config.json` and `tokenizer.json`. The numbers depend on the arguments, the backend and the machine: the table below is one machine's.
 
-## Four backends, 90 seconds
+## Three backends, 90 seconds
 
 Measured: the program on each backend, three runs of each one after another, with 500 training pairs (31 steps of 16 per epoch), 2 epochs, a validation sample of 500 pairs (the same pairs before, after and on reload, and on every backend) and a budget of 90 seconds, from `transformers/` with nothing else running:
 
@@ -583,12 +582,11 @@ The seed is 1 (the `SEED` of the program: the shuffle of the pairs, so the same 
 | ggml CPU (`cpu`) | 43 | 7.62 (7.57 to 7.67) | 0.0171 | 0.8779 to 0.8781 | 0.0295 to 0.0213 | 1.17 GiB |
 | ggml Vulkan (`vulkan`) | 62 | 15.54 (15.50 to 15.57) | 0.0176 | 0.8779 to 0.8797 | 0.0295 to 0.0211 | 0.44 GiB |
 | XLA CPU (`xla`) | 62 | 12.24 (12.23 to 12.25) | 0.0176 | 0.8779 to 0.8797 | 0.0295 to 0.0211 | 2.38 GiB (2.37 to 2.39) |
-| libtorch CPU (`torch`) | 28.3 (28 to 29) | 4.95 (4.90 to 5.00) | 0.0314 (0.0312 to 0.0315) | 0.8779 to 0.8795 | 0.0295 to 0.0216 | 1.86 GiB (1.82 to 1.89) |
 
 Read the table with these in mind:
 
-- Two epochs are 62 steps. `vulkan` and `xla` ran all 62 in 64 s and 83 s, so the learning rate went through its whole schedule. `cpu` and `torch` were stopped by the budget at 43 and 28 steps, in the middle of the second epoch (`cpu`) and of the first (`torch`), so the learning rate had not decayed to 0 where they ended, and their `after` is the model at that step.
-- The training loss is the mean of the last epoch the run reached, over the steps it ran: for `cpu` the second epoch so far, for `torch` the first.
+- Two epochs are 62 steps. `vulkan` and `xla` ran all 62 in 64 s and 83 s, so the learning rate went through its whole schedule. `cpu` was stopped by the budget at 43 steps, in the middle of the second epoch, so the learning rate had not decayed to 0 where it ended, and its `after` is the model at that step.
+- The training loss is the mean of the last epoch the run reached, over the steps it ran: for `cpu` the second epoch so far.
 - The first step holds the compile and the warmup of the backend, which `pairs/s after the first step` leaves out.
 - `before` agrees across the backends to 8 digits (Spearman 0.8779 and cosine loss 0.0295 on this sample). Where two backends ran the same number of steps, `vulkan` and `xla`, `after` agrees to 4 digits of Spearman and 7 of the loss; the last digits of a loss differ between backends, and on ggml between runs.
 - One sample of 500 pairs and 62 steps is a small test: a change of 0.002 in Spearman is not a result about the backends. The memory is the peak resident set of the whole process, the model and the compiled programs included.

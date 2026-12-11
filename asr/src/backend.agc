@@ -12,7 +12,7 @@ def compiled(backend: Tensor.Backend) -> Bool
   end
 end
 
-## Closes `ts` now, not at the end of an arena (`Tensor.close`: libtorch, ggml and XLA tensors; the reference and traced
+## Closes `ts` now, not at the end of an arena (`Tensor.close`: ggml and XLA tensors; the reference and traced
 ## ones have nothing to close).
 def close(ts: List[Tensor.Tensor]) -> Void
   for t in ts

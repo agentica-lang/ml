@@ -383,8 +383,7 @@ def scalar(backend: Tensor.Backend, x: Float) -> Result[Tensor.Tensor]
   Support.tensor(backend, Support.Spec(shape: [1], data: [x]))
 end
 
-## `exp(100)` is finite in the reference's doubles (libtorch's `F32` answers
-## `+inf`, which `test/torch_elementwise_test.agc` pins).
+## `exp(100)` is finite in the reference's doubles.
 def test_the_reference_computes_exp_past_the_f32_range() -> Result[Void]
   ref = try Tensor.exp(try scalar(Conform.REF, 100.0))
   Support.holds(ref, [1], [2.688117141816139e43], "exp(100) on the reference", LOOSE)

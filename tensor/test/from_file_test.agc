@@ -1,5 +1,5 @@
 ## `Tensor.from_file`: F32, F16 and BF16 ranges of one file read the same on
-## every backend this machine has (the reference reads them in Agentica, libtorch,
+## every backend this machine has (the reference reads them in Agentica,
 ## ggml and XLA in C), and a bad range is an `error` on each.
 ##
 ## The file is one buffer with bytes before the first range, so the offsets

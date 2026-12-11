@@ -1,7 +1,7 @@
 ## Laws of the shape and host-crossing ops, on every available backend:
 ## `concat` is associative along both axes, joins the data the way its shape says,
-## and the three-way call is the same as the folded pair (which is how libtorch
-## joins a list); `from_list` then `to_list` returns the values it was given, for
+## and the three-way call is the same as the folded pair (which is how a list
+## is joined); `from_list` then `to_list` returns the values it was given, for
 ## every dtype, limits included.
 
 import Prop from "pkg/prop/prop"

@@ -4,8 +4,7 @@
 ## (`List[Float]`, C order) behind `Types.Handle.Plain`, and every op below
 ## builds a new immutable `Types.Tensor`. This module is the oracle the
 ## conformance suite of `tensor/DESIGN.md` §11 checks every future backend
-## against. The libtorch backend (`src/torch.agc`) implements the same
-## operation set except two ops; `README.md` lists what is implemented.
+## against. `README.md` lists what is implemented on each backend.
 ##
 ## Errors are `Result`/`error`, never halts: the public wrappers in
 ## `tensor.agc` validate eagerly (`tensor/DESIGN.md` §9) and this module keeps

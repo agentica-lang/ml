@@ -11,7 +11,7 @@
 ## ```
 ##
 ## `stamps` decodes with timestamps (the default of `Asr.Options`); without it, as here, there are none.
-## MODEL_DIR holds `model.safetensors`, `config.json` and `tokenizer.json`; BACKEND is `torch`, `ggml` or `vulkan`.
+## MODEL_DIR holds `model.safetensors`, `config.json` and `tokenizer.json`; BACKEND is `ggml`, `vulkan`, `cuda`, `xla` or `reference`.
 
 import Asr from "../src/asr"
 import Load from "pkg/hub/load"

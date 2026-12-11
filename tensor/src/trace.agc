@@ -45,7 +45,7 @@ struct Spec
 end
 
 ## What a compiled function runs, by backend: `Eager` the traced inputs and outputs, which `run` evaluates (the
-## reference and libtorch); `Ggml` the lowered program and, until `close` or `unpinned`, the pin that keeps its graph in
+## reference); `Ggml` the lowered program and, until `close` or `unpinned`, the pin that keeps its graph in
 ## the cache; `Xla` the compiled program.
 enum Engine
   Eager(List[Types.Tensor], List[Types.Tensor])
@@ -371,7 +371,7 @@ end
 ## layout the products of its backend read in place, else `none`. On XLA a dot that contracts the last axis of its
 ## weight makes Neuron transpose the whole weight on the TensorE at every run (ml#587), so the weight is transposed
 ## here once, by a compiled program, and `w` is closed: a weight split along one axis comes back split along the other.
-## ggml and libtorch read `[out, in]` in place, and the reference transposes either way.
+## ggml reads `[out, in]` in place, and the reference transposes either way.
 def in_out(w: Types.Tensor) -> Result[Optional[Types.Tensor]]
   return error("in_out needs a rank-2 weight, got #{w.shape}") if w.shape.size != 2
   case w.backend

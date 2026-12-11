@@ -2,10 +2,9 @@
 ## layer over the pinned ggml submodule (`third_party/ggml`), behind the
 ## `extern module` block below.
 ##
-## This file is the FFI boundary and nothing else, as `torch/native.agc` is for
-## libtorch. `src/ggml.agc` is the backend: it validates shapes, dtypes and
+## This file is the FFI boundary and nothing else. `src/ggml.agc` is the backend: it validates shapes, dtypes and
 ## devices before a call here and answers `error` when the module is not
-## loaded. It lives in `tensor/` for the reason the torch module does: the
+## loaded. It lives in `tensor/` because the
 ## `Handle.Ggml` arm of `Tensor` has to name `TensorHandle`
 ## (`tensor/DESIGN.md` §1, §7).
 ##

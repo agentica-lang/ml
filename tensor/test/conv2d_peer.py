@@ -5,7 +5,7 @@ only.
 Usage: python3 conv2d_peer.py. Writes `cases.json` into a new temporary folder and prints the folder. Every input is
 rounded to F32, so the F32 backends read the same numbers. The max pool inputs repeat their values (zeros, as after a
 relu, and equal maxima): a gradient goes to the first position of a window that holds the maximum, in row-major order,
-as libtorch does.
+as PyTorch does.
 """
 
 import json

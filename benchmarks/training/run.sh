@@ -8,7 +8,7 @@
 #   sh benchmarks/training/run.sh cell STACK OPT BATCH STEPS RUN   one cell again: its line, to add to OUT (RUN 2)
 #   python3 -I benchmarks/training/table.py OUT          the tables and the loss-curve verdict
 #
-# The threads: THREADS must be the online CPUs (8 here) for PyTorch and libtorch, which take OMP_NUM_THREADS, which
+# The threads: THREADS must be the online CPUs (8 here) for PyTorch, which takes OMP_NUM_THREADS, which
 # run.sh sets. ggml's CPU rows run on the physical cores (tensor/native/ggml.c; `TENSOR_THREADS=n` in the environment
 # sets another count, for example the online CPUs), and JAX's CPU pool is XLA's own default (all the cores; its size
 # is not checked here). The XLA rows need the plugin (`agentica tools/install_xla.agc` in tensor/); their threads are
@@ -44,7 +44,6 @@ agentica_row() {
   case $1 in
     ggml-cpu) exports=$(sh "$root/train/tools/build-engine.sh") ;;
     ggml-vulkan) exports=$(sh "$root/train/tools/build-engine.sh" vulkan) ;;
-    torch-cpu) exports=$(cd "$root/tensor" && sh tools/build-torch.sh) ;;
     xla-cpu) exports= ;;
   esac
   (cd "$root/train" && eval "$(printf '%s\n' "$exports" | grep '^export ')" &&
@@ -64,7 +63,6 @@ cell() {
     ggml-cpu-compiled) result=$(agentica_row ggml-cpu compiled "$opt" "$batch" "$steps") ;;
     ggml-vulkan-fit) result=$(agentica_row ggml-vulkan fit "$opt" "$batch" "$steps") ;;
     ggml-vulkan-compiled) result=$(agentica_row ggml-vulkan compiled "$opt" "$batch" "$steps") ;;
-    torch-cpu-fit) result=$(agentica_row torch-cpu fit "$opt" "$batch" "$steps") ;;
     xla-cpu-fit) result=$(agentica_row xla-cpu fit "$opt" "$batch" "$steps") ;;
     xla-cpu-compiled) result=$(agentica_row xla-cpu compiled "$opt" "$batch" "$steps") ;;
     pytorch-eager) result=$("$torch_py" -I "$here/bench_torch.py" eager "$opt" "$batch" "$steps") ;;
@@ -84,7 +82,7 @@ grid() { # BATCHES STEPS OUT: the lines go to OUT.tmp, which becomes OUT at the 
   : > "$3.tmp"
   for opt in sgd adam; do
     for batch in $1; do
-      for stack in pytorch-oracle ggml-cpu-fit ggml-cpu-compiled ggml-vulkan-fit ggml-vulkan-compiled torch-cpu-fit \
+      for stack in pytorch-oracle ggml-cpu-fit ggml-cpu-compiled ggml-vulkan-fit ggml-vulkan-compiled \
         xla-cpu-fit xla-cpu-compiled pytorch-eager pytorch-compile jax-jit; do
         steps=$2
         [ -n "$steps" ] || { [ "$batch" -ge 4096 ] && steps=15 || steps=30; }

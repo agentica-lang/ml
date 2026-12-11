@@ -1,7 +1,8 @@
 ## The ggml backend of `tensor/`: tensors on ggml's CPU backend or on a Vulkan
 ## or CUDA device, called from the `Backend.Ggml(device)` arms of `tensor.agc`
-## (`tensor/DESIGN.md` §2, §7, §8). It lives inside `tensor/` for the reason
-## `src/torch.agc` does: `Handle.Ggml` names the resource of `ggml/native.agc`.
+## (`tensor/DESIGN.md` §2, §7, §8). It lives inside `tensor/` because
+## `Handle.Ggml` names the resource of `ggml/native.agc`, which is nominal to
+## its `extern module` block (§1).
 ##
 ## It creates tensors, uploads them, reads them back and copies them between
 ## devices (`to_device`). ggml is fast when a whole computation is one
@@ -16,7 +17,7 @@
 ## `F64` and `I64` are refused, as the lowering refuses them, except
 ## the weights `from_file` makes.
 ##
-## Lifetimes (§8): one `Native.arena` per call, as in `src/torch.agc`.
+## Lifetimes (§8): one `Native.arena` per call.
 
 import FileRange from "file_range"
 import GgmlRaw from "ggml/native"
