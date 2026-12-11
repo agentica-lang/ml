@@ -4,6 +4,7 @@
 ##
 ## ```sh
 ## agentica tools/install_xla.agc
+## agentica tools/install_xla.agc --cuda   # the CUDA plugin wheel instead
 ## ```
 ##
 ## Prints the plugin's path. `AGENTICA_ML_CACHE` moves the cache (`Xla.cache_dir`).
@@ -23,6 +24,13 @@ end
 private
 
 def install() -> Result[String]
+  if System.args.include?("--cuda")
+    p = try Xla.cuda_plugin()
+    path = try Path.join([try Xla.cuda_plugin_dir(p), Xla.FILE_CUDA])
+    return ok(path) if File.stat(path).ok?
+    return XlaInstall.install_cuda(p, try Xla.cache_dir())
+  end
+
   p = try Xla.plugin()
   # the CPU plugin's place in the cache, whatever AGENTICA_ML_NEURON_PLUGIN names
   path = try Path.join([try Xla.plugin_dir(p), Xla.FILE])

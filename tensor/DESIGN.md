@@ -751,7 +751,8 @@ end
   `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`), and the official CUDA
   plugin, named by `AGENTICA_ML_CUDA_PLUGIN` (ml#249), serves `Device.Cuda(i)`
   for each GPU it sees. With host devices asked for, a failed client creation retries
-  once without options there. A buffer lives on
+  once without options there; `tools/install_xla.agc --cuda` downloads the pinned
+  wheel checked against its sha256 and extracts the plugin into the cache. A buffer lives on
   one device, a program is compiled with no device of its own (a portable
   program, `compile_portable_executable`) and runs on the device of its call
   (`execute_device`), where its arguments must be; a plugin that refuses a
