@@ -531,7 +531,12 @@ static bool packed_strides(const struct ggml_tensor *t) {
   int i;
 
   if (t->nb[0] != nb) return false;
-  for (i = 1; i < GGML_MAX_DIMS; i++) {
+  /* A quantized type's ne[0] counts elements and one block holds ggml_blck_size of them, so the first packed
+     stride counts blocks: nb[1] = nb[0] * (ne[0] / blck_size) (ggml.h). Without this every quantized weight
+     read as unpacked and dense() copied it on every CUDA run. */
+  nb *= (size_t)(t->ne[0] / ggml_blck_size(t->type));
+  if (t->nb[1] != nb) return false;
+  for (i = 2; i < GGML_MAX_DIMS; i++) {
     nb *= (size_t)t->ne[i - 1];
     if (t->nb[i] != nb) return false;
   }

@@ -700,12 +700,12 @@ end
   ggml reads `GGML_VK_DISABLE_F16` once per process, when it first enumerates
   its devices, and the C layer sets it (only when exact `F32` was asked for)
   before its first registry call (any ggml call, a CPU one, or
-  `Tensor.available` of a Vulkan device, included; a `GGML_VK_DISABLE_F16` the
+  `Tensor.available` of a ggml GPU device, included; a `GGML_VK_DISABLE_F16` the
   user exported and no `vulkan_fp16` call keep F32). `Tensor.vulkan_fp16(false)`
   before that opts out to exact `F32` `mul_mat`, process-wide (it is ggml's
   choice per process, not per tensor, the one exception to §4's "never a
   global"); a different choice after it is an error, and on a build without
-  Vulkan or without the module it changes nothing. On CUDA the objects differ: cuBLAS computes a half weight
+  Vulkan it changes nothing for Vulkan products (without the module, nothing either). On CUDA the objects differ: cuBLAS computes a half weight
   in fp16 unless the op asks `GGML_PREC_F32` (our half-weight `mul_mat`s ask, ml#248), flash attention rounds
   F32 inputs through fp16 tensor cores and is skipped where exact `F32` was chosen, and a composed attention
   still comes back about 1e-3 absolute off, which the ggml tests state as their CUDA tolerance; ggml-cuda is

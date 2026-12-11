@@ -310,8 +310,8 @@ other op, a dtype `F32` does not hold exactly and an output that is not
 finite are errors. Vulkan multiplies in fp16 by default, which is about 1.7 times
 faster for the products of a model and changes gradients by up to about 10 % at
 MLP sizes; `Tensor.vulkan_fp16(false)`, before any other ggml call (a CPU one, or
-`Tensor.available` of a Vulkan device, included), switches the whole process to exact `F32`
-`mul_mat` (on a build without Vulkan it changes nothing), and the checks against
+`Tensor.available` of a ggml GPU device, included), switches the whole process to exact `F32`
+`mul_mat` (on a build without Vulkan it changes nothing for Vulkan products), and the checks against
 Hugging Face and whisper.cpp do. On CUDA the same choice skips flash attention
 (whose kernel rounds F32 inputs through fp16 tensor cores) and half weights
 accumulate in F32 (`GGML_PREC_F32`); a composed attention still comes back
