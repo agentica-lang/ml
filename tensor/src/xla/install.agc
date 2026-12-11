@@ -35,13 +35,17 @@ def install(p: Xla.Plugin, cache: String) -> Result[String]
 end
 
 ## The plugin `p` in the new private folder `dest`, checked against its sha256.
-def fetch(p: Xla.Plugin, dest: String) -> Result[Void]
+def fetch(p: Xla.Plugin, dest: String) -> Result[Void] = fetch_file(p.url, p.size, p.sha256, dest, Xla.FILE)
+
+## The file at `url` (at most `size` bytes, checked against `sha256`) in the new private folder `dest`,
+## as `filename`.
+def fetch_file(url: String, size: Int, sha256: String, dest: String, filename: String) -> Result[Void]
   try Dir.mkdir_private(dest)
-  url = try resolve(p.url)
-  options = HTTP.DownloadOptions(timeout_ms: some(TIMEOUT_MS), max_total_bytes: some(p.size), sha256: some(p.sha256))
-  got = HTTP.download(url, try Path.join([dest, Xla.FILE]), options)
+  resolved = try resolve(url)
+  options = HTTP.DownloadOptions(timeout_ms: some(TIMEOUT_MS), max_total_bytes: some(size), sha256: some(sha256))
+  got = HTTP.download(resolved, try Path.join([dest, filename]), options)
   # A status that is not 200 has a body that does not have the digest, so it fails here too.
-  return error("#{p.url}: #{got.message}") if !got.ok?
+  return error("#{url}: #{got.message}") if !got.ok?
   ok()
 end
 
@@ -98,21 +102,14 @@ def install_cuda(p: Xla.CudaPlugin, cache: String) -> Result[String]
 end
 
 ## The wheel `p` in the new private folder `dest`, checked against its sha256.
-def fetch_wheel(p: Xla.CudaPlugin, dest: String) -> Result[Void]
-  try Dir.mkdir_private(dest)
-  url = try resolve(p.url)
-  options = HTTP.DownloadOptions(timeout_ms: some(TIMEOUT_MS), max_total_bytes: some(p.size), sha256: some(p.sha256))
-  got = HTTP.download(url, try Path.join([dest, WHEEL]), options)
-  return error("#{p.url}: #{got.message}") if !got.ok?
-  ok()
-end
+def fetch_wheel(p: Xla.CudaPlugin, dest: String) -> Result[Void] = fetch_file(p.url, p.size, p.sha256, dest, WHEEL)
 
 ## `p.member` extracted from the wheel in `dest` and written beside it as `Xla.FILE_CUDA`; the wheel is
 ## removed. The extracted size is checked against the pin (the wheel's sha256, checked at download, is
 ## the trust anchor for its contents).
 def extract_wheel(dest: String, p: Xla.CudaPlugin) -> Result[Void]
   wheel = try Path.join([dest, WHEEL])
-  plugin = try unzip_member(try read_all(wheel), p.member)
+  plugin = try unzip_member(try read_all(wheel), p.member, p.file_size)
   _ = Path.remove(wheel)
   if plugin.size != p.file_size
     return error("#{p.member}: extracted #{plugin.size} bytes, the pin says #{p.file_size}")
@@ -153,7 +150,7 @@ end
 ## local header is read for where its data starts, and stored bytes are taken as they are and deflated
 ## ones inflated as raw deflate. The sizes in the directory are checked against the data found, and
 ## a zip64 member (a size or offset of 4294967295) is refused: the pinned wheels fit the plain fields.
-def unzip_member(zip: Bytes, member: String) -> Result[Bytes]
+def unzip_member(zip: Bytes, member: String, expected: Int) -> Result[Bytes]
   eocd = try find_eocd(zip)
   count = try u16(zip, eocd + 10)
   at = try u32(zip, eocd + 16)
@@ -167,7 +164,7 @@ def unzip_member(zip: Bytes, member: String) -> Result[Bytes]
     return error("not a zip file: the name of #{member} runs past its end") if at + 46 + name_size > zip.size
 
     name = try String.from_bytes(zip.slice(at + 46, name_size))
-    return member_bytes(zip, member, at) if name == member
+    return member_bytes(zip, member, at, expected) if name == member
 
     at = at + 46 + name_size + try u16(zip, at + 30) + try u16(zip, at + 32)
   end
@@ -176,7 +173,7 @@ def unzip_member(zip: Bytes, member: String) -> Result[Bytes]
 end
 
 ## The bytes of the member whose central directory entry is at `at` in `zip`.
-def member_bytes(zip: Bytes, member: String, at: Int) -> Result[Bytes]
+def member_bytes(zip: Bytes, member: String, at: Int, expected: Int) -> Result[Bytes]
   method = try u16(zip, at + 10)
   compressed = try u32(zip, at + 20)
   plain = try u32(zip, at + 24)
@@ -185,9 +182,19 @@ def member_bytes(zip: Bytes, member: String, at: Int) -> Result[Bytes]
     return error("#{member}: the zip uses zip64, which this reader does not take")
   end
 
+  return error("#{member}: directory says #{plain} bytes, the pin says #{expected}") if plain != expected
+
   return error("#{member}: not a zip file: bad local header") if try u32(zip, local) != 0x04034b50
 
-  start = local + 30 + try u16(zip, local + 26) + try u16(zip, local + 28)
+  local_name_size = try u16(zip, local + 26)
+  if local + 30 + local_name_size > zip.size
+    return error("#{member}: its local header name runs past the end of the zip file")
+  end
+
+  local_name = try String.from_bytes(zip.slice(local + 30, local_name_size))
+  return error("#{member}: the local header names #{local_name}") if local_name != member
+
+  start = local + 30 + local_name_size + try u16(zip, local + 28)
   return error("#{member}: its data runs past the end of the zip file") if start + compressed > zip.size
 
   data = zip.slice(start, compressed)
@@ -211,7 +218,7 @@ def find_eocd(zip: Bytes) -> Result[Int]
   at = zip.size - 22
   while at >= from
     sig = try u32(zip, at)
-    return ok(at) if sig == 0x06054b50
+    return ok(at) if sig == 0x06054b50 and at + 22 + try u16(zip, at + 20) == zip.size
     at = at - 1
   end
 
