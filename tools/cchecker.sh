@@ -8,8 +8,7 @@
 #
 # Other arguments go to cchecker (`--json`, `--gcc gcc-14`, `--clang clang-19`, `--clang-tidy clang-tidy-19`).
 # The database is built here, from the include paths of tools/build-engine.sh of each package: the headers of the
-# submodules and of the Agentica native API are all it needs, no engine is built. torch.c (C++ over libtorch) is not
-# checked: cchecker reads C only.
+# submodules and of the Agentica native API are all it needs, no engine is built.
 set -eu
 
 # A new release is these two together (`git ls-remote https://github.com/agentica-lang/cchecker 'X^{}' X`).
