@@ -32,6 +32,13 @@ private
 
 def devices() -> Result[List[Tensor.Device]]
   found = [CPU, VULKAN, CUDA].select { |d: Tensor.Device| Tensor.available(Tensor.Backend.Ggml(d)) }
+  cuda_flag = System.env("TENSOR_REQUIRE_CUDA")
+  if cuda_flag.ok? and try cuda_flag != ""
+    if !Tensor.available(Tensor.Backend.Ggml(Tensor.Device.Cuda(0)))
+      return error("a CUDA device is required but not available (TENSOR_REQUIRE_CUDA is set)")
+    end
+  end
+
   return ok(found) if !found.empty?
   flag = System.env("TENSOR_REQUIRE_GGML")
   return ok([]) if !flag.ok?

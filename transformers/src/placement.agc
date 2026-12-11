@@ -59,7 +59,7 @@ struct Footprint
 end
 
 ## The sides of the table and of the head (with the final norm) of a model of `blocks` blocks opened on `backend` with
-## `layers_on_device: n`, as llama.cpp's `-ngl` puts them: with `n` below `blocks` on a Vulkan device the table is on the
+## `layers_on_device: n`, as llama.cpp's `-ngl` puts them: with `n` below `blocks` on a ggml GPU device (Vulkan or CUDA) the table is on the
 ## CPU, and the head is on the device for an `n` of 1 or more and on the CPU for 0; with `none` or an `n` of `blocks` or
 ## more, or on any other backend, both are on `backend`.
 def placement(backend: Tensor.Backend, blocks: Int, layers_on_device: Optional[Int]) -> Placement
@@ -372,7 +372,7 @@ def check_floor(available: Int, need: Int, floor: Int) -> Result[Void]
   return ok() if available - need >= floor
   error(
     "#{MEMORY_FLOOR_CODE}: starting takes #{need} bytes of host memory, #{available} are available and #{floor} must " +
-    "stay free (AGENTICA_ML_MEMORY_FLOOR); a smaller or more quantized model leaves more, and on a Vulkan device " +
+    "stay free (AGENTICA_ML_MEMORY_FLOOR); a smaller or more quantized model leaves more, and on a ggml GPU device " +
     "`layers_on_device` keeps more blocks there",
   )
 end

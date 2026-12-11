@@ -114,8 +114,8 @@ end
 ## the `model.safetensors.index.json` of a sharded one), or in the `.gguf` file
 ## `dir` names, whose key-values give the config.
 ## `layers_on_device: n` loads the weights of the blocks from the `n`th on on the CPU (`Ggml(Cpu)`), and a step runs
-## those blocks there, with their KV cache in host memory (`kv_decoder.agc`); the first `n` blocks stay on the Vulkan
-## device. With `n` below the number of blocks the embedding table is on the CPU, as in llama.cpp's `-ngl`, and the head
+## those blocks there, with their KV cache in host memory (`kv_decoder.agc`); the first `n` blocks stay on the ggml GPU
+## device (Vulkan or CUDA). With `n` below the number of blocks the embedding table is on the CPU, as in llama.cpp's `-ngl`, and the head
 ## and the final norm are on the device (a tied head is a second copy of the table there) so that the CPU does not do
 ## the product with the vocabulary and the card is idle less; with `n` of 0 they are on the CPU too. `none` keeps every
 ## block, the table and the head on the device, and on any other backend, or with an `n` of the number of blocks or

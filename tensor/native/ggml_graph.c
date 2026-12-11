@@ -520,6 +520,8 @@ static struct ggml_tensor *full_of(struct entry *p, const struct gnode *n) {
   return ggml_repeat_4d(p->ctx, n->t, n->ne[0], n->ne[1], n->ne[2], n->ne[3]);
 }
 
+static bool on_cuda(const struct entry *p);
+
 /* Whether `t`'s strides are the packed ones, every dimension's included.
    `ggml_is_contiguous` does not check a size-1 dimension's stride, and a view can carry any stride there (a permute
    that moved a size-1 axis): ggml-cuda's repeat and binary-broadcast kernels read that stride as if it were real and
@@ -537,7 +539,10 @@ static bool packed_strides(const struct ggml_tensor *t) {
 }
 
 static struct ggml_tensor *contiguous(struct entry *p, struct ggml_tensor *t) {
-  return packed_strides(t) ? t : ggml_cont(p->ctx, t);
+  /* The packed-stride rule above is CUDA's (its kernels read a size-1 dimension's stride as real); on the CPU and
+     Vulkan `ggml_is_contiguous` is the rule their kernels were written for, and the copies stay as they were. */
+  if (on_cuda(p)) return packed_strides(t) ? t : ggml_cont(p->ctx, t);
+  return ggml_is_contiguous(t) ? t : ggml_cont(p->ctx, t);
 }
 
 /* `t` as a tensor that starts at the beginning of its buffer: a view at an offset (a value of the fill store, a slice) is
@@ -826,14 +831,16 @@ static bool on_vulkan(const struct entry *p) { return on_gpu(p) && p->device < T
 
 static bool on_cuda(const struct entry *p) { return p->device >= TG_CUDA_BASE; }
 
-/* `ggml_mul_mat(weight, input)` with F32 accumulation asked of ggml-cuda when the weight is half: cuBLAS otherwise
+/* `ggml_mul_mat(weight, input)` with F32 accumulation asked of ggml-cuda when either operand is half (in
+   conv1d the kernel is the second operand): cuBLAS otherwise
    computes in fp16 and a long reduction comes back about 1% off (ml#248, `ggml_half_test` on CUDA). On Vulkan the
    fp16 choice is the process's (`ggml_vulkan_fp16`) and is left alone; quantized weights accumulate in F32 in their
    own kernels, so they need no asking either. */
 static struct ggml_tensor *mul_mat_acc(struct entry *p, struct ggml_tensor *weight, struct ggml_tensor *input) {
   struct ggml_tensor *t = ggml_mul_mat(p->ctx, weight, input);
 
-  if (on_cuda(p) && (weight->type == GGML_TYPE_F16 || weight->type == GGML_TYPE_BF16)) {
+  if (on_cuda(p) && (weight->type == GGML_TYPE_F16 || weight->type == GGML_TYPE_BF16 || input->type == GGML_TYPE_F16 ||
+                     input->type == GGML_TYPE_BF16)) {
     ggml_prec_set_acc(t, GGML_PREC_F32);
   }
   return t;

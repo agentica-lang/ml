@@ -84,7 +84,8 @@ an_term tg_error(an_env *env, const char *message);
    NULL with the reason in `why`. Call under the device lock. */
 ggml_backend_t tg_backend(int64_t device, char *why, size_t len);
 
-/* Whether the process chose fp16 products on Vulkan (`ggml_vulkan_fp16`, true by default). */
+/* Whether the process chose fp16 products on Vulkan (`ggml_vulkan_fp16`, true by default); on CUDA the same
+   choice governs flash attention (exact mode skips it). */
 bool tg_fp16(void);
 
 /* Whether `scatter_add` may use the masked matmul on Vulkan: false when TENSOR_SCATTER_ADD=get_rows_back (a benchmark

@@ -28,9 +28,9 @@ def available(device: Types.Device) -> Bool
   return false if !Native.load("ggml").ok?
   case device
     Types.Device.Cpu -> true
-    Types.Device.Vulkan(i) -> i >= 0 and i < GgmlRaw.vulkan_devices()
+    Types.Device.Vulkan(i) -> i >= 0 and i < 8 and i < GgmlRaw.vulkan_devices()
     Types.Device.Neuron(_) -> false
-    Types.Device.Cuda(i) -> i >= 0 and i < GgmlRaw.cuda_devices()
+    Types.Device.Cuda(i) -> i >= 0 and i < 8 and i < GgmlRaw.cuda_devices()
     Types.Device.Group(_) -> false
   end
 end
@@ -256,11 +256,11 @@ def code_of(device: Types.Device, op: String) -> Result[Int]
   case device
     Types.Device.Cpu -> ok(-1)
     Types.Device.Vulkan(i) ->
-      return error("#{op}: a Vulkan device index is >= 0, got #{i}") if i < 0
+      return error("#{op}: a Vulkan device index is 0...7, got #{i}") if i < 0 or i > 7
       ok(i)
     Types.Device.Neuron(i) -> error("#{op}: ggml runs on Cpu, Vulkan or Cuda, got Neuron(#{i})")
     Types.Device.Cuda(i) ->
-      return error("#{op}: a CUDA device index is >= 0, got #{i}") if i < 0
+      return error("#{op}: a CUDA device index is 0...7, got #{i}") if i < 0 or i > 7
       ok(8 + i)
     Types.Device.Group(_) -> error("#{op}: ggml runs on Cpu, Vulkan or Cuda, got #{Types.device_name(device)}")
   end

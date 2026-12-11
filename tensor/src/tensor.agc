@@ -103,8 +103,8 @@ struct DeviceMemory
   total: Int
 end
 
-## The `DeviceMemory` of the device `backend` runs on (`ggml_backend_dev_memory`): the card for `Ggml(Vulkan(i))`, the
-## RAM of the host for `Ggml(Cpu)`. It opens no backend. Another backend, a missing Vulkan device or a missing ggml module
+## The `DeviceMemory` of the device `backend` runs on (`ggml_backend_dev_memory`): the card for `Ggml(Vulkan(i))` or
+## `Ggml(Cuda(i))`, the RAM of the host for `Ggml(Cpu)`. It opens no backend. Another backend, a missing GPU device or a missing ggml module
 ## is an error. A card that shares memory with the host (an iGPU) reports the part of it that the driver lends.
 def device_memory(backend: Types.Backend) -> Result[DeviceMemory]
   case backend
@@ -166,8 +166,9 @@ end
 ## Vulkan device of the ggml backend in this process. ggml fixes the choice
 ## at the process's first ggml call (a CPU one, or `available` of a Vulkan
 ## device, included), so a different choice after that is an error:
-## `vulkan_fp16(false)` goes first in a check that must be exact. On a build without Vulkan or without the
-## ggml module it changes nothing. fp16 is about 1.7 times faster for the products of a model and
+## `vulkan_fp16(false)` goes first in a check that must be exact. On a build without Vulkan it changes nothing
+## for Vulkan products (on CUDA `false` skips flash attention, whose kernel rounds F32 inputs); without the ggml
+## module it changes nothing either. fp16 is about 1.7 times faster for the products of a model and
 ## changes gradients by up to about 10 % at MLP sizes (`tensor/README.md`,
 ## "The ggml backend"), and it does not keep the ids of Hugging Face's
 ## greedy `generate`.

@@ -137,7 +137,7 @@ end
 
 ## The model of an open checkpoint, its shapes checked against `config`. `weights` is `F32` or, on ggml, `F16`.
 ## `layers_on_device` is that of `Qwen3.open`: the layers from the `n`th on, with their convolution states and keys, run
-## on the CPU when the model is on a Vulkan device.
+## on the CPU when the model is on a ggml GPU device (Vulkan or CUDA).
 def load(
   c: Hub.Checkpoint,
   config: Config,
