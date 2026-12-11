@@ -31,41 +31,43 @@
 ## What crosses: `Int`, `Float`, `Bool`, `List` and `Result`, and the resource.
 ## A shape, a dtype and a device cross as nothing but what carries them: the
 ## shape is a `List[Int]`, the dtype is one of the codes of
-## `src/torch/dtypes.agc`, and libtorch on CPU has no device to name. Every call
+## `src/torch/dtypes.agc`, and the device is an `Int` code on the creation calls only (`-1` CPU,
+## `i >= 0` CUDA device `i` of a CUDA libtorch; every other call follows its tensors' device). Every call
 ## runs on the compute pool, because every one of them blocks (`compute def`).
 
 extern module "torch"
-  ## A tensor on the libtorch CPU backend. The state owns a `torch::Tensor`
+  ## A tensor on the libtorch backend (the CPU, or a CUDA device of a CUDA libtorch). The state owns a `torch::Tensor`
   ## made with `new`; `native/torch.c` deletes it in the free hook.
   resource TensorHandle
   ## A tensor of `shape` from row-major `data` in the dtype `dtype` names
   ## (`TorchDtypes.code`). The values cross as doubles; an integer dtype must hold
   ## integral values in range, which the callers of `create` check first.
   ## @fresh
-  compute def create(shape: List[Int], data: List[Float], dtype: Int) -> Result[TensorHandle]
+  compute def create(device: Int, shape: List[Int], data: List[Float], dtype: Int) -> Result[TensorHandle]
   ## A tensor of `shape` whose every element is `value`, in the dtype `dtype`
   ## names (`TorchDtypes.code`). No list crosses, so the element count is not
   ## capped by one. An integer dtype must get an integral `value` in range,
   ## which the callers of `fill` check first.
   ## @fresh
-  compute def fill(shape: List[Int], value: Float, dtype: Int) -> Result[TensorHandle]
+  compute def fill(device: Int, shape: List[Int], value: Float, dtype: Int) -> Result[TensorHandle]
   ## An `F32` tensor of `shape` from the little-endian floats of `format` (a
   ## code of `Types.file_code`) that start at byte `offset` of the file `path`.
   ## C reads the file into the tensor's own memory, so no value crosses as a
   ## list; a range past the end of the file is an error.
   ## @fresh
-  compute def load(path: String, offset: Int, shape: List[Int], format: Int, dtype: Int) -> Result[TensorHandle]
+  compute def load(device: Int, path: String, offset: Int, shape: List[Int], format: Int, dtype: Int) -> Result[TensorHandle]
   ## The same from `data`, the bytes of the range that Agentica read
   ## (`TENSOR_LOAD=agentica`): the call reads them in place and widens them into
   ## the tensor's own memory. `data` must be exactly the range, or the call is
   ## an error.
   ## @fresh
-  compute def from_bytes(data: Bytes, shape: List[Int], format: Int, dtype: Int) -> Result[TensorHandle]
+  compute def from_bytes(device: Int, data: Bytes, shape: List[Int], format: Int, dtype: Int) -> Result[TensorHandle]
   ## An `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
   ## `path`), read by `pread` in C. When `has_rows` is true, every id must be below `rows` and the table must fit in the
   ## file.
   ## @fresh
   compute def load_rows(
+    device: Int,
     path: String,
     offset: Int,
     row_bytes: Int,
@@ -256,6 +258,9 @@ extern module "torch"
   ## `a` in row-major order, copied when it is not already.
   ## @fresh
   compute def contiguous(a: TensorHandle) -> Result[TensorHandle]
+  ## `a` on `device` (`-1` CPU, `i >= 0` CUDA device `i`): the CPU <-> CUDA move of a CUDA libtorch.
+  ## @fresh
+  compute def transfer(a: TensorHandle, device: Int) -> Result[TensorHandle]
   ## The cross-correlation of `input` with `weight` over the last axis, moved
   ## by `stride`, with `padding` zeros on each side.
   ## @fresh
@@ -288,6 +293,9 @@ extern module "torch"
   ## Host readback: the row-major values as storage doubles, which the caller
   ## tags with the tensor's dtype. `I64` values past 2^53 lose precision.
   compute def readback(a: TensorHandle) -> Result[List[Float]]
+  ## How many CUDA devices this libtorch sees: 0 on a CPU build of libtorch (no CUDA compiled in), so a CUDA
+  ## device is simply not available there. It opens no device.
+  compute def cuda_devices() -> Int
   ## `[live, peak]`: the bytes of the storages that live tensors hold, and the most they held since the last call
   ## with `reset` true (a view shares its base's storage, which counts once). For the tests that a run frees what it is
   ## done with.

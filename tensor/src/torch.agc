@@ -45,17 +45,18 @@ import Shapes from "shapes"
 import TorchDtypes from "torch/dtypes"
 import Types from "types"
 
-## True when the native module is loaded. `[native.torch] optional = true` in
+## True when the native module is loaded and `device` can hold torch tensors here: the CPU with the module,
+## a CUDA device `i` when this libtorch is a CUDA build that sees it. `[native.torch] optional = true` in
 ## `agentica.toml` means a checkout without libtorch still checks and tests;
 ## the dispatch answers `error("backend not available")` instead of halting
 ## with `RUNTIME-NATIVE-LOAD`, and the conformance tests assert that state.
-def available() -> Bool = Native.load("torch").ok?
-
-## The answer of an op this backend does not implement yet. One arm of
-## `tensor.agc` calls it per missing primitive, so the gap is a `Result`
-## error naming the op instead of a halt or a wrong number.
-def unsupported(op: String) -> Result[Types.Tensor]
-  error("#{op} is not implemented on the torch backend yet (see tensor/README.md)")
+def available(device: Types.Device) -> Bool
+  return false if !Native.load("torch").ok?
+  case device
+    Types.Device.Cpu -> true
+    Types.Device.Cuda(i) -> i >= 0 and i < Raw.cuda_devices()
+    _ -> false
+  end
 end
 
 ## Creation: zeros of `shape` and `dtype` on `device`.
@@ -168,7 +169,10 @@ def from_file(
     )
   end
 
-  one(device, dtype, shape) do Raw.load(path, offset, shape, Types.file_code(format), TorchDtypes.code(dtype)) end
+  code = try code_of(device, "from_file")
+  one(device, dtype, shape) do
+    Raw.load(code, path, offset, shape, Types.file_code(format), TorchDtypes.code(dtype))
+  end
 end
 
 ## Creation: an `F32` tensor of `shape` from `bytes`, which hold exactly its values as `format` writes them; C widens
@@ -181,7 +185,8 @@ def from_bytes(
   dtype: Types.Dtype = Types.Dtype.F32,
 ) -> Result[Types.Tensor]
   _ = try ready(device, "from_bytes", dtype)
-  one(device, dtype, shape) do Raw.from_bytes(bytes, shape, Types.file_code(format), TorchDtypes.code(dtype)) end
+  code = try code_of(device, "from_bytes")
+  one(device, dtype, shape) do Raw.from_bytes(code, bytes, shape, Types.file_code(format), TorchDtypes.code(dtype)) end
 end
 
 ## Creation: an `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`) at byte
@@ -203,8 +208,9 @@ def rows_from_file(
     return from_bytes(device, bytes, shape, format)
   end
 
+  code = try code_of(device, "rows_from_file")
   one(device, Types.Dtype.F32, shape) do
-    Raw.load_rows(path, offset, row_bytes, Types.file_code(format), ids, rows.some?, rows.unwrap_or(0))
+    Raw.load_rows(code, path, offset, row_bytes, Types.file_code(format), ids, rows.some?, rows.unwrap_or(0))
   end
 end
 
@@ -212,6 +218,20 @@ end
 def append_file(t: Types.Tensor, path: String) -> Result[Void]
   _ = try usable("append_file")
   Raw.append_file(try handle_of(t), path)
+end
+
+## `t` copied to `device`: on a CUDA libtorch this moves between the CPU and a CUDA device (or two CUDA
+## devices); on a CPU libtorch a CUDA device is an error from libtorch.
+def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
+  _ = try ready(device, "to_device")
+  h = try handle_of(t)
+  code = try code_of(device, "to_device")
+  Native.arena do
+    case Raw.transfer(h, code)
+      ok(new_h) -> ok(tensor_of(device, t.shape, t.dtype, new_h))
+      error(e) -> error("to_device: #{e.message}")
+    end
+  end
 end
 
 ## `[live, peak]`: the bytes the live libtorch tensors hold (a view and its base count once), and the most they held
@@ -888,14 +908,24 @@ def handle_of(t: Types.Tensor) -> Result[Raw.TensorHandle]
   end
 end
 
-## The one device libtorch's CPU release serves, and the module it needs.
+## The device code the creation calls take: `-1` for `Cpu`, the index for `Cuda(i)`; any other device is
+## an error. A CPU libtorch build answers a CUDA code with a libtorch error, never a halt.
+def code_of(device: Types.Device, op: String) -> Result[Int]
+  case device
+    Types.Device.Cpu -> ok(-1)
+    Types.Device.Cuda(i) ->
+      return error("#{op}: a CUDA device index is >= 0, got #{i}") if i < 0
+      ok(i)
+    _ -> error("#{op}: the torch backend runs on Cpu or Cuda, got #{Types.device_name(device)}")
+  end
+end
+
+## A device this backend serves (`Cpu`, or `Cuda(i)` of a CUDA libtorch) and the module it needs.
 def ready(device: Types.Device, op: String, dtype: Types.Dtype = Types.Dtype.F32) -> Result[Bool]
   return error("#{op}: the torch backend holds no #{TorchDtypes.name(dtype)} tensor") if dtype == Types.Dtype.F8E4M3
 
-  case device
-    Types.Device.Cpu -> usable(op)
-    _ -> error("#{op}: the torch backend runs on Cpu only, got #{Types.device_name(device)}")
-  end
+  _ = try code_of(device, op)
+  usable(op)
 end
 
 ## The native module is loaded: a checkout without libtorch says so here,
@@ -921,8 +951,9 @@ def from_values(
   values: List[Float],
 ) -> Result[Types.Tensor]
   _ = try usable(op)
+  code = try code_of(device, op)
   Native.arena do
-    h = try Raw.create(shape, values, TorchDtypes.code(dtype))
+    h = try Raw.create(code, shape, values, TorchDtypes.code(dtype))
     ok(tensor_of(device, shape, dtype, h))
   end
 end
@@ -932,8 +963,9 @@ end
 def filled(op: String, device: Types.Device, shape: List[Int], dtype: Types.Dtype, x: Float) -> Result[Types.Tensor]
   _ = try usable(op)
   _ = try Shapes.volume(shape)
+  code = try code_of(device, op)
   Native.arena do
-    h = try Raw.fill(shape, x, TorchDtypes.code(dtype))
+    h = try Raw.fill(code, shape, x, TorchDtypes.code(dtype))
     ok(tensor_of(device, shape, dtype, h))
   end
 end

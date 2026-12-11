@@ -17,6 +17,8 @@ import Tensor from "../src/tensor"
 ## The backend the native libtorch module runs on: the one device its CPU
 ## release serves.
 TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
+## The CUDA backend: there only when this libtorch is a CUDA build that sees a GPU.
+TORCH_CUDA = Tensor.Backend.Torch(Tensor.Device.Cuda(0))
 ## The backend the oracle runs on.
 REF = Tensor.Backend.Reference
 
@@ -30,6 +32,9 @@ ABS = 0.0000001
 ## True when the native module is loaded: the conformance comparison runs only
 ## then.
 def available() -> Bool = Tensor.available(TORCH)
+
+## True when this libtorch is a CUDA build that sees CUDA device 0.
+def cuda_available() -> Bool = Tensor.available(TORCH_CUDA)
 
 ## What a test proves where libtorch is not installed: the backend is
 ## unavailable through the public API, and the dispatch arm answers

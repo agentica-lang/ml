@@ -57,7 +57,8 @@ Tensor  = { shape: Shape, dtype: Dtype, backend: Backend, handle: Handle }
   device `i` in ggml's numbering, `Neuron(i)`, an AWS NeuronCore, or `Cuda(i)`,
   an NVIDIA GPU.
   `Backend.Torch(Device)`, `Backend.Ggml(Device)` and every backend function
-  take the device explicitly (§4). `Torch` and `Reference` serve `Cpu` only;
+  take the device explicitly (§4). `Reference` serves `Cpu` only, and `Torch` serves `Cpu` or `Cuda(i)`
+  when libtorch is the CUDA build;
   `Ggml` serves `Cpu`, `Vulkan` and `Cuda`; `Xla` serves `Cpu` or, under
   `AGENTICA_ML_NEURON_PLUGIN` or `AGENTICA_ML_CUDA_PLUGIN` (ml#249), every
   `Neuron(i)` or `Cuda(i)` the process sees (§7).

@@ -68,7 +68,8 @@ end
 ## `NEURON_RT_VISIBLE_CORES` shows (XLA through Neuron's plugin only), or the
 ## CUDA GPU of that index among the ones the CUDA plugin sees (XLA through
 ## that plugin, ml#249) or ggml's CUDA backend sees (ggml, ml#89).
-## `Reference` and `Torch` serve `Cpu` only. `Group` is several XLA devices
+## `Reference` serves `Cpu` only; `Torch` serves `Cpu` or `Cuda(i)` when libtorch is the CUDA build (a CPU
+## libtorch answers a CUDA device with an error). `Group` is several XLA devices
 ## that one program runs over, split by XLA's SPMD partitioner (ml#250): a
 ## tensor made there is whole on each, and a split one (`Tensor.split_over`)
 ## has a part on each.

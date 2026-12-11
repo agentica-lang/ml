@@ -33,7 +33,7 @@ typedef struct {
 /* The rows of the resource table: the TYPE of an_resource_new and an_get_resource. */
 enum { TORCH_RESOURCE_TensorHandle = 0 };
 
-/* A tensor on the libtorch CPU backend. The state owns a `torch::Tensor`
+/* A tensor on the libtorch backend (the CPU, or a CUDA device of a CUDA libtorch). The state owns a `torch::Tensor`
    made with `new`; `native/torch.c` deletes it in the free hook.
 
    Define it, and TORCH_TensorHandle_FREE (a void (*)(void *state), or NULL), before TORCH_NATIVE_MODULE.
@@ -97,30 +97,30 @@ an_term torch_result_Void_ok(an_env *env, an_term value);
 /* A tensor of `shape` from row-major `data` in the dtype `dtype` names
    (`TorchDtypes.code`). The values cross as doubles; an integer dtype must hold
    integral values in range, which the callers of `create` check first. */
-an_term torch_create(an_env *env, torch_list_Int shape, torch_list_Float data, int64_t dtype);
+an_term torch_create(an_env *env, int64_t device, torch_list_Int shape, torch_list_Float data, int64_t dtype);
 
 /* A tensor of `shape` whose every element is `value`, in the dtype `dtype`
    names (`TorchDtypes.code`). No list crosses, so the element count is not
    capped by one. An integer dtype must get an integral `value` in range,
    which the callers of `fill` check first. */
-an_term torch_fill(an_env *env, torch_list_Int shape, double value, int64_t dtype);
+an_term torch_fill(an_env *env, int64_t device, torch_list_Int shape, double value, int64_t dtype);
 
 /* An `F32` tensor of `shape` from the little-endian floats of `format` (a
    code of `Types.file_code`) that start at byte `offset` of the file `path`.
    C reads the file into the tensor's own memory, so no value crosses as a
    list; a range past the end of the file is an error. */
-an_term torch_load(an_env *env, ng_str path, int64_t offset, torch_list_Int shape, int64_t format, int64_t dtype);
+an_term torch_load(an_env *env, int64_t device, ng_str path, int64_t offset, torch_list_Int shape, int64_t format, int64_t dtype);
 
 /* The same from `data`, the bytes of the range that Agentica read
    (`TENSOR_LOAD=agentica`): the call reads them in place and widens them into
    the tensor's own memory. `data` must be exactly the range, or the call is
    an error. */
-an_term torch_from_bytes(an_env *env, ng_buf data, torch_list_Int shape, int64_t format, int64_t dtype);
+an_term torch_from_bytes(an_env *env, int64_t device, ng_buf data, torch_list_Int shape, int64_t format, int64_t dtype);
 
 /* An `F32` tensor `[ids.size, width]` of the rows `ids` (each `row_bytes` bytes in `format`, starting at `offset` of
    `path`), read by `pread` in C. When `has_rows` is true, every id must be below `rows` and the table must fit in the
    file. */
-an_term torch_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, torch_list_Int ids, bool has_rows, int64_t rows);
+an_term torch_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, torch_list_Int ids, bool has_rows, int64_t rows);
 
 /* Elementwise `a + b`, two tensors of one shape. */
 an_term torch_add(an_env *env, struct torch_TensorHandle_state *a, struct torch_TensorHandle_state *b);
@@ -274,6 +274,9 @@ an_term torch_copy(an_env *env, struct torch_TensorHandle_state *a);
 /* `a` in row-major order, copied when it is not already. */
 an_term torch_contiguous(an_env *env, struct torch_TensorHandle_state *a);
 
+/* `a` on `device` (`-1` CPU, `i >= 0` CUDA device `i`): the CPU <-> CUDA move of a CUDA libtorch. */
+an_term torch_transfer(an_env *env, struct torch_TensorHandle_state *a, int64_t device);
+
 /* The cross-correlation of `input` with `weight` over the last axis, moved
    by `stride`, with `padding` zeros on each side. */
 an_term torch_conv1d(an_env *env, struct torch_TensorHandle_state *input, struct torch_TensorHandle_state *weight, int64_t stride, int64_t padding);
@@ -295,6 +298,10 @@ an_term torch_avg_pool2d(an_env *env, struct torch_TensorHandle_state *input, in
 /* Host readback: the row-major values as storage doubles, which the caller
    tags with the tensor's dtype. `I64` values past 2^53 lose precision. */
 an_term torch_readback(an_env *env, struct torch_TensorHandle_state *a);
+
+/* How many CUDA devices this libtorch sees: 0 on a CPU build of libtorch (no CUDA compiled in), so a CUDA
+   device is simply not available there. It opens no device. */
+an_term torch_cuda_devices(an_env *env);
 
 /* `[live, peak]`: the bytes of the storages that live tensors hold, and the most they held since the last call
    with `reset` true (a view shares its base's storage, which counts once). For the tests that a run frees what it is
@@ -499,40 +506,64 @@ an_term torch_result_Void_ok(an_env *env, an_term value) {
 static an_term torch_native_create(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_fail fail;
-  torch_list_Int a0;
-  if (!torch_native_open_list_Int(env, argv[0], &a0, &fail))
-    return ng_fail_argument(env, &fail, "List[Int]", 0);
-  a0.argument = 1;
-  torch_list_Float a1;
-  if (!torch_native_open_list_Float(env, argv[1], &a1, &fail))
-    return ng_fail_argument(env, &fail, "List[Float]", 1);
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  torch_list_Int a1;
+  if (!torch_native_open_list_Int(env, argv[1], &a1, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 1);
   a1.argument = 2;
-  int64_t a2;
-  if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
-  return torch_create(env, a0, a1, a2);
+  torch_list_Float a2;
+  if (!torch_native_open_list_Float(env, argv[2], &a2, &fail))
+    return ng_fail_argument(env, &fail, "List[Float]", 2);
+  a2.argument = 3;
+  int64_t a3;
+  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
+  return torch_create(env, a0, a1, a2, a3);
 }
 
 static an_term torch_native_fill(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_fail fail;
-  torch_list_Int a0;
-  if (!torch_native_open_list_Int(env, argv[0], &a0, &fail))
-    return ng_fail_argument(env, &fail, "List[Int]", 0);
-  a0.argument = 1;
-  double a1;
-  if (!an_get_float(env, argv[1], &a1)) return an_badarg(env, 1);
-  int64_t a2;
-  if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
-  return torch_fill(env, a0, a1, a2);
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  torch_list_Int a1;
+  if (!torch_native_open_list_Int(env, argv[1], &a1, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 1);
+  a1.argument = 2;
+  double a2;
+  if (!an_get_float(env, argv[2], &a2)) return an_badarg(env, 2);
+  int64_t a3;
+  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
+  return torch_fill(env, a0, a1, a2, a3);
 }
 
 static an_term torch_native_load(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_fail fail;
-  ng_str a0;
-  if (!an_get_string(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
-  int64_t a1;
-  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  ng_str a1;
+  if (!an_get_string(env, argv[1], &a1.data, &a1.len)) return an_badarg(env, 1);
+  int64_t a2;
+  if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
+  torch_list_Int a3;
+  if (!torch_native_open_list_Int(env, argv[3], &a3, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 3);
+  a3.argument = 4;
+  int64_t a4;
+  if (!an_get_int(env, argv[4], &a4)) return an_badarg(env, 4);
+  int64_t a5;
+  if (!an_get_int(env, argv[5], &a5)) return an_badarg(env, 5);
+  return torch_load(env, a0, a1, a2, a3, a4, a5);
+}
+
+static an_term torch_native_from_bytes(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  ng_fail fail;
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  ng_buf a1;
+  if (!an_get_bytes(env, argv[1], &a1.data, &a1.len)) return an_badarg(env, 1);
   torch_list_Int a2;
   if (!torch_native_open_list_Int(env, argv[2], &a2, &fail))
     return ng_fail_argument(env, &fail, "List[Int]", 2);
@@ -541,45 +572,31 @@ static an_term torch_native_load(an_env *env, int argc, const an_term *argv) {
   if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
   int64_t a4;
   if (!an_get_int(env, argv[4], &a4)) return an_badarg(env, 4);
-  return torch_load(env, a0, a1, a2, a3, a4);
-}
-
-static an_term torch_native_from_bytes(an_env *env, int argc, const an_term *argv) {
-  (void)argc;
-  ng_fail fail;
-  ng_buf a0;
-  if (!an_get_bytes(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
-  torch_list_Int a1;
-  if (!torch_native_open_list_Int(env, argv[1], &a1, &fail))
-    return ng_fail_argument(env, &fail, "List[Int]", 1);
-  a1.argument = 2;
-  int64_t a2;
-  if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
-  int64_t a3;
-  if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
-  return torch_from_bytes(env, a0, a1, a2, a3);
+  return torch_from_bytes(env, a0, a1, a2, a3, a4);
 }
 
 static an_term torch_native_load_rows(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   ng_fail fail;
-  ng_str a0;
-  if (!an_get_string(env, argv[0], &a0.data, &a0.len)) return an_badarg(env, 0);
-  int64_t a1;
-  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  int64_t a0;
+  if (!an_get_int(env, argv[0], &a0)) return an_badarg(env, 0);
+  ng_str a1;
+  if (!an_get_string(env, argv[1], &a1.data, &a1.len)) return an_badarg(env, 1);
   int64_t a2;
   if (!an_get_int(env, argv[2], &a2)) return an_badarg(env, 2);
   int64_t a3;
   if (!an_get_int(env, argv[3], &a3)) return an_badarg(env, 3);
-  torch_list_Int a4;
-  if (!torch_native_open_list_Int(env, argv[4], &a4, &fail))
-    return ng_fail_argument(env, &fail, "List[Int]", 4);
-  a4.argument = 5;
-  bool a5;
-  if (!an_get_bool(env, argv[5], &a5)) return an_badarg(env, 5);
-  int64_t a6;
-  if (!an_get_int(env, argv[6], &a6)) return an_badarg(env, 6);
-  return torch_load_rows(env, a0, a1, a2, a3, a4, a5, a6);
+  int64_t a4;
+  if (!an_get_int(env, argv[4], &a4)) return an_badarg(env, 4);
+  torch_list_Int a5;
+  if (!torch_native_open_list_Int(env, argv[5], &a5, &fail))
+    return ng_fail_argument(env, &fail, "List[Int]", 5);
+  a5.argument = 6;
+  bool a6;
+  if (!an_get_bool(env, argv[6], &a6)) return an_badarg(env, 6);
+  int64_t a7;
+  if (!an_get_int(env, argv[7], &a7)) return an_badarg(env, 7);
+  return torch_load_rows(env, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
 static an_term torch_native_add(an_env *env, int argc, const an_term *argv) {
@@ -1019,6 +1036,15 @@ static an_term torch_native_contiguous(an_env *env, int argc, const an_term *arg
   return torch_contiguous(env, a0);
 }
 
+static an_term torch_native_transfer(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  struct torch_TensorHandle_state *a0 = torch_TensorHandle_get(env, argv[0]);
+  if (!a0) return an_badarg(env, 0);
+  int64_t a1;
+  if (!an_get_int(env, argv[1], &a1)) return an_badarg(env, 1);
+  return torch_transfer(env, a0, a1);
+}
+
 static an_term torch_native_conv1d(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   struct torch_TensorHandle_state *a0 = torch_TensorHandle_get(env, argv[0]);
@@ -1093,6 +1119,12 @@ static an_term torch_native_readback(an_env *env, int argc, const an_term *argv)
   return torch_readback(env, a0);
 }
 
+static an_term torch_native_cuda_devices(an_env *env, int argc, const an_term *argv) {
+  (void)argc;
+  (void)argv;
+  return torch_cuda_devices(env);
+}
+
 static an_term torch_native_memory(an_env *env, int argc, const an_term *argv) {
   (void)argc;
   bool a0;
@@ -1110,11 +1142,11 @@ static an_term torch_native_append_file(an_env *env, int argc, const an_term *ar
 }
 
 static const an_function torch_native_functions[] = {
-  {"create", "(List[Int], List[Float], Int) -> Result[TensorHandle]", torch_native_create, AN_DIRTY | AN_FRESH},
-  {"fill", "(List[Int], Float, Int) -> Result[TensorHandle]", torch_native_fill, AN_DIRTY | AN_FRESH},
-  {"load", "(String, Int, List[Int], Int, Int) -> Result[TensorHandle]", torch_native_load, AN_DIRTY | AN_FRESH},
-  {"from_bytes", "(Bytes, List[Int], Int, Int) -> Result[TensorHandle]", torch_native_from_bytes, AN_DIRTY | AN_FRESH},
-  {"load_rows", "(String, Int, Int, Int, List[Int], Bool, Int) -> Result[TensorHandle]", torch_native_load_rows, AN_DIRTY | AN_FRESH},
+  {"create", "(Int, List[Int], List[Float], Int) -> Result[TensorHandle]", torch_native_create, AN_DIRTY | AN_FRESH},
+  {"fill", "(Int, List[Int], Float, Int) -> Result[TensorHandle]", torch_native_fill, AN_DIRTY | AN_FRESH},
+  {"load", "(Int, String, Int, List[Int], Int, Int) -> Result[TensorHandle]", torch_native_load, AN_DIRTY | AN_FRESH},
+  {"from_bytes", "(Int, Bytes, List[Int], Int, Int) -> Result[TensorHandle]", torch_native_from_bytes, AN_DIRTY | AN_FRESH},
+  {"load_rows", "(Int, String, Int, Int, Int, List[Int], Bool, Int) -> Result[TensorHandle]", torch_native_load_rows, AN_DIRTY | AN_FRESH},
   {"add", "(TensorHandle, TensorHandle) -> Result[TensorHandle]", torch_native_add, AN_DIRTY | AN_FRESH},
   {"mul", "(TensorHandle, TensorHandle) -> Result[TensorHandle]", torch_native_mul, AN_DIRTY | AN_FRESH},
   {"sub", "(TensorHandle, TensorHandle) -> Result[TensorHandle]", torch_native_sub, AN_DIRTY | AN_FRESH},
@@ -1157,12 +1189,14 @@ static const an_function torch_native_functions[] = {
   {"to_dtype", "(TensorHandle, Int) -> Result[TensorHandle]", torch_native_to_dtype, AN_DIRTY | AN_FRESH},
   {"copy", "(TensorHandle) -> Result[TensorHandle]", torch_native_copy, AN_DIRTY | AN_FRESH},
   {"contiguous", "(TensorHandle) -> Result[TensorHandle]", torch_native_contiguous, AN_DIRTY | AN_FRESH},
+  {"transfer", "(TensorHandle, Int) -> Result[TensorHandle]", torch_native_transfer, AN_DIRTY | AN_FRESH},
   {"conv1d", "(TensorHandle, TensorHandle, Int, Int) -> Result[TensorHandle]", torch_native_conv1d, AN_DIRTY | AN_FRESH},
   {"avg_pool1d", "(TensorHandle, Int, Int, Int) -> Result[TensorHandle]", torch_native_avg_pool1d, AN_DIRTY | AN_FRESH},
   {"conv2d", "(TensorHandle, TensorHandle, Int, Int, Int) -> Result[TensorHandle]", torch_native_conv2d, AN_DIRTY | AN_FRESH},
   {"max_pool2d", "(TensorHandle, Int, Int, Int) -> Result[TensorHandle]", torch_native_max_pool2d, AN_DIRTY | AN_FRESH},
   {"avg_pool2d", "(TensorHandle, Int, Int, Int) -> Result[TensorHandle]", torch_native_avg_pool2d, AN_DIRTY | AN_FRESH},
   {"readback", "(TensorHandle) -> Result[List[Float]]", torch_native_readback, AN_DIRTY},
+  {"cuda_devices", "() -> Int", torch_native_cuda_devices, AN_DIRTY},
   {"memory", "(Bool) -> Result[List[Float]]", torch_native_memory, AN_DIRTY},
   {"append_file", "(TensorHandle, String) -> Result[Void]", torch_native_append_file, AN_DIRTY},
 };
@@ -1173,5 +1207,5 @@ static const an_function torch_native_functions[] = {
   static const an_resource_type torch_native_resources[] = { \
     {"TensorHandle", sizeof(struct torch_TensorHandle_state), TORCH_TensorHandle_FREE}, \
   }; \
-  AN_MODULE_TABLES("torch", torch_native_functions, 55, NULL, 0, torch_native_resources, 1, LOAD)
+  AN_MODULE_TABLES("torch", torch_native_functions, 57, NULL, 0, torch_native_resources, 1, LOAD)
 #endif

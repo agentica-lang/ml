@@ -148,3 +148,16 @@ def test_a_double_weight_and_an_empty_one_step() -> Result[Void]
   try Test.eq(Tensor.shape(got[0]), [0])
   Test.eq(Tensor.shape(got[2]), [0])
 end
+
+def test_the_kernel_agrees_with_the_composition_on_cuda() -> Result[Void]
+  return ok() if !Conform.cuda_available()
+
+  args = try operands(Conform.TORCH_CUDA, ADAMW)
+  got = try stepped(args)
+  want = try composed(args)
+  for i in 0...3
+    try same(got[i], want[i], "cuda output #{i}")
+  end
+
+  ok()
+end

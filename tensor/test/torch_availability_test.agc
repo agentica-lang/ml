@@ -26,3 +26,15 @@ end
 def test_the_reference_backend_is_always_available() -> Result[Void]
   Test.assert(Tensor.available(Conform.REF), "the reference backend must always be available")
 end
+
+def test_cuda_device_matches_what_this_libtorch_sees() -> Result[Void]
+  if Conform.cuda_available()
+    zeros = try Tensor.zeros([2], Tensor.Dtype.F32, Conform.TORCH_CUDA)
+    try Test.eq(try Tensor.to_list(zeros), [Tensor.Values.Float(0.0), Tensor.Values.Float(0.0)])
+    made = try Tensor.floats([1.5, -2.25], [2], Conform.TORCH_CUDA)
+    return Test.eq(try Tensor.to_list(made), [Tensor.Values.Float(1.5), Tensor.Values.Float(-2.25)])
+  end
+
+  # No module, a CPU libtorch, or no GPU there: creating on CUDA is an error, never a halt.
+  Test.error?(Tensor.zeros([2], Tensor.Dtype.F32, Conform.TORCH_CUDA))
+end

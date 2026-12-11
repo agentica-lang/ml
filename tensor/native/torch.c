@@ -394,7 +394,18 @@ static bool all_finite(const torch::Tensor &t, an_env *env, const char *op, an_t
   return all_finite(t, env, op, failure, &span);
 }
 
-an_term torch_create(an_env *env, torch_list_Int shape, torch_list_Float data, int64_t dtype) {
+/* The device a creation call targets: -1 is the CPU, `i >= 0` CUDA device `i` (the code of `src/torch.agc`).
+   Building on the host and moving (or asking libtorch for the device in the creating call) keeps one path for
+   both libtorch builds: on the CPU release a CUDA device is a `c10::Error`, caught by every entry point. */
+static torch::Device device_of(int64_t device) {
+  return device < 0 ? torch::Device(torch::kCPU) : torch::Device(torch::kCUDA, (int)device);
+}
+
+static torch::Tensor on_device(torch::Tensor t, int64_t device) {
+  return device < 0 ? t : t.to(device_of(device));
+}
+
+an_term torch_create(an_env *env, int64_t device, torch_list_Int shape, torch_list_Float data, int64_t dtype) {
   std::vector<int64_t> dims;
   std::vector<double> values;
   torch::ScalarType scalar;
@@ -422,13 +433,13 @@ an_term torch_create(an_env *env, torch_list_Int shape, torch_list_Float data, i
     /* The values arrive as doubles; an integral dtype converts exactly. */
     torch::Tensor built = torch::from_blob(values.data(), dims, torch::TensorOptions().dtype(torch::kFloat64)).clone();
     if (scalar != torch::kFloat64) built = built.to(scalar);
-    return ok_tensor(env, built);
+    return ok_tensor(env, on_device(built, device));
   } catch (...) {
     return failed(env, "create");
   }
 }
 
-an_term torch_fill(an_env *env, torch_list_Int shape, double value, int64_t dtype) {
+an_term torch_fill(an_env *env, int64_t device, torch_list_Int shape, double value, int64_t dtype) {
   std::vector<int64_t> dims;
   torch::ScalarType scalar;
   an_term failure;
@@ -437,13 +448,13 @@ an_term torch_fill(an_env *env, torch_list_Int shape, double value, int64_t dtyp
   if (!scalar_type_of(dtype, &scalar)) return error_text(env, "unknown dtype code " + std::to_string(dtype));
 
   try {
-    return ok_tensor(env, torch::full(dims, value, torch::TensorOptions().dtype(scalar)));
+    return ok_tensor(env, torch::full(dims, value, torch::TensorOptions().dtype(scalar).device(device_of(device))));
   } catch (...) {
     return failed(env, "fill");
   }
 }
 
-an_term torch_load(an_env *env, ng_str path, int64_t offset, torch_list_Int shape, int64_t format, int64_t dtype) {
+an_term torch_load(an_env *env, int64_t device, ng_str path, int64_t offset, torch_list_Int shape, int64_t format, int64_t dtype) {
   std::vector<int64_t> dims;
   an_term failure;
   char why[FF_PATH_MAX + 160];
@@ -457,7 +468,7 @@ an_term torch_load(an_env *env, ng_str path, int64_t offset, torch_list_Int shap
       if (!ff_read_bf16(path.data, path.len, offset, built.numel(), format, dest, 1, why, sizeof why)) {
         return error_text(env, why);
       }
-      return ok_tensor(env, built);
+      return ok_tensor(env, on_device(built, device));
     }
     if (dtype != 0) return error_text(env, "a file is read as F32 or BF16");
     /* The file is read into the tensor's own memory. */
@@ -465,13 +476,13 @@ an_term torch_load(an_env *env, ng_str path, int64_t offset, torch_list_Int shap
     if (!ff_read(path.data, path.len, offset, built.numel(), format, built.data_ptr<float>(), why, sizeof why)) {
       return error_text(env, why);
     }
-    return ok_tensor(env, built);
+    return ok_tensor(env, on_device(built, device));
   } catch (...) {
     return failed(env, "load");
   }
 }
 
-an_term torch_from_bytes(an_env *env, ng_buf data, torch_list_Int shape, int64_t format, int64_t dtype) {
+an_term torch_from_bytes(an_env *env, int64_t device, ng_buf data, torch_list_Int shape, int64_t format, int64_t dtype) {
   std::vector<int64_t> dims;
   an_term failure;
   char why[160];
@@ -485,21 +496,21 @@ an_term torch_from_bytes(an_env *env, ng_buf data, torch_list_Int shape, int64_t
       if (!ff_bf16_from_bytes(data.data, data.len, built.numel(), format, dest, why, sizeof why)) {
         return error_text(env, why);
       }
-      return ok_tensor(env, built);
+      return ok_tensor(env, on_device(built, device));
     }
     if (dtype != 0) return error_text(env, "bytes are read as F32 or BF16");
     torch::Tensor built = torch::empty(dims, torch::TensorOptions().dtype(torch::kFloat32));
     if (!ff_from_bytes(data.data, data.len, built.numel(), format, built.data_ptr<float>(), why, sizeof why)) {
       return error_text(env, why);
     }
-    return ok_tensor(env, built);
+    return ok_tensor(env, on_device(built, device));
   } catch (...) {
     return failed(env, "from_bytes");
   }
 }
 
-an_term torch_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_bytes, int64_t format, torch_list_Int ids,
-                        bool has_rows, int64_t rows) {
+an_term torch_load_rows(an_env *env, int64_t device, ng_str path, int64_t offset, int64_t row_bytes, int64_t format,
+                        torch_list_Int ids, bool has_rows, int64_t rows) {
   char why[FF_PATH_MAX + 160];
   int64_t width, dim;
   std::vector<int64_t> row_ids;
@@ -518,7 +529,7 @@ an_term torch_load_rows(an_env *env, ng_str path, int64_t offset, int64_t row_by
                       built.data_ptr<float>(), why, sizeof why)) {
       return error_text(env, why);
     }
-    return ok_tensor(env, built);
+    return ok_tensor(env, on_device(built, device));
   } catch (...) {
     return failed(env, "load_rows");
   }
@@ -1318,7 +1329,9 @@ an_term torch_rope(an_env *env, struct torch_TensorHandle_state *x, struct torch
 
   try {
     int64_t half = dims / 2;
-    torch::Tensor pace = torch::exp(-(torch::arange(half, torch::kFloat64) * (2.0 / (double)dims)) * std::log(base));
+    torch::Tensor pace = torch::exp(
+        -(torch::arange(half, torch::TensorOptions().dtype(torch::kFloat64).device(where.device())) * (2.0 / (double)dims)) *
+        std::log(base));
     torch::Tensor angle = where.to(torch::kFloat64).unsqueeze(1) * pace.unsqueeze(0);
     torch::Tensor cosine = angle.cos().to(input.scalar_type());
     torch::Tensor sine = angle.sin().to(input.scalar_type());
@@ -1343,6 +1356,14 @@ an_term torch_rope(an_env *env, struct torch_TensorHandle_state *x, struct torch
     return ok_tensor(env, turned.contiguous());
   } catch (...) {
     return failed(env, "rope");
+  }
+}
+
+an_term torch_transfer(an_env *env, struct torch_TensorHandle_state *a, int64_t device) {
+  try {
+    return ok_tensor(env, a->value->to(device_of(device)));
+  } catch (...) {
+    return failed(env, "transfer");
   }
 }
 
@@ -1560,6 +1581,7 @@ an_term torch_avg_pool2d(an_env *env, struct torch_TensorHandle_state *input, in
 an_term torch_readback(an_env *env, struct torch_TensorHandle_state *a) {
   try {
     torch::Tensor flat = a->value->contiguous();
+    if (flat.device().type() != torch::kCPU) flat = flat.to(torch::kCPU);
     if (flat.scalar_type() != torch::kDouble) flat = flat.to(torch::kDouble);
     int64_t n = flat.numel();
     const double *values = n > 0 ? flat.data_ptr<double>() : NULL;
@@ -1587,14 +1609,15 @@ an_term torch_adam_step(an_env *env, struct torch_TensorHandle_state *p, struct 
       if (t->sizes() != p->value->sizes()) return error_text(env, "adam_step takes tensors of one shape");
     }
 
-    torch::Tensor pc = p->value->contiguous(), gc = g->value->contiguous(), mc = m->value->contiguous(),
-                  vc = v->value->contiguous();
+    const torch::Device dev = p->value->device();
+    torch::Tensor pc = p->value->to(torch::kCPU).contiguous(), gc = g->value->to(torch::kCPU).contiguous(),
+                  mc = m->value->to(torch::kCPU).contiguous(), vc = v->value->to(torch::kCPU).contiguous();
     std::vector<int64_t> dims = {3};
     for (int64_t d : p->value->sizes()) dims.push_back(d);
     torch::Tensor out = torch::empty(dims, torch::TensorOptions().dtype(torch::kFloat32));
 
     const int64_t n = pc.numel();
-    if (n == 0) return ok_tensor(env, out);
+    if (n == 0) return ok_tensor(env, out.to(dev));
     const float *pp = pc.data_ptr<float>(), *gp = gc.data_ptr<float>(), *mp = mc.data_ptr<float>(),
                 *vp = vc.data_ptr<float>();
     float *np = out.data_ptr<float>(), *nm = np + n, *nv = np + 2 * n;
@@ -1627,10 +1650,32 @@ an_term torch_adam_step(an_env *env, struct torch_TensorHandle_state *p, struct 
     });
 
     if (!finite) return error_text(env, "adam_step needs finite values, got a non-finite one");
-    return ok_tensor(env, out);
+    return ok_tensor(env, out.to(dev));
   } catch (...) {
     return failed(env, "adam_step");
   }
+}
+
+/* By creation, once, then cached: device `i` counts when a one-element tensor can be made on it. The hooks
+   interface counts 0 until libtorch_cuda registers itself (which a first CUDA call triggers), and this
+   file must link against the CPU release too, which throws on the first probe and counts 0. */
+an_term torch_cuda_devices(an_env *env) {
+  static std::atomic<int64_t> cached(-1);
+  int64_t n = cached.load(std::memory_order_relaxed);
+
+  if (n < 0) {
+    n = 0;
+    for (int64_t i = 0; i < 64; i++) {
+      try {
+        torch::empty({1}, torch::TensorOptions().device(device_of(i)));
+      } catch (...) {
+        break;
+      }
+      n = i + 1;
+    }
+    cached.store(n, std::memory_order_relaxed);
+  }
+  return an_int(env, n);
 }
 
 an_term torch_memory(an_env *env, bool reset) {
@@ -1657,6 +1702,7 @@ an_term torch_append_file(an_env *env, struct torch_TensorHandle_state *a, ng_st
   try {
     if (a->value->scalar_type() != torch::kFloat32) return error_text(env, "append_file writes an F32 tensor");
     torch::Tensor flat = a->value->contiguous();
+    if (flat.device().type() != torch::kCPU) flat = flat.to(torch::kCPU);
     size_t len = (size_t)flat.numel() * sizeof(float);
     if (!ff_append(path.data, path.len, len > 0 ? flat.data_ptr<float>() : NULL, len, why, sizeof why)) {
       return error_text(env, why);

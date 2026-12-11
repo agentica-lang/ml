@@ -3,9 +3,11 @@
 ## steps after it. Prints `RESULT load_ms prompt_tokens_per_s decode_tokens_per_s`, and on the CPU `THREADS n` first (the
 ## threads of the ggml CPU backend: `TENSOR_THREADS`, else the physical cores). Run from `transformers/`:
 ##
-##   agentica tools/bench_qwen.agc MODEL_DIR [cpu|vulkan|cuda|xla]
+##   agentica tools/bench_qwen.agc MODEL_DIR [cpu|vulkan|cuda|xla|torch|torch-cuda]
 ##
 ## `xla` runs on `Backend.Xla` with the plugin of the cache, or on a NeuronCore under `AGENTICA_ML_NEURON_PLUGIN`.
+## `torch` runs the libtorch backend eagerly on `Torch(Cpu)`, `torch-cuda` on `Torch(Cuda(0))` (both need
+## libtorch from `tensor/tools/build-torch.sh`, a CUDA build for the latter).
 ## `BATCH=n` (n > 1) decodes `n` rows together with `Generate.step_batch` (prompts that differ in their last id), and
 ## the decode rate is then the tokens of all the rows; with `SLOTS=1` on XLA the rows decode over a slot cache
 ## (`Generate.step_slots`, ml#557) instead. `SAMPLE=1` (one row) samples each id (temperature 0.8, `top_p` 0.95): on XLA
@@ -32,7 +34,7 @@ NEW = 64
 def main() -> Void
   args = System.args
   if args.size < 1
-    puts("usage: bench_qwen.agc MODEL_DIR [cpu|vulkan|cuda|xla]")
+    puts("usage: bench_qwen.agc MODEL_DIR [cpu|vulkan|cuda|xla|torch|torch-cuda]")
     System.exit(2)
   end
 
@@ -48,6 +50,14 @@ def main() -> Void
   backend = Tensor.Backend.Ggml(device)
   if args.size > 1 and args[1] == "xla"
     backend = Tensor.Backend.Xla(Tensor.xla_device())
+  end
+
+  if args.size > 1 and args[1] == "torch"
+    backend = Tensor.Backend.Torch(Tensor.Device.Cpu)
+  end
+
+  if args.size > 1 and args[1] == "torch-cuda"
+    backend = Tensor.Backend.Torch(Tensor.Device.Cuda(0))
   end
 
   case run(args[0], backend, backend == Tensor.Backend.Ggml(Tensor.Device.Cpu))

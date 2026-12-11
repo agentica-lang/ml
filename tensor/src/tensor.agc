@@ -59,10 +59,8 @@
 ##   validates their window arithmetic before dispatch, so both backends
 ##   accept and refuse the same shapes.
 ## - The 52 names of §3.1 all exist below. `Reference` computes all of them;
-##   the `Torch` arm computes everything but `to_device`, and answers
-##   `error("<op> is not implemented on the torch backend yet")` for it,
-##   so the gap is a `Result` error naming the op, never a wrong number
-##   (`README.md`, "What is implemented"). The `Ggml` arm creates, reads
+##   the `Torch` arm computes all of them too (`to_device` included: between the CPU and a CUDA device of a
+##   CUDA libtorch). The `Ggml` arm creates, reads
 ##   back and copies between devices (`to_device`), and answers
 ##   `Ggml.compiled_only(op)` for every other primitive:
 ##   ggml runs ops only in a traced graph (`Trace`, `README.md`, "The ggml
@@ -142,9 +140,9 @@ def xla_devices() -> List[Types.Device] = Xla.devices()
 ## the XLA plugin opens when the default is too small, else an error that names the value to set.
 def xla_scratchpad(bytes: Int) -> Result[Int] = Xla.scratchpad(bytes)
 
-## True when `backend` can run on this machine: `Reference` always can, `Torch`
+## True when `backend` can run on this machine: `Reference` always can, `Torch(Cpu)`
 ## when the native libtorch module is built (`[native.torch] optional = true` in
-## `agentica.toml`), `Ggml` when the native ggml module is built and, for
+## `agentica.toml`), `Torch(Cuda(i))` when it is a CUDA libtorch build that sees device `i`, `Ggml` when the native ggml module is built and, for
 ## `Vulkan(i)` or `Cuda(i)`, ggml sees that device, `Xla(Cpu)` when the XLA plugin loads
 ## (`tools/install_xla.agc`), `Xla(Neuron(i))` when the plugin of
 ## `AGENTICA_ML_NEURON_PLUGIN` loads and serves core `i`, or `Xla(Cuda(i))` when the plugin of
@@ -155,7 +153,7 @@ def xla_scratchpad(bytes: Int) -> Result[Int] = Xla.scratchpad(bytes)
 def available(backend: Types.Backend) -> Bool
   case backend
     Types.Backend.Reference -> true
-    Types.Backend.Torch(_) -> Torch.available()
+    Types.Backend.Torch(device) -> Torch.available(device)
     Types.Backend.Trace -> false
     Types.Backend.Ggml(device) -> Ggml.available(device)
     Types.Backend.Xla(device) -> Xla.available(device)
@@ -1485,7 +1483,7 @@ end
 def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
   case t.backend
     Types.Backend.Reference -> Reference.to_device(t, device)
-    Types.Backend.Torch(_) -> Torch.unsupported("to_device")
+    Types.Backend.Torch(_) -> Torch.to_device(t, device)
     Types.Backend.Trace -> Graph.same(Types.Op.ToDevice(device), [t], t)
     Types.Backend.Ggml(_) -> Ggml.to_device(t, device)
     Types.Backend.Xla(_) -> Xla.to_device(t, device)

@@ -2,7 +2,7 @@
 
 Functional tensors over pluggable backends: the public API (`tensor.agc`), a
 pure-Agentica **reference** backend that is the oracle, and the **libtorch
-(CPU, eager)** backend behind `extern module "torch"` and a thin C++ layer over
+(CPU or CUDA, eager)** backend behind `extern module "torch"` and a thin C++ layer over
 libtorch's C++ API (as `tch-rs` is, in spirit), and the **ggml** backend (CPU,
 Vulkan and CUDA) behind `extern module "ggml"`, which runs a traced function as one
 compiled graph. The contract is [`DESIGN.md`](DESIGN.md).
@@ -102,10 +102,8 @@ call the module, so both have to be declared here (`DESIGN.md` §1, §2, §7).
 ## What is implemented, and what is not
 
 `DESIGN.md` §3.1 names the primitives. The **reference computes all of them**,
-and the **libtorch backend implements all of the groups below except `to_device`** and
-answers `error("<op> is not implemented on the torch backend yet (see tensor/README.md)")` for the
-missing ones, so the gap is an error naming the op, never a wrong number. Every
-implemented one is checked against the reference on the same inputs, values and
+and the **libtorch backend implements all of them too**. Every
+one is checked against the reference on the same inputs, values and
 shape/dtype, plus its error paths.
 
 | §3.1 group | Implemented on libtorch | Not implemented |
@@ -117,7 +115,7 @@ shape/dtype, plus its error paths.
 | Attention (3) | `permute`, `attention` (grouped heads, additive mask, `scale`), `rope` (`neox` or paired, `dims`, `inverse`) | — |
 | Shape (9) | `reshape`, `squeeze`, `unsqueeze`, `slice`, `concat`, `stack`, `broadcast_to`, `gather`, `scatter_add` | — |
 | Convolution/pooling (5) | `conv1d` (`stride`, `padding`), `avg_pool1d` (`kernel`, `stride`, `padding`), `conv2d` (`stride`, `padding`, `groups`), `max_pool2d` and `avg_pool2d` (`kernel`, `stride`, `padding`) | — |
-| Movement (4) | `to_dtype`, `copy`, `contiguous` | `to_device` |
+| Movement (4) | `to_dtype`, `copy`, `contiguous`, `to_device` | — |
 
 Plus the host-crossing functions §4 names, `from_list`, `from_file`,
 `from_bytes` and `to_list` (readback), which are not primitives, `append_file`, which appends
@@ -125,11 +123,6 @@ the values of an `F32` tensor to a file, and `convert_file`, which
 writes a range of floats of one file into another as another float format.
 `gelu_erf`, the exact GELU, is outside §3.1: it runs on every backend for
 inference, and `Trace` records it without a gradient.
-
-Why that one is out:
-
-- **`to_device`** would only move a tensor to the one device libtorch serves
-  here, which is the identity: it serves `Device.Cpu` only.
 
 `conv1d`/`avg_pool1d` take the window `DESIGN.md` §3.1 admits and no more:
 `stride` ≥ 1 and `padding` ≥ 0, no dilation, no groups. `avg_pool1d` also caps
@@ -182,6 +175,11 @@ eval "$(sh tools/build-torch.sh)"   # in the shell that runs agentica
 agentica test --max-steps 10000000  # builds the module on first use
 agentica tools/bench.agc
 ```
+
+The CUDA release of libtorch (from `download.pytorch.org/libtorch/cu121/`, unpacked the same way) serves
+`Backend.Torch(Device.Cuda(i))` in place of the CPU there; a CPU release answers a CUDA device with an error.
+Verified on an RTX 4060 (sm_89) with the 2.4.1+cu121 build: the torch suite on the CPU device, CUDA creation
+and `adam_step`, and `bench_qwen.agc ... torch-cuda` end to end (eager, so its decode is launch-bound).
 
 `eval "$(sh tools/build-torch.sh)"` is what makes the build possible:
 `agentica.toml` can name `.c` sources, `-D` defines and `-l` names, and nothing
