@@ -184,7 +184,8 @@ def test_params_outlive_the_prefetch_task() -> Result[Void]
   sgd = Optim.Optimizer.Sgd(Optim.Sgd(lr: 0.1, momentum: 0.9))
   fit = try Train.fit(&elementwise, [try S.tensor([0.0, 0.0, 0.0], [3], Tensor.Dtype.F32, S.GGML)], loader, sgd, 3)
   p = fit.params[0]
-  try Test.eq((try Tensor.to_list(try Tensor.add(p, p))).size, 3)
+  doubled = try Trace.eval([p]) do |ps| Tensor.add(ps[0], ps[0]) end
+  try Test.eq((try Tensor.to_list(doubled)).size, 3)
   Test.eq((try S.floats_of(p)).size, 3)
 end
 
