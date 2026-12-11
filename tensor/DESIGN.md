@@ -750,8 +750,8 @@ end
   (`src/xla/device.agc`), serves `Device.Neuron(i)` for each core
   `NEURON_RT_VISIBLE_CORES` shows (`Tensor.xla_devices`), and the official CUDA
   plugin, named by `AGENTICA_ML_CUDA_PLUGIN` (ml#249), serves `Device.Cuda(i)`
-  for each GPU it sees. A CUDA plugin refuses the `cpu_device_count` client
-  option, so the client creation retries without options there. A buffer lives on
+  for each GPU it sees. With host devices asked for, a failed client creation retries
+  once without options there. A buffer lives on
   one device, a program is compiled with no device of its own (a portable
   program, `compile_portable_executable`) and runs on the device of its call
   (`execute_device`), where its arguments must be; a plugin that refuses a

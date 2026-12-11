@@ -399,8 +399,8 @@ def check_weights(
   ok()
 end
 
-## `Backend.Xla` on every device the XLA plugin serves: each NeuronCore that `NEURON_RT_VISIBLE_CORES` shows, or the
-## CPU; none when the plugin does not load.
+## `Backend.Xla` on every device the XLA plugin serves: each NeuronCore that `NEURON_RT_VISIBLE_CORES` shows, each
+## GPU the CUDA plugin sees, or the CPU; none when the plugin does not load.
 def xla_backends() -> List[Tensor.Backend] = Tensor.xla_devices().map { |d| Tensor.Backend.Xla(d) }
 
 ## Stops each scheduler, then closes its generator and model; a replica whose scheduler does not stop keeps them, and

@@ -34,6 +34,22 @@ def test_neuron_wins_when_both_plugins_are_named() -> Result[Void]
   Test.eq(out[0], "Neuron(0)")
 end
 
+## Our CPU plugin under `AGENTICA_ML_CUDA_PLUGIN` serves `Cuda(0)` (the trick `xla_devices_test.agc` uses for
+## Neuron): the `Cuda` branches of `devices` and of the range error run here without a GPU.
+def test_the_cpu_plugin_under_the_cuda_override_serves_cuda_devices() -> Result[Void]
+  return ok() if !Native.load("xla").ok?
+  case Xla.plugin_path()
+    ok(path) ->
+      return ok() if !File.stat(path).ok?
+      out = try probe({"AGENTICA_ML_NEURON_PLUGIN": "", "AGENTICA_ML_CUDA_PLUGIN": path})
+      try Test.eq(out[0], "Cuda(0)")
+      try Test.eq(out[1], "made")
+      try Test.assert(out[2].include?("Cuda(0)"), out[2])
+      Test.assert(out[3].include?("got Cuda(9999)"), out[3])
+    error(_) -> ok()
+  end
+end
+
 def test_without_an_override_the_device_is_the_cpu() -> Result[Void]
   out = try probe({"AGENTICA_ML_NEURON_PLUGIN": "", "AGENTICA_ML_CUDA_PLUGIN": ""})
   Test.eq(out[0], "Cpu")
