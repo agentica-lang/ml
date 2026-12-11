@@ -304,7 +304,7 @@ Tensor.backend(t) -> Backend                      # no native call
   (`Backend.Torch(Device.Cpu)`);
   `Backend.Reference` has none. Batch lives in the shape, not in a global
   either. The process-wide settings are `Tensor.vulkan_fp16` (on by default),
-  because ggml fixes it per process, and `AGENTICA_ML_NEURON_PLUGIN`, because
+  because ggml fixes it per process, and `AGENTICA_ML_NEURON_PLUGIN`/`AGENTICA_ML_CUDA_PLUGIN`, because
   XLA loads one PJRT plugin per process and that plugin decides its device
   (§7).
 - Backend-module functions take the device as an explicit first argument

@@ -59,8 +59,9 @@ free one, printed at startup.
 
 `--backend` is `reference` (the default), `ggml` (ggml CPU), or `xla`: a replica per device of the XLA plugin, each a copy of the model
 with its own generator and scheduler, so `NEURON_RT_VISIBLE_CORES=0-1` under `AGENTICA_ML_NEURON_PLUGIN` is meant
-to serve on both NeuronCores (the site's "XLA on AWS Neuron" page). Only our CPU plugin with two host devices has run
-it so far, not an inf2. The requests go round the replicas in turn (a replica whose queue refuses passes the request
+to serve on both NeuronCores (the site's "XLA on AWS Neuron" page). Our CPU plugin with two host devices
+and the CUDA plugin on one GPU have run it so far, not an inf2. The requests go round the replicas in
+turn (a replica whose queue refuses passes the request
 on), and the bounds below hold for each replica.
 
 `--split N` (with `--backend xla`) makes a replica per `N` devices instead, in order: its model is split by heads

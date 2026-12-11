@@ -354,8 +354,8 @@ loads the official PJRT CUDA plugin instead and the devices are
 `Device.Cuda(i)`, one per GPU it sees: extract `xla_cuda_plugin.so` from the
 `jax-cuda<number>-pjrt` wheel whose CUDA major version matches the installed
 runtime (the plugin does not read `cpu_device_count`, so the client is created
-without it) and name its path in that variable. `tools/install_xla.agc` does
-not fetch the wheel yet (ml#249).
+without it) and name its path in that variable. `--split` over several Cuda devices is not run yet
+(ml#249). `tools/install_xla.agc` does not fetch the wheel yet.
 
 What runs: `Trace.compile` emits the function as StableHLO (`Trace.stablehlo`,
 `DESIGN.md` §12) and XLA compiles it once; `Trace.run` runs it. `Trace.eval`,

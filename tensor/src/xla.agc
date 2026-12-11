@@ -845,14 +845,14 @@ def open_at(path: String, op: String) -> Result[Bool]
   case XlaRaw.open(path, XlaDevice.cpu_devices())
     ok(_) -> ok(true)
     error(e) ->
-      if path == XlaDevice.plugin_override()
+      if !XlaDevice.plugin_override().empty? and path == XlaDevice.plugin_override()
         return error(
           "#{op}: backend not available (#{e.message}): check the file #{XlaDevice.PLUGIN_ENV} names and that " +
           "PATH holds neuronx-cc",
         )
       end
 
-      if path == XlaDevice.cuda_override()
+      if !XlaDevice.cuda_override().empty? and path == XlaDevice.cuda_override()
         return error(
           "#{op}: backend not available (#{e.message}): check the file #{XlaDevice.CUDA_PLUGIN_ENV} names and that " +
           "an NVIDIA driver with a CUDA runtime it supports is installed",
