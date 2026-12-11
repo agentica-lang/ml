@@ -101,9 +101,8 @@ def backend_of(name: String) -> Result[Tensor.Backend]
   case name
     "ggml-cpu" -> ok(Tensor.Backend.Ggml(Tensor.Device.Cpu))
     "ggml-vulkan" -> ok(Tensor.Backend.Ggml(Tensor.Device.Vulkan(0)))
-    "torch-cpu" -> ok(Tensor.Backend.Torch(Tensor.Device.Cpu))
     "xla-cpu" -> ok(Tensor.Backend.Xla(Tensor.Device.Cpu))
-    _ -> error("the backend is ggml-cpu, ggml-vulkan, torch-cpu or xla-cpu, got #{name}")
+    _ -> error("the backend is ggml-cpu, ggml-vulkan or xla-cpu, got #{name}")
   end
 end
 

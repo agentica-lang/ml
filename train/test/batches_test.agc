@@ -64,7 +64,6 @@ end
 
 def backends() -> Result[List[Tensor.Backend]]
   out = [S.REF].concat(try S.ggml_backends())
-  return ok(out.push(S.TORCH)) if Tensor.available(S.TORCH)
   ok(out)
 end
 
@@ -168,12 +167,7 @@ def test_batches_of_their_own_shape_train_with_a_mask_from_the_ids() -> Result[V
   want = try varied(S.REF)
   try Test.assert(want.history[3] < want.history[0], "the loss did not fall")
   for backend in (try backends()).drop(1)
-    # The compile count is ggml's, which a libtorch-only machine does not have.
-    graphs = backend != S.TORCH
-    before = 0
-    if graphs
-      before = try Lower.compiles()
-    end
+    before = try Lower.compiles()
 
     got = try varied(backend)
     try S.expect_close(got.history, want.history, ABS, REL, "history on #{backend}")
@@ -181,9 +175,7 @@ def test_batches_of_their_own_shape_train_with_a_mask_from_the_ids() -> Result[V
       try S.expect_close(try S.floats_of(got.params[i]), try S.floats_of(want.params[i]), ABS, REL, "#{i}")
     end
 
-    if graphs
-      try Test.assert(try Lower.compiles() - before <= 2, "the steps of two shapes compiled more than two graphs")
-    end
+    try Test.assert(try Lower.compiles() - before <= 2, "the steps of two shapes compiled more than two graphs")
   end
 
   ok()

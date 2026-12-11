@@ -90,11 +90,9 @@ end
 
 def bits(t: Tensor.Tensor) -> Result[List[String]] = ok((try S.floats_of(t)).map { |x: Float| "#{Float.to_bits(x)}" })
 
-## The reference, ggml where it is built, and libtorch where it is built. CI builds ggml and not libtorch, so the
-## libtorch cases are local only.
+## The reference and ggml where it is built.
 def backends() -> Result[List[Tensor.Backend]]
   out = [S.REF] + try S.ggml_backends()
-  return ok(out.push(S.TORCH)) if Tensor.available(S.TORCH)
   ok(out)
 end
 
