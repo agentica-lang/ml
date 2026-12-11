@@ -1,27 +1,21 @@
 # tensor
 
 Functional tensors over pluggable backends: the public API (`tensor.agc`), a
-pure-Agentica **reference** backend that is the oracle, and the **libtorch
-(CPU, eager)** backend behind `extern module "torch"` and a thin C++ layer over
-libtorch's C++ API (as `tch-rs` is, in spirit), and the **ggml** backend (CPU,
-Vulkan and CUDA) behind `extern module "ggml"`, which runs a traced function as one
-compiled graph. The contract is [`DESIGN.md`](DESIGN.md).
+pure-Agentica **reference** backend that is the oracle, and the **ggml**
+backend (CPU, Vulkan and CUDA) behind `extern module "ggml"`, which runs a
+traced function as one compiled graph; XLA (`extern module "xla"`, below)
+compiles and runs the same traced graphs through a PJRT plugin. The contract
+is [`DESIGN.md`](DESIGN.md).
 
-libtorch is a **system dependency**, never vendored and never downloaded by
-this repository: `tools/build-torch.sh` finds it through `TORCH_DIR`, or in
-`/opt/libtorch`, `/usr/local/libtorch`, `/usr/lib/libtorch`, `$HOME/opt/libtorch`
-or `$HOME/libtorch`, or last as a system package (Debian's `libtorch-dev`, with
-its headers in `/usr/include/torch` and its libraries in the multiarch
-folder), and the module is
-`optional = true` in `agentica.toml`, so a checkout without libtorch still
-checks, formats and tests. `Tensor.available(Tensor.Backend.Torch(Tensor.Device.Cpu))`
-answers whether this machine has it, and the dispatch arm answers
-`error("backend not available")` when it does not.
+The ggml and XLA native modules are `optional = true` in `agentica.toml`, so a
+checkout without them still checks, formats and tests; `Tensor.available`
+answers whether a backend is there, and its dispatch arm answers
+`error("backend not available")` when it is not.
 
 - `src/tensor.agc` — the public API. Every op returns `Result` (`error`, never a
   halt), validates shape/dtype/backend/device before it dispatches
-  (`DESIGN.md` §9), and dispatches by value over the `Backend` arms: four
-  compute backends (`Reference`, `Torch`, `Ggml`, `Xla`), the `Trace` recorder
+  (`DESIGN.md` §9), and dispatches by value over the `Backend` arms: three
+  compute backends (`Reference`, `Ggml`, `Xla`), the `Trace` recorder
   that records a node instead of computing (§7, §10).
 - `src/trace.agc` — tracing and gradients: `value_and_grad`, `grad`, `eval` and
   `eval_many` (several outputs, one evaluation) call a function written against
@@ -48,23 +42,8 @@ answers whether this machine has it, and the dispatch arm answers
   that reason and not for shared helpers.
 - `src/reference.agc` — the reference backend, pure Agentica over
   `List[Float]`; the oracle every other backend is checked against.
-- `src/torch.agc` — the libtorch backend: the §3.1 primitives libtorch
-  expresses, per-op checks, and one `Native.arena` per call (§8).
-- `src/torch/native.agc` — the FFI boundary and nothing else: `resource
-  TensorHandle` and the `compute def` calls. The generated header
-  `native/torch_native.h` comes from this file (native-gen).
-- `src/torch/dtypes.agc` — the dtype codes that cross to C and the conversions
-  between a storage double and a `Values`.
 - `src/shapes.agc` — the shape arithmetic every backend shares (element count,
   axis checks, the shape an op leaves); pure, it imports nothing.
-- `native/torch.c` — the thin C++ layer: one libtorch call per function, the
-  checks that keep libtorch's implicit behaviour (broadcasting, wrapping) from
-  leaking, and the `error` text. libtorch has no C API, so this is C++ in a
-  `.c` file: the build table names no compiler, so `CC` selects the driver.
-- `tools/build-torch.sh` — finds libtorch and prints the exports the build
-  table cannot name (`TORCH_DIR`, `CC` with the rpath, `CPLUS_INCLUDE_PATH`,
-  `LIBRARY_PATH`, `LD_LIBRARY_PATH`). Without a libtorch it exits 1 and says
-  what it looked for.
 - `src/ggml.agc`, `src/ggml/native.agc`, `native/ggml.c` — the ggml backend
   (CPU, Vulkan and CUDA): creation, upload and readback over the pinned
   `third_party/ggml`; see "The ggml backend" below.
@@ -86,29 +65,27 @@ answers whether this machine has it, and the dispatch arm answers
   plugin: `smoke.c` loads the plugin and creates a client,
   `collect-licenses.sh` gathers the licenses of what it links. The x86_64
   plugin needs a CPU with AVX.
-- `tools/bench.agc` — the numbers in "What the dependency costs", reproducible.
 - `tools/bench-ggml.agc` — the data and the init of the training benchmark (`benchmarks/README.md`).
-- `test/` — the unit tests of the reference backend, the libtorch conformance
-  suite (`test/torch_*_test.agc`) that runs the same public call on both
-  backends and compares, and the property tests (`test/prop_*_test.agc`, with
-  `prop`, a test-group dependency). Without libtorch the comparison asserts
-  that absence and the rest runs on the reference.
+- `test/` — the unit tests of the reference backend, the conformance helpers
+  (`test/conform.agc`) that compare a compute backend against it, and the
+  property tests (`test/prop_*_test.agc`, with `prop`, a test-group
+  dependency). The property laws run on the reference; the compiled backends
+  are covered by their own suites.
 
-The native module lives in this package rather than in a `torch/` of its own
+The native modules live in this package rather than in packages of their own
 because a `resource` is nominal to the `extern module` block that declares it:
-`Tensor.handle` has to name `TensorHandle`, and the `Backend.Torch` arm has to
-call the module, so both have to be declared here (`DESIGN.md` §1, §2, §7).
+`Tensor.handle` has to name `TensorHandle`, and the `Ggml`/`Xla` arms have to
+call the modules, so both have to be declared here (`DESIGN.md` §1, §2, §7).
 
 ## What is implemented, and what is not
 
-`DESIGN.md` §3.1 names the primitives. The **reference computes all of them**,
-and the **libtorch backend implements all of the groups below except `to_device`** and
-answers `error("<op> is not implemented on the torch backend yet (see tensor/README.md)")` for the
-missing ones, so the gap is an error naming the op, never a wrong number. Every
-implemented one is checked against the reference on the same inputs, values and
-shape/dtype, plus its error paths.
+`DESIGN.md` §3.1 names the primitives. The **reference computes all of them**.
+`ggml` and `XLA` compute them only as traced graphs (§7) and answer `error`
+for the ops they do not lower yet, never a wrong number. Every implemented one
+is checked against the reference on the same inputs, values and shape/dtype,
+plus its error paths.
 
-| §3.1 group | Implemented on libtorch | Not implemented |
+| §3.1 group | Implemented on the reference | Not implemented |
 |---|---|---|
 | Creation (7) | `zeros`, `ones`, `empty`, `full`, `like`, `arange`, `scalar_to_tensor` | — |
 | Elementwise (17) | `add`, `sub`, `mul`, `div`, `neg`, `exp`, `log`, `sqrt`, `pow`, `relu`, `sigmoid`, `tanh`, `gelu_tanh_approx`, `eq`, `lt`, `where`, `clamp` | — |
@@ -117,7 +94,7 @@ shape/dtype, plus its error paths.
 | Attention (3) | `permute`, `attention` (grouped heads, additive mask, `scale`), `rope` (`neox` or paired, `dims`, `inverse`) | — |
 | Shape (9) | `reshape`, `squeeze`, `unsqueeze`, `slice`, `concat`, `stack`, `broadcast_to`, `gather`, `scatter_add` | — |
 | Convolution/pooling (5) | `conv1d` (`stride`, `padding`), `avg_pool1d` (`kernel`, `stride`, `padding`), `conv2d` (`stride`, `padding`, `groups`), `max_pool2d` and `avg_pool2d` (`kernel`, `stride`, `padding`) | — |
-| Movement (4) | `to_dtype`, `copy`, `contiguous` | `to_device` |
+| Movement (4) | `to_dtype`, `copy`, `contiguous`, `to_device` | — |
 
 Plus the host-crossing functions §4 names, `from_list`, `from_file`,
 `from_bytes` and `to_list` (readback), which are not primitives, `append_file`, which appends
@@ -126,16 +103,11 @@ writes a range of floats of one file into another as another float format.
 `gelu_erf`, the exact GELU, is outside §3.1: it runs on every backend for
 inference, and `Trace` records it without a gradient.
 
-Why that one is out:
-
-- **`to_device`** would only move a tensor to the one device libtorch serves
-  here, which is the identity: it serves `Device.Cpu` only.
-
 `conv1d`/`avg_pool1d` take the window `DESIGN.md` §3.1 admits and no more:
 `stride` ≥ 1 and `padding` ≥ 0, no dilation, no groups. `avg_pool1d` also caps
-`padding` at half the kernel, because that is the window the libtorch kernel
-admits; the cap lives in the public wrapper, so the reference and libtorch
-refuse exactly the same windows. `conv2d`, `max_pool2d` and `avg_pool2d` take
+`padding` at half the kernel, because that is the window the kernels admit;
+the cap lives in the public wrapper, so every backend refuses exactly the
+same windows. `conv2d`, `max_pool2d` and `avg_pool2d` take
 `[N, C, H, W]` only, the same `stride` and `padding` on both axes, and
 `max_pool2d` and `avg_pool2d` cap `padding` at half the kernel too; `conv2d`'s
 weight is `[C_out, C_in / groups, KH, KW]`. `conv1d` takes `[C_in, L]` or
@@ -146,64 +118,39 @@ and a channel-count mismatch.
 
 Reduction `axes` are a **set**, and the wrapper hands every backend the
 ascending order (`tensor.agc`, `normalize_axes_option`). `argmax` numbers the
-position inside a reduced block by the order of its axes, and the two backends
-walk a tensor differently, so a literal `some([2, 0])` would break a tie on
-different elements. Sorting in the one place both backends share fixes it:
+position inside a reduced block by the order of its axes, and backends walk
+a tensor differently, so a literal `some([2, 0])` would break a tie on
+different elements. Sorting in the one place the wrapper shares fixes it:
 `argmax(x, some([2, 0]))` and `argmax(x, some([0, 2]))` are the same call
-(`test/torch_reductions_test.agc` pins the tie and the numbering).
+(`test/prop_reductions_test.agc` pins the tie and the numbering).
 
 Limits of what crosses the boundary:
 
-- shapes, dtypes and devices cross as `List[Int]`, an `Int` code and nothing
-  (CPU only); there is no struct over the boundary, so the wrapper is the one
-  that knows both metadata and handles. A `List` of handles does not cross
-  either, which is why native `concat` joins **two** tensors and
-  `src/torch.agc` folds: concatenation along one axis is associative, so the
-  fold answers exactly what one call would.
+- shapes, dtypes and devices cross as `List[Int]`, an `Int` code and nothing;
+  there is no struct over the boundary, so the wrapper is the one that knows
+  both metadata and handles. A `List` of handles does not cross either. Where
+  a native boundary joins two tensors at a time, the wrapper folds:
+  concatenation along one axis is associative, so the fold answers exactly what
+  one call would.
 - readback crosses as storage doubles: `I64` values past 2^53 lose precision
   on the way out. Relatedly, `arange` past an int dtype's width diverges by
-  side — libtorch's conversion wraps (200 into `I8` reads back `-56`) while the
-  reference refuses to read it back at all; `test/torch_creation_test.agc`
-  pins both.
+  side — a compute backend's conversion wraps (200 into `I8` reads back `-56`)
+  while the reference refuses to read it back at all; the creation tests pin
+  both.
 
 ## Local setup
 
-libtorch 2.4.1+cpu (the shared-library CPU release) is what this package was
-built against, and the numbers below were measured on. CI tests Ubuntu's
-`libtorch-dev` (2.9.1 today; Debian's 2.6.0 passes too), so 2.4.1 to 2.9 works:
+Nothing to download: the ggml engine is built by `tools/build-engine.sh` from the pinned submodule (next section), and the XLA module links nothing (its plugin is installed by `tools/install_xla.agc`, "The XLA backend" below). Without the ggml engine or the XLA plugin the package still works: `agentica check`, `agentica fmt --check` and `agentica test` run, the ggml/XLA cases assert absence, and the rest runs on the reference.
 
 ```sh
-# https://download.pytorch.org/libtorch/cpu/libtorch-cxx11-abi-shared-with-deps-2.4.1%2Bcpu.zip
-unzip libtorch-cxx11-abi-shared-with-deps-2.4.1+cpu.zip -d "$HOME/opt"
-export TORCH_DIR="$HOME/opt/libtorch"
-eval "$(sh tools/build-torch.sh)"   # in the shell that runs agentica
+git -C .. submodule update --init third_party/ggml
+eval "$(sh tools/build-engine.sh | grep '^export ')"   # ggml CPU engine, in the shell that runs agentica
 # --max-steps N: a test file's step budget is N x (its tests + 1), 1000000 by
 # default; CI passes 10000000 to every member, and the tests here need under 1M.
-agentica test --max-steps 10000000  # builds the module on first use
-agentica tools/bench.agc
+agentica test --max-steps 10000000
 ```
 
-`eval "$(sh tools/build-torch.sh)"` is what makes the build possible:
-`agentica.toml` can name `.c` sources, `-D` defines and `-l` names, and nothing
-else, so the C++ driver (`CC`), libtorch's headers (`CPLUS_INCLUDE_PATH`) and
-its libraries (`LIBRARY_PATH`) come from the environment. The build cache key
-includes those three variables, so a shell without them builds nothing and
-warns.
-
-Without libtorch the package still works: `agentica check`, `agentica fmt
---check` and `agentica test` run, the run prints
-
-```text
-warning: native module torch not built: the C compiler failed with status 1; the package runs without it
-```
-
-The compiler error above it is one line, `no libtorch found` and how to find it: `native/torch.c` stops before it includes a header of its own.
-
-and every conformance test takes its `Conform.absent()` path, which asserts
-that `Tensor.available(...)` is false and that the dispatch arm answers an
-`error` instead of halting. `agentica test` reports those as passed, so
-**that warning line is the signal that the conformance comparison did NOT
-run**.
+**That the ggml cases ran at all is the signal**: with the engine eval'd above they run for real; without it they assert absence and still pass, so read the run's output instead of trusting only the exit code.
 
 ## The ggml backend
 
@@ -218,7 +165,6 @@ git -C .. submodule update --init third_party/ggml
 eval "$(sh tools/build-engine.sh | grep '^export ')"          # CPU only, about a minute cold
 eval "$(JOBS=2 sh tools/build-engine.sh vulkan | grep '^export ')"   # CPU + Vulkan, about 25 minutes cold
 eval "$(CUDA_HOME=/opt/cuda sh tools/build-engine.sh cuda | grep '^export ')"   # CPU + CUDA (a CUDA toolkit; CUDA_ARCHS=89 pins the GPU architecture)
-eval "$(sh tools/build-torch.sh)"   # optional, after it: both modules then build with g++
 agentica test --max-steps 10000000
 ```
 
@@ -399,28 +345,12 @@ naming it. Eagerly, `Xla` only creates tensors, reads them back and passes
 ## CI
 
 `.github/workflows/ci.yml` has one generic job per package folder. It runs
-`agentica check`, `agentica fmt --check`, the native-gen `--check` of
-`native/torch_native.h`, and `agentica test` on the pinned Agentica. That job
-does **not** install libtorch (a 473 MB `libtorch_cpu.so` plus 51 MB of
-headers; the repository never downloads it). So:
+`agentica check`, `agentica fmt --check`, the native-gen `--check` of the
+native headers, and `agentica test` on the pinned Agentica. So:
 
 - That job proves that the package checks and formats, that the committed
-  header is the one native-gen makes from `src/torch/native.agc`, and that the suite
-  runs green with the module absent.
-- The `torch` job installs Ubuntu's `libtorch-dev` (a system package; its
-  version is printed in the job log), builds `native/torch.c` and runs the test
-  files that reach libtorch (`TORCH_FILES` in the workflow: the `torch_*` and
-  property files and the others that build `Backend.Torch`) with
-  `TENSOR_REQUIRE_TORCH=1`, so a module that did not build fails the
-  torch tests instead of passing them as absent. It proves that the C++ compiles
-  against that libtorch and that the values agree with the reference. It runs,
-  in parallel with the packages, when `tensor/`, `nn/`, `train/`, `transformers/` or the
-  workflow changes (`tools/plan.py` decides); it also runs the libtorch cases of those packages. The line coverage of `src/torch.agc`, `src/torch/dtypes.agc` and
-  `src/torch/native.agc` is counted from this job (`tools/coverage_check.py --only
-  libtorch`), not from the package job.
-- The release the numbers of this README were measured on is libtorch 2.4.1+cpu
-  at `$HOME/opt/libtorch`; the `torch` job tests whatever version Ubuntu's
-  `libtorch-dev` is (2.9.1 today).
+  headers are the ones native-gen makes from the `native.agc` files, and that
+  the suite runs green with the native modules absent.
 - CI **does** build ggml's CPU backend (`tools/build-engine.sh`, the
   workflow's engine step), so `native/ggml.c` compiles and the ggml CPU
   checks run there; `TENSOR_REQUIRE_GGML=1` makes a module that did not build
@@ -434,7 +364,7 @@ headers; the repository never downloads it). So:
 
 ## Tolerances, and why
 
-`test/torch_support.agc` compares against the reference with
+`test/conform.agc` compares against the reference with
 
 ```text
 |a - b| <= 1e-7                       absolute, for values near zero
@@ -447,26 +377,26 @@ dtype equality.
 
 The property tests (`test/prop_oracle_test.agc`) use the same tolerance, and 1e-6
 relative for `exp`, `tanh`, `sigmoid`, `silu`, `log`, `sqrt`, `pow`, `softmax`
-and the norms: libtorch's vectorised math may be an ulp or two (1.2e-7 each)
-from the correctly rounded value.
+and the norms: a compute backend's vectorised math may be an ulp or two
+(1.2e-7 each) from the correctly rounded value.
 
-The reason for a tolerance: the reference computes in doubles, while libtorch
-stores and computes `F32`, whose epsilon is 1.19e-7. 1e-7 is one float32 ulp of
+The reason for a tolerance: the reference computes in doubles, while the
+compute backends store and compute `F32`, whose epsilon is 1.19e-7. 1e-7 is one float32 ulp of
 slack, no more: a `matmul` that picked the wrong operand, or an `exp` applied
 twice, misses it by orders of magnitude.
 
 The third line keeps the tolerance from being vacuous at infinity (`inf - inf`
-is `NaN`): `test/torch_elementwise_test.agc` pins `exp(100)`, which is `+inf`
-in `F32` and finite in doubles, and asserts that the comparison *fails*.
+is `NaN`): `exp(100)` is `+inf` in `F32` and finite in doubles, and the
+comparison must *fail* on it (the property tests pin both sides).
 
 Where the two backends legitimately disagree and are therefore not asserted:
 
 - **saturation**: `exp` overflows `F32` above ~88.7 and gives `+inf`, while the
   reference saturates at 1e308 in doubles. Both are "finite in, non-finite
   out"; the conformance values stay inside `|x| <= 8`.
-- **`F64`/`F16` compute**: the reference keeps those values exact; libtorch
-  rounds them through the same 24-bit mantissa when it computes in `F32`. The
-  tests use `F32` input, so this never hides behind the tolerance.
+- **`F64`/`F16` compute**: the reference keeps those values exact; a compute
+  backend in `F32` rounds through the same 24-bit mantissa. The tests use
+  `F32` input, so this never hides behind the tolerance.
 - **`I64` readback past 2^53**: the boundary carries doubles; the tests use
   values at 2^53 exactly, which round-trip.
 
@@ -475,49 +405,15 @@ Where the two backends legitimately disagree and are therefore not asserted:
 `DESIGN.md` §8: one `Native.arena` per call, and one per step when a caller
 runs several ops.
 
-- Every op in `src/torch.agc` opens its own `Native.arena` and returns the
-  tensor it made as the block's value; the arguments are not its to close.
+- Every op in `src/ggml.agc` and `src/xla.agc` opens its own `Native.arena`
+  and returns the tensor it made as the block's value; the arguments are not
+  its to close.
 - A caller that runs a block (a decode step, an inference call) wraps it in one
   `Native.arena`: the intermediates die at the end of the step, newest first.
-- `Handle.Native` and `Handle.Plain` coexist in one process, dispatch by value,
-  and mixing the two backends is an `error`.
+- `Handle.Ggml`/`Handle.Xla` and `Handle.Plain` coexist in one process,
+  dispatch by value, and mixing the backends is an `error`.
 
-`test/torch_lifetime_test.agc` checks these rules from Agentica's side: a value
-that leaves an arena is still readable, an argument is not closed by an op's
-arena, and an explicitly `Native.close`d handle reads as closed.
+The ggml lifetime cases check these rules from Agentica's side: a value that
+leaves an arena is still readable, an argument is not closed by an op's arena,
+and an explicitly `Native.close`d handle reads as closed.
 
-## What the dependency costs
-
-One machine (Linux x86_64, 12 cores), libtorch 2.4.1+cpu from the plain CPU
-release; the build numbers are a single `native/torch.c` compile.
-
-| What | Measured |
-|---|---|
-| libtorch unpacked | 786 MB (lib/ 736 MB, include/ 51 MB; `libtorch_cpu.so` alone 473 MB) |
-| clean build of the module | 18.7 s wall, 1.1 GB peak RSS (one `g++` of `native/torch.c`) |
-| the module itself | `libtorch.so`, 87 KB |
-| first `Native.load("torch")` | ~400 ms (dlopen of libtorch) |
-
-Per-op cost, 2000 rounds each, `tools/bench.agc`, nanoseconds per op (the
-torch column includes the free of the tensor the op made):
-
-| op (shape) | reference | torch |
-|---|---|---|
-| `add [2, 2]` | 2.8 µs | 17 µs |
-| `add [64, 64]` | 480 µs | 21 µs |
-| `matmul [4, 3]x[3, 2]` | 3.6 µs | 11.5 µs |
-| `matmul [64, 64]x[64, 64]` | 6.6 ms | 33 µs |
-| `from_list [64, 64]` (4096 values) | 784 µs | 1.6 ms |
-| `exp [64, 64]` | 1.43 ms | 72 µs |
-| `sum [64, 64]` | 1.13 ms | 20 µs |
-| `linear`+`relu` step, `[4, 3]` | 8.0 µs | 37 µs |
-
-What those two columns say:
-
-- **A small op is dominated by the crossing** (~10 µs of arena, resource and
-  term work): a step of twenty tiny ops pays ~340 µs before libtorch does any
-  work. `DESIGN.md` §8's arena-per-step amortises it.
-- **Real work wins outright**: 64×64 mats and transcendentals are 7× to 200×
-  faster than the reference.
-- **Crossing a big tensor in is the exception**: `from_list [64, 64]` is 2×
-  slower than the reference because 4096 values cross as VM terms.

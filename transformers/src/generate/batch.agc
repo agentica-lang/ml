@@ -73,7 +73,6 @@ def pairable(backend: Tensor.Backend) -> Bool
   case backend
     Tensor.Backend.Reference -> true
     Tensor.Backend.Ggml(_) -> true
-    Tensor.Backend.Torch(Tensor.Device.Cpu) -> true
     Tensor.Backend.Xla(Tensor.Device.Vulkan(_)) -> false
     Tensor.Backend.Xla(_) -> true
     _ -> false
@@ -81,7 +80,7 @@ def pairable(backend: Tensor.Backend) -> Bool
 end
 
 ## The widest batch `step_batch` (and `step_slots`) runs on `backend`: `MAX_BATCH` on XLA on its device,
-## `MAX_HOST_BATCH` on the other real execution backends — the reference backend, every ggml device and libtorch CPU —
+## `MAX_HOST_BATCH` on the other real execution backends — the reference backend, every ggml device —
 ## and 0 where a model does not execute (`Trace`). `step_batch` refuses a wider batch before it reads any cache, and
 ## `serving.agc` clamps its groups to `Limits.max_batch` and this.
 def batch_width(backend: Tensor.Backend) -> Int

@@ -2,8 +2,8 @@
 
 ## Where a tensor lives
 
-A tensor has a `shape`, a `dtype` and a `backend`. On ggml, libtorch and XLA its values sit in native memory (on the GPU
-for Vulkan), and the Agentica value only holds a handle. A model keeps its weights there. Nothing crosses to the host
+A tensor has a `shape`, a `dtype` and a `backend`. On ggml and XLA its values sit in native memory (on the GPU
+for Vulkan or CUDA), and the Agentica value only holds a handle. A model keeps its weights there. Nothing crosses to the host
 until you read it.
 
 - `Tensor.to_list(t)` reads a tensor back as a list of `Values` (`Float`, `Int` or `Bool`). It copies every element
@@ -52,7 +52,7 @@ plain data and has nothing to close, so the same code runs there. Tensors you gi
 does not close them. `embed` frees its intermediates, and its result is yours.
 
 `Native.arena do ... end` closes every native tensor made inside the block when it ends, except what the block returns.
-Use it around a loop of ops on libtorch.
+Use it around a loop of ops that makes native tensors.
 
 ## Half and quantized weights
 

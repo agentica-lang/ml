@@ -1,5 +1,5 @@
 #!/bin/bash
-# whisper-tiny inference: this repository's `asr/` (ggml CPU, ggml Vulkan, libtorch) against whisper.cpp (CPU and
+# whisper-tiny inference: this repository's `asr/` (ggml CPU and Vulkan) against whisper.cpp (CPU and
 # Vulkan), on the same machine, clips, weights and thread count. README.md has the method and the results.
 #
 #   benchmarks/bench_whisper.sh build  MODEL_DIR MEL_FILTERS_NPZ WHISPER_CPP_SRC WORK_DIR
@@ -116,10 +116,6 @@ ours() {  # ROW BACKEND [VAR=value...]: the variables go to the tool (WEIGHTS=f1
       vulkan_env
       exports=$(sh tools/build-engine.sh "$engine")
       eval "$(printf '%s\n' "$exports" | grep '^export ')"
-      if [ "$2" = torch ]; then
-        torch_exports=$(cd "$root/tensor" && sh tools/build-torch.sh)
-        eval "$torch_exports"
-      fi
       timed "$work/results/$1.$clip$suffix" env WEIGHTS=f32 VULKAN_FP16=1 "${@:3}" agentica tools/bench_transcribe.agc "$model_dir" "$(clip_wav "$clip")" "$2" "$(clip_lang "$clip")" "$n"
     )
   done
@@ -148,7 +144,6 @@ ours agentica-ggml-vulkan vulkan
 ours agentica-ggml-cpu-f16 ggml WEIGHTS=f16
 ours agentica-ggml-vulkan-exact vulkan VULKAN_FP16=0
 ours agentica-ggml-vulkan-f16 vulkan WEIGHTS=f16
-ours agentica-libtorch torch
 cpp wcpp-cpu-f32 cpu f32 1
 cpp wcpp-cpu-f32-nofa cpu f32 0
 cpp wcpp-cpu-f16 cpu f16 1

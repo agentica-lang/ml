@@ -7,7 +7,6 @@ import Tensor from "pkg/tensor/tensor"
 REF = Tensor.Backend.Reference
 GGML = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
-TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 
 ## `text` with the `n`th (from 0) occurrence of `needle` replaced by `with`;
 ## an error when there is no such occurrence, so a test never "refuses" a file
@@ -59,19 +58,10 @@ end
 ## `Backend.Xla` on the first device its plugin serves: `Cpu`, or `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN`.
 def xla() -> Tensor.Backend = Tensor.Backend.Xla(Tensor.xla_device())
 
-## The libtorch backend when it is built, none when it is not, and an error when it is required
-## (`TENSOR_REQUIRE_TORCH`, set by the torch job of CI) and not built.
-def torch_backends() -> Result[List[Tensor.Backend]]
-  return ok([TORCH]) if Tensor.available(TORCH)
-  flag = System.env("TENSOR_REQUIRE_TORCH")
-  return error("libtorch required but not built (TENSOR_REQUIRE_TORCH is set)") if flag.ok? and try flag != ""
-  ok([])
-end
-
 ## The ggml devices the pairing cases of `generate_test.agc` and `serving_test.agc` run on: the CPU engine, here and in
 ## the two CPU jobs of CI. Every real execution backend pairs (`Generate.pairable`), but a Vulkan device's software
 ## form is an interpreter of shaders, roughly twenty times slower on these fixtures, so `vulkan_pair_test.agc` is the
-## case that runs it, and these files keep their step budget; XLA and libtorch have their own cases.
+## case that runs it, and these files keep their step budget; XLA has its own cases.
 def paired_backends() -> Result[List[Tensor.Backend]]
   out: List[Tensor.Backend] = [REF]
   for backend in try ggml_backends()

@@ -1,7 +1,7 @@
 ## `conv2d`, `max_pool2d` and `avg_pool2d` against `conv2d_peer.py`, which writes eleven cases with plain loops in
-## doubles: the answer, and the gradient of `sum(out * ct)` for the input and the weight. The reference (in doubles),
-## libtorch and ggml (CPU, and Vulkan when it is there) each run the forward pass as a trace, and the reference and
-## libtorch also run it eagerly; every backend's gradient comes from the backward rules of `trace/grad_rules.agc`. Run from
+## doubles: the answer, and the gradient of `sum(out * ct)` for the input and the weight. The reference (in doubles)
+## and ggml (CPU, and Vulkan when it is there) each run the forward pass as a trace, and the reference also
+## runs it eagerly; every backend's gradient comes from the backward rules of `trace/grad_rules.agc`. Run from
 ## `tensor/`.
 
 import Support from "support"
@@ -168,14 +168,9 @@ def close(got: List[Float], want: List[Float], tolerance: Float, what: String) -
   ok()
 end
 
-## The backends this machine has: the reference, libtorch and ggml when they are built.
+## The backends this machine has: the reference and ggml when it is built.
 def backends() -> Result[List[Run]]
   runs = [Run(backend: Tensor.Backend.Reference, dtype: Tensor.Dtype.F64, tolerance: 0.000000001, eager: true)]
-  torch = Tensor.Backend.Torch(Tensor.Device.Cpu)
-  if Tensor.available(torch)
-    runs = runs.push(Run(backend: torch, dtype: Tensor.Dtype.F32, tolerance: 0.0001, eager: true))
-  end
-
   if try Support.ggml_present()
     for device in [Tensor.Device.Cpu, Tensor.Device.Vulkan(0), Tensor.Device.Cuda(0)]
       b = Tensor.Backend.Ggml(device)

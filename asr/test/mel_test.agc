@@ -28,7 +28,6 @@ GRAPH_CLOSE = 0.00005
 FIRST = 100
 
 REF = Tensor.Backend.Reference
-TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 GGML = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
 
@@ -95,7 +94,7 @@ def test_the_graph_refuses_a_bad_size() -> Result[Void]
   Test.error?(Mel.spectrogram([0.5], 3, 1, REF))
 end
 
-## `features` on the backends this machine has (ggml, Vulkan, libtorch)
+## `features` on the backends this machine has (ggml, Vulkan)
 ## against Hugging Face, over the 30 s of 3000 frames.
 def test_the_features_on_every_backend_match_hugging_face() -> Result[Void]
   golden = try JSON.parse(try String.from_bytes(try read_bytes(GOLDEN)))
@@ -142,13 +141,6 @@ end
 def backends() -> Result[List[Tensor.Backend]]
   try Tensor.vulkan_fp16(false)
   out: List[Tensor.Backend] = []
-  if Tensor.available(TORCH)
-    out = out.push(TORCH)
-  else
-    flag = System.env("TENSOR_REQUIRE_TORCH")
-    return error("libtorch required but not built (TENSOR_REQUIRE_TORCH is set)") if flag.ok? and try flag != ""
-  end
-
   if !Tensor.available(GGML)
     flag = System.env("TENSOR_REQUIRE_GGML")
     return error("ggml required but not built (TENSOR_REQUIRE_GGML is set)") if flag.ok? and try flag != ""

@@ -104,7 +104,7 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   logits. The pick is `asr/`'s (`max` and `eq`): a graph cannot answer an `I64`
   (what `argmax` makes). Elsewhere the same graph runs eagerly in an arena; on
   the reference backend attention needs `q * k` of at most 1,048,576, which the
-  padded prompt counts. libtorch is not tested.
+  padded prompt counts.
 - `step` closes the cache it is given, and the new keys and values are fresh
   tensors every step (`asr/` can write into those of a cache it is done with;
   not done here). A cache of 1024 tokens is 0.23 GB in `F32` and 0.12 GB in `F16`, which is what
@@ -136,8 +136,8 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   CPU engine and Vulkan (`paged_test.agc`, `vulkan_paged_test.agc`), a step
   that reads 768 rows of a capacity of 1024 among them. Only a model whose
   `Stepper` gives a `kv_shape` has one (Qwen3), on ggml or the reference
-  backend; a model with states (`Stepper.states`), `Placement.Kv.Host`, XLA
-  and libtorch (not tested) are refused. A last block that is shared
+  backend; a model with states (`Stepper.states`), `Placement.Kv.Host` and XLA
+  are refused. A last block that is shared
   (`fork_paged`) or named and not full is copied before the step writes into
   it: on ggml one graph reads its rows and another writes them in place, as a
   graph may not read the tensor it writes. `prefill_paged` reuses the named
@@ -174,7 +174,7 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
 - `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
   and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
   `Serving.check_width` refuses a `max_batch` over `Generate.batch_width` of the backend (64 on XLA; 10 on the other
-  real execution backends: reference, ggml CPU/Vulkan, libtorch CPU), and over 10 when the run is not over slots; the
+  real execution backends: reference, ggml CPU/Vulkan), and over 10 when the run is not over slots; the
   width used is clamped to the active rows, so `max_batch` over `max_active` still starts and
   `max_batch: 1` is the explicit singleton. A cursor turns the batches so active rows wider than the width all
   advance; a lone row and an inevitable remainder of one take `Generate.step`. On XLA, when every active row has a
@@ -687,7 +687,7 @@ Bert.forward(m, ids, type_ids, mask)   [batch, seq] tensors: I32, I32, F32 (1.0 
 - Memory (as `asr/`): `run` closes its input tensors, `embed` closes its
   hidden state and mask and skips the pooler, `Bert.close(out)` and
   `Bert.close_model(m)` free the rest, and off ggml the forward runs in
-  `Native.arena`. Reference and ggml are tested, libtorch is not.
+  `Native.arena`. Reference and ggml are tested.
 - `lift.agc` holds what a model needs on ggml (the lifted weights, `staged`,
   `close`, the weight lists), shared by the models of this folder.
 - `distilbert.agc` is BERT without token types and pooler, under DistilBERT's

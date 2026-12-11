@@ -213,8 +213,8 @@ Lora.open(dir, backend) -> Result[Adapter]
   is checked); the second is, since an infinite one leaves the parameter finite
   and frozen.
 - **One native arena per step.** `fit` runs each step in `Native.arena`, so
-  the intermediates of the trace's evaluation die at the step's end on
-  libtorch and only the new state, parameters and loss leave it
+  the intermediates of the trace's evaluation die at the step's end
+  and only the new state, parameters and loss leave it
   (`tensor/DESIGN.md` §8). The previous parameters and state were made
   before the arena, so it does not free them: `fit` closes them itself once
   the step has replaced them, and the last moments when it returns. The GC
@@ -317,12 +317,12 @@ Lora.open(dir, backend) -> Result[Adapter]
 
 ## Cost
 
-`fit` traces the step once for each batch shape; on the reference backend and
-libtorch the compiled step is the traced graph, evaluated node by node on
+`fit` traces the step once for each batch shape; on the reference backend
+the compiled step is the traced graph, evaluated node by node on
 every run (`Trace.compile`). An epoch of the XOR test (a 2-8-1 relu MLP, four
 rows) costs about 100,000 VM steps on the reference, most of it the
 evaluation of the forward, gradient and update graphs, so the test trains for
-20 epochs. On libtorch an epoch costs about 70,000.
+20 epochs.
 
 Prefetch hides the cost of building a batch, not more.
 

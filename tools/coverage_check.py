@@ -8,8 +8,8 @@ Usage, from the package folder after `agentica test --coverage`:
 It counts the lines of the package's own files, and skips the files of the
 workspace packages it reads (`pkg/<name>@workspace/...`, covered by their own
 job) and the files in EXCLUDED, which the `packages` job cannot run. A job that
-can run some of them checks just those files, with `--only NEEDS` (the `torch`
-job: `--only libtorch`). A package below the floor gets tests, not a lower
+can run some of them checks just those files, with `--only NEEDS`. A package
+below the floor gets tests, not a lower
 floor or a longer list here.
 """
 
@@ -22,9 +22,6 @@ FLOOR = 80.0
 # that only runs with a GPU or a real model is listed here; anything CI can run stays counted.
 EXCLUDED = {
     "tensor": {
-        "src/torch.agc": ("libtorch", "the libtorch backend: the `packages` job does not install libtorch"),
-        "src/torch/dtypes.agc": ("libtorch", "the dtype tables of the libtorch backend, used only by src/torch.agc"),
-        "src/torch/native.agc": ("libtorch", "the FFI boundary of native/torch.c, which needs libtorch to build"),
         "test/vulkan_mlp.agc": ("vulkan", "the helper program of the Vulkan tests: CI has no Vulkan device"),
     },
     "vision": {
@@ -63,7 +60,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("lcov", help="coverage/lcov.info of `agentica test --coverage`")
     parser.add_argument("--package", required=True, help="the package folder name")
-    parser.add_argument("--only", help="count only the EXCLUDED files that need this (libtorch), as a job that has it")
+    parser.add_argument("--only", help="count only the EXCLUDED files that need this, as a job that has it")
     args = parser.parse_args()
 
     try:

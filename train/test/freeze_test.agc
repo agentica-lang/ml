@@ -122,10 +122,6 @@ end
 def test_the_same_run_on_libtorch_and_ggml() -> Result[Void]
   g = try golden()
   backends = try S.ggml_backends()
-  if Tensor.available(S.TORCH)
-    backends = backends.push(S.TORCH)
-  end
-
   for backend in backends
     try follows_the_peer(g, backend)
   end

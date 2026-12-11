@@ -384,7 +384,6 @@ def move_to_backend(t: Tensor.Tensor, target: Tensor.Backend) -> Result[Tensor.T
   return ok(t) if Tensor.backend(t) == target
   case target
     Tensor.Backend.Ggml(dev) -> Tensor.to_device(t, dev)
-    Tensor.Backend.Torch(dev) -> Tensor.to_device(t, dev)
     Tensor.Backend.Xla(dev) -> Tensor.to_device(t, dev)
     Tensor.Backend.Reference -> Tensor.to_device(t, Tensor.Device.Cpu)
     Tensor.Backend.Trace -> error("cannot move tensor to Trace backend")

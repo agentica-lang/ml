@@ -1,7 +1,7 @@
 # nn — design
 
 Functional layers over `tensor/`. Depends only on `tensor/` (a member of the
-same workspace, read from `../tensor`). The reference and libtorch run a layer
+same workspace, read from `../tensor`). The reference runs a layer
 eagerly; ggml and XLA run it traced only: the layer is called on `Trace`
 tensors and the graph goes to `Trace.eval` or `Trace.compile`
 (`tensor/DESIGN.md` §10).
@@ -252,11 +252,10 @@ that are the layer's own (rank of `positional`, table length, heads).
   `[out, in]`, and `hub/` keeps that layout: `dense` multiplies by its
   transpose, which ggml reads with no copy (a weight `[in, out]` is copied
   transposed on every run: copies were 187 of the 296 ms of kernels of a
-  whisper-medium step on Vulkan, `benchmarks/README.md`). `Tensor.linear(..., out_in)` reads it as it is on ggml and
-  libtorch. On XLA `hub/` holds a 16-bit weight `[in, out]` instead, since Neuron transposes a `[out, in]` one on every
+  whisper-medium step on Vulkan, `benchmarks/README.md`). `Tensor.linear(..., out_in)` reads it as it is on ggml. On XLA `hub/` holds a 16-bit weight `[in, out]` instead, since Neuron transposes a `[out, in]` one on every
   run (ml#587).
 - **Attention costs what `tensor/` costs.** `Tensor.attention` is one op on
-  every backend (a fused kernel on ggml and libtorch), so a layer is a few
+  every backend (a fused kernel on ggml), so a layer is a few
   nodes. `Tensor.multi_head_attention` remains in `tensor/` as a wrapper over
   it for callers with `[batch, seq, width]` and no `nn/` layer (`asr/` until it
   moves); `nn/` does not call it.
@@ -264,7 +263,7 @@ that are the layer's own (rank of `positional`, table length, heads).
   inference (`tensor/DESIGN.md` §3.1), so `init.agc` draws from a
   Park-Miller generator and crosses with `from_list`: one seed gives the same
   weights on every backend, which is what lets the tests compare a model on
-  the reference with the same model on libtorch. Sub-layers draw from
+  the reference with the same model on ggml. Sub-layers draw from
   `Init.derive(seed, k)`. Only uniform and Glorot uniform: real weights come
   from checkpoints (`hub/`).
 - **`F32` only** for `init_*`, the compute dtype of `tensor/DESIGN.md` §2.
@@ -276,5 +275,5 @@ that are the layer's own (rank of `positional`, table length, heads).
   (`Tensor.gelu_erf`); `GeluTanh` is the same function as `Gelu` from mul,
   add and sigmoid, which ggml compiles (`Gelu` is not lowered to ggml yet,
   ml#301), so a `gelu_pytorch_tanh` checkpoint that runs on ggml uses it.
-  `Trace` differentiates all three. The libtorch comparisons use `relu` and
-  `silu`.
+  `Trace` differentiates all three. The backend comparisons use `relu`
+  and `silu`.

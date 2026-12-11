@@ -13,7 +13,6 @@ import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
 
 REF = Tensor.Backend.Reference
-TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 GGML = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
 XLA = Tensor.Backend.Xla(Tensor.Device.Cpu)
@@ -267,28 +266,6 @@ def test_a_missing_tensor_is_named() -> Result[Void]
   end
 end
 
-## libtorch computes in F32, the peer in doubles. Without the native module,
-## loading is the error.
-def test_on_libtorch_the_tiny_whisper_matches_the_peer() -> Result[Void]
-  with_fixtures do |dir|
-    loaded = Asr.open("#{dir}/tiny/model.safetensors", TORCH)
-    return Test.error?(loaded) if not Tensor.available(TORCH)
-
-    want = try JSON.parse(try File.read_text("#{dir}/expected.json"))
-    matched: Result[Void] = Native.arena do
-      m = try loaded
-      audio = try Asr.encode(m, try f32(try rows(try JSON.get(want, "mel")), [1, 3, 6], TORCH))
-      tokens = try ids(try ints(try JSON.get(want, "tokens")), [1, 4], TORCH)
-      logits = try Asr.decode(m, tokens, audio)
-      erf = try JSON.get(want, "erf")
-      try expect_close(try floats_of(audio), try rows(try JSON.get(erf, "encoder")), F32, F32, "torch encoder")
-      expect_close(try floats_of(logits), try rows(try JSON.get(erf, "logits")), F32, F32, "torch logits")
-    end
-
-    matched
-  end
-end
-
 ## On ggml a loaded model carries the compiled log-mel graph (`Model.mel`); the
 ## features it runs equal those of the same graph traced and run once, which
 ## is what a model without the plan does. Both have the window's shape.
@@ -320,16 +297,6 @@ def test_the_kv_cache_steps_match_the_peer() -> Result[Void]
     first = try Asr.step(m, cache, [1])
     try Test.error?(Asr.step(m, first.cache, [1, 2]))
     Test.error?(Asr.step(m, cache, (0...9).map { |i| i % 7 }))
-  end
-end
-
-def test_on_libtorch_the_kv_cache_steps_match_the_peer() -> Result[Void]
-  with_fixtures do |dir|
-    loaded = Asr.open("#{dir}/tiny/model.safetensors", TORCH)
-    return Test.error?(loaded) if not Tensor.available(TORCH)
-
-    matched: Result[Void] = Native.arena do kv_steps(try loaded, dir, TORCH, F32, F32) end
-    matched
   end
 end
 
@@ -758,10 +725,6 @@ def test_long_audio_is_read_in_windows_that_seek() -> Result[Void]
     first = try Asr.transcribe(try Asr.open("#{dir}/speech/model.safetensors", REF), tok, pcm.take(960))
     try Test.eq(want.language, first.language)
     backends = try ggml_backends()
-    if Tensor.available(TORCH)
-      backends = backends.push(TORCH)
-    end
-
     for backend in backends
       got = try Asr.transcribe(try Asr.open("#{dir}/speech/model.safetensors", backend), tok, pcm)
       try Test.eq(got.tokens, want.tokens)

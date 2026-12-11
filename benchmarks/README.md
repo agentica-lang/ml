@@ -393,7 +393,7 @@ The load. The conversion of a BF16 or F32 file to F16 runs on up to 8 threads (o
 
 ### BF16 weights on XLA CUDA
 
-`WEIGHTS=bf16` keeps the same big matrices as `WEIGHTS=f16` in `BF16` on ggml, libtorch and XLA. Qwen3-0.6B, `tools/bench_qwen.agc
+`WEIGHTS=bf16` keeps the same big matrices as `WEIGHTS=f16` in `BF16` on ggml and XLA. Qwen3-0.6B, `tools/bench_qwen.agc
 MODEL_DIR xla` with the `jax-cuda13-pjrt` 0.12.0.1 plugin in the cache, `XLA_FLAGS=--xla_gpu_enable_triton_gemm=false
 NVIDIA_TF32_OVERRIDE=0`, on an RTX 4060 Laptop GPU (driver 615.71.09), Agentica 0.40.0-beta.2; two runs each, the
 range shown. The weight bytes are estimated from the checkpoint shapes and count the tied embedding and head once.
@@ -583,7 +583,7 @@ PREFETCH_MODEL=resnet|clip PREFETCH_DIR=MODEL_DIR PREFETCH_DEVICE=cpu|vulkan PRE
 
 ## Run it
 
-You need the Hugging Face checkout of `openai/whisper-tiny`, openai/whisper's `whisper/assets/mel_filters.npz`, a whisper.cpp checkout (never modified), `cmake`, a C++ compiler, `/usr/bin/time` (GNU time), `agentica` 0.38.0 on `PATH`, libtorch, and the Vulkan headers and `glslc` for the Vulkan rows. Python needs only the system numpy: the scripts run with `python3 -I`, which ignores virtual environments and `PYTHONPATH`.
+You need the Hugging Face checkout of `openai/whisper-tiny`, openai/whisper's `whisper/assets/mel_filters.npz`, a whisper.cpp checkout (never modified), `cmake`, a C++ compiler, `/usr/bin/time` (GNU time), `agentica` 0.38.0 on `PATH`, and the Vulkan headers and `glslc` for the Vulkan rows. Python needs only the system numpy: the scripts run with `python3 -I`, which ignores virtual environments and `PYTHONPATH`.
 
 ```sh
 git submodule update --init third_party/ggml

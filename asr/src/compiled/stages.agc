@@ -13,7 +13,7 @@ import Trace from "pkg/tensor/trace"
 
 ## The log-mel features of `pcm` as `[1, num_mel_bins, frames]` on the model's backend (`Mel.features`), which the
 ## caller closes. On `Ggml` they run the graph that `load` compiled; on XLA
-## they trace the graph for each call, on libtorch they run its ops, and on
+## they trace the graph for each call, and on
 ## `Reference` the exact CPU implementation.
 def features(m: Whisper.Model, pcm: List[Float32], frames: Int) -> Result[Tensor.Tensor]
   Mel.features(pcm, m.config.num_mel_bins, frames, Tensor.backend(m.tokens.table), m.mel)
@@ -140,8 +140,8 @@ def stem(m: Whisper.Model, mel: Tensor.Tensor) -> Result[Tensor.Tensor]
 end
 
 ## `f` of the model and `x`. On a graph backend it is one compiled graph; elsewhere it
-## runs in an arena that keeps the result alone (the libtorch ops are
-## `AN_FRESH`), so its intermediates die with the arena.
+## runs in an arena that keeps the result alone,
+## so its intermediates die with the arena.
 def staged(
   m: Whisper.Model,
   x: Tensor.Tensor,

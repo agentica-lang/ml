@@ -1,12 +1,12 @@
 ## `Tensor.from_file`: F32, F16 and BF16 ranges of one file read the same on
-## every backend this machine has (the reference reads them in Agentica, libtorch,
+## every backend this machine has (the reference reads them in Agentica,
 ## ggml and XLA in C), and a bad range is an `error` on each.
 ##
 ## The file is one buffer with bytes before the first range, so the offsets
 ## are not zero. Without a native module its backend is not in the list: the
 ## availability of each is asserted by its own test file.
 
-import Conform from "torch_support"
+import Conform from "conform"
 import FileRange from "../src/file_range"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
@@ -24,7 +24,7 @@ BYTES = [
 private
 
 def backends() -> List[Tensor.Backend]
-  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, CUDA, Tensor.Backend.Xla(Tensor.xla_device())]
+  all = [Conform.REF, CPU, VULKAN, CUDA, Tensor.Backend.Xla(Tensor.xla_device())]
   all.select { |b: Tensor.Backend| Tensor.available(b) }
 end
 

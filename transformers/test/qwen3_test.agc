@@ -120,7 +120,7 @@ end
 
 def test_fp8_qwen3_weights_require_xla() -> Result[Void]
   with_peer do |dir|
-    for backend in [S.REF, Tensor.Backend.Ggml(Tensor.Device.Cpu), Tensor.Backend.Torch(Tensor.Device.Cpu)]
+    for backend in [S.REF, Tensor.Backend.Ggml(Tensor.Device.Cpu)]
       r = Qwen3.open("#{dir}/tiny", backend, Tensor.Dtype.F8E4M3)
       try Test.error?(r)
       try Test.eq(r.message, "weights: F8E4M3 needs the XLA backend")
@@ -259,7 +259,7 @@ def test_bf16_weights_keep_the_file_values() -> Result[Void]
     try Test.assert(!refused.ok?, "the reference held BF16 weights")
     try Test.assert(refused.message.include?("BF16"), refused.message)
     rows = [[1, 5, 2, 7, 3, 12], [399, 200, 9, 0, 6, 11]]
-    for backend in try S.ggml_backends() + try S.torch_backends() + try S.xla_backends()
+    for backend in try S.ggml_backends() + try S.xla_backends()
       half = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
       whole = try Qwen3.open("#{dir}/half_bf16", backend)
       block = half.stack.blocks[0]

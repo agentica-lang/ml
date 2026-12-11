@@ -2,7 +2,6 @@
 ## (`gated_delta_rule_golden.py`, `fixtures/gated_delta_rule_golden.json`), a state carried over two calls, a padding
 ## that leaves the state alone, and `ggml_gated_delta_net` (a trace on ggml) against the reference. Run from `tensor/`.
 
-import Conform from "torch_support"
 import Support from "support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
@@ -176,36 +175,6 @@ def test_a_trace_on_the_reference_matches_hugging_face() -> Result[Void]
   end
 
   ok()
-end
-
-## libtorch runs the recurrence over its own ops: the packed answer is the reference's.
-def test_libtorch_agrees_with_the_reference() -> Result[Void]
-  return Conform.absent() if !Conform.available()
-
-  c = (try golden()).cases[1]
-  shape = [c.tokens, c.heads, c.width]
-  gate = [c.tokens, c.heads]
-  ours: Result[Tensor.Tensor] = Native.arena do
-    Tensor.gated_delta_packed(
-      try Conform.on_torch(c.q, shape),
-      try Conform.on_torch(c.k, shape),
-      try Conform.on_torch(c.v, shape),
-      try Conform.on_torch(c.g, gate),
-      try Conform.on_torch(c.beta, gate),
-      try Conform.on_torch(c.state, [c.heads, c.width, c.width]),
-    )
-  end
-
-  theirs = try Tensor.gated_delta_packed(
-    try Conform.on_ref(c.q, shape),
-    try Conform.on_ref(c.k, shape),
-    try Conform.on_ref(c.v, shape),
-    try Conform.on_ref(c.g, gate),
-    try Conform.on_ref(c.beta, gate),
-    try Conform.on_ref(c.state, [c.heads, c.width, c.width]),
-  )
-
-  Conform.agrees(try ours, theirs, "gated delta rule")
 end
 
 def test_there_is_no_gradient() -> Result[Void]

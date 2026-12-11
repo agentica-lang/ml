@@ -15,10 +15,6 @@ import Trace from "pkg/tensor/trace"
 ABS = 0.000000001
 REL = 0.000000001
 
-## libtorch computes in `F32`.
-TORCH_ABS = 0.00001
-TORCH_REL = 0.0001
-
 private
 
 def test_the_layers_on_device_variable_is_a_whole_number_or_absent() -> Result[Void]
@@ -57,23 +53,6 @@ def test_dense_and_layer_norm_match_the_peer() -> Result[Void]
   end
 end
 
-def test_dense_and_layer_norm_match_the_peer_on_libtorch() -> Result[Void]
-  S.with_fixtures("layer") do |dir|
-    c = try Hub.open("#{dir}/layer.safetensors")
-    return expect_absent(Load.dense(c, "enc.fc", S.TORCH)) if not Tensor.available(S.TORCH)
-
-    want = try S.json(dir, "layer.json")
-    eps = try JSON.float(try JSON.get(want, "eps"))
-    x = try S.rows(try JSON.get(want, "x"))
-    got: Result[List[Float]] = Native.arena do
-      dense = try Load.dense(c, "enc.fc", S.TORCH)
-      forward(dense, try Load.layer_norm(c, "enc.ln", eps, S.TORCH), x, S.TORCH)
-    end
-
-    S.expect_close(try got, try S.rows(try JSON.get(want, "y")), TORCH_ABS, TORCH_REL, "torch dense + layer_norm")
-  end
-end
-
 def test_a_layer_norm_with_gamma_and_beta_names_loads() -> Result[Void]
   S.with_fixtures("layer") do |dir|
     c = try Hub.open("#{dir}/layer.safetensors")
@@ -105,7 +84,7 @@ end
 def test_fp8_dense_weights_require_xla() -> Result[Void]
   S.with_fixtures("layer") do |dir|
     c = try Hub.open("#{dir}/layer.safetensors")
-    for backend in [S.REF, Tensor.Backend.Ggml(Tensor.Device.Cpu), S.TORCH]
+    for backend in [S.REF, Tensor.Backend.Ggml(Tensor.Device.Cpu)]
       r = Load.dense(c, "enc.fc", backend, Tensor.Dtype.F8E4M3)
       try Test.error?(r)
       try Test.eq(r.message, "weights: F8E4M3 needs the XLA backend")
@@ -185,21 +164,6 @@ def test_a_whisper_style_decoder_block_loads_and_matches_the_peer() -> Result[Vo
   end
 end
 
-def test_a_decoder_block_matches_the_peer_on_libtorch() -> Result[Void]
-  S.with_fixtures("decoder") do |dir|
-    c = try Hub.open("#{dir}/decoder.safetensors")
-    return expect_absent(Load.dense(c, "decoder.layers.0.fc1", S.TORCH)) if not Tensor.available(S.TORCH)
-
-    want = try S.json(dir, "decoder.json")
-    eps = try JSON.float(try JSON.get(want, "eps"))
-    got: Result[List[Float]] = Native.arena do
-      decode(try Load.decoder_block(c, decoder_names(), 2, Nn.Activation.Relu, eps, S.TORCH), want, S.TORCH)
-    end
-
-    S.expect_close(try got, try S.rows(try JSON.get(want, "y")), TORCH_ABS, TORCH_REL, "torch decoder_block")
-  end
-end
-
 ## Whisper's names for the layers of decoder block 0.
 def decoder_names() -> Load.DecoderBlockNames
   p = "decoder.layers.0."
@@ -230,14 +194,6 @@ end
 def forward(dense: Nn.Dense, norm: Nn.LayerNorm, x: List[Float], backend: Tensor.Backend) -> Result[List[Float]]
   h = try Nn.dense(dense, try S.f32(x, [2, 4], backend))
   S.floats_of(try Nn.layer_norm(norm, h))
-end
-
-## Without the native module, loading on libtorch is an error, not a halt.
-def expect_absent(r: Result[Nn.Dense]) -> Result[Void]
-  case r
-    ok(_) -> error("a torch layer loaded without the native module")
-    error(_) -> ok()
-  end
 end
 
 ## `d.w` transposed is the peer's `[in, out]` weight, and `d.b` its bias or `none`.
@@ -373,7 +329,7 @@ end
 def test_f16_weights_need_ggml() -> Result[Void]
   S.with_fixtures("half") do |dir|
     c = try Hub.open("#{dir}/half.safetensors")
-    for backend in [S.REF, S.TORCH]
+    for backend in [S.REF]
       refused = Load.dense(c, "big", backend, Tensor.Dtype.F16)
       try Test.error?(refused)
       try Test.assert(error_text(refused).include?("ggml"), "the error names no backend: #{error_text(refused)}")

@@ -161,15 +161,9 @@ def test_a_fit_with_a_schedule_follows_pytorch_on_the_reference() -> Result[Void
   follows(g, adam_cosine(), g.adam_cosine, S.REF)
 end
 
-def test_the_same_fits_on_libtorch_ggml_and_xla() -> Result[Void]
+def test_the_same_fits_on_ggml_and_xla() -> Result[Void]
   g = try golden()
   backends = try S.compiled_backends()
-  if Tensor.available(S.TORCH)
-    backends = backends.push(S.TORCH)
-  else
-    puts("schedule_test: libtorch is not available, its run is skipped")
-  end
-
   for backend in backends
     try follows(g, sgd_linear(), g.sgd_linear, backend)
     try follows(g, adam_cosine(), g.adam_cosine, backend)

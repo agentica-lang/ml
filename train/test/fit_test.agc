@@ -59,13 +59,6 @@ def test_an_mlp_learns_xor() -> Result[Void]
   classifies(fit, S.REF)
 end
 
-def test_the_xor_run_on_libtorch_follows_the_reference() -> Result[Void]
-  return absent() if !Tensor.available(S.TORCH)
-  fit = try xor(S.TORCH)
-  try S.expect_close(fit.history, HISTORY, 0.000001, 0.00001, "loss history")
-  classifies(fit, S.TORCH)
-end
-
 def test_the_xor_run_on_ggml_and_xla_follows_the_reference() -> Result[Void]
   for backend in try S.compiled_backends()
     fit = try xor(backend)
@@ -187,15 +180,6 @@ def stop_at_epoch(n: Int) -> Fn[Train.Epoch, Result[Train.Control]]
 
     ok(Train.Control.Continue)
   }
-end
-
-## Without the native module, a tensor on libtorch is an error, not a halt.
-def absent() -> Result[Void]
-  try S.torch_missing()
-  case S.tensor([1.0], [1], Tensor.Dtype.F32, S.TORCH)
-    ok(_) -> error("a torch tensor was made without the native module")
-    error(_) -> ok()
-  end
 end
 
 def xor(

@@ -151,7 +151,7 @@ Each layer has an `init_*` function. It takes a seed (a number that makes the ra
 
 - `init_*` make `F32` tensors. The layers themselves take any float dtype.
 - `attention` runs `tensor`'s `attention`, one op on every backend.
-- A layer runs eagerly on `Reference` and libtorch. On ggml and Xla it runs traced only: call it on `Trace` tensors and evaluate or compile the graph.
+- A layer runs eagerly on `Reference`. On ggml and Xla it runs traced only: call it on `Trace` tensors and evaluate or compile the graph.
 - `causal` with fewer queries than keys ends on the last key (the end-aligned mask of a decode step), and with more queries than keys it is an error. On `Reference`, `q * k` of the causal mask stops at 1,048,576.
 - `init_attention` makes heads of `width / heads`; weights loaded from a checkpoint may have another head width (Qwen3), and the layers run them.
 - Rotary positions of a layer start at 0 for each input unless `positions` says otherwise. There is no KV cache in `nn`: a decoder that has one calls `project` on the new token alone with its position (`positions` of `[n]` for position `n`), appends the key, already rotated, to its cache, and gives `attend` the cache. One position vector serves every batch row and head.

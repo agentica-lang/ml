@@ -75,10 +75,10 @@ the decoding loop), and `mel.agc`, `tokenizer.agc` and `greedy.agc`
   `scale_embedding` is false (true of the released Whisper checkpoints;
   `config.json` is not checked for it). The tied
   output projection is the vocab table itself (`Dense.out_in`).
-- **Reference, libtorch, ggml and XLA**: the model runs on all four. The tiny
-  test model matches the peer within 1e-5 on libtorch and on ggml, which
-  compute in F32, and on XLA (CPU) a transcription of it gives the
-  reference's tokens (`test/model_test.agc`). On `Ggml` (the CPU or Vulkan) each encoder stage, each
+- **Reference, ggml and XLA**: the model runs on all three. The tiny
+  test model matches the peer within 1e-5 on ggml, which computes in F32,
+  and on XLA (CPU) a transcription of it gives the reference's tokens
+  (`test/model_test.agc`). On `Ggml` (the CPU or Vulkan) each encoder stage, each
   decoder block of `listen` and each
   `step` is one compiled graph, with the model's tensors and the cache as
   trace constants. There the self-attention cache is padded with zero rows
@@ -160,8 +160,8 @@ one past about 1.8e19 for the graph (`F32`, whose power overflows there).
 `test/mel_test.agc` checks `log_mel` against `test/mel_peer.py`, the same
 steps in Python doubles with a direct DFT (standard library only); the gap is
 about 1e-13. It checks the graph against `log_mel` on `Reference` (small
-sizes, 5e-5), and `Mel.features` on every backend the machine has (libtorch,
-ggml, Vulkan) against 200 values of Hugging Face's `WhisperFeatureExtractor`
+sizes, 5e-5), and `Mel.features` on every backend the machine has (ggml CPU and
+Vulkan) against 200 values of Hugging Face's `WhisperFeatureExtractor`
 (its numpy path), within 5e-5. Those values are the first second of
 `whisper/live/fixtures/es-hola.wav`, at 80 and 128 mels; `log_mel` is checked
 against them within 1e-6. `test/hf_golden.py` wrote `test/fixtures/hf_mel.json`
@@ -321,11 +321,8 @@ tokenizer before the audio costs anything.
   prompts and word timestamps. Greedy at temperature
   0 is what the speech server asks for; each can come when something needs
   it.
-- **Memory on libtorch**: a `Native.arena` frees what a block makes when it
-  ends, and since Agentica 0.37.0 it keeps a returned tensor alone when the
-  native ops that made it are `AN_FRESH` (`tensor/native/torch.c`: a handle
-  owns its `torch::Tensor`, and a view holds its base by libtorch's refcount,
-  not by pointing into another handle). So each encoder block runs in an arena
+- **Memory**: a `Native.arena` frees what a block makes when it ends and
+  keeps a returned tensor alone. So each encoder block runs in an arena
   that returns the block's output tensor, and the previous one is closed: the
   peak is one block. Each `step` returns the logits as a list and the new
   self-attention keys and values as tensors; `step_pick` returns the likeliest

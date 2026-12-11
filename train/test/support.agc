@@ -3,7 +3,6 @@
 import Tensor from "pkg/tensor/tensor"
 
 REF = Tensor.Backend.Reference
-TORCH = Tensor.Backend.Torch(Tensor.Device.Cpu)
 GGML = Tensor.Backend.Ggml(Tensor.Device.Cpu)
 VULKAN = Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))
 
@@ -20,13 +19,6 @@ def ggml_backends() -> Result[List[Tensor.Backend]]
 
   return ok([GGML, VULKAN]) if Tensor.available(VULKAN)
   ok([GGML])
-end
-
-## Ok when libtorch is not built, unless `TENSOR_REQUIRE_TORCH` is set (the torch job of CI): then an error, never a pass.
-def torch_missing() -> Result[Void]
-  flag = System.env("TENSOR_REQUIRE_TORCH")
-  return ok() if !flag.ok? or try flag == ""
-  error("libtorch required but not built (TENSOR_REQUIRE_TORCH is set)")
 end
 
 ## XLA when its plugin is installed (`tensor/tools/install_xla.agc`). With `TENSOR_REQUIRE_XLA` set to anything but ""

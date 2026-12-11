@@ -3,9 +3,8 @@
 ## The public API (`tensor/DESIGN.md` §§2–4, 7, 9). Every fallible op returns
 ## `Result` and reports `error`, never a halt; shape, dtype and backend
 ## mismatches are validated eagerly in these wrappers, before dispatch.
-## Dispatch is by value (`t.backend`) through an exhaustive `case` over all
-## five `Backend` arms (`tensor/DESIGN.md` §7): `Reference` runs in Agentica,
-## `Torch` runs on libtorch through `src/torch.agc` and `src/torch/native.agc`,
+## Dispatch is by value (`t.backend`) through an exhaustive `case` over the
+## `Backend` arms (`tensor/DESIGN.md` §7): `Reference` runs in Agentica,
 ## `Trace` records a node of a traced graph after the same checks
 ## (`src/trace/graph.agc`, `trace.agc`, §10), and `Ggml` creates and reads back
 ## tensors on ggml (`src/ggml.agc`) and answers `compiled_only` for every other
@@ -48,7 +47,7 @@
 ## - Lifetimes (§8): the reference holds plain Agentica data and needs no
 ##   arena. The native backends allocate their handles inside a `Native.arena`
 ##   per call, and a caller that runs a step wraps the step in one arena of its
-##   own (`src/torch.agc`); arenas are never faked for `Plain`.
+##   own (`src/ggml.agc`, `src/xla.agc`); arenas are never faked for `Plain`.
 ## - Every backend is forward-only. On `Trace` tensors an op records a node;
 ##   `trace.agc` derives the gradient graph and runs it (`tensor/DESIGN.md`
 ##   §10). Every op records; one with no backward rule yet makes
@@ -58,11 +57,8 @@
 ##   (stride and padding 1-D, no dilation and no groups); the wrapper
 ##   validates their window arithmetic before dispatch, so both backends
 ##   accept and refuse the same shapes.
-## - The 52 names of §3.1 all exist below. `Reference` computes all of them;
-##   the `Torch` arm computes everything but `to_device`, and answers
-##   `error("<op> is not implemented on the torch backend yet")` for it,
-##   so the gap is a `Result` error naming the op, never a wrong number
-##   (`README.md`, "What is implemented"). The `Ggml` arm creates, reads
+## - The 52 names of §3.1 all exist below. `Reference` computes all of them.
+##   The `Ggml` arm creates, reads
 ##   back and copies between devices (`to_device`), and answers
 ##   `Ggml.compiled_only(op)` for every other primitive:
 ##   ggml runs ops only in a traced graph (`Trace`, `README.md`, "The ggml
@@ -73,7 +69,6 @@ import Graph from "trace/graph"
 import Reference from "reference"
 import ShapeRules from "shape_rules"
 import Shapes from "shapes"
-import Torch from "torch"
 import Types from "types"
 import Xla from "xla"
 
@@ -142,9 +137,8 @@ def xla_devices() -> List[Types.Device] = Xla.devices()
 ## the XLA plugin opens when the default is too small, else an error that names the value to set.
 def xla_scratchpad(bytes: Int) -> Result[Int] = Xla.scratchpad(bytes)
 
-## True when `backend` can run on this machine: `Reference` always can, `Torch`
-## when the native libtorch module is built (`[native.torch] optional = true` in
-## `agentica.toml`), `Ggml` when the native ggml module is built and, for
+## True when `backend` can run on this machine: `Reference` always can,
+## `Ggml` when the native ggml module is built and, for
 ## `Vulkan(i)` or `Cuda(i)`, ggml sees that device, `Xla(Cpu)` when the XLA plugin loads
 ## (`tools/install_xla.agc`), `Xla(Neuron(i))` when the plugin of
 ## `AGENTICA_ML_NEURON_PLUGIN` loads and serves core `i`, or `Xla(Cuda(i))` when the plugin of
@@ -155,7 +149,6 @@ def xla_scratchpad(bytes: Int) -> Result[Int] = Xla.scratchpad(bytes)
 def available(backend: Types.Backend) -> Bool
   case backend
     Types.Backend.Reference -> true
-    Types.Backend.Torch(_) -> Torch.available()
     Types.Backend.Trace -> false
     Types.Backend.Ggml(device) -> Ggml.available(device)
     Types.Backend.Xla(device) -> Xla.available(device)
@@ -185,7 +178,6 @@ def zeros(
   _ = try not_quantized(dtype, "zeros")
   case backend
     Types.Backend.Reference -> Reference.zeros(shape, dtype)
-    Types.Backend.Torch(device) -> Torch.zeros(device, shape, dtype)
     Types.Backend.Trace -> Graph.filled(shape, 0.0, dtype)
     Types.Backend.Ggml(device) -> Ggml.filled(device, shape, dtype, 0.0, "zeros")
     Types.Backend.Xla(device) -> Xla.filled(device, shape, dtype, 0.0, "zeros")
@@ -202,7 +194,6 @@ def ones(
   _ = try not_quantized(dtype, "ones")
   case backend
     Types.Backend.Reference -> Reference.ones(shape, dtype)
-    Types.Backend.Torch(device) -> Torch.ones(device, shape, dtype)
     Types.Backend.Trace -> Graph.filled(shape, 1.0, dtype)
     Types.Backend.Ggml(device) -> Ggml.filled(device, shape, dtype, 1.0, "ones")
     Types.Backend.Xla(device) -> Xla.filled(device, shape, dtype, 1.0, "ones")
@@ -216,7 +207,6 @@ def empty(shape: List[Int], dtype: Types.Dtype, backend: Types.Backend) -> Resul
   _ = try not_quantized(dtype, "empty")
   case backend
     Types.Backend.Reference -> Reference.empty(shape, dtype)
-    Types.Backend.Torch(device) -> Torch.empty(device, shape, dtype)
     Types.Backend.Trace -> Graph.filled(shape, 0.0, dtype)
     Types.Backend.Ggml(device) -> Ggml.filled(device, shape, dtype, 0.0, "empty")
     Types.Backend.Xla(device) -> Xla.filled(device, shape, dtype, 0.0, "empty")
@@ -234,7 +224,6 @@ def full(
   _ = try not_quantized(dtype, "full")
   case backend
     Types.Backend.Reference -> Reference.full(shape, value, dtype)
-    Types.Backend.Torch(device) -> Torch.full(device, shape, value, dtype)
     Types.Backend.Trace -> Graph.fill(shape, value, dtype)
     Types.Backend.Ggml(device) -> Ggml.full(device, shape, value, dtype)
     Types.Backend.Xla(device) -> Xla.full(device, shape, value, dtype)
@@ -246,7 +235,6 @@ def like(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try not_quantized(t.dtype, "like")
   case t.backend
     Types.Backend.Reference -> Reference.like(t)
-    Types.Backend.Torch(device) -> Torch.like(device, t)
     Types.Backend.Trace -> Graph.filled(t.shape, 0.0, t.dtype)
     Types.Backend.Ggml(device) -> Ggml.filled(device, t.shape, t.dtype, 0.0, "like")
     Types.Backend.Xla(device) -> Xla.filled(device, t.shape, t.dtype, 0.0, "like")
@@ -260,7 +248,6 @@ def arange(start: Int, stop: Int, step: Int, dtype: Types.Dtype, backend: Types.
   return error("arange needs a nonzero step, got #{step}") if step == 0
   case backend
     Types.Backend.Reference -> Reference.arange(start, stop, step, dtype)
-    Types.Backend.Torch(device) -> Torch.arange(device, start, stop, step, dtype)
     Types.Backend.Trace -> ok(Graph.arange(start, stop, step, dtype))
     Types.Backend.Ggml(device) -> Ggml.arange(device, start, stop, step, dtype)
     Types.Backend.Xla(device) -> Xla.arange(device, start, stop, step, dtype)
@@ -271,7 +258,6 @@ end
 def scalar_to_tensor(value: Types.Values, dtype: Types.Dtype, backend: Types.Backend) -> Result[Types.Tensor]
   case backend
     Types.Backend.Reference -> Reference.scalar_to_tensor(value, dtype)
-    Types.Backend.Torch(device) -> Torch.scalar_to_tensor(device, value, dtype)
     Types.Backend.Trace -> Graph.fill([], value, dtype)
     Types.Backend.Ggml(device) -> Ggml.full(device, [], value, dtype)
     Types.Backend.Xla(device) -> Xla.full(device, [], value, dtype)
@@ -291,7 +277,6 @@ def from_list(
   _ = try not_quantized(dtype, "from_list")
   case backend
     Types.Backend.Reference -> Reference.from_list(data, shape, dtype)
-    Types.Backend.Torch(device) -> Torch.from_list(device, data, shape, dtype)
     Types.Backend.Trace -> error("from_list makes no traced tensor: lift one with Trace.constant")
     Types.Backend.Ggml(device) -> Ggml.from_list(device, data, shape, dtype)
     Types.Backend.Xla(device) -> Xla.from_list(device, data, shape, dtype)
@@ -339,7 +324,7 @@ def from_file(
 
   if Types.is_packed_dtype(dtype) and !holds_packed?(backend, dtype)
     return error(
-      "from_file with dtype #{Types.dtype_name(dtype)} (packed weights) needs ggml, XLA for F16 or BF16, or Torch for BF16, got #{Types.backend_name(backend)}",
+      "from_file with dtype #{Types.dtype_name(dtype)} (packed weights) needs ggml, or XLA for F16 or BF16, got #{Types.backend_name(backend)}",
     )
   end
 
@@ -381,7 +366,6 @@ def from_file(
 
   case backend
     Types.Backend.Reference -> Reference.from_file(path, offset, shape, format)
-    Types.Backend.Torch(device) -> Torch.from_file(device, path, offset, shape, format, dtype)
     Types.Backend.Trace -> error("from_file makes no traced tensor: lift one with Trace.constant")
     Types.Backend.Ggml(device) -> Ggml.from_file(device, path, offset, shape, format, dtype)
     Types.Backend.Xla(device) -> Xla.from_file(device, path, offset, shape, format, dtype)
@@ -440,7 +424,6 @@ def from_bytes(
   return error("from_bytes needs #{size} bytes for #{shape}, got #{data.size}") if data.size != size
   case backend
     Types.Backend.Reference -> Reference.from_bytes(data, shape, format)
-    Types.Backend.Torch(device) -> Torch.from_bytes(device, data, shape, format)
     Types.Backend.Trace -> error("from_bytes makes no traced tensor: lift one with Trace.constant")
     Types.Backend.Ggml(device) -> Ggml.from_bytes(device, data, shape, format)
     Types.Backend.Xla(device) -> Xla.from_bytes(device, data, shape, format)
@@ -468,7 +451,6 @@ def rows_from_file(
 
   case backend
     Types.Backend.Reference -> Reference.rows_from_file(path, offset, row_bytes, format, ids, rows)
-    Types.Backend.Torch(device) -> Torch.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
     Types.Backend.Trace -> error("rows_from_file makes no traced tensor: lift one with Trace.constant")
     Types.Backend.Ggml(device) -> Ggml.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
     Types.Backend.Xla(device) -> Xla.rows_from_file(device, path, offset, row_bytes, format, ids, rows)
@@ -518,7 +500,6 @@ def floats(
   n = try Types.volume(shape)
   return error("floats needs #{n} values for #{shape}, got #{values.size}") if values.size != n
   case backend
-    Types.Backend.Torch(device) -> Torch.floats(device, values, shape)
     Types.Backend.Ggml(device) -> Ggml.floats(device, values, shape)
     Types.Backend.Xla(device) -> Xla.floats(device, values, shape)
     _ -> from_list(values.map { |x: Float| Types.Values.Float(x) }, shape, Types.Dtype.F32, backend)
@@ -526,7 +507,7 @@ def floats(
 end
 
 ## Creation: packed `values` (4 bytes an item) as an `F32` tensor of `shape`,
-## for large data that is `F32` already, such as audio. Torch, ggml and XLA take
+## for large data that is `F32` already, such as audio. ggml and XLA take
 ## `Float`s across their native calls, so they get the list widened, one
 ## transient copy of 8 bytes an item; the reference converts as it builds.
 def floats32(
@@ -535,7 +516,6 @@ def floats32(
   backend: Types.Backend = Types.Backend.Reference,
 ) -> Result[Types.Tensor]
   case backend
-    Types.Backend.Torch(_) -> floats(values.map { |x: Float32| x.to_f }, shape, backend)
     Types.Backend.Ggml(_) -> floats(values.map { |x: Float32| x.to_f }, shape, backend)
     Types.Backend.Xla(_) -> floats(values.map { |x: Float32| x.to_f }, shape, backend)
     _ ->
@@ -549,7 +529,6 @@ end
 def to_list(t: Types.Tensor) -> Result[List[Types.Values]]
   case t.backend
     Types.Backend.Reference -> Reference.to_list(t)
-    Types.Backend.Torch(_) -> Torch.to_list(t)
     Types.Backend.Trace -> error("a traced tensor has no values: run it with Trace.eval")
     Types.Backend.Ggml(_) -> Ggml.to_list(t)
     Types.Backend.Xla(_) -> Xla.to_list(t)
@@ -564,7 +543,6 @@ def append_file(t: Types.Tensor, path: String) -> Result[Void]
 
   case t.backend
     Types.Backend.Reference -> Reference.append_file(t, path)
-    Types.Backend.Torch(_) -> Torch.append_file(t, path)
     Types.Backend.Trace -> error("a traced tensor has no values: run it with Trace.eval")
     Types.Backend.Ggml(_) -> Ggml.append_file(t, path)
     Types.Backend.Xla(_) -> Xla.append_file(t, path)
@@ -579,7 +557,6 @@ def add(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(a, "add")
   case a.backend
     Types.Backend.Reference -> Reference.add(a, b)
-    Types.Backend.Torch(device) -> Torch.add(device, a, b)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Add, [a, b], a.shape, a.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("add")
     Types.Backend.Xla(_) -> Xla.compiled_only("add")
@@ -594,7 +571,6 @@ def sub(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(a, "sub")
   case a.backend
     Types.Backend.Reference -> Reference.sub(a, b)
-    Types.Backend.Torch(device) -> Torch.sub(device, a, b)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Sub, [a, b], a.shape, a.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("sub")
     Types.Backend.Xla(_) -> Xla.compiled_only("sub")
@@ -609,7 +585,6 @@ def mul(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(a, "mul")
   case a.backend
     Types.Backend.Reference -> Reference.mul(a, b)
-    Types.Backend.Torch(device) -> Torch.mul(device, a, b)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Mul, [a, b], a.shape, a.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("mul")
     Types.Backend.Xla(_) -> Xla.compiled_only("mul")
@@ -624,7 +599,6 @@ def div(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(a, "div")
   case a.backend
     Types.Backend.Reference -> Reference.div(a, b)
-    Types.Backend.Torch(device) -> Torch.div(device, a, b)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Div, [a, b], a.shape, a.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("div")
     Types.Backend.Xla(_) -> Xla.compiled_only("div")
@@ -636,7 +610,6 @@ def neg(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "neg")
   case t.backend
     Types.Backend.Reference -> Reference.neg(t)
-    Types.Backend.Torch(device) -> Torch.neg(device, t)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Neg, [t], t.shape, t.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("neg")
     Types.Backend.Xla(_) -> Xla.compiled_only("neg")
@@ -648,7 +621,6 @@ def exp(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "exp")
   case t.backend
     Types.Backend.Reference -> Reference.exp(t)
-    Types.Backend.Torch(device) -> Torch.exp(device, t)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Exp, [t], t.shape, t.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("exp")
     Types.Backend.Xla(_) -> Xla.compiled_only("exp")
@@ -660,7 +632,6 @@ def log(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "log")
   case t.backend
     Types.Backend.Reference -> Reference.log(t)
-    Types.Backend.Torch(device) -> Torch.log(device, t)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Log, [t], t.shape, t.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("log")
     Types.Backend.Xla(_) -> Xla.compiled_only("log")
@@ -672,7 +643,6 @@ def sqrt(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "sqrt")
   case t.backend
     Types.Backend.Reference -> Reference.sqrt(t)
-    Types.Backend.Torch(device) -> Torch.sqrt(device, t)
     Types.Backend.Trace -> Graph.same(Types.Op.Sqrt, [t], t)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("sqrt")
     Types.Backend.Xla(_) -> Xla.compiled_only("sqrt")
@@ -688,7 +658,6 @@ def pow(base: Types.Tensor, exponent: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(base, "pow")
   case base.backend
     Types.Backend.Reference -> Reference.pow(base, exponent)
-    Types.Backend.Torch(device) -> Torch.pow(device, base, exponent)
     Types.Backend.Trace -> Graph.same(Types.Op.Pow, [base, exponent], base)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("pow")
     Types.Backend.Xla(_) -> Xla.compiled_only("pow")
@@ -700,7 +669,6 @@ def relu(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "relu")
   case t.backend
     Types.Backend.Reference -> Reference.relu(t)
-    Types.Backend.Torch(device) -> Torch.relu(device, t)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Relu, [t], t.shape, t.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("relu")
     Types.Backend.Xla(_) -> Xla.compiled_only("relu")
@@ -712,7 +680,6 @@ def sigmoid(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "sigmoid")
   case t.backend
     Types.Backend.Reference -> Reference.sigmoid(t)
-    Types.Backend.Torch(device) -> Torch.sigmoid(device, t)
     Types.Backend.Trace -> Graph.same(Types.Op.Sigmoid, [t], t)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("sigmoid")
     Types.Backend.Xla(_) -> Xla.compiled_only("sigmoid")
@@ -724,7 +691,6 @@ def tanh(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "tanh")
   case t.backend
     Types.Backend.Reference -> Reference.tanh(t)
-    Types.Backend.Torch(device) -> Torch.tanh(device, t)
     Types.Backend.Trace -> Graph.same(Types.Op.Tanh, [t], t)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("tanh")
     Types.Backend.Xla(_) -> Xla.compiled_only("tanh")
@@ -737,7 +703,6 @@ def gelu_tanh_approx(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "gelu_tanh_approx")
   case t.backend
     Types.Backend.Reference -> Reference.gelu_tanh_approx(t)
-    Types.Backend.Torch(device) -> Torch.gelu_tanh_approx(device, t)
     Types.Backend.Trace -> Graph.same(Types.Op.Gelu, [t], t)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("gelu_tanh_approx")
     Types.Backend.Xla(_) -> Xla.compiled_only("gelu_tanh_approx")
@@ -751,7 +716,6 @@ def gelu_erf(t: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_only(t, "gelu_erf")
   case t.backend
     Types.Backend.Reference -> Reference.gelu_erf(t)
-    Types.Backend.Torch(device) -> Torch.gelu_erf(device, t)
     Types.Backend.Trace -> Graph.same(Types.Op.GeluErf, [t], t)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("gelu_erf")
     Types.Backend.Xla(_) -> Xla.compiled_only("gelu_erf")
@@ -766,7 +730,6 @@ def eq(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_or_int(a, "eq")
   case a.backend
     Types.Backend.Reference -> Reference.eq(a, b)
-    Types.Backend.Torch(device) -> Torch.eq(device, a, b)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Eq, [a, b], a.shape, Types.Dtype.Bool))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("eq")
     Types.Backend.Xla(_) -> Xla.compiled_only("eq")
@@ -781,7 +744,6 @@ def lt(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
   _ = try float_or_int(a, "lt")
   case a.backend
     Types.Backend.Reference -> Reference.lt(a, b)
-    Types.Backend.Torch(device) -> Torch.lt(device, a, b)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Lt, [a, b], a.shape, Types.Dtype.Bool))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("lt")
     Types.Backend.Xla(_) -> Xla.compiled_only("lt")
@@ -799,7 +761,6 @@ def where(cond: Types.Tensor, a: Types.Tensor, b: Types.Tensor) -> Result[Types.
   return error("where needs a condition of shape #{a.shape}, got #{cond.shape}") if cond.shape != a.shape
   case a.backend
     Types.Backend.Reference -> Reference.where(cond, a, b)
-    Types.Backend.Torch(device) -> Torch.where(device, cond, a, b)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Where, [cond, a, b], a.shape, a.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("where")
     Types.Backend.Xla(_) -> Xla.compiled_only("where")
@@ -812,7 +773,6 @@ def clamp(t: Types.Tensor, lo: Float, hi: Float) -> Result[Types.Tensor]
   _ = try float_only(t, "clamp")
   case t.backend
     Types.Backend.Reference -> Reference.clamp(t, lo, hi)
-    Types.Backend.Torch(device) -> Torch.clamp(device, t, lo, hi)
     Types.Backend.Trace -> Graph.same(Types.Op.Clamp(lo, hi), [t], t)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("clamp")
     Types.Backend.Xla(_) -> Xla.compiled_only("clamp")
@@ -827,7 +787,6 @@ def sum(t: Types.Tensor, axes: Optional[List[Int]] = none, keep_dims: Bool = fal
   axs = try normalize_axes_option(axes, t.shape.size, "sum")
   case t.backend
     Types.Backend.Reference -> Reference.sum(t, axs, keep_dims)
-    Types.Backend.Torch(device) -> Torch.sum(device, t, axs, keep_dims)
     Types.Backend.Trace -> ok(Graph.reduction(true, t, axs, keep_dims))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("sum")
     Types.Backend.Xla(_) -> Xla.compiled_only("sum")
@@ -840,7 +799,6 @@ def mean(t: Types.Tensor, axes: Optional[List[Int]] = none, keep_dims: Bool = fa
   axs = try normalize_axes_option(axes, t.shape.size, "mean")
   case t.backend
     Types.Backend.Reference -> Reference.mean(t, axs, keep_dims)
-    Types.Backend.Torch(device) -> Torch.mean(device, t, axs, keep_dims)
     Types.Backend.Trace -> ok(Graph.reduction(false, t, axs, keep_dims))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("mean")
     Types.Backend.Xla(_) -> Xla.compiled_only("mean")
@@ -853,7 +811,6 @@ def max(t: Types.Tensor, axes: Optional[List[Int]] = none, keep_dims: Bool = fal
   axs = try normalize_axes_option(axes, t.shape.size, "max")
   case t.backend
     Types.Backend.Reference -> Reference.max(t, axs, keep_dims)
-    Types.Backend.Torch(device) -> Torch.max(device, t, axs, keep_dims)
     Types.Backend.Trace -> ok(Graph.reduced(false, t, axs, keep_dims))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("max")
     Types.Backend.Xla(_) -> Xla.compiled_only("max")
@@ -869,7 +826,6 @@ def argmax(t: Types.Tensor, axes: Optional[List[Int]] = none, keep_dims: Bool = 
   axs = try normalize_axes_option(axes, t.shape.size, "argmax")
   case t.backend
     Types.Backend.Reference -> Reference.argmax(t, axs, keep_dims)
-    Types.Backend.Torch(device) -> Torch.argmax(device, t, axs, keep_dims)
     Types.Backend.Trace -> ok(Graph.reduced(true, t, axs, keep_dims))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("argmax")
     Types.Backend.Xla(_) -> Xla.compiled_only("argmax")
@@ -885,7 +841,6 @@ def matmul(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
   return error("matmul needs #{a.shape[1]} in the inner dimension, got #{b.shape[0]}") if a.shape[1] != b.shape[0]
   case a.backend
     Types.Backend.Reference -> Reference.matmul(a, b)
-    Types.Backend.Torch(device) -> Torch.matmul(device, a, b)
     Types.Backend.Trace ->
       dtype = a.dtype
       if dtype == Types.Dtype.F8E4M3
@@ -917,7 +872,6 @@ def batch_matmul(a: Types.Tensor, b: Types.Tensor) -> Result[Types.Tensor]
 
   case a.backend
     Types.Backend.Reference -> Reference.batch_matmul(a, b)
-    Types.Backend.Torch(device) -> Torch.batch_matmul(device, a, b)
     Types.Backend.Trace -> ok(Graph.batch_matmul(a, b))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("batch_matmul")
     Types.Backend.Xla(_) -> Xla.compiled_only("batch_matmul")
@@ -929,7 +883,6 @@ end
 def transpose(t: Types.Tensor) -> Result[Types.Tensor]
   case t.backend
     Types.Backend.Reference -> Reference.transpose(t)
-    Types.Backend.Torch(device) -> Torch.transpose(device, t)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.Transpose, [t], t.shape.reverse, t.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("transpose")
     Types.Backend.Xla(_) -> Xla.compiled_only("transpose")
@@ -945,7 +898,6 @@ def permute(t: Types.Tensor, axes: List[Int]) -> Result[Types.Tensor]
   _ = try Shapes.check_axes(axes, t.shape.size, "permute")
   case t.backend
     Types.Backend.Reference -> Reference.permute(t, axes)
-    Types.Backend.Torch(device) -> Torch.permute(device, t, axes)
     Types.Backend.Trace -> ok(Graph.permute(t, axes))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("permute")
     Types.Backend.Xla(_) -> Xla.compiled_only("permute")
@@ -957,7 +909,6 @@ def reshape(t: Types.Tensor, shape: List[Int]) -> Result[Types.Tensor]
   _ = try Types.volume(shape)
   case t.backend
     Types.Backend.Reference -> Reference.reshape(t, shape)
-    Types.Backend.Torch(device) -> Torch.reshape(device, t, shape)
     Types.Backend.Trace -> Graph.reshape(t, shape)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("reshape")
     Types.Backend.Xla(_) -> Xla.compiled_only("reshape")
@@ -969,7 +920,6 @@ def squeeze(t: Types.Tensor, axis: Optional[Int] = none) -> Result[Types.Tensor]
   _ = try check_squeeze_axis(axis, t.shape, "squeeze")
   case t.backend
     Types.Backend.Reference -> Reference.squeeze(t, axis)
-    Types.Backend.Torch(device) -> Torch.squeeze(device, t, axis)
     Types.Backend.Trace -> ok(Graph.squeeze(t, axis))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("squeeze")
     Types.Backend.Xla(_) -> Xla.compiled_only("squeeze")
@@ -981,7 +931,6 @@ def unsqueeze(t: Types.Tensor, axis: Int = 0) -> Result[Types.Tensor]
   return error("unsqueeze needs an axis in 0...#{t.shape.size}, got #{axis}") if axis < 0 or axis > t.shape.size
   case t.backend
     Types.Backend.Reference -> Reference.unsqueeze(t, axis)
-    Types.Backend.Torch(device) -> Torch.unsqueeze(device, t, axis)
     Types.Backend.Trace -> ok(Graph.unsqueeze(t, axis))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("unsqueeze")
     Types.Backend.Xla(_) -> Xla.compiled_only("unsqueeze")
@@ -993,7 +942,6 @@ def slice(t: Types.Tensor, starts: List[Int], ends: List[Int]) -> Result[Types.T
   _ = try check_slice(starts, ends, t.shape, "slice")
   case t.backend
     Types.Backend.Reference -> Reference.slice(t, starts, ends)
-    Types.Backend.Torch(device) -> Torch.slice(device, t, starts, ends)
     Types.Backend.Trace -> ok(Graph.slice(t, starts, ends))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("slice")
     Types.Backend.Xla(_) -> Xla.compiled_only("slice")
@@ -1017,7 +965,6 @@ def concat(tensors: List[Types.Tensor], axis: Int) -> Result[Types.Tensor]
 
   case first.backend
     Types.Backend.Reference -> Reference.concat(tensors, axis)
-    Types.Backend.Torch(device) -> Torch.concat(device, tensors, axis)
     Types.Backend.Trace -> ok(Graph.concat(tensors, axis))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("concat")
     Types.Backend.Xla(_) -> Xla.compiled_only("concat")
@@ -1037,7 +984,6 @@ def stack(tensors: List[Types.Tensor], axis: Int = 0) -> Result[Types.Tensor]
 
   case first.backend
     Types.Backend.Reference -> Reference.stack(tensors, axis)
-    Types.Backend.Torch(device) -> Torch.stack(device, tensors, axis)
     Types.Backend.Trace -> ok(Graph.stack(tensors, axis))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("stack")
     Types.Backend.Xla(_) -> Xla.compiled_only("stack")
@@ -1049,7 +995,6 @@ def broadcast_to(t: Types.Tensor, shape: List[Int]) -> Result[Types.Tensor]
   _ = try check_broadcast(t.shape, shape, "broadcast_to")
   case t.backend
     Types.Backend.Reference -> Reference.broadcast_to(t, shape)
-    Types.Backend.Torch(device) -> Torch.broadcast_to(device, t, shape)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.BroadcastTo, [t], shape, t.dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("broadcast_to")
     Types.Backend.Xla(_) -> Xla.compiled_only("broadcast_to")
@@ -1066,7 +1011,6 @@ def gather(source: Types.Tensor, indices: Types.Tensor) -> Result[Types.Tensor]
 
   case source.backend
     Types.Backend.Reference -> Reference.gather(source, indices)
-    Types.Backend.Torch(device) -> Torch.gather(device, source, indices)
     Types.Backend.Trace -> ok(Graph.gather(source, indices))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("gather")
     Types.Backend.Xla(_) -> Xla.compiled_only("gather")
@@ -1091,7 +1035,6 @@ def scatter_add(indices: Types.Tensor, updates: Types.Tensor, rows: Int) -> Resu
 
   case updates.backend
     Types.Backend.Reference -> Reference.scatter_add(indices, updates, rows)
-    Types.Backend.Torch(device) -> Torch.scatter_add(device, indices, updates, rows)
     Types.Backend.Trace -> ok(Graph.scatter_add(indices, updates, rows))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("scatter_add")
     Types.Backend.Xla(_) -> Xla.compiled_only("scatter_add")
@@ -1466,7 +1409,6 @@ def to_dtype(t: Types.Tensor, dtype: Types.Dtype) -> Result[Types.Tensor]
   _ = try not_quantized(dtype, "to_dtype")
   case t.backend
     Types.Backend.Reference -> Reference.to_dtype(t, dtype)
-    Types.Backend.Torch(device) -> Torch.to_dtype(device, t, dtype)
     Types.Backend.Trace -> ok(Graph.record(Types.Op.ToDtype, [t], t.shape, dtype))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("to_dtype")
     Types.Backend.Xla(_) -> Xla.compiled_only("to_dtype")
@@ -1485,7 +1427,6 @@ end
 def to_device(t: Types.Tensor, device: Types.Device) -> Result[Types.Tensor]
   case t.backend
     Types.Backend.Reference -> Reference.to_device(t, device)
-    Types.Backend.Torch(_) -> Torch.unsupported("to_device")
     Types.Backend.Trace -> Graph.same(Types.Op.ToDevice(device), [t], t)
     Types.Backend.Ggml(_) -> Ggml.to_device(t, device)
     Types.Backend.Xla(_) -> Xla.to_device(t, device)
@@ -1496,7 +1437,6 @@ end
 def copy(t: Types.Tensor) -> Result[Types.Tensor]
   case t.backend
     Types.Backend.Reference -> Reference.copy(t)
-    Types.Backend.Torch(device) -> Torch.copy(device, t)
     Types.Backend.Trace -> Graph.same(Types.Op.Copy, [t], t)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("copy")
     Types.Backend.Xla(_) -> Xla.compiled_only("copy")
@@ -1508,7 +1448,6 @@ end
 def contiguous(t: Types.Tensor) -> Result[Types.Tensor]
   case t.backend
     Types.Backend.Reference -> Reference.contiguous(t)
-    Types.Backend.Torch(device) -> Torch.contiguous(device, t)
     Types.Backend.Trace -> Graph.same(Types.Op.Contiguous, [t], t)
     Types.Backend.Ggml(_) -> Ggml.compiled_only("contiguous")
     Types.Backend.Xla(_) -> Xla.compiled_only("contiguous")
@@ -1534,7 +1473,6 @@ end
 def stop_grad(t: Types.Tensor) -> Result[Types.Tensor]
   case t.backend
     Types.Backend.Reference -> ok(t)
-    Types.Backend.Torch(_) -> ok(t)
     Types.Backend.Trace -> Graph.same(Types.Op.StopGrad, [t], t)
     Types.Backend.Ggml(_) -> ok(t)
     Types.Backend.Xla(_) -> ok(t)
@@ -1563,7 +1501,6 @@ def conv1d(input: Types.Tensor, weight: Types.Tensor, stride: Int = 1, padding: 
   _ = try check_window_fits(input.shape[rank - 1], weight.shape[2], padding, "conv1d")
   case input.backend
     Types.Backend.Reference -> Reference.conv1d(input, weight, stride, padding)
-    Types.Backend.Torch(device) -> Torch.conv1d(device, input, weight, stride, padding)
     Types.Backend.Trace -> ok(Graph.conv1d(input, weight, stride, padding))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("conv1d")
     Types.Backend.Xla(_) -> Xla.compiled_only("conv1d")
@@ -1575,9 +1512,9 @@ end
 ## (`count_include_pad`), so a window that runs off the input averages over
 ## the zeros it padded with. `input` is `[C, L]` or `[N, C, L]` and the
 ## answer replaces `L` with `L_out = (L + 2*padding - kernel) / stride + 1`.
-## Padding stops at half the kernel: that is the window the libtorch kernel
-## admits, and the shared domain is validated here so both backends refuse the
-## same ones.
+## Padding stops at half the kernel: that is the window the kernels admit,
+## and the shared domain is validated here so every backend refuses the same
+## ones.
 def avg_pool1d(input: Types.Tensor, kernel: Int, stride: Int = 1, padding: Int = 0) -> Result[Types.Tensor]
   _ = try float_only(input, "avg_pool1d")
   rank = input.shape.size
@@ -1591,7 +1528,6 @@ def avg_pool1d(input: Types.Tensor, kernel: Int, stride: Int = 1, padding: Int =
   _ = try check_window_fits(input.shape[rank - 1], kernel, padding, "avg_pool1d")
   case input.backend
     Types.Backend.Reference -> Reference.avg_pool1d(input, kernel, stride, padding)
-    Types.Backend.Torch(device) -> Torch.avg_pool1d(device, input, kernel, stride, padding)
     Types.Backend.Trace -> ok(Graph.avg_pool1d(input, kernel, stride, padding))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("avg_pool1d")
     Types.Backend.Xla(_) -> Xla.compiled_only("avg_pool1d")
@@ -1637,7 +1573,6 @@ def conv2d(
   _ = try check_window_fits(input.shape[3], weight.shape[3], padding, "conv2d")
   case input.backend
     Types.Backend.Reference -> Reference.conv2d(input, weight, stride, padding, groups)
-    Types.Backend.Torch(device) -> Torch.conv2d(device, input, weight, stride, padding, groups)
     Types.Backend.Trace -> ok(Graph.conv2d(input, weight, stride, padding, groups))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("conv2d")
     Types.Backend.Xla(_) -> Xla.compiled_only("conv2d")
@@ -1651,7 +1586,6 @@ def max_pool2d(input: Types.Tensor, kernel: Int, stride: Int = 1, padding: Int =
   _ = try check_pool2d(input, kernel, stride, padding, "max_pool2d")
   case input.backend
     Types.Backend.Reference -> Reference.max_pool2d(input, kernel, stride, padding)
-    Types.Backend.Torch(device) -> Torch.max_pool2d(device, input, kernel, stride, padding)
     Types.Backend.Trace -> ok(Graph.max_pool2d(input, kernel, stride, padding))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("max_pool2d")
     Types.Backend.Xla(_) -> Xla.compiled_only("max_pool2d")
@@ -1664,7 +1598,6 @@ def avg_pool2d(input: Types.Tensor, kernel: Int, stride: Int = 1, padding: Int =
   _ = try check_pool2d(input, kernel, stride, padding, "avg_pool2d")
   case input.backend
     Types.Backend.Reference -> Reference.avg_pool2d(input, kernel, stride, padding)
-    Types.Backend.Torch(device) -> Torch.avg_pool2d(device, input, kernel, stride, padding)
     Types.Backend.Trace -> ok(Graph.avg_pool2d(input, kernel, stride, padding))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("avg_pool2d")
     Types.Backend.Xla(_) -> Xla.compiled_only("avg_pool2d")
@@ -1825,8 +1758,8 @@ end
 
 ## Derived: `x . w (+ b)`, with the bias widened by `broadcast_to`. With
 ## `out_in`, `w` is `[out, in]` as a checkpoint stores it and the product is
-## `x . wᵀ`: libtorch reads `w` as it is, ggml too once the graph is lowered,
-## and the reference and a trace take its transpose.
+## `x . wᵀ`: ggml reads `w` as it is once the graph is lowered, and the
+## reference and a trace take its transpose.
 def linear(
   x: Types.Tensor,
   w: Types.Tensor,
@@ -1905,7 +1838,7 @@ def attention(
   _ = try same_dtype(k, v, "attention")
   mixed = (
     q.dtype == Types.Dtype.F32 and
-    ((k.dtype == Types.Dtype.F16 and compiled?(q)) or (k.dtype == Types.Dtype.BF16 and (compiled?(q) or torch?(q))))
+    ((k.dtype == Types.Dtype.F16 and compiled?(q)) or (k.dtype == Types.Dtype.BF16 and compiled?(q)))
   )
 
   if k.dtype != q.dtype and !mixed
@@ -1952,7 +1885,6 @@ def attention(
   bias = try attention_bias(q, sk, mask, causal)
   case q.backend
     Types.Backend.Reference -> Reference.attention(q, k, v, bias, chosen)
-    Types.Backend.Torch(device) -> Torch.attention(device, q, k, v, bias, chosen)
     Types.Backend.Trace -> ok(Graph.attention(q, k, v, bias, chosen))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("attention")
     Types.Backend.Xla(_) -> Xla.compiled_only("attention")
@@ -1996,7 +1928,6 @@ def rope(
   return error("rope needs nonempty dimensions, got #{x.shape}") if try Types.volume(x.shape) == 0
   case x.backend
     Types.Backend.Reference -> Reference.rope(x, positions, base, rotated, neox, inverse)
-    Types.Backend.Torch(device) -> Torch.rope(device, x, positions, base, rotated, neox, inverse)
     Types.Backend.Trace -> ok(Graph.rope(x, positions, base, rotated, neox, inverse))
     Types.Backend.Ggml(_) -> Ggml.compiled_only("rope")
     Types.Backend.Xla(_) -> Xla.compiled_only("rope")
@@ -2172,11 +2103,10 @@ def beam_search(logits: Types.Tensor, width: Int) -> Result[Types.Tensor]
   from_list(out, [width, steps], Types.Dtype.I64, logits.backend)
 end
 
-## Frees the native memory of `t` now on libtorch, ggml and XLA (a split XLA tensor frees every part); the reference
+## Frees the native memory of `t` now on ggml and XLA (a split XLA tensor frees every part); the reference
 ## and traced tensors hold plain values the collector takes. Nothing may read `t` afterwards.
 def close(t: Types.Tensor) -> Void
   case t.handle
-    Types.Handle.Native(h) -> Native.close(h)
     Types.Handle.Ggml(h) -> Native.close(h)
     Types.Handle.Xla(h) -> Native.close(h)
     Types.Handle.XlaSplit(p) ->
@@ -2192,7 +2122,6 @@ end
 ## is true when any part is closed).
 def closed?(t: Types.Tensor) -> Bool
   case t.handle
-    Types.Handle.Native(h) -> Native.closed?(h)
     Types.Handle.Ggml(h) -> Native.closed?(h)
     Types.Handle.Xla(h) -> Native.closed?(h)
     Types.Handle.XlaSplit(p) -> p.buffers.any? { |h| Native.closed?(h) }
@@ -2202,11 +2131,10 @@ end
 
 private
 
-## ggml holds every packed dtype; XLA holds F16 and BF16, and Torch holds BF16.
+## ggml holds every packed dtype; XLA holds F16 and BF16.
 def holds_packed?(backend: Types.Backend, dtype: Types.Dtype) -> Bool
   case backend
     Types.Backend.Ggml(_) -> true
-    Types.Backend.Torch(_) -> dtype == Types.Dtype.BF16
     Types.Backend.Xla(_) -> dtype == Types.Dtype.F16 or dtype == Types.Dtype.BF16
     _ -> false
   end
@@ -2234,33 +2162,7 @@ def adam_eager(
   hyper: Types.Tensor,
 ) -> Result[List[Types.Tensor]]
   x = try host_floats(hyper)
-  case p.backend
-    Types.Backend.Torch(device) -> adam_native(device, p, g, m, v, x)
-    _ -> adam_staged(p, g, m, v, x)
-  end
-end
-
-## The libtorch kernel, which takes `F32`: one pass, its three outputs the views of one stacked tensor. Another dtype
-## is composed.
-def adam_native(
-  device: Types.Device,
-  p: Types.Tensor,
-  g: Types.Tensor,
-  m: Types.Tensor,
-  v: Types.Tensor,
-  x: List[Float],
-) -> Result[List[Types.Tensor]]
-  return adam_staged(p, g, m, v, x) if p.dtype != Types.Dtype.F32
-
-  stack = try Torch.adam_step(device, p, g, m, v, x)
-  ok([try part_of(stack, 0, p.shape), try part_of(stack, 1, p.shape), try part_of(stack, 2, p.shape)])
-end
-
-## Output `i` of a stacked step, as the view of its rows.
-def part_of(stack: Types.Tensor, i: Int, shape: List[Int]) -> Result[Types.Tensor]
-  starts = [i] + shape.map { |_: Int| 0 }
-  ends = [i + 1] + shape
-  reshape(try slice(stack, starts, ends), shape)
+  adam_staged(p, g, m, v, x)
 end
 
 ## `adam_composed` one statement at a time, each in its own arena, so a step holds a few tensors, not one per node.
@@ -2304,7 +2206,6 @@ end
 def product(x: Types.Tensor, w: Types.Tensor, out_in: Bool) -> Result[Types.Tensor]
   return matmul(x, w) if !out_in
   case x.backend
-    Types.Backend.Torch(device) -> Torch.linear(device, x, w)
     _ -> matmul(x, try transpose(w))
   end
 end
@@ -2414,7 +2315,6 @@ end
 def weight_dtype(x: Types.Tensor, w: Types.Tensor, op: String) -> Result[Bool]
   case x.backend
     Types.Backend.Trace -> return ok(true) if x.dtype == Types.Dtype.F32 and Types.is_packed_dtype(w.dtype)
-    Types.Backend.Torch(_) -> return ok(true) if x.dtype == Types.Dtype.F32 and w.dtype == Types.Dtype.BF16
     _ -> nil
   end
 
@@ -2495,13 +2395,6 @@ def compiled?(t: Types.Tensor) -> Bool
   case t.backend
     Types.Backend.Trace -> true
     Types.Backend.Ggml(_) -> true
-    _ -> false
-  end
-end
-
-def torch?(t: Types.Tensor) -> Bool
-  case t.backend
-    Types.Backend.Torch(_) -> true
     _ -> false
   end
 end

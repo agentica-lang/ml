@@ -391,8 +391,7 @@ def test_a_moment_read_twice_is_copied() -> Result[Void]
 end
 
 ## On a backend that computes, `adam_step` makes the ops of `adam_composed` one at a time (`adam_staged`): the same
-## numbers to the last bit, at step 3 with a weight decay and at a later step of a schedule with a lower rate. The
-## libtorch kernel is one pass that rounds in the last place differently (`torch_adam_test.agc`).
+## numbers to the last bit, at step 3 with a weight decay and at a later step of a schedule with a lower rate.
 def test_the_eager_step_is_the_composition_bit_for_bit() -> Result[Void]
   later = [0.0025, 0.9, 0.999, 0.00000001, 0.05, 1.0000265613, 1.1123]
   backend = Tensor.Backend.Reference

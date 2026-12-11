@@ -158,8 +158,8 @@ end
 ## Batches a task freed (cancelled here, as a crash would end it) are an
 ## error, not a dead batch.
 def test_a_freed_batch_is_an_error() -> Result[Void]
-  return torch_absent() if !Tensor.available(S.TORCH)
-  feed = try Data.feed(Data.Loader(dataset: try rows(S.TORCH), batch_size: 2, prefetch: 2), 1)
+  return ok() if !Tensor.available(S.GGML)
+  feed = try Data.feed(Data.Loader(dataset: try rows(S.GGML), batch_size: 2, prefetch: 2), 1)
   case feed.ahead
     some(a) ->
       while a.batches.empty?
@@ -179,12 +179,13 @@ end
 ## The parameters a momentum SGD run made from an elementwise loss on the
 ## batches stay usable after the prefetch task ended.
 def test_params_outlive_the_prefetch_task() -> Result[Void]
-  return torch_absent() if !Tensor.available(S.TORCH)
-  loader = Data.Loader(dataset: try rows(S.TORCH), batch_size: 3, drop_last: true, prefetch: 2)
+  return ok() if !Tensor.available(S.GGML)
+  loader = Data.Loader(dataset: try rows(S.GGML), batch_size: 3, drop_last: true, prefetch: 2)
   sgd = Optim.Optimizer.Sgd(Optim.Sgd(lr: 0.1, momentum: 0.9))
-  fit = try Train.fit(&elementwise, [try S.tensor([0.0, 0.0, 0.0], [3], Tensor.Dtype.F32, S.TORCH)], loader, sgd, 3)
+  fit = try Train.fit(&elementwise, [try S.tensor([0.0, 0.0, 0.0], [3], Tensor.Dtype.F32, S.GGML)], loader, sgd, 3)
   p = fit.params[0]
-  try Test.eq((try Tensor.to_list(try Tensor.add(p, p))).size, 3)
+  doubled = try Trace.eval([p]) do |ps| Tensor.add(ps[0], ps[0]) end
+  try Test.eq((try Tensor.to_list(doubled)).size, 3)
   Test.eq((try S.floats_of(p)).size, 3)
 end
 
@@ -212,15 +213,8 @@ def firsts_three(feed: Data.Feed) -> Result[List[Float]]
   ok(out)
 end
 
-## Without the native module, a tensor on libtorch is an error, not a halt.
-def torch_absent() -> Result[Void]
-  try S.torch_missing()
-  Test.assert(!S.tensor([1.0], [1], Tensor.Dtype.F32, S.TORCH).ok?, "a torch tensor without the module")
-end
-
 def backends() -> Result[List[Tensor.Backend]]
   ggml = try S.ggml_backends()
-  return ok([S.REF, S.TORCH] + ggml) if Tensor.available(S.TORCH)
   ok([S.REF] + ggml)
 end
 

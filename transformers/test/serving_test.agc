@@ -124,24 +124,23 @@ def test_step_pair_needs_two_prefilled_caches() -> Result[Void]
   end
 end
 
-## Every real execution backend pairs, the software Vulkan device and the XLA/libtorch CPUs included; `Trace` does not
+## Every real execution backend pairs, the software Vulkan device and the XLA CPU included; `Trace` does not
 ## execute a served model, so it is not a pairing backend.
 def test_every_real_execution_backend_pairs() -> Result[Void]
   try Test.assert(Generate.pairable(S.REF), "the reference backend does not pair")
   try Test.assert(Generate.pairable(S.GGML), "ggml's CPU does not pair")
   try Test.assert(Generate.pairable(S.VULKAN), "a Vulkan device does not pair")
   try Test.assert(Generate.pairable(S.xla()), "XLA does not pair")
-  try Test.assert(Generate.pairable(S.TORCH), "libtorch does not pair")
   Test.assert(not Generate.pairable(Tensor.Backend.Trace), "Trace pairs")
 end
 
-## The default `max_batch` is two on XLA and libtorch too: two decode-ready rows share a batch and their answers are
+## The default `max_batch` is two on XLA too: two decode-ready rows share a batch and their answers are
 ## the ids of that backend's own standalone run. `max_batch: 1` remains the explicit singleton below.
-def test_two_rows_batch_by_default_on_xla_and_libtorch() -> Result[Void]
+def test_two_rows_batch_by_default_on_xla() -> Result[Void]
   with_peer do |dir|
-    backends = try S.xla_backends() + try S.torch_backends()
+    backends = try S.xla_backends()
     if backends.empty?
-      IO.warn("SKIP no XLA or libtorch backend is installed: the default batch ran nowhere")
+      IO.warn("SKIP no XLA backend is installed: the default batch ran nowhere")
     end
 
     for backend in backends
@@ -561,14 +560,14 @@ def test_the_step_line_names_the_plan_and_splits_the_time() -> Result[Void]
   Test.eq(Serving.percentile([10, 20, 30, 40], 95), 40)
 end
 
-## `max_batch: 1` is the explicit singleton on XLA and libtorch, now that their default width is two: the scheduler
-## keeps both rows, steps each alone, and both answers are the ids of that backend's own standalone run. Where neither
-## backend is installed the test says so and runs none.
-def test_max_batch_one_steps_rows_alone_on_xla_and_libtorch() -> Result[Void]
+## `max_batch: 1` is the explicit singleton on XLA, now that its default width is two: the scheduler
+## keeps both rows, steps each alone, and both answers are the ids of that backend's own standalone run. Where it
+## is not installed the test says so and runs none.
+def test_max_batch_one_steps_rows_alone_on_xla() -> Result[Void]
   with_peer do |dir|
-    backends = try S.xla_backends() + try S.torch_backends()
+    backends = try S.xla_backends()
     if backends.empty?
-      IO.warn("SKIP no XLA or libtorch backend is installed: max_batch:1 ran nowhere")
+      IO.warn("SKIP no XLA backend is installed: max_batch:1 ran nowhere")
     end
 
     for backend in backends

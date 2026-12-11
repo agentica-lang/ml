@@ -4,37 +4,28 @@ import Trace from "../src/trace"
 
 private
 
-def test_reference_and_torch_refuse_fp8_storage() -> Result[Void]
+def test_reference_refuses_fp8_storage() -> Result[Void]
   dtype = Tensor.Dtype.F8E4M3
   value = Tensor.Values.Float(1.0)
-  reference = Tensor.Backend.Reference
-  torch = Tensor.Backend.Torch(Tensor.Device.Cpu)
-  for backend in [reference, torch]
-    message = "torch backend holds no F8E4M3 tensor"
-    if backend == reference
-      message = "reference backend does not hold F8E4M3"
-    end
-
-    for r in [
-      Tensor.zeros([1], dtype, backend),
-      Tensor.ones([1], dtype, backend),
-      Tensor.empty([1], dtype, backend),
-      Tensor.full([1], value, dtype, backend),
-      Tensor.from_list([value], [1], dtype, backend),
-      Tensor.scalar_to_tensor(value, dtype, backend),
-    ]
-      try Test.error?(r)
-      try Test.assert(r.message.include?(message), r.message)
-    end
-
-    next if !Tensor.available(backend)
-    t = try Tensor.ones([1], Tensor.Dtype.F32, backend)
-    r = Tensor.to_dtype(t, dtype)
+  backend = Tensor.Backend.Reference
+  message = "reference backend does not hold F8E4M3"
+  for r in [
+    Tensor.zeros([1], dtype, backend),
+    Tensor.ones([1], dtype, backend),
+    Tensor.empty([1], dtype, backend),
+    Tensor.full([1], value, dtype, backend),
+    Tensor.from_list([value], [1], dtype, backend),
+    Tensor.scalar_to_tensor(value, dtype, backend),
+  ]
     try Test.error?(r)
     try Test.assert(r.message.include?(message), r.message)
-    try Test.eq(try Tensor.to_list(t), [value])
   end
 
+  t = try Tensor.ones([1], Tensor.Dtype.F32, backend)
+  r = Tensor.to_dtype(t, dtype)
+  try Test.error?(r)
+  try Test.assert(r.message.include?(message), r.message)
+  try Test.eq(try Tensor.to_list(t), [value])
   ok()
 end
 

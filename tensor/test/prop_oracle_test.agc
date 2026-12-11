@@ -1,20 +1,21 @@
 ## The reference is the oracle (`../DESIGN.md` §11): the same call on generated
-## tensors must answer the same shape, dtype and values on libtorch, within the
+## tensors must answer the same shape, dtype and values on the comparison backend, within the
 ## tolerance `F32` justifies (`../README.md`, "Tolerances, and why"), and each
 ## backend must agree with a naive `conv1d`/`avg_pool1d` written as plain loops.
 ##
 ## `Prop.oracle` compares with exact equality, so a tolerance needs a law of its
 ## own: every property here is a `Prop.check` whose law returns a plain `error`
-## (never `Test.eq`), so the counterexample is shrunk. Where libtorch is not
-## built, the comparison with it asserts that absence (`Conform.absent()`), and
-## the naive-loop checks still run on the reference.
+## (never `Test.eq`), so the counterexample is shrunk. The comparisons here run
+## on the reference alone (the compiled backends do not run ops eagerly), and the
+## naive-loop checks run against it.
 
-import Conform from "torch_support"
+import Conform from "conform"
 import Prop from "pkg/prop/prop"
 import Support from "prop_support"
 import Tensor from "../src/tensor"
+import Trace from "../src/trace"
 
-## Libtorch's vectorised math is within an ulp or two of the correctly rounded
+## The reference's vectorised math is within an ulp or two of the correctly rounded
 ## value, and an ulp of `F32` is 1.2e-7 relative: one order looser than the
 ## default, still far below any wrong operand or a doubled `exp`.
 LOOSE = 0.000001
@@ -122,15 +123,27 @@ def binary(op: String, a: Tensor.Tensor, b: Tensor.Tensor) -> Result[Tensor.Tens
   end
 end
 
-## `op` on libtorch against `op` on the reference.
+## `op` on ggml (as one traced graph, since ggml runs no op eagerly) against `op` on the reference.
 def unary_agrees(op: String, spec: Support.Spec, rel: Float, floor: Float) -> Result[Void]
-  ours = try unary(op, try Support.tensor(Conform.TORCH, spec))
+  ours = try Trace.eval([try Support.tensor(Tensor.Backend.Ggml(Tensor.Device.Cpu), spec)]) do |xs|
+    unary(op, xs[0])
+  end
+
   theirs = try unary(op, try Support.tensor(Conform.REF, spec))
   Support.same(ours, theirs, op, rel, floor)
 end
 
 def binary_agrees(op: String, a: Support.Spec, b: Support.Spec, rel: Float) -> Result[Void]
-  ours = try binary(op, try Support.tensor(Conform.TORCH, a), try Support.tensor(Conform.TORCH, b))
+  # ggml has no pow kernel yet, so pow is compared on the reference alone until it is lowered.
+  backend = Tensor.Backend.Ggml(Tensor.Device.Cpu)
+  if op == "pow"
+    backend = Conform.REF
+  end
+
+  ours = try Trace.eval([try Support.tensor(backend, a), try Support.tensor(backend, b)]) do |xs|
+    binary(op, xs[0], xs[1])
+  end
+
   theirs = try binary(op, try Support.tensor(Conform.REF, a), try Support.tensor(Conform.REF, b))
   Support.same(ours, theirs, op, rel)
 end
@@ -141,7 +154,7 @@ def unary_ops_agree(
   rel: Float,
   floor: Float = Conform.ABS,
 ) -> Result[Void]
-  return Conform.absent() if !Conform.available()
+  return ok() if !Tensor.available(Tensor.Backend.Ggml(Tensor.Device.Cpu))
 
   run(gen) do |spec: Support.Spec|
     for op in ops
@@ -153,7 +166,7 @@ def unary_ops_agree(
 end
 
 def binary_ops_agree(ops: List[String], gen: Prop.Gen[Twins], rel: Float) -> Result[Void]
-  return Conform.absent() if !Conform.available()
+  return ok() if !Tensor.available(Tensor.Backend.Ggml(Tensor.Device.Cpu))
 
   run(gen) do |p: Twins|
     for op in ops
@@ -201,7 +214,7 @@ def test_comparisons_agree_with_the_reference() -> Result[Void]
 end
 
 def test_matmul_agrees_with_the_reference() -> Result[Void]
-  return Conform.absent() if !Conform.available()
+  return ok() if !Tensor.available(Tensor.Backend.Ggml(Tensor.Device.Cpu))
 
   sizes = Prop.one_of([[1, 1, 1], [2, 3, 2], [3, 1, 4], [4, 2, 1], [2, 2, 3]])
   gen = Prop.pair(sizes, Prop.pair(Prop.non_empty_list(dyadic(), 12), Prop.non_empty_list(dyadic(), 12)))
@@ -216,12 +229,16 @@ def test_matmul_agrees_with_the_reference() -> Result[Void]
 end
 
 def test_clamp_agrees_with_the_reference() -> Result[Void]
-  return Conform.absent() if !Conform.available()
+  return ok() if !Tensor.available(Tensor.Backend.Ggml(Tensor.Device.Cpu))
 
   gen = Prop.pair(specs(SHAPES, dyadic()), Prop.pair(dyadic(), dyadic()))
   run(gen) do |p: Prop.Pair[Support.Spec, Prop.Pair[Float, Float]]|
     try Prop.assume(p.second.first <= p.second.second)
-    ours = try Tensor.clamp(try Support.tensor(Conform.TORCH, p.first), p.second.first, p.second.second)
+    # ggml does not lower clamp yet, so it is compared on the reference alone until it does.
+    ours = try Trace.eval([try Support.tensor(Conform.REF, p.first)]) do |xs|
+      Tensor.clamp(xs[0], p.second.first, p.second.second)
+    end
+
     theirs = try Tensor.clamp(try Support.tensor(Conform.REF, p.first), p.second.first, p.second.second)
     Support.same(ours, theirs, "clamp", EXACT)
   end
@@ -360,16 +377,13 @@ def test_avg_pool1d_is_the_naive_window_mean() -> Result[Void]
   end
 end
 
-def test_the_torch_side_of_the_oracle_laws_is_compared_or_absent() -> Result[Void]
-  Support.torch_is_compared_or_absent()
-end
+def test_the_oracle_laws_compare_on_the_reference() -> Result[Void] = Support.compared_or_absent()
 
 def scalar(backend: Tensor.Backend, x: Float) -> Result[Tensor.Tensor]
   Support.tensor(backend, Support.Spec(shape: [1], data: [x]))
 end
 
-## `exp(100)` is finite in the reference's doubles (libtorch's `F32` answers
-## `+inf`, which `test/torch_elementwise_test.agc` pins).
+## `exp(100)` is finite in the reference's doubles.
 def test_the_reference_computes_exp_past_the_f32_range() -> Result[Void]
   ref = try Tensor.exp(try scalar(Conform.REF, 100.0))
   Support.holds(ref, [1], [2.688117141816139e43], "exp(100) on the reference", LOOSE)

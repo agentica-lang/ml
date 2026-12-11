@@ -228,29 +228,6 @@ def test_fit_batches_lowers_the_loss_and_moves_the_encoder() -> Result[Void]
   end
 end
 
-def test_fit_batches_lowers_the_loss_and_moves_the_encoder_on_libtorch() -> Result[Void]
-  with_peer do |dir|
-    return ok() if (try S.torch_backends()).empty?
-    fits(dir, S.TORCH)
-  end
-end
-
-## The gradients of the cosine loss on libtorch match those of the reference (in `F32`): the attention backward runs on
-## its `batch_matmul`.
-def test_the_gradients_on_libtorch_match_the_reference() -> Result[Void]
-  with_peer do |dir|
-    return ok() if (try S.torch_backends()).empty?
-    want = try gradients("#{dir}/tiny", S.REF)
-    got = try gradients("#{dir}/tiny", S.TORCH)
-    try Test.eq(got.size, want.size)
-    for i in 0...want.size
-      try S.expect_close(got[i], want[i], 0.00001, 0.001, "gradient #{i} on libtorch")
-    end
-
-    ok()
-  end
-end
-
 ## The gradients of the cosine loss on XLA (a compiled `value_and_grad`) match those of the reference.
 def test_the_gradients_on_xla_match_the_reference() -> Result[Void]
   with_peer do |dir|

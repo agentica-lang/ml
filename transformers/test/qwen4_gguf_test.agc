@@ -54,10 +54,6 @@ def test_qwen4_gguf_matches_safetensors_and_hugging_face_on_xla() -> Result[Void
   matches_backends(try S.xla_backends())
 end
 
-def test_qwen4_gguf_matches_safetensors_and_hugging_face_on_libtorch() -> Result[Void]
-  matches_backends(try S.torch_backends())
-end
-
 def test_qwen4_gguf_greedy_decoding_matches_hugging_face() -> Result[Void]
   g = try golden()
   for backend in try S.ggml_backends_for_delta(DELTA_WIDTH)

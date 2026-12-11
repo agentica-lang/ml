@@ -5,7 +5,7 @@
 ## agentica tools/bench_train.agc BACKEND MODE OPTIMIZER BATCH [STEPS]
 ## ```
 ##
-## BACKEND is `ggml-cpu`, `ggml-vulkan` (matmul in fp32), `torch-cpu` or `xla-cpu`. MODE is `fit`, the steps of
+## BACKEND is `ggml-cpu`, `ggml-vulkan` (matmul in fp32) or `xla-cpu`. MODE is `fit`, the steps of
 ## `Train.fit` (the loader's batch included, compiled once per batch shape), or `compiled`, one `Trace.compile` of the
 ## whole step and a `run` per step. OPTIMIZER is `sgd` (lr 0.01) or `adam` (lr 0.001). STEPS (30 by default) are timed
 ## after the first step, which holds the compile, and three warm ones. The last line is one JSON object: `first_ms`,
@@ -101,9 +101,8 @@ def backend_of(name: String) -> Result[Tensor.Backend]
   case name
     "ggml-cpu" -> ok(Tensor.Backend.Ggml(Tensor.Device.Cpu))
     "ggml-vulkan" -> ok(Tensor.Backend.Ggml(Tensor.Device.Vulkan(0)))
-    "torch-cpu" -> ok(Tensor.Backend.Torch(Tensor.Device.Cpu))
     "xla-cpu" -> ok(Tensor.Backend.Xla(Tensor.Device.Cpu))
-    _ -> error("the backend is ggml-cpu, ggml-vulkan, torch-cpu or xla-cpu, got #{name}")
+    _ -> error("the backend is ggml-cpu, ggml-vulkan or xla-cpu, got #{name}")
   end
 end
 

@@ -9,7 +9,7 @@
 ## ```sh
 ## sh tools/fetch_stsb.sh data
 ## mkdir -p out
-## agentica tools/finetune_stsb.agc data/all-minilm-l6-v2 data/stsb out [cpu|vulkan|xla|torch [ROWS [EPOCHS [VALIDATION [SECONDS]]]]]
+## agentica tools/finetune_stsb.agc data/all-minilm-l6-v2 data/stsb out [cpu|vulkan|xla [ROWS [EPOCHS [VALIDATION [SECONDS]]]]]
 ## ```
 
 import Bert from "../src/bert"
@@ -78,7 +78,7 @@ end
 
 def run(args: List[String]) -> Result[Void]
   if args.size < 3 or args.size > 8
-    return error("usage: MODEL_DIR DATA_DIR OUT_DIR [cpu|vulkan|xla|torch [ROWS [EPOCHS [VALIDATION [SECONDS]]]]]")
+    return error("usage: MODEL_DIR DATA_DIR OUT_DIR [cpu|vulkan|xla [ROWS [EPOCHS [VALIDATION [SECONDS]]]]]")
   end
 
   options = try options_of(args)
@@ -151,8 +151,7 @@ def backend_of(name: String) -> Result[Tensor.Backend]
       try Tensor.vulkan_fp16(false)
       available(Tensor.Backend.Ggml(Tensor.Device.Vulkan(0)), name)
     "xla" -> available(Tensor.Backend.Xla(Tensor.Device.Cpu), name)
-    "torch" -> available(Tensor.Backend.Torch(Tensor.Device.Cpu), name)
-    _ -> error("the backend is cpu, vulkan, xla or torch, not #{name}")
+    _ -> error("the backend is cpu, vulkan or xla, not #{name}")
   end
 end
 

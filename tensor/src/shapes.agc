@@ -1,8 +1,8 @@
 ## Shape arithmetic, pure and importing nothing: the element count, the axis
 ## checks and the shape an op leaves (`tensor/DESIGN.md` §9 asks the wrapper to
 ## validate eagerly, before dispatch; the native side re-checks as a backstop
-## and is never the only check). The wrapper, the reference, the recorder and
-## the libtorch backend all compute shapes here, so the rules cannot drift.
+## and is never the only check). The wrapper, the reference and the recorder
+## all compute shapes here, so the rules cannot drift.
 
 ## The number of elements `shape` names: `1` for `[]`, the product otherwise.
 def volume(shape: List[Int]) -> Result[Int]

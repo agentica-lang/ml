@@ -9,7 +9,7 @@ contrato del tensor, en `tensor/DESIGN.md`.
 - **2.00 ms por grafo** despachado a Vulkan. Por eso la iGPU **solo gana
   con ≥~1 GFLOP** (512×2048: 3.1×, 1024³: 1.8× frente a 8 hilos AVX2) y
   **pierde por debajo** (256³: 2.9× más lenta).
-- `mul_mat` de ggml CPU es 1.5–3.4× más lento que el BLAS de libtorch.
+- `mul_mat` de ggml CPU era 1.5–3.4× más lento que el BLAS de libtorch (el backend se retiró en ml#738; la medida queda como referencia).
 - Consecuencia de diseño: **Vulkan no puede ser un backend op-por-op**;
   pide batching de grafo.
 - AVX512 no es alcanzable aquí: el techo real es AVX2.
@@ -25,11 +25,6 @@ contrato del tensor, en `tensor/DESIGN.md`.
 
 ## 5. Límites conocidos (no son bugs, son el trato)
 
-- **CI no compila el C++ de libtorch**: no se puede bajar un binario de
-  473 MB por push. Un job verde prueba `check`, `fmt`, el header
-  sincronizado y el camino "módulo ausente"; un error de compilación o una
-  deriva de la API aparece como un warning en un job verde. La señal es
-  `warning: native module torch not built`.
 - **El runner solo imprime PASS**: un test que hace SKIP no deja rastro
   visible, así que los skips deben ser estructurales (aserción del estado
   ausente), no un `puts` y `ok`.

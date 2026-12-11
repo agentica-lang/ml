@@ -277,10 +277,6 @@ def test_qwen4_q4km_refuses_quantized_weights_on_non_ggml_backends() -> Result[V
     try S.expect_error(Qwen4Gguf.open(Q4KM_PATH, b, Tensor.Dtype.Q4_K), "needs the ggml backend")
   end
 
-  for b in try S.torch_backends()
-    try S.expect_error(Qwen4Gguf.open(Q4KM_PATH, b, Tensor.Dtype.Q4_K), "needs the ggml backend")
-  end
-
   ok()
 end
 

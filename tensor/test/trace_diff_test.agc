@@ -1,8 +1,7 @@
 ## `Trace.diff`: the first node where two backends disagree, found on real
-## disagreements (the precision cast of libtorch, an exact tolerance on ggml)
+## disagreements (the precision cast of XLA, an exact tolerance on ggml)
 ## and across the slices a big graph is run in.
 
-import Conform from "torch_support"
 import Support from "support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
@@ -12,11 +11,12 @@ REF = Tensor.Backend.Reference
 
 private
 
-def test_diff_names_the_precision_cast_that_libtorch_rounds() -> Result[Void]
-  return Conform.absent() if !Conform.available()
+def test_diff_names_the_precision_cast_that_xla_rounds() -> Result[Void]
+  xla = Tensor.Backend.Xla(Tensor.Device.Cpu)
+  return ok() if !Tensor.available(xla)
 
   args = [try Support.f32([0.1, 0.2], [2]), try Support.f32([0.0, 0.0], [2])]
-  d: Trace.Diff = try Trace.diff(args, REF, Conform.TORCH) do |xs|
+  d: Trace.Diff = try Trace.diff(args, REF, xla) do |xs|
     sum = try Tensor.add(xs[0], xs[1])
     Tensor.to_dtype(try Tensor.to_dtype(sum, Tensor.Dtype.F16), Tensor.Dtype.F32)
   end
@@ -36,10 +36,11 @@ def test_diff_names_the_precision_cast_that_libtorch_rounds() -> Result[Void]
 end
 
 def test_diff_with_a_looser_tolerance_finds_nothing() -> Result[Void]
-  return Conform.absent() if !Conform.available()
+  xla = Tensor.Backend.Xla(Tensor.Device.Cpu)
+  return ok() if !Tensor.available(xla)
 
   args = [try Support.f32([0.1, 0.2], [2])]
-  d = try Trace.diff(args, REF, Conform.TORCH, rtol: 0.001) do |xs|
+  d = try Trace.diff(args, REF, xla, rtol: 0.001) do |xs|
     Tensor.to_dtype(try Tensor.to_dtype(xs[0], Tensor.Dtype.F16), Tensor.Dtype.F32)
   end
 
@@ -322,31 +323,12 @@ def test_diff_refuses_a_constant_that_lives_on_one_backend() -> Result[Void]
   )
 end
 
-def test_diff_compares_integers_exactly() -> Result[Void]
-  return Conform.absent() if !Conform.available()
-
-  # F32 holds 51000.9999999 as 51001.0 on libtorch: the cast to I32 gives 51001 there and 51000 on the reference,
-  # a gap that a relative tolerance of 1e-4 would let through.
-  d = try Trace.diff([try Support.f32([51000.9999999], [1])], REF, Conform.TORCH) do |xs|
-    Tensor.to_dtype(xs[0], Tensor.Dtype.I32)
-  end
-
-  case d.first
-    some(node) ->
-      try Test.eq(node.op, "to_dtype")
-      try Test.eq(node.dtype, Tensor.Dtype.I32)
-      Test.eq(node.max_abs, 1.0)
-    none -> Test.assert(false, "an integer gap of 1 passed")
-  end
-end
-
 def test_diff_agrees_on_a_nan_that_both_sides_have() -> Result[Void]
-  return Conform.absent() if !Conform.available()
+  xla = Tensor.Backend.Xla(Tensor.Device.Cpu)
+  return ok() if !Tensor.available(xla)
 
   infinity = 1.0e308 * 10.0
-  d = try Trace.diff([try Support.f32([infinity - infinity, 1.0], [2])], REF, Conform.TORCH) do |xs|
-    Tensor.add(xs[0], xs[0])
-  end
+  d = try Trace.diff([try Support.f32([infinity - infinity, 1.0], [2])], REF, xla) do |xs| Tensor.add(xs[0], xs[0]) end
 
   Test.eq(d.first, none)
 end

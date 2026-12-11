@@ -3,7 +3,7 @@
 Two packages transcribe:
 
 - `asr`: Whisper written in Agentica over `tensor`, `nn` and `hub`. It loads a Hugging Face checkpoint and runs on
-  ggml (CPU or Vulkan), libtorch or the reference backend. Its token ids equal Hugging Face's on the test clips. Use it
+  ggml (CPU or Vulkan) or the reference backend. Its token ids equal Hugging Face's on the test clips. Use it
   by default.
 - `whisper`: a binding over whisper.cpp. It is faster (`asr` takes about 1.5 times as long on the CPU, see
   `https://github.com/agentica-lang/ml/blob/main/benchmarks/README.md`), but it needs the C++ engine built from a submodule and a ggml model file

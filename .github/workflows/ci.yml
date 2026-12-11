@@ -10,7 +10,7 @@ name: CI
 # builds the site.
 # Every runner is pinned to Ubuntu 26.04, x86_64 and arm64 alike, never to
 # ubuntu-latest: the images are reproducible, the arm and x86 jobs see the same
-# distribution, and libtorch-dev exists only from 25.04 (26.04 here).
+# distribution.
 on:
   push:
     branches: [main]
@@ -30,9 +30,6 @@ concurrency:
 env:
   # The native-gen release that regenerates and checks the native headers.
   NATIVE_GEN_TAG: native-gen-0.6.0
-  # The tensor/ test files that reach libtorch, for `git grep -E` (the torch and torch-arm64 jobs): those that name it
-  # and those that use a helper that builds Backend.Torch. A new such helper goes in this pattern.
-  TORCH_FILES: 'Torch|TORCH|torch_support|prop_support'
 
 jobs:
   plan:
@@ -41,7 +38,6 @@ jobs:
     outputs:
       packages: ${{ steps.plan.outputs.packages }}
       xla: ${{ steps.plan.outputs.xla }}
-      torch: ${{ steps.plan.outputs.torch }}
       ggml_arm64: ${{ steps.plan.outputs.ggml_arm64 }}
       vulkan: ${{ steps.plan.outputs.vulkan }}
     steps:
@@ -117,17 +113,6 @@ jobs:
         if: matrix.package == 'vision'
         timeout-minutes: 10
         run: sh "$GITHUB_WORKSPACE/tools/apt-install.sh" libvips-dev
-
-      # The default build of the optional torch module (a C compiler, no libtorch) must say why it stops, and show no
-      # error of its own (ml#379: pread and O_CLOEXEC of float_file.h).
-      - name: The torch module names a missing libtorch
-        if: matrix.package == 'tensor'
-        shell: bash
-        run: |
-          out=$(env -u CC cc -c -o /dev/null native/torch.c 2>&1 || true)
-          echo "$out"
-          grep -q "no libtorch found" <<<"$out"
-          ! grep -Eq "pread|O_CLOEXEC|ftruncate" <<<"$out"
 
       # tensor/tools/build-engine.sh keeps ggml outside the checkout, in
       # ~/.cache/agentica-ml, under a key of its own (commit, flags,
@@ -514,154 +499,6 @@ jobs:
           export AGENTICA_ML_NEURON_PLUGIN="$1"
           agentica test --max-steps 200000000 --test-timeout-ms 300000 test/xla_serve_test.agc test/draft_plans_test.agc test/draft_serving_test.agc
 
-  # The libtorch backend of tensor/ (Backend.Torch) on Ubuntu's own libtorch-dev, the system package: the repository never
-  # downloads or vendors libtorch. tools/build-torch.sh finds it, `agentica install` builds the optional native module,
-  # and TENSOR_REQUIRE_TORCH=1 makes a module that did not build fail the torch tests instead of passing them as absent.
-  # Only the tensor files that reach libtorch run (TORCH_FILES: the torch_* files, the property tests and the others
-  # that build Backend.Torch); the packages job runs the rest. coverage_check.py counts the torch files of this report
-  # (src/torch.agc and the others that the packages job cannot run). Same rule as the xla job.
-  # The libtorch cases of nn/, train/ and transformers/ run after it.
-  torch:
-    needs: plan
-    if: needs.plan.outputs.torch == 'true'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: tensor
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Read the pinned Agentica version
-        id: pin
-        shell: bash
-        run: |
-          set -euo pipefail
-          read -r version sha256 _ < AGENTICA_VERSION
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
-
-      - name: Install the pinned Agentica release
-        uses: agentica-lang/setup-agentica@v1
-        with:
-          version: ${{ steps.pin.outputs.version }}
-          sha256: ${{ steps.pin.outputs.sha256 }}
-
-      - name: Install libtorch
-        timeout-minutes: 10
-        run: |
-          sh "$GITHUB_WORKSPACE/tools/apt-install.sh" libtorch-dev
-          dpkg-query -W -f='libtorch-dev ${Version}\n' libtorch-dev
-
-      # The build needs g++ and libtorch's headers: build-torch.sh prints the exports for them.
-      - name: Find libtorch
-        shell: bash
-        run: |
-          set -euo pipefail
-          exports=$(sh tools/build-torch.sh | grep '^export ')
-          eval "$exports"
-          echo "CC=$CC" >> "$GITHUB_ENV"
-          echo "CPLUS_INCLUDE_PATH=$CPLUS_INCLUDE_PATH" >> "$GITHUB_ENV"
-
-      - name: Install the locked dependencies
-        run: agentica install
-
-      - name: Test
-        shell: bash
-        env:
-          TENSOR_REQUIRE_TORCH: '1'
-        run: |
-          set -euo pipefail
-          mapfile -t files < <(git grep -l -E "$TORCH_FILES" -- 'test/*_test.agc')
-          [ "${#files[@]}" -gt 0 ]
-          agentica test --coverage --max-steps 10000000 "${files[@]}"
-
-      - name: Test the Agentica read path of BF16 on libtorch
-        env:
-          TENSOR_LOAD: agentica
-          TENSOR_REQUIRE_TORCH: '1'
-        run: agentica test --max-steps 10000000 test/xla_bf16_test.agc
-
-      # The gradients of DistilBERT and BERT on libtorch (the attention backward needs batch_matmul), and a few
-      # training steps of each. transformers/ reads tensor/ from the workspace.
-      - name: Install the locked dependencies of transformers
-        working-directory: transformers
-        run: agentica install
-
-      - name: Test transformers on libtorch
-        working-directory: transformers
-        env:
-          TENSOR_REQUIRE_TORCH: '1'
-        run: agentica test --max-steps 10000000 test/distilbert_weights_test.agc test/bert_weights_test.agc
-
-      - name: Test Qwen4-Exp on libtorch
-        working-directory: transformers
-        env:
-          TENSOR_REQUIRE_TORCH: '1'
-        run: agentica test --max-steps 10000000 --only libtorch test/qwen4exp_test.agc
-
-      - name: Test Qwen3 BF16 weights on Torch
-        working-directory: transformers
-        env:
-          TENSOR_REQUIRE_TORCH: '1'
-        run: agentica test --max-steps 200000000 --only "bf16 weights" test/qwen3_test.agc
-
-      - name: Test the batching of transformers on libtorch
-        working-directory: transformers
-        env:
-          TENSOR_REQUIRE_TORCH: '1'
-        run: |
-          agentica test --max-steps 200000000 --only libtorch test/serving_test.agc test/generate_batch_test.agc
-          agentica test --max-steps 200000000 --only "batch preflights" test/generate_batch_test.agc
-
-      # The libtorch cases of nn/ and train/: every test file that names `S.TORCH`.
-      - name: Test nn and train on libtorch
-        shell: bash
-        env:
-          TENSOR_REQUIRE_TORCH: '1'
-        run: |
-          set -euo pipefail
-          for package in nn train; do
-            cd "$GITHUB_WORKSPACE/$package"
-            agentica install
-            mapfile -t files < <(git grep -l 'S\.TORCH' -- 'test/*_test.agc')
-            [ "${#files[@]}" -gt 0 ]
-            agentica test --max-steps 10000000 "${files[@]}"
-          done
-
-      # asr/'s log-mel frontend on libtorch (it closes its own inputs and outputs).
-      - name: Test the log-mel frontend of asr on libtorch
-        working-directory: asr
-        env:
-          TENSOR_REQUIRE_TORCH: '1'
-        run: |
-          agentica install
-          agentica test --max-steps 10000000 test/mel_test.agc
-
-      - name: Coverage of the torch files
-        run: python3 ../tools/coverage_check.py coverage/lcov.info --package tensor --only libtorch
-
-      - name: Upload the coverage report
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: lcov-tensor-torch
-          path: tensor/coverage/lcov.info
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # A ggml Vulkan device on a runner that has no GPU: Mesa's software Vulkan (lavapipe, the llvmpipe device), which is
-  # the device the pairing case of transformers/ runs on. The device is named, never inferred: VK_DRIVER_FILES points at
-  # the lavapipe manifest alone, so no other driver can answer, and GGML_VK_VISIBLE_DEVICES=0 selects it because ggml
-  # leaves out a device of type CPU unless it is asked for by index. TENSOR_REQUIRE_VULKAN=1 turns a run without a device
-  # into a failure instead of a case that runs nowhere; the loader's own summary, under that same VK_DRIVER_FILES, names
-  # the software device and must name no card driver; and the step asserts the two PASS lines of the case, so a run that
-  # skipped it or never paired is not a green run. Only the Vulkan cases run here (pairing, paged walk, layer split, and
-  # the free list of tensor/): the software device interprets shaders (about twenty times the CPU engine on these
-  # fixtures), and the packages and ggml-arm64 jobs keep the suites. The engine is the Vulkan build of
-  # tensor/tools/build-engine.sh; the packages it needs are the ones that script names when they are missing
-  # (libvulkan-dev, glslc, spirv-headers) plus the device and the loader (mesa-vulkan-drivers, libvulkan1) and
-  # vulkan-tools for the summary in the log.
   vulkan:
     needs: plan
     if: needs.plan.outputs.vulkan == 'true'
@@ -999,71 +836,8 @@ jobs:
           TENSOR_REQUIRE_XLA: '1'
         run: agentica test --max-steps 10000000 test/from_file_test.agc test/xla_half_test.agc test/xla_bf16_test.agc
 
-  # The libtorch backend of tensor/ on linux-arm64, as the torch job: Ubuntu's libtorch-dev (not in 24.04, so the
-  # runner is 26.04), tools/build-torch.sh, the optional native module built by `agentica install`, and the tensor files
-  # that reach libtorch (TORCH_FILES) with TENSOR_REQUIRE_TORCH=1. The Agentica archive is the linux-arm64 one (third
-  # column of tensor/AGENTICA_VERSION).
-  torch-arm64:
-    needs: plan
-    if: needs.plan.outputs.torch == 'true'
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: tensor
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Read the pinned Agentica version
-        id: pin
-        shell: bash
-        run: |
-          set -euo pipefail
-          read -r version _ sha256 < AGENTICA_VERSION
-          [ -n "$version" ] && [ -n "$sha256" ] || {
-            echo "AGENTICA_VERSION must hold the version, the sha256 of its linux-x86_64 archive and the sha256 of its linux-arm64 one" >&2
-            exit 1
-          }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
-
-      - name: Install the pinned Agentica release
-        uses: agentica-lang/setup-agentica@v1
-        with:
-          version: ${{ steps.pin.outputs.version }}
-          sha256: ${{ steps.pin.outputs.sha256 }}
-
-      - name: Install libtorch
-        timeout-minutes: 10
-        run: |
-          sh "$GITHUB_WORKSPACE/tools/apt-install.sh" libtorch-dev
-          dpkg-query -W -f='libtorch-dev ${Version}\n' libtorch-dev
-
-      - name: Find libtorch
-        shell: bash
-        run: |
-          set -euo pipefail
-          exports=$(sh tools/build-torch.sh | grep '^export ')
-          eval "$exports"
-          echo "CC=$CC" >> "$GITHUB_ENV"
-          echo "CPLUS_INCLUDE_PATH=$CPLUS_INCLUDE_PATH" >> "$GITHUB_ENV"
-
-      - name: Install the locked dependencies
-        run: agentica install
-
-      - name: Test
-        shell: bash
-        env:
-          TENSOR_REQUIRE_TORCH: '1'
-        run: |
-          set -euo pipefail
-          mapfile -t files < <(git grep -l -E "$TORCH_FILES" -- 'test/*_test.agc')
-          [ "${#files[@]}" -gt 0 ]
-          agentica test --max-steps 10000000 "${files[@]}"
-
-  # `test` is the required check, so it carries the result of the other jobs.
   test:
-    needs: [plan, packages, cchecker, xla, torch, vulkan, ggml-arm64, xla-arm64, torch-arm64]
+    needs: [plan, packages, cchecker, xla, vulkan, ggml-arm64, xla-arm64]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -1074,15 +848,12 @@ jobs:
           PACKAGES: ${{ needs.packages.result }}
           CCHECKER: ${{ needs.cchecker.result }}
           XLA: ${{ needs.xla.result }}
-          TORCH: ${{ needs.torch.result }}
           VULKAN: ${{ needs.vulkan.result }}
           GGML_ARM64: ${{ needs.ggml-arm64.result }}
           XLA_ARM64: ${{ needs.xla-arm64.result }}
-          TORCH_ARM64: ${{ needs.torch-arm64.result }}
         run: |
-          echo "plan: $PLAN, packages: $PACKAGES, cchecker: $CCHECKER, xla: $XLA, torch: $TORCH, vulkan: $VULKAN, ggml-arm64: $GGML_ARM64, xla-arm64: $XLA_ARM64, torch-arm64: $TORCH_ARM64"
+          echo "plan: $PLAN, packages: $PACKAGES, cchecker: $CCHECKER, xla: $XLA, vulkan: $VULKAN, ggml-arm64: $GGML_ARM64, xla-arm64: $XLA_ARM64"
           [ "$PLAN" = success ] && [[ "$PACKAGES" =~ ^(success|skipped)$ ]] && [ "$CCHECKER" = success ] &&
-            [[ "$XLA" =~ ^(success|skipped)$ ]] && [[ "$TORCH" =~ ^(success|skipped)$ ]] &&
+            [[ "$XLA" =~ ^(success|skipped)$ ]] &&
             [[ "$VULKAN" =~ ^(success|skipped)$ ]] &&
-            [[ "$GGML_ARM64" =~ ^(success|skipped)$ ]] && [[ "$XLA_ARM64" =~ ^(success|skipped)$ ]] &&
-            [[ "$TORCH_ARM64" =~ ^(success|skipped)$ ]]
+            [[ "$GGML_ARM64" =~ ^(success|skipped)$ ]] && [[ "$XLA_ARM64" =~ ^(success|skipped)$ ]]

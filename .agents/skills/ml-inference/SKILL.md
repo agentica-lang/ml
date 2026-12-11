@@ -3,7 +3,7 @@ name: ml-inference
 description: >-
   Run machine-learning models from an Agentica app with the agentica-lang/ml
   packages (tensor, nn, hub, transformers, asr, whisper): install them by tag,
-  pick a backend (reference, ggml on CPU or Vulkan, libtorch, XLA), load
+  pick a backend (reference, ggml on CPU, Vulkan or CUDA, XLA), load
   safetensors weights from a folder, generate text with Qwen3, embed sentences
   with DistilBERT or BERT, classify images with ResNet or ViT, embed images and text with CLIP, and transcribe audio
   with Whisper. Use when an
@@ -74,9 +74,9 @@ end
   `Result`: `try` it inside a function that returns `Result[T]`, `.unwrap!` only in `main`.
 - Nothing is downloaded. A model is a local folder (`model.safetensors`, `config.json`, `tokenizer.json`):
   `references/models.md` says how to get one.
-- `Backend.Reference` is slow and is for checks. A real model needs `Backend.Ggml(Device.Cpu)` or `Device.Vulkan(0)`,
-  or libtorch. ggml and libtorch are native modules that you build once (`references/backends.md`); without
-  them `Tensor.available(backend)` is `false` and an op answers `error("backend not available")`.
+- `Backend.Reference` is slow and is for checks. A real model needs `Backend.Ggml(Device.Cpu)`, `Device.Vulkan(0)`
+  or `Device.Cuda(0)`, or XLA. ggml is a native module that you build once (`references/backends.md`); without
+  it `Tensor.available(backend)` is `false` and an op answers `error("backend not available")`.
 - On ggml an op other than create, read and copy is an error when called by itself, because ggml runs whole graphs.
   Use the model calls, or put your ops in `Trace.eval` (`references/backends.md`).
 - A model holds native memory: close it (`Qwen3.close_model`, `Bert.close_model`, `Asr.close_model`), and close the
@@ -90,7 +90,7 @@ Read only what the task needs.
 
 | File in `references/` | Covers |
 |---|---|
-| `backends.md` | the five backends, building ggml, libtorch and the XLA plugin, picking one, `Trace.eval` and `Trace.compile` |
+| `backends.md` | the backends, building ggml and the XLA plugin, picking one, `Trace.eval` and `Trace.compile` |
 | `models.md` | getting a checkpoint, Qwen3 generation and sampling, the chat template, DistilBERT and BERT embeddings, `Hub` |
 | `speech.md` | Whisper with `asr`: a WAV to text, timestamps, language, long audio; whisper.cpp |
 | `memory-and-errors.md` | tensors on the device, closing, reading back, half weights, and the errors you will meet (a table of messages) |

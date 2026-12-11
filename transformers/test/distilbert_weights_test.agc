@@ -170,7 +170,7 @@ def test_the_gradients_match_the_peers_central_difference_and_agree_on_ggml() ->
     end
 
     try Test.eq(ours.grads.size, 36)
-    for backend in try S.ggml_backends() + try S.torch_backends()
+    for backend in try S.ggml_backends()
       got = try graded(dir, backend)
       try S.expect_close([got.value], [ours.value], ABS, REL, "loss on #{backend}")
       for i in 0...ours.grads.size
@@ -212,12 +212,5 @@ def test_fit_with_adamw_lowers_the_loss() -> Result[Void]
   with_peer do |dir|
     return ok() if (try S.ggml_backends()).empty?
     trains(dir, S.GGML)
-  end
-end
-
-def test_fit_with_adamw_lowers_the_loss_on_libtorch() -> Result[Void]
-  with_peer do |dir|
-    return ok() if (try S.torch_backends()).empty?
-    trains(dir, S.TORCH)
   end
 end

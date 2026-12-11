@@ -105,15 +105,6 @@ def test_every_position_matches_hugging_face_on_xla() -> Result[Void]
   ok()
 end
 
-def test_every_position_matches_hugging_face_on_libtorch() -> Result[Void]
-  g = try golden()
-  for backend in try S.torch_backends()
-    try matches(g, backend, F32_ABS, F32_REL)
-  end
-
-  ok()
-end
-
 ## With no `lm_head.weight` and `tie_word_embeddings`, the head is the embedding table: the logits of a model whose
 ## `lm_head.weight` is a copy of the table.
 def test_a_tied_head_reads_the_embedding_table() -> Result[Void]

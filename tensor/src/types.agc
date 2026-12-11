@@ -1,8 +1,7 @@
 ## Shared types of the `tensor/` package (`tensor/DESIGN.md` §2).
 ##
-## This module imports three things: `src/torch/native.agc`, `src/ggml/native.agc`
-## and `src/xla/native.agc`, the `extern module` declarations whose resources
-## the `Native`, `Ggml` and `Xla` arms of `Handle` name. Agentica resources are nominal to the block that declares them, so
+## This module imports two things: `src/ggml/native.agc` and `src/xla/native.agc`, the
+## `extern module` declarations whose resources the `Ggml` and `Xla` arms of `Handle` name. Agentica resources are nominal to the block that declares them, so
 ## the backend's handle type has to be visible here for a `Tensor` to carry one
 ## (`tensor/DESIGN.md` §1, §2, §7).
 ## Everything else about this module is unchanged: the reference backend
@@ -17,7 +16,6 @@
 ## dtype-tagged crossing type for `from_list`/`to_list` only.
 
 import GgmlRaw from "ggml/native"
-import Raw from "torch/native"
 import Shapes from "shapes"
 import XlaRaw from "xla/native"
 
@@ -68,7 +66,7 @@ end
 ## `NEURON_RT_VISIBLE_CORES` shows (XLA through Neuron's plugin only), or the
 ## CUDA GPU of that index among the ones the CUDA plugin sees (XLA through
 ## that plugin, ml#249) or ggml's CUDA backend sees (ggml, ml#89).
-## `Reference` and `Torch` serve `Cpu` only. `Group` is several XLA devices
+## `Reference` serves `Cpu` only. `Group` is several XLA devices
 ## that one program runs over, split by XLA's SPMD partitioner (ml#250): a
 ## tensor made there is whole on each, and a split one (`Tensor.split_over`)
 ## has a part on each.
@@ -91,7 +89,6 @@ end
 
 enum Backend
   Reference
-  Torch(Device)
   Trace
   Ggml(Device)
   Xla(Device)
@@ -116,14 +113,13 @@ struct Data
 end
 
 ## How a tensor's values are held. `Plain` is the reference backend, which
-## owns Agentica data and needs no arena; `Native` is a handle of the libtorch
-## backend and `Ggml` one of the ggml backend, each owned by the task that made
+## owns Agentica data and needs no arena; `Ggml` is a handle of the ggml backend
+## and `Xla` one of the XLA backend, each owned by the task that made
 ## it and closed by the arena it was made in, `Native.close`, or the end of the
 ## task (`tensor/DESIGN.md` §8). Each handle is the resource of its module, so
 ## it is typed by that module's declaration and not by an opaque resource.
 enum Handle
   Plain(Data)
-  Native(Raw.TensorHandle)
   Traced(Node)
   Ggml(GgmlRaw.TensorHandle)
   Xla(XlaRaw.Buffer)
@@ -474,7 +470,6 @@ end
 def backend_name(backend: Backend) -> String
   case backend
     Backend.Reference -> "Reference"
-    Backend.Torch(device) -> "Torch(#{device_name(device)})"
     Backend.Trace -> "Trace"
     Backend.Ggml(device) -> "Ggml(#{device_name(device)})"
     Backend.Xla(device) -> "Xla(#{device_name(device)})"
