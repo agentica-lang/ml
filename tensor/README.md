@@ -351,11 +351,20 @@ error that names the install step. On AWS Inferentia2 and Trainium,
 `Device.Neuron(i)`, one per NeuronCore: see the site's "XLA on AWS Neuron" page
 (`site/content/tensor/neuron.md`). On an NVIDIA GPU, `AGENTICA_ML_CUDA_PLUGIN`
 loads the official PJRT CUDA plugin instead and the devices are
-`Device.Cuda(i)`, one per GPU it sees: extract `xla_cuda_plugin.so` from the
-`jax-cuda<number>-pjrt` wheel whose CUDA major version matches the installed
-runtime (the plugin does not read `cpu_device_count`, so the client is created
-without it) and name its path in that variable. `--split` over several Cuda devices is not run yet
-(ml#249). `tools/install_xla.agc` does not fetch the wheel yet.
+`Device.Cuda(i)`, one per GPU it sees. The pinned wheel is `jax-cuda13-pjrt`
+0.12.1, for a CUDA 13 runtime; with another CUDA major, extract
+`xla_cuda_plugin.so` from the matching `jax-cuda<number>-pjrt` wheel by hand
+(the plugin does not read `cpu_device_count`, so the client is created
+without it) and name its path in that variable:
+
+```sh
+cd tensor
+agentica tools/install_xla.agc --cuda   # prints the installed plugin's path
+export AGENTICA_ML_CUDA_PLUGIN=<that path>
+```
+
+`--split` over several Cuda devices is not run yet (ml#249). See the site's
+"XLA on CUDA" page (`site/content/tensor/cuda.md`).
 
 What runs: `Trace.compile` emits the function as StableHLO (`Trace.stablehlo`,
 `DESIGN.md` §12) and XLA compiles it once; `Trace.run` runs it. `Trace.eval`,

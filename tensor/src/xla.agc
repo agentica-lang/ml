@@ -28,6 +28,9 @@ BF16_MAX = 3.3895313892515355e38
 ## The name of the plugin in the cache.
 FILE = "pjrt_c_api_cpu_plugin.so"
 
+## The name of the CUDA plugin in the cache.
+FILE_CUDA = "xla_cuda_plugin.so"
+
 ## One plugin of the release: the machine it is for, where it is, its size in bytes and its sha256 (the ones of the
 ## release's files; `SHA256SUMS` has the sha256).
 struct Plugin
@@ -35,6 +38,20 @@ struct Plugin
   url: String
   size: Int
   sha256: String
+end
+
+## The pinned CUDA plugin wheel: the machine it is for, where it is, its size in
+## bytes and its sha256, the member to extract from it, and the size of the plugin
+## once extracted. The wheel is JAX's official PJRT CUDA plugin wheel;
+## `tools/install_xla.agc --cuda` downloads it (checked against `sha256`) and
+## extracts `member` into the folder named by that sha256.
+struct CudaPlugin
+  arch: String
+  url: String
+  size: Int
+  sha256: String
+  member: String
+  file_size: Int
 end
 
 ## A function compiled by XLA: the program, the devices it runs on (one, or those of a split program), the tensors that
@@ -139,6 +156,41 @@ end
 
 ## The folder of the plugin `p` in the cache, named by its sha256.
 def plugin_dir(p: Plugin) -> Result[String] = Path.join([try cache_dir(), p.sha256])
+
+## The pinned CUDA plugin wheels, one per machine (Linux only). `tools/install_xla.agc --cuda` downloads
+## one, extracts its `member` and keeps it in the folder named by the wheel's sha256.
+def cuda_plugins() -> List[CudaPlugin]
+  [
+    CudaPlugin(
+      arch: "x86_64",
+      url: (
+        "https://files.pythonhosted.org/packages/97/72/80256eb020c24ea3547184e535ed735b24f6aff1b7ccd0bdfa8754167a48/jax_cuda13_pjrt-0.12.1-py3-none-manylinux_2_27_x86_64.whl"
+      ),
+      size: 128696589,
+      sha256: "d98d4a601453f21d3b385daea4a54b0b5b4ee61007c95b2029f7db0b2a7fbe87",
+      member: "jax_plugins/xla_cuda13/xla_cuda_plugin.so",
+      file_size: 368559304,
+    ),
+  ]
+end
+
+## The CUDA plugin wheel of this machine; an error on a system that has none.
+def cuda_plugin() -> Result[CudaPlugin]
+  return error("the XLA backend needs its native module, which is not built (#{loaded_message()})") if !loaded?()
+  arch = XlaRaw.arch()
+  if System.os() == "linux"
+    for p in cuda_plugins()
+      return ok(p) if p.arch == arch
+    end
+  end
+
+  error(
+    "no CUDA plugin wheel for #{System.os()} #{arch}: the pinned jax-cuda13-pjrt 0.12.1 wheel is Linux x86_64 only",
+  )
+end
+
+## The folder of the CUDA plugin `p` in the cache, named by the wheel's sha256.
+def cuda_plugin_dir(p: CudaPlugin) -> Result[String] = Path.join([try cache_dir(), p.sha256])
 
 ## The plugin the backend loads: Neuron's when `AGENTICA_ML_NEURON_PLUGIN` names it, else CUDA's when
 ## `AGENTICA_ML_CUDA_PLUGIN` does, else ours, where `tools/install_xla.agc` puts it.

@@ -9,6 +9,10 @@ BODY = "xla plugin bytes"
 # `printf 'xla plugin bytes' | sha256sum`
 DIGEST = "3e7e977cf7e1b0c1c77a505f304aaa58508b42a15bb1f5a85b61a821075e6009"
 WRONG_DIGEST = "0000000000000000000000000000000000000000000000000000000000000000"
+# `sha256sum test/fixtures/cuda_wheel.zip` (deterministic: fixed timestamps in the zip)
+WHEEL_DIGEST = "e85188947d23be2795942f36b43d6642466755793ad6b41fccb2f1c7b5220263"
+WHEEL_SIZE = 315
+EXPECTED = "cuda-plugin-test-bytes\ncuda-plugin-test-bytes\ncuda-plugin-test-bytes\ncuda-plugin-test-bytes\n"
 
 private
 
@@ -18,6 +22,10 @@ end
 
 def handle(request: HTTP.Request) -> Result[HTTP.Response]
   return answer(200, [], BODY) if request.path == "/asset"
+  if request.path == "/wheel"
+    return ok(HTTP.Response(status: 200, headers: [], body: try XlaInstall.read_all("test/fixtures/cuda_wheel.zip")))
+  end
+
   if request.path == "/to-http"
     return answer(302, [HTTP.Header(name: "Location", value: "http://127.0.0.1:1/asset")], "")
   end
@@ -93,5 +101,84 @@ def test_a_status_that_is_not_200_names_the_url() -> Result[Void]
     try Test.assert(r.message.include?(base + "/gone"), r.message)
     try Test.assert(r.message.include?("404"), r.message)
     Test.eq(try Dir.list(cache), [])
+  end
+end
+
+def cuda_plugin(base: String, sha256: String) -> Xla.CudaPlugin
+  Xla.CudaPlugin(
+    arch: "x86_64",
+    url: base + "/wheel",
+    size: WHEEL_SIZE,
+    sha256: sha256,
+    member: "jax_plugins/xla_cuda13/xla_cuda_plugin.so",
+    file_size: EXPECTED.bytes.size,
+  )
+end
+
+def test_a_wheel_is_installed_by_extracting_its_member() -> Result[Void]
+  with_server do |base: String, cache: String|
+    path = try XlaInstall.install_cuda(cuda_plugin(base, WHEEL_DIGEST), cache)
+    try Test.eq(path, "#{cache}/#{WHEEL_DIGEST}/#{Xla.FILE_CUDA}")
+    try Test.eq(try File.read_text(path), EXPECTED)
+    # Installed again, it is kept: nothing is asked of the server.
+    try Test.eq(try XlaInstall.install_cuda(cuda_plugin("http://127.0.0.1:1", WHEEL_DIGEST), cache), path)
+    Test.eq(try Dir.list("#{cache}/#{WHEEL_DIGEST}"), [Xla.FILE_CUDA])
+  end
+end
+
+def test_a_wheel_with_another_digest_is_an_error_and_leaves_no_folder() -> Result[Void]
+  with_server do |base: String, cache: String|
+    r = XlaInstall.install_cuda(cuda_plugin(base, WRONG_DIGEST), cache)
+    try Test.assert(!r.ok?, "a wheel with the wrong sha256 was installed")
+    Test.eq(try Dir.list(cache), [])
+  end
+end
+
+def test_unzip_member_takes_stored_and_deflated_members() -> Result[Void]
+  bytes = try XlaInstall.read_all("test/fixtures/cuda_wheel.zip")
+  deflated = try String.from_bytes(
+    try XlaInstall.unzip_member(bytes, "jax_plugins/xla_cuda13/xla_cuda_plugin.so", EXPECTED.bytes.size),
+  )
+
+  try Test.eq(deflated, EXPECTED)
+  stored = try String.from_bytes(try XlaInstall.unzip_member(bytes, "other.txt", 14))
+  Test.eq(stored, "stored member\n")
+end
+
+def test_unzip_member_names_a_missing_member() -> Result[Void]
+  bytes = try XlaInstall.read_all("test/fixtures/cuda_wheel.zip")
+  r = XlaInstall.unzip_member(bytes, "nope.so", 0)
+  try Test.assert(!r.ok?, "a missing member was extracted")
+  Test.assert(r.message.include?("nope.so"), r.message)
+end
+
+def test_a_wheel_whose_member_is_not_the_pinned_size_is_an_error_and_leaves_no_folder() -> Result[Void]
+  with_server do |base: String, cache: String|
+    p = Xla.CudaPlugin(
+      arch: "x86_64",
+      url: base + "/wheel",
+      size: WHEEL_SIZE,
+      sha256: WHEEL_DIGEST,
+      member: "jax_plugins/xla_cuda13/xla_cuda_plugin.so",
+      file_size: EXPECTED.bytes.size + 1,
+    )
+
+    r = XlaInstall.install_cuda(p, cache)
+    try Test.assert(!r.ok?, "a wheel with the wrong extracted size was installed")
+    Test.eq(try Dir.list(cache), [])
+  end
+end
+
+def test_read_all_and_write_all_round_trip_several_chunks() -> Result[Void]
+  with_cache("http://127.0.0.1:1") do |_base: String, cache: String|
+    parts: List[Bytes] = []
+    for _chunk in 0...3
+      parts = parts.push(try Bytes.from_list(List.repeat(65, 1048576)))
+    end
+
+    big = Bytes.concat(parts)
+    path = "#{cache}/big.bin"
+    try XlaInstall.write_all(path, big)
+    Test.eq(try XlaInstall.read_all(path), big)
   end
 end
