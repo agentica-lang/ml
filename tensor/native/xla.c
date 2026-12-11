@@ -639,10 +639,13 @@ static bool load_plugin(const char *path, int64_t cpu_devices, char *why, size_t
                                   .create_options = cpu_devices > 0 ? &count : NULL,
                                   .num_options = cpu_devices > 0 ? 1 : 0};
     err = a->PJRT_Client_Create(&cc);
-    /* A GPU plugin refuses `cpu_device_count`: create without options. Only reached when host devices were asked
-       for (`cpu_devices > 0`, the `AGENTICA_ML_XLA_CPU_DEVICES` test knob; the usual ask is 0, no options at all):
+    /* The CUDA plugin refuses `cpu_device_count`: create without options. Only for the plugin
+       `AGENTICA_ML_CUDA_PLUGIN` names (a CPU plugin that fails here keeps its error rather than silently
+       opening with the default device count) and only reached when host devices were asked for
+       (`cpu_devices > 0`, the `AGENTICA_ML_XLA_CPU_DEVICES` test knob; the usual ask is 0, no options at all):
        the first error is discarded on purpose and, if the retry fails too, its error is the one reported below. */
-    if (err != NULL && cpu_devices > 0) {
+    const char *cuda_plugin = getenv("AGENTICA_ML_CUDA_PLUGIN");
+    if (err != NULL && cpu_devices > 0 && cuda_plugin != NULL && strcmp(cuda_plugin, path) == 0) {
       PJRT_Error_Destroy_Args d = {.struct_size = PJRT_Error_Destroy_Args_STRUCT_SIZE, .error = err};
       a->PJRT_Error_Destroy(&d);
       cc.create_options = NULL;

@@ -11,8 +11,9 @@ TOL = 0.000001
 
 ## The gap allowed on a CUDA GPU (ml#249): an F32 matmul there runs on TF32 tensor cores (10 mantissa bits,
 ## Ampere and later; a Turing GPU has none and meets `TOL`), so a dot differs from the reference by about
-## 2^-11 relative per product, accumulated over its terms. It applies to every `Xla(Cuda)` comparison in
-## this step, exact ops included, so a small regression there hides under it on a GPU run.
+## 2^-11 relative per product, accumulated over its terms. Only `close_tf32` uses it, only at the
+## comparisons whose reference side is a matmul; `close` stays at `TOL` everywhere else, exact ops and
+## gradients included.
 CUDA_TOL = 0.004
 
 ## `Backend.Xla` on the first device the plugin serves: `Cpu`, `Neuron(0)` under `AGENTICA_ML_NEURON_PLUGIN`, or
@@ -44,9 +45,12 @@ def floats(xs: List[Float], shape: List[Int], backend: Tensor.Backend) -> Result
   Tensor.from_list(xs.map { |x| Tensor.Values.Float(x) }, shape, Tensor.Dtype.F32, backend)
 end
 
-## Every tensor of `got` within `TOL` of the one of `want`, relative to its largest value (`CUDA_TOL` on a
-## CUDA GPU, whose matmuls run in TF32).
-def close(got: List[Tensor.Tensor], want: List[Tensor.Tensor]) -> Result[Void]
+## Every tensor of `got` within `TOL` of the one of `want`, relative to its largest value.
+def close(got: List[Tensor.Tensor], want: List[Tensor.Tensor]) -> Result[Void] = close_within(got, want, TOL)
+
+## As `close`, with `CUDA_TOL` when `got` is on a CUDA GPU: for the comparisons whose reference side is a
+## matmul, where TF32 tensor cores move the result (ml#249). Everywhere else it is `close`.
+def close_tf32(got: List[Tensor.Tensor], want: List[Tensor.Tensor]) -> Result[Void]
   tol = TOL
   if got.size > 0
     case Tensor.backend(got[0])

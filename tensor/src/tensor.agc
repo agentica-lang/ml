@@ -146,8 +146,9 @@ def xla_scratchpad(bytes: Int) -> Result[Int] = Xla.scratchpad(bytes)
 ## when the native libtorch module is built (`[native.torch] optional = true` in
 ## `agentica.toml`), `Ggml` when the native ggml module is built and, for
 ## `Vulkan(i)`, ggml sees that device, `Xla(Cpu)` when the XLA plugin loads
-## (`tools/install_xla.agc`), or `Xla(Neuron(i))` when the plugin of
-## `AGENTICA_ML_NEURON_PLUGIN` loads and serves core `i` (`xla_devices`). A caller that needs to work on both asks
+## (`tools/install_xla.agc`), `Xla(Neuron(i))` when the plugin of
+## `AGENTICA_ML_NEURON_PLUGIN` loads and serves core `i`, or `Xla(Cuda(i))` when the plugin of
+## `AGENTICA_ML_CUDA_PLUGIN` loads and serves GPU `i` (`xla_devices`). A caller that needs to work on both asks
 ## this instead of catching the `error("backend not available")` an op would
 ## answer. `Trace` is never available: it records ops and computes nothing
 ## (`trace.agc`).

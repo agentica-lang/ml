@@ -21,6 +21,7 @@ extern module "xla"
   ## Loads the plugin at `path` and makes its client, once for the process; a later call with the same path and
   ## `cpu_devices` does nothing, and with others is an error. `cpu_devices` above 0 asks a CPU plugin for that many
   ## host devices (its `cpu_device_count`); 0 keeps the plugin's default. A failure leaves no client, so a later call
+  ## Only the plugin `AGENTICA_ML_CUDA_PLUGIN` names retries without the count when it refuses `cpu_device_count`.
   ## may try again. On x86_64 a CPU without AVX is an error, before anything loads.
   compute def open(path: String, cpu_devices: Int) -> Result[Void]
   ## How many devices the client serves, 0 before `open`. A `device` argument is an index below it.
