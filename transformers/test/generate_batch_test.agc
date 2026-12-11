@@ -92,12 +92,11 @@ def test_step_pair_wrapper_and_batch_preflights() -> Result[Void]
       try over_cap_refusal(dir, backend)
     end
 
-    for backend in try S.xla_backends() + try S.torch_backends() + try S.vulkan_backends()
+    for backend in try S.xla_backends() + try S.vulkan_backends()
       try over_cap_preflight(dir, backend)
     end
 
     try Test.assert(Generate.pairable(S.xla()), "XLA does not batch")
-    try Test.assert(Generate.pairable(S.TORCH), "libtorch does not batch")
     ok()
   end
 end
@@ -314,7 +313,6 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
     try Test.eq(Generate.batch_width(S.GGML), Generate.MAX_HOST_BATCH)
     try Test.eq(Generate.batch_width(S.VULKAN), Generate.MAX_HOST_BATCH)
     try Test.eq(Generate.batch_width(S.xla()), Generate.MAX_BATCH)
-    try Test.eq(Generate.batch_width(S.TORCH), Generate.MAX_HOST_BATCH)
     try Test.eq(Generate.batch_width(Tensor.Backend.Trace), 0)
     m = try Qwen3.open("#{dir}/tiny", S.REF)
     g = try Generate.open(m)
@@ -337,24 +335,6 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
     try Serving.stop(wide)
     Generate.close(g)
     Qwen3.close_model(m)
-    ok()
-  end
-end
-
-## Four rows on libtorch CPU: the vectorized eager forward gives each row its singleton ids, compiles no plan, and the
-## scheduler puts the four in one `max_batch: 4` round. The case says so and runs nowhere when libtorch is not installed.
-def test_wide_batch_on_libtorch_matches_singleton_and_serving() -> Result[Void]
-  backends = try S.torch_backends()
-  if backends.empty?
-    IO.warn("SKIP libtorch is not installed: the eager wide batch ran nowhere")
-    return ok()
-  end
-
-  with_peer do |dir|
-    for backend in backends
-      try wide_engine(dir, backend, true)
-    end
-
     ok()
   end
 end

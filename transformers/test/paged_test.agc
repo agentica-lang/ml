@@ -222,7 +222,7 @@ def test_a_paged_cache_refuses_what_it_cannot_hold() -> Result[Void]
   try S.expect_error(KvDecoder.open_pool(shapeless, 4, SIZE), "kv_shape")
   hosted = try KvDecoder.open(0, stepper(0, [2, 4]).with(kv: Placement.Kv.Host))
   try S.expect_error(KvDecoder.open_pool(hosted, 4, SIZE), "Placement.Kv.Host")
-  for untested in [S.xla(), S.TORCH]
+  for untested in [S.xla()]
     elsewhere = try KvDecoder.open(0, stepper(0, [2, 4]).with(backend: untested))
     try S.expect_error(KvDecoder.open_pool(elsewhere, 4, SIZE), "ggml and the reference backend")
   end

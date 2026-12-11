@@ -86,10 +86,6 @@ def run(args: List[String]) -> Result[Void]
     backend = Tensor.Backend.Xla(Tensor.Device.Cpu)
   end
 
-  if args.size > 1 and args[1] == "torch"
-    backend = Tensor.Backend.Torch(Tensor.Device.Cpu)
-  end
-
   steps = DEFAULT_STEPS
   if args.size > 2
     steps = try args[2].to_i

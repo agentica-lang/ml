@@ -14,8 +14,8 @@
 ## MODEL_DIR holds `model.safetensors`, `config.json` and `tokenizer.json`.
 ## `WEIGHTS=f16` loads the big matrices as half weights (ggml only) and `VULKAN_FP16=1` lets Vulkan multiply in
 ## fp16 (`Tensor.vulkan_fp16`); a check against whisper.cpp leaves both off, which is exact `float32`.
-## BACKEND is `torch` (libtorch, the default), `reference` (the pure one,
-## slow), `ggml` (ggml on the CPU), `vulkan` (ggml on Vulkan device 0), `cuda`
+## BACKEND is `ggml` (ggml on the CPU, the default), `reference` (the pure one,
+## slow), `vulkan` (ggml on Vulkan device 0), `cuda`
 ## (ggml on CUDA device 0), or
 ## `xla` (XLA; the installed PJRT plugin chooses CPU or CUDA); CASE runs only
 ## that case's index.
@@ -73,7 +73,7 @@ end
 
 def run(args: List[String]) -> Result[Bool]
   return error("usage: MODEL_DIR ES_HOLA_WAV JFK_WAV [BACKEND] [CASE]") if args.size < 3
-  name = "torch"
+  name = "ggml"
   if args.size > 3
     name = args[3]
   end
@@ -166,13 +166,12 @@ end
 
 def backend_of(name: String) -> Result[Tensor.Backend]
   case name
-    "torch" -> ok(Tensor.Backend.Torch(Tensor.Device.Cpu))
     "reference" -> ok(Tensor.Backend.Reference)
     "ggml" -> ok(Tensor.Backend.Ggml(Tensor.Device.Cpu))
     "vulkan" -> ok(Tensor.Backend.Ggml(Tensor.Device.Vulkan(0)))
     "cuda" -> ok(Tensor.Backend.Ggml(Tensor.Device.Cuda(0)))
     "xla" -> ok(Tensor.Backend.Xla(Tensor.Device.Cpu))
-    _ -> error("BACKEND is torch, reference, ggml, vulkan, cuda or xla, got #{name}")
+    _ -> error("BACKEND is ggml, reference, vulkan, cuda or xla, got #{name}")
   end
 end
 

@@ -151,8 +151,7 @@ def backend_of(name: String) -> Result[Tensor.Backend]
       try Tensor.vulkan_fp16(false)
       available(Tensor.Backend.Ggml(Tensor.Device.Vulkan(0)), name)
     "xla" -> available(Tensor.Backend.Xla(Tensor.Device.Cpu), name)
-    "torch" -> available(Tensor.Backend.Torch(Tensor.Device.Cpu), name)
-    _ -> error("the backend is cpu, vulkan, xla or torch, not #{name}")
+    _ -> error("the backend is cpu, vulkan or xla, not #{name}")
   end
 end
 
