@@ -38,8 +38,8 @@
 ```text
 ml/
 ├── tensor/          # Core tensors, autograd (src/trace.agc), and backends
-│   ├── src/         # Reference, ggml lowering, libtorch, StableHLO/XLA
-│   ├── native/      # C/C++ bindings for ggml, libtorch, and PJRT/XLA
+│   ├── src/         # Reference, ggml lowering, StableHLO/XLA
+│   ├── native/      # C bindings for ggml and PJRT/XLA
 │   └── test/        # Backend and op parity tests
 ├── nn/              # Neural network layers, activations, norms, KV cache, MoE
 │   └── test/        # Layer unit and backend tests
