@@ -1,8 +1,7 @@
 ## `Tensor.expert_matmul`: the reference against PyTorch's `torch.matmul` per `(token, use)`
 ## (`expert_matmul_golden.py`, `fixtures/expert_matmul_golden.json`), `ggml_mul_mat_id` (a trace on ggml) against the
-## reference, with the ids made in the graph by `top_ids`, libtorch, and what the op refuses. Run from `tensor/`.
+## reference, with the ids made in the graph by `top_ids`, and what the op refuses. Run from `tensor/`.
 
-import Conform from "torch_support"
 import Support from "support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
@@ -134,28 +133,6 @@ def test_ggml_runs_the_ids_of_top_ids_in_the_graph() -> Result[Void]
   return ok() if !try Support.ggml_present()
 
   close(try routed(CPU), try Support.floats_of(try routed(REF)), F32_TOL, "out")
-end
-
-## libtorch runs the loop over its own ops. Its `F32` sums differ from the `Float64` reference by a few ulps of the inputs,
-## more than `Conform.agrees` allows for a result near zero, so it is held to PyTorch's output of the fixture, as ggml is.
-def test_libtorch_agrees_with_the_reference() -> Result[Void]
-  return Conform.absent() if !Conform.available()
-
-  c = (try golden()).cases[0]
-  ours: Result[Tensor.Tensor] = Native.arena do
-    Tensor.expert_matmul(
-      try Conform.on_torch(c.weights, [c.experts, c.rows, c.inner]),
-      try Conform.on_torch(c.x, [c.tokens, c.uses, c.inner]),
-      try Tensor.from_list(
-        c.ids.map { |i| Tensor.Values.Int(i) },
-        [c.tokens, c.uses],
-        Tensor.Dtype.I32,
-        Conform.TORCH,
-      ),
-    )
-  end
-
-  close(try ours, c.out, F32_TOL, "out")
 end
 
 def test_there_is_no_gradient() -> Result[Void]

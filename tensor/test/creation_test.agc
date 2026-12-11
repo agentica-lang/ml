@@ -114,13 +114,3 @@ def test_introspection_reads_fields_without_a_call() -> Result[Void]
   try Test.eq(Tensor.dtype(t), Tensor.Dtype.F32)
   Test.eq(Tensor.backend(t), Tensor.Backend.Reference)
 end
-
-def test_zeros_on_torch_answers_the_module_state() -> Result[Void]
-  # The libtorch backend is the one arm that runs or not depending on this
-  # machine (`[native.torch] optional`), so the same call is a tensor where the
-  # module is built and an error naming the missing backend where it is not.
-  case Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Torch(Tensor.Device.Cpu))
-    ok(t) -> Test.eq(Tensor.shape(t), [1])
-    error(e) -> Test.assert(e.message.include?("backend not available"), "the Torch arm said \"#{e.message}\"")
-  end
-end

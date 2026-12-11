@@ -149,7 +149,6 @@ end
 ## Frees the native memory of `t` now; the other backends hold plain values, which the collector takes.
 def close_value(t: Types.Tensor) -> Void
   case t.handle
-    Types.Handle.Native(h) -> Native.close(h)
     _ -> nil
   end
 end

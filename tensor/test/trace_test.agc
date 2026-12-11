@@ -2,7 +2,7 @@
 ## difference of the traced function itself, then a 2-layer MLP loss, the graph's
 ## sharing and the trace-time errors.
 
-import Conform from "torch_support"
+import Conform from "conform"
 import Support from "support"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
@@ -12,8 +12,8 @@ import Trace from "../src/trace"
 EPS = 0.000001
 ## The gap allowed between the slope and the gradient, relative to the slope.
 TOL = 0.00001
-## The gap allowed between libtorch (`F32`) and the reference, relative.
-TORCH_TOL = 0.0001
+## The gap allowed between ggml (`F32`) and the reference, relative.
+GGML_TOL = 0.0001
 ## Every pre-activation `x w1 + b1` stays 0.04 or more away from the kink of
 ## `relu`, where a central difference says nothing.
 X_DATA = [0.5, -1.2, 0.3, 1.1, 0.8, -0.4, -0.7, 0.2, 1.5, 0.9, -1.1, 0.6]
@@ -498,24 +498,25 @@ def test_an_eager_tensor_must_be_lifted_into_the_trace() -> Result[Void]
   Test.error?(Trace.grad([try f64([0.5, -1.0], [2])]) do |xs| Tensor.sum(try Tensor.add(xs[0], eager)) end)
 end
 
-def test_the_mlp_gradient_on_torch_agrees_with_the_reference() -> Result[Void]
-  return Conform.absent() if !Conform.available()
+def test_the_mlp_gradient_on_ggml_agrees_with_the_reference() -> Result[Void]
+  cpu = Tensor.Backend.Ggml(Tensor.Device.Cpu)
+  return ok() if !Tensor.available(cpu)
 
   data = [W1_DATA, B1_DATA, W2_DATA, B2_DATA]
   shapes = [[3, 5], [5], [5, 2], [2]]
   on_ref: List[Tensor.Tensor] = []
-  on_torch: List[Tensor.Tensor] = []
+  on_cpu: List[Tensor.Tensor] = []
   for i in 0...data.size
     on_ref = on_ref.push(try Conform.on_ref(data[i], shapes[i]))
-    on_torch = on_torch.push(try Conform.on_torch(data[i], shapes[i]))
+    on_cpu = on_cpu.push(try Tensor.floats(data[i], shapes[i], cpu))
   end
 
   ref_x = try Conform.on_ref(X_DATA, [4, 3])
   ref_y = try Conform.on_ref(Y_DATA, [4, 2])
-  torch_x = try Conform.on_torch(X_DATA, [4, 3])
-  torch_y = try Conform.on_torch(Y_DATA, [4, 2])
+  cpu_x = try Tensor.floats(X_DATA, [4, 3], cpu)
+  cpu_y = try Tensor.floats(Y_DATA, [4, 2], cpu)
   want = try Trace.value_and_grad(on_ref, ->(p: List[Tensor.Tensor]) { mlp(p, ref_x, ref_y) })
-  got = try Trace.value_and_grad(on_torch, ->(p: List[Tensor.Tensor]) { mlp(p, torch_x, torch_y) })
+  got = try Trace.value_and_grad(on_cpu, ->(p: List[Tensor.Tensor]) { mlp(p, cpu_x, cpu_y) })
   try near(got.value, want.value, "the loss")
   for i in 0...data.size
     try near(got.grads[i], want.grads[i], "the gradient of parameter #{i}")
@@ -524,10 +525,11 @@ def test_the_mlp_gradient_on_torch_agrees_with_the_reference() -> Result[Void]
   ok()
 end
 
-## The loss of an attention over a group of heads with an additive mask that hides keys, on `Torch` and on the
-## reference: the gradient of `attention` is written with `batch_matmul`, which libtorch runs now.
-def test_the_attention_gradient_with_a_mask_on_torch_agrees_with_the_reference() -> Result[Void]
-  return Conform.absent() if !Conform.available()
+## The loss of an attention over a group of heads with an additive mask that hides keys, on ggml and on the
+## reference: the gradient of `attention` is written with `batch_matmul`.
+def test_the_attention_gradient_with_a_mask_on_ggml_agrees_with_the_reference() -> Result[Void]
+  cpu = Tensor.Backend.Ggml(Tensor.Device.Cpu)
+  return ok() if !Tensor.available(cpu)
 
   shapes = [[1, 4, 2, 2], [1, 2, 3, 2], [1, 2, 3, 2]]
   data = [gen_floats(1, 16), gen_floats(2, 12), gen_floats(3, 12)]
@@ -535,24 +537,24 @@ def test_the_attention_gradient_with_a_mask_on_torch_agrees_with_the_reference()
   mask = mask + mask + mask + mask
   weights = gen_floats(4, 16)
   ref_args: List[Tensor.Tensor] = []
-  torch_args: List[Tensor.Tensor] = []
+  cpu_args: List[Tensor.Tensor] = []
   for i in 0...3
     ref_args = ref_args.push(try Conform.on_ref(data[i], shapes[i]))
-    torch_args = torch_args.push(try Conform.on_torch(data[i], shapes[i]))
+    cpu_args = cpu_args.push(try Tensor.floats(data[i], shapes[i], cpu))
   end
 
   ref_mask = try Conform.on_ref(mask, [1, 4, 2, 3])
   ref_weights = try Conform.on_ref(weights, [1, 4, 2, 2])
-  torch_mask = try Conform.on_torch(mask, [1, 4, 2, 3])
-  torch_weights = try Conform.on_torch(weights, [1, 4, 2, 2])
+  cpu_mask = try Tensor.floats(mask, [1, 4, 2, 3], cpu)
+  cpu_weights = try Tensor.floats(weights, [1, 4, 2, 2], cpu)
   want = try Trace.value_and_grad(ref_args) do |xs|
     out = try Tensor.attention(xs[0], xs[1], xs[2], some(Trace.constant(ref_mask)))
     Tensor.sum(try Tensor.mul(out, Trace.constant(ref_weights)))
   end
 
-  got = try Trace.value_and_grad(torch_args) do |xs|
-    out = try Tensor.attention(xs[0], xs[1], xs[2], some(Trace.constant(torch_mask)))
-    Tensor.sum(try Tensor.mul(out, Trace.constant(torch_weights)))
+  got = try Trace.value_and_grad(cpu_args) do |xs|
+    out = try Tensor.attention(xs[0], xs[1], xs[2], some(Trace.constant(cpu_mask)))
+    Tensor.sum(try Tensor.mul(out, Trace.constant(cpu_weights)))
   end
 
   try near(got.value, want.value, "the loss")
@@ -648,7 +650,7 @@ def near(got: Tensor.Tensor, want: Tensor.Tensor, what: String) -> Result[Void]
   theirs = try Support.floats_of(want)
   for i in 0...theirs.size
     gap = (ours[i] - theirs[i]).abs
-    if gap > TORCH_TOL * (1.0 + theirs[i].abs)
+    if gap > GGML_TOL * (1.0 + theirs[i].abs)
       return error("#{what}: value #{i} is #{ours[i]}, the reference says #{theirs[i]}")
     end
   end

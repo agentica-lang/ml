@@ -100,9 +100,6 @@ end
 def test_a_q8_0_file_loads_as_f32_on_every_backend() -> Result[Void]
   try with_file(try file_bytes()) do |path|
     backends = [Tensor.Backend.Reference]
-    if Tensor.available(Tensor.Backend.Torch(CPU))
-      backends = backends.push(Tensor.Backend.Torch(CPU))
-    end
 
     for device in try devices()
       backends = backends.push(Tensor.Backend.Ggml(device))
@@ -243,9 +240,6 @@ end
 def test_only_from_file_makes_a_q8_0_tensor() -> Result[Void]
   q8 = Tensor.Dtype.Q8_0
   backends = [Tensor.Backend.Reference]
-  if Tensor.available(Tensor.Backend.Torch(CPU))
-    backends = backends.push(Tensor.Backend.Torch(CPU))
-  end
 
   for device in try devices()
     backends = backends.push(Tensor.Backend.Ggml(device))

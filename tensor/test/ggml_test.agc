@@ -8,7 +8,7 @@
 ## skipped native path is invisible: CI sets `TENSOR_REQUIRE_GGML`, and then a
 ## missing module fails every check that needs it.
 
-import Conform from "torch_support"
+import Conform from "conform"
 import Tensor from "../src/tensor"
 
 CPU = Tensor.Backend.Ggml(Tensor.Device.Cpu)
@@ -205,7 +205,6 @@ def test_fp16_is_the_default_and_is_fixed_by_the_first_ggml_call() -> Result[Voi
 end
 
 def test_the_other_backends_refuse_a_vulkan_device() -> Result[Void]
-  try refused(Tensor.zeros([1], Tensor.Dtype.F32, Tensor.Backend.Torch(Tensor.Device.Vulkan(1))), "Vulkan(1)")
   ref = try Conform.on_ref([1.0], [1])
   refused(Tensor.to_device(ref, Tensor.Device.Vulkan(0)), "Cpu only")
 end

@@ -189,11 +189,9 @@ def bf16_bytes(xs: List[Float]) -> List[Int] = xs.flat_map { |x: Float| Files.f3
 
 def bf16_backends() -> Result[List[Tensor.Backend]]
   try Tensor.vulkan_fp16(false)
-  backends = [
-    Tensor.Backend.Ggml(Tensor.Device.Cpu),
-    Tensor.Backend.Ggml(Tensor.Device.Vulkan(0)),
-    Tensor.Backend.Torch(Tensor.Device.Cpu),
-  ].select { |backend| Tensor.available(backend) }
+  backends = [Tensor.Backend.Ggml(Tensor.Device.Cpu), Tensor.Backend.Ggml(Tensor.Device.Vulkan(0))].select { |backend|
+    Tensor.available(backend)
+  }
 
   if try Support.present()
     backends = backends.push(Support.xla())

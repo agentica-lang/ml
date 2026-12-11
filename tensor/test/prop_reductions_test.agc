@@ -30,7 +30,7 @@ def test_every_reduction_over_every_ordering_of_the_axes_of_a_2_1_3_tensor() -> 
 
 def test_every_reduction_over_every_ordering_of_the_axes_of_a_2_3_2_tensor() -> Result[Void] = exhaust_all([2, 3, 2])
 
-def test_the_torch_side_is_compared_or_absent() -> Result[Void] = Support.torch_is_compared_or_absent()
+def test_the_comparison_is_reference_only() -> Result[Void] = Support.compared_or_absent()
 
 def exhaust_all(shape: List[Int]) -> Result[Void]
   for op in ["sum", "mean", "max", "argmax"]

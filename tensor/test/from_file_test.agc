@@ -6,7 +6,7 @@
 ## are not zero. Without a native module its backend is not in the list: the
 ## availability of each is asserted by its own test file.
 
-import Conform from "torch_support"
+import Conform from "conform"
 import FileRange from "../src/file_range"
 import Tensor from "../src/tensor"
 import Trace from "../src/trace"
@@ -24,7 +24,7 @@ BYTES = [
 private
 
 def backends() -> List[Tensor.Backend]
-  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, CUDA, Tensor.Backend.Xla(Tensor.xla_device())]
+  all = [Conform.REF, CPU, VULKAN, CUDA, Tensor.Backend.Xla(Tensor.xla_device())]
   all.select { |b: Tensor.Backend| Tensor.available(b) }
 end
 

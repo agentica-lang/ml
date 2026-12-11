@@ -107,9 +107,7 @@ def test_concat_of_three_is_the_fold_of_pairs() -> Result[Void]
   ok()
 end
 
-def test_the_torch_side_of_the_shape_laws_is_compared_or_absent() -> Result[Void]
-  Support.torch_is_compared_or_absent()
-end
+def test_the_torch_side_of_the_shape_laws_is_compared_or_absent() -> Result[Void] = Support.compared_or_absent()
 
 ## `from_list` then `to_list` gives the values back, as the dtype, in a rank-1
 ## tensor, whatever the backend. Subnormals, `-0.0`, NaN and infinity are not

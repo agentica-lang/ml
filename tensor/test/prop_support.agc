@@ -9,7 +9,7 @@
 ## wrong answer, not rounding. A tensor is a `Spec` (shape plus row-major data),
 ## which JSON encodes, so `Prop` can print the shrunk counterexample.
 
-import Conform from "torch_support"
+import Conform from "conform"
 import Tensor from "../src/tensor"
 
 ## Cases a property runs on its backend; kept low so the whole suite stays in
@@ -22,14 +22,10 @@ struct Spec
   data: List[Float]
 end
 
-## The backends a comparison runs on: always the reference, and libtorch when
-## the native module is loaded. Where it is not, a test of the torch side
-## asserts that absence through `Conform.absent()`.
-def backends() -> List[Tensor.Backend]
-  return [Conform.REF, Conform.TORCH] if Conform.available()
-
-  [Conform.REF]
-end
+## The backends a comparison runs on: the reference alone. The compiled backends
+## (ggml, XLA) do not run ops eagerly, so these laws exercise the reference and
+## the naive loops; the compiled backends have their own suites.
+def backends() -> List[Tensor.Backend] = [Conform.REF]
 
 ## `data` repeated up to `count` values: the generated list sets the pattern,
 ## the shape sets the size.
@@ -82,13 +78,8 @@ def near?(a: Float, b: Float, rel: Float, floor: Float = Conform.ABS) -> Bool
   gap <= floor or gap <= rel * (a.abs + b.abs)
 end
 
-## What a test of the torch side proves: libtorch is among `backends()` where it
-## is built, and where it is not, its absence (`Conform.absent()`).
-def torch_is_compared_or_absent() -> Result[Void]
-  return Conform.absent() if !Conform.available()
-
-  Test.eq(backends(), [Conform.REF, Conform.TORCH])
-end
+## What a test of the comparison side proves: these laws run on the reference alone.
+def compared_or_absent() -> Result[Void] = Test.eq(backends(), [Conform.REF])
 
 ## `t` has `shape` and holds `want`, each value `near?` it. A plain `error` (never
 ## `Test.eq`), so `Prop.check` can shrink the input that caused it.

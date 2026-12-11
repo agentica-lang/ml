@@ -95,9 +95,6 @@ end
 
 def backends() -> Result[List[Tensor.Backend]]
   out = [Tensor.Backend.Reference]
-  if Tensor.available(Tensor.Backend.Torch(CPU))
-    out = out.push(Tensor.Backend.Torch(CPU))
-  end
 
   if Tensor.available(Tensor.Backend.Xla(CPU))
     out = out.push(Tensor.Backend.Xla(CPU))

@@ -151,14 +151,12 @@ def make(shape: List[Int], dtype: Types.Dtype, values: List[Float]) -> Types.Ten
   )
 end
 
-## The row-major values behind `t`. A `Native` handle is not this backend's to
+## The row-major values behind `t`. A ggml or XLA handle is not this backend's to
 ## read: the public wrappers only dispatch `Reference` tensors here, and the
 ## arm answers `error` rather than pretending an empty tensor.
 def data_of(t: Types.Tensor) -> Result[List[Float]]
   case t.handle
     Types.Handle.Plain(d) -> ok(d.values)
-    Types.Handle.Native(_) ->
-      error("the reference backend cannot read a native handle (#{Types.backend_name(t.backend)})")
     Types.Handle.Traced(_) -> error("a traced tensor has no values: run it with Trace.eval")
     Types.Handle.Ggml(_) -> error("the reference backend cannot read a ggml handle (#{Types.backend_name(t.backend)})")
     Types.Handle.Xla(_) -> error("the reference backend cannot read an XLA buffer (#{Types.backend_name(t.backend)})")

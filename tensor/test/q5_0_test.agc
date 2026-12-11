@@ -3,7 +3,7 @@
 ## and `rows_from_file` reads only the requested rows (`ids` out of order and repeated) while refusing out-of-range
 ## ids, wrong `row_bytes` and short files.
 
-import Conform from "torch_support"
+import Conform from "conform"
 import Files from "ggml_file_support"
 import Tensor from "../src/tensor"
 
@@ -24,7 +24,7 @@ private
 def golden() -> Result[Golden] = JSON.decode(try File.read_text("test/fixtures/q5_0.json"), Golden)
 
 def backends() -> List[Tensor.Backend]
-  all = [Conform.REF, Conform.TORCH, CPU, VULKAN, CUDA, Tensor.Backend.Xla(Tensor.xla_device())]
+  all = [Conform.REF, CPU, VULKAN, CUDA, Tensor.Backend.Xla(Tensor.xla_device())]
   all.select { |b: Tensor.Backend| Tensor.available(b) }
 end
 

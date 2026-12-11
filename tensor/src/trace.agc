@@ -504,12 +504,11 @@ end
 
 private
 
-## Packed weights are inference-only. Torch still supports gradients for its ordinary F16 tensors.
+## Packed weights are inference-only.
 def not_half_weight(t: Types.Tensor, what: String) -> Result[Bool]
   case t.backend
     Types.Backend.Ggml(_) -> half_weight_error(t, what)
     Types.Backend.Xla(_) -> half_weight_error(t, what)
-    Types.Backend.Torch(_) if t.dtype == Types.Dtype.BF16 -> half_weight_error(t, what)
     _ -> ok(true)
   end
 end

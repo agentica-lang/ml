@@ -168,14 +168,9 @@ def close(got: List[Float], want: List[Float], tolerance: Float, what: String) -
   ok()
 end
 
-## The backends this machine has: the reference, libtorch and ggml when they are built.
+## The backends this machine has: the reference and ggml when it is built.
 def backends() -> Result[List[Run]]
   runs = [Run(backend: Tensor.Backend.Reference, dtype: Tensor.Dtype.F64, tolerance: 0.000000001, eager: true)]
-  torch = Tensor.Backend.Torch(Tensor.Device.Cpu)
-  if Tensor.available(torch)
-    runs = runs.push(Run(backend: torch, dtype: Tensor.Dtype.F32, tolerance: 0.0001, eager: true))
-  end
-
   if try Support.ggml_present()
     for device in [Tensor.Device.Cpu, Tensor.Device.Vulkan(0), Tensor.Device.Cuda(0)]
       b = Tensor.Backend.Ggml(device)
