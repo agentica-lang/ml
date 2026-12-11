@@ -208,7 +208,7 @@ falling back to `token_embd.weight`), and llama.cpp loads the F16 file.
 Measured on the machine of `benchmarks/README.md` (Ryzen 5 3550H), F32 weights:
 
 - `open` reads the header only.
-- A float tensor on libtorch or ggml costs one `pread` and one copy into the
+- A float tensor on ggml costs one `pread` and one copy into the
   tensor's memory, and no Agentica value. Whisper tiny (151 MB) loads in
   0.3-0.45 s and the process peaks at about 0.5 GB while it loads.
   Whisper medium (3 GB of F32) loads in about 8 s on the CPU and 24 s on

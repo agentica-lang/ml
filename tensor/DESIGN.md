@@ -15,21 +15,22 @@ without them, see §1).
 ## 1. Goals and scope
 
 - **Training and inference.** `tensor/` and `nn/` (forward) run over
-  `reference` (the pure Agentica oracle), libtorch (eager), and ggml and XLA
-  (compiled traces, §7); `train/` (losses, SGD/Adam, a training loop) and the
+  `reference` (the pure Agentica oracle, eager) and ggml and XLA (compiled
+  traces, §7); `train/` (losses, SGD/Adam, a training loop) and the
   traced `grad`/`value_and_grad` it needs sit on the same primitives (§10).
 - Every backend is **forward-only**. `grad` lives in Agentica over a traced
   graph (ml#1 key decision, as Nx does), so per-backend autograd is out.
 - The backend interface is small, and one shared conformance suite checks
   every backend against the reference (§11).
 - **`tensor/` declares the native module of every backend it dispatches to**
-  (`torch`, `ggml` and `xla`). A `Tensor` carries the backend's
+  (`ggml` and `xla`). A `Tensor` carries the backend's
   handle, and a native handle is a
   `resource`: resources are nominal to the `extern module` block that declares
   them and cannot cross into another module, so `Handle` (§2) can only name a
-  handle type declared in this package, and the `Torch` arm of §7 can only
-  call a module declared here. The module is `optional` in `agentica.toml`, so
-  a machine without libtorch still checks, formats and tests with the arm
+  handle type declared in this package, and the `Ggml` and `Xla` arms of §7
+  can only call modules declared here. The modules are `optional` in
+  `agentica.toml`, so a machine without ggml or XLA still checks, formats and
+  tests with the arm
   answering `error("backend not available")`; `Tensor.available/1` answers the
   same question before a call does. The cost is that `tensor/` ships the thin
   layer of each backend and its build table.
@@ -47,32 +48,28 @@ Dtype   = F32 | F16 | BF16 | F64 | I8 | I16 | I32 | I64 | U8 | Bool | Q8_0 | Q4_
 Device  = Cpu | Vulkan(Int) | Neuron(Int) | Cuda(Int)          # enum; Vulkan(i)/Cuda(i): ggml's device i (Cuda also XLA's, §7)
 Shape   = List[Int]                                            # static ints, row-major C-order
 Values  = Float(Float) | Int(Int) | Bool(Bool)                 # enum, dtype-tagged
-Backend = Reference | Torch(Device) | Trace | Ggml(Device) | Xla(Device)   # enum, see §7, §10
-Handle  = Native(TensorHandle) | Plain(Data) | Traced(Node)
-        | Ggml(ggml TensorHandle) | Xla(Buffer)                # enum, see §2, §8, §10
+Backend = Reference | Trace | Ggml(Device) | Xla(Device)              # enum, see §7, §10
+Handle  = Plain(Data) | Traced(Node) | Ggml(ggml TensorHandle) | Xla(Buffer)   # enum, see §2, §8, §10
 Tensor  = { shape: Shape, dtype: Dtype, backend: Backend, handle: Handle }
 ```
 
 - `Device` names where a backend computes: `Cpu`, `Vulkan(i)`, the Vulkan
   device `i` in ggml's numbering, `Neuron(i)`, an AWS NeuronCore, or `Cuda(i)`,
   an NVIDIA GPU.
-  `Backend.Torch(Device)`, `Backend.Ggml(Device)` and every backend function
-  take the device explicitly (§4). `Torch` and `Reference` serve `Cpu` only;
-  `Ggml` serves `Cpu`, `Vulkan` and `Cuda`; `Xla` serves `Cpu` or, under
+  `Backend.Ggml(Device)` and every backend function take the device explicitly
+  (§4). `Reference` serves `Cpu` only; `Ggml` serves `Cpu`, `Vulkan` and
+  `Cuda`; `Xla` serves `Cpu` or, under
   `AGENTICA_ML_NEURON_PLUGIN` or `AGENTICA_ML_CUDA_PLUGIN` (ml#249), every
   `Neuron(i)` or `Cuda(i)` the process sees (§7).
 - `Tensor` values are **immutable**; every op returns a new `Tensor`.
   A training step returns new parameters.
-- `handle` is `Native(TensorHandle)` on the libtorch backend (a
-  `struct NAME_state *` + thread-safe `NAME_FREE`, C data only, never terms;
-  valid only during the call, never stored), `Ggml(TensorHandle)` on the ggml
-  backend (the resource of `extern module "ggml"` in `src/ggml/native.agc`: a
-  ggml context and the backend buffer of one tensor on its device),
-  `Xla(Buffer)` on XLA (a PJRT buffer, `src/xla/native.agc`), and
-  `Plain(Data)` on `reference`, where `Data` is plain Agentica data. `TensorHandle` is the resource the
-  `extern module "torch"` block of `src/torch/native.agc` declares: a resource is
-  nominal to its block, so the handle type has to be the concrete one and it
-  has to live in this package (§7). A backend that only reads a handle it did
+- `handle` is `Ggml(TensorHandle)` on the ggml backend (the resource of
+  `extern module "ggml"` in `src/ggml/native.agc`: a ggml context and the
+  backend buffer of one tensor on its device), `Xla(Buffer)` on XLA (a PJRT
+  buffer, `src/xla/native.agc`), and `Plain(Data)` on `reference`, where
+  `Data` is plain Agentica data. A resource is nominal to its `extern module`
+  block, so each handle type has to be the concrete one and has to live in
+  this package (§7). A backend that only reads a handle it did
   not make answers `error`, never a stopped task. This follows
   the repo's FFI rules (`extern module` is the only source of signatures;
   native-gen regenerates the header; blocking work is `compute def` on the
@@ -99,11 +96,11 @@ and therefore tested once.
 Creation: `zeros, ones, empty, full, like, arange, scalar_to_tensor`.
 Elementwise: `add, sub, mul, div, neg, exp, log, sqrt, pow, relu, sigmoid,
 tanh, gelu_tanh_approx, eq, lt, where, clamp`.
-Every transcendental here refuses `NaN` and infinite input, except that `exp(-inf)` is `0`
-(a masked score). On libtorch the check is one `aminmax` reduction, and `exp` flushes a denormal result to `0` on purpose:
-an input below -87.33 in `F32` (-708.39 in `F64`) gives `0`, where the reference keeps a denormal and libtorch is 3 to
-10 times slower computing one. A raw `exp` below that edge then feeds `log` a `0` (an error on libtorch, a finite number on the reference), and
-a ratio of two such values is `0 / 0` (an error on `div`).
+Every transcendental here refuses `NaN` and `+inf` input, except that `exp(-inf)` is
+`0` (a masked score) and `exp` of a very negative finite input is a denormal or `0`;
+saturation to `+inf` is a legitimate answer. A raw `exp` below about -87.33 in `F32`
+(-708.39 in `F64`) then feeds `log` a `0` (an error there), and a ratio of two such
+values is `0 / 0` (an error on `div`).
 Reductions: `sum, mean, max, argmax` (each with `axes: Optional[List[Int]]`,
 `keep_dims: Bool`).
 Linear algebra: `matmul, transpose, batch_matmul` (plain `dot` is derived).
@@ -115,8 +112,8 @@ additive (finite or `-inf`; `q`, `k`, `v` and the mask are never `NaN`, and a qu
 every key is `-inf` is an error on every backend), and `causal: true` is the
 wrapper's, which builds the causal mask from `arange` and `lt` (it needs no more
 queries than keys). `rope(x, positions, base, dims, neox, inverse)` is the
-rotary embedding of `x [..., seq, width]`. They are primitives so that ggml and
-libtorch can use their fused kernels, and so that the graph has one node where
+rotary embedding of `x [..., seq, width]`. They are primitives so that ggml can use its fused
+kernels, and so that the graph has one node where
 the per-head loop had a hundred; each has a backward rule over the primitives
 (§10.3).
 Shape: `reshape, squeeze, unsqueeze, slice, concat, stack, broadcast_to,
@@ -212,12 +209,13 @@ Built only from §3.1, in `tensor/` (generic) or `nn/` (model-shaped):
   compositions over §3.1 (no `var`/`rsqrt` primitive is needed).
 - `gelu` is the user-facing name of `gelu_tanh_approx` (§3.1); the `erf` form
   cannot be expressed over §3.1, so `gelu_erf` is an op of its own: the
-  reference sums a series for `erf` (to about 1e-14), libtorch calls
-  `torch::gelu`. `silu` derives from `sigmoid` and `mul`.
+  reference sums a series for `erf` (to about 1e-14); ggml lowers the node to
+  `ggml_gelu_erf` and XLA to its StableHLO emitter (§7). `silu` derives from
+  `sigmoid` and `mul`.
 - `dot(a, b)` as `reshape` + `matmul`; `linear(x, w, b?, out_in)`, `embedding(ids,
   table)` via `matmul`/`gather`. With `out_in`, `w` is `[out, in]` and the
-  product is `x wᵀ`: libtorch's `linear` reads `w` as it is, and the trace
-  records a transpose that ggml's lowering folds into `mul_mat`.
+  product is `x wᵀ`: the trace records a transpose that ggml's lowering folds
+  into `mul_mat`.
 - `multi_head_attention(q, k, v, heads, mask?)` over `[batch, seq, width]`: a
   wrapper over `attention`. The width splits into heads by `reshape` +
   `permute`, and the answer joins back the same way. A mask that is not
@@ -265,8 +263,8 @@ Tensor.backend(t) -> Backend                      # no native call
   list. Appending needs no offset, and it is the one positional write the
   reference can do in Agentica (`File.open(path, "append")`).
 - `from_bytes` is `from_file` for bytes that are in memory (the pixels of an
-  image): libtorch and ggml widen them in C, the reference and XLA decode them
-  in Agentica, and the result is always `F32`. `FloatFormat.U8` (code 4 of
+  image): ggml widens them in C, the reference and XLA decode them in
+  Agentica, and the result is always `F32`. `FloatFormat.U8` (code 4 of
   `float_file.h`) is its own: one byte per value, widened to `0..255`: the
   samples of an image cross into the backend as bytes (a quarter of the size),
   and the backend widens them to an `F32` host buffer and uploads that, so the
@@ -299,17 +297,18 @@ Tensor.backend(t) -> Backend                      # no native call
 - Every fallible op returns `Result`; shape/dtype mismatches are `error`,
   never a halt. Introspection is free (fields, no FFI round-trip).
 - Device is explicit, never a global: dispatch is **by value** (`t.backend`),
-  not by global config, so `reference` (oracle) and `torch` can check each
-  other in the same process. A backend value carries its device
-  (`Backend.Torch(Device.Cpu)`);
+  not by global config, so `reference` (oracle) and ggml can check each other
+  in the same process. A backend value carries its device
+  (`Backend.Ggml(Device.Cpu)`);
   `Backend.Reference` has none. Batch lives in the shape, not in a global
   either. The process-wide settings are `Tensor.vulkan_fp16` (on by default),
   because ggml fixes it per process, and `AGENTICA_ML_NEURON_PLUGIN`/`AGENTICA_ML_CUDA_PLUGIN`, because
   XLA loads one PJRT plugin per process and that plugin decides its device
   (§7).
-- Backend-module functions take the device as an explicit first argument
-  (`Torch.matmul(device, a, b)`): dispatch unpacks it from the backend value
-  (§7) and the tensor keeps no second copy of it.
+- Backend-module creation functions take the device as an explicit first
+  argument (`Ggml.filled(device, shape, dtype, 0.0, "zeros")`): dispatch
+  unpacks it from the backend value (§7) and the tensor keeps no second copy
+  of it.
 
 ## 5. Requirements the API must satisfy (consumer checklist)
 
@@ -354,45 +353,40 @@ set:
 ```text
 r: Result[Tensor] = case a.backend
   Backend.Reference -> Reference.matmul(a, b)              # src/reference.agc
-  Backend.Torch(device) -> Torch.matmul(device, a, b)      # src/torch.agc
   Backend.Trace -> ok(Graph.record(Op.Matmul, [a, b], shape, a.dtype))   # §10
   Backend.Ggml(_) -> Ggml.compiled_only("matmul")          # src/ggml.agc
   Backend.Xla(_) -> Xla.compiled_only("matmul")            # src/xla.agc
 end
 ```
 
-- The `case` is checked and exhaustive over all five variants, which is the
-  property this shape buys: two compute backends (`Reference`, `Torch`), the
+- The `case` is checked and exhaustive over all four variants, which is the
+  property this shape buys: one eager compute backend (`Reference`), the
   `Trace` recorder (it records a node instead of computing, §10.1), and the
   compiled-only `Ggml` and `Xla`.
-- The `Torch` arm calls `src/torch.agc`, which calls the `compute
-  def`s of `extern module "torch"` (`src/torch/native.agc`). Both files live in this
-  package, and they have to: the arm needs the module's signatures, and the
-  arm's *argument* is a `Tensor` whose `Handle.Native` names the module's
-  resource type, which is nominal to that block. The alternatives are ruled
-  out by that same property — a table of `Fn` values injected by a backend
-  package still has to name the handle type in its signature, and a third
-  package owning the dispatch still has to carry both backends' handles in one
-  type. An untyped handle (an `Int` into a registry) would break §8, where
-  ownership, arena closing and `RUNTIME-NATIVE-CLOSED` all key on the resource
-  value. A handle that stays nominal is why the module stays here (§1).
-- The module is `optional = true` and built from `native/torch.c` on first
-  use, with libtorch found by the environment (`tools/build-torch.sh`). Where
-  it is not built, `Backend.Torch(device)` answers
-  `error("backend not available")` and
-  `Tensor.available(Backend.Torch(device))` is `false`, so a caller can choose a
-  backend without catching that error.
+- The `Ggml` and `Xla` arms call modules declared in this package
+  (`src/ggml/native.agc`, `src/xla/native.agc`), and they have to: the arm's
+  *argument* is a `Tensor` whose handle names the module's resource type,
+  which is nominal to that block. The alternatives are ruled out by that same
+  property — a table of `Fn` values injected by a backend package still has
+  to name the handle type in its signature, and a third package owning the
+  dispatch still has to carry both backends' handles in one type. An untyped
+  handle (an `Int` into a registry) would break §8, where ownership, arena
+  closing and `RUNTIME-NATIVE-CLOSED` all key on the resource value. A handle
+  that stays nominal is why the modules stay here (§1).
+- Both modules are `optional = true` in `agentica.toml` and built on first
+  use (`tools/build-engine.sh`, `tools/build-xla.sh`). Where one is not
+  built, `Tensor.available(backend)` is `false` and its dispatch arm answers
+  `error("backend not available")`, so a caller can choose a backend without
+  catching that error.
 - Why this shape: Agentica is static and already checks before running
   (no `defn` macros as in `Nx.Defn`); an enum + `case` keeps dispatch
-  visible to the checker and lets `reference` and `torch` coexist by value
-  in one process for oracle comparison. The considered alternative — a
+  visible to the checker and lets `reference` and the compiled backends
+  coexist by value in one process for oracle comparison. The considered alternative — a
   struct of functions per backend (object-style interface) — cannot carry a
   native handle across the package boundary while a resource is nominal to its
   block (§1).
-- The libtorch backend is one `extern module` with a thin C layer (C++ as
-  `tch-rs` does), declared as `[native.torch]`. Heavy third parties (ML
-  engines, models) enter only as pinned git submodules under `third_party/`,
-  never vendored.
+- Heavy third parties (ML engines, models) enter only as pinned git
+  submodules under `third_party/`, never vendored.
 - **`Ggml` has no eager ops.** A Vulkan dispatch costs about 2 ms, so ggml is
   fast only when a whole computation is one compiled graph
   ([the ggml-graph spike](https://github.com/agentica-lang/ml/blob/bb056e75b3004706cffb7c851fa94b5e8a3b9253/spike/ggml-graph/README.md)). Its arms create tensors (`zeros`, `ones`,
@@ -849,24 +843,19 @@ Usage for tensors:
 
 - Intermediates die at a known point instead of waiting for the GC (a 1 GB
   native tensor looks like any other `resource` to the GC; a step makes
-  thousands of them). Each op of `src/torch.agc` opens an arena of its own and
-  returns the tensor it made as the block's value, so the arena keeps that
-  tensor. The libtorch ops are `AN_FRESH` (Agentica 0.37.0, `native/torch.c`):
-  a handle owns its `torch::Tensor`, and a view holds its base by libtorch's
-  refcount, never through another handle's state, so the arena keeps the
-  result alone and the intermediates it came from still close. A caller that
-  runs a step nests those calls in one arena of its own, and can return a
-  tensor out of it (`test/torch_lifetime_test.agc`). `Handle.Ggml` is not
-  fresh: a traced node refers to its arguments.
-- `Trace.evaluate` on a backend that computes opens an arena per node and closes a value after its last reader (the
-  inputs, the outputs, the constants and the answers of `stop_grad` and `to_device` stay), so a run holds the live
-  edge of its graph, not every node: MiniLM on libtorch, one `Trace.eval` of 16 sentences of 64 tokens leaves nothing
-  behind, where it kept 660 MB per call. The Adam step of a computing backend (`adam_eager`) is one native pass on libtorch for an `F32` weight
-  (`Torch.adam_step`: the three outputs stacked in one allocation, rounded as the composition does, within 1e-6 of it;
-  the weight, first moment and second moment it returns are views that share that one 3x allocation, which is freed
-  with the last of them). Any other dtype, and every other backend, runs the composition one statement at a time in an
-  arena of its own, so the word table of MiniLM does not hold nine coefficients at once.
-  `Torch.memory` reads the bytes of the live libtorch storages for `test/torch_memory_test.agc`.
+  thousands of them). A caller that runs a step opens one arena of its own
+  around the calls and returns the tensors it keeps as the block's value, so
+  the arena keeps those and closes the rest (`test/ggml_memory_test.agc`,
+  `test/xla_memory_test.agc`). `Handle.Ggml` is not fresh: a traced node
+  refers to its arguments.
+- `Trace.evaluate` on a backend that computes (`Reference`) opens an arena
+  per node and closes a value after its last reader (the inputs, the outputs,
+  the constants and the answers of `stop_grad` and `to_device` stay), so a
+  run holds the live edge of its graph, not every node. The Adam step of a
+  computing backend (`adam_eager`) runs `adam_composed` one statement at a
+  time (`adam_staged`), each in an arena of its own, so a step holds a few
+  tensors at once, not one per node: the word table of MiniLM does not hold
+  nine coefficients at once.
 - Only the returned `Tensor`(s) leave the arena; views keep their buffers
   through the rule above, so there is no explicit `keep` call.
 - `Handle.Ggml` follows the same rules: each creation call of `src/ggml.agc`
@@ -993,8 +982,8 @@ The price:
   comparisons and index ops cut it, and so does the condition of `where`.
   `relu`'s derivative at `0` is `0`.
 - `evaluate` runs a graph on the inputs' backend, computing each node once; a
-  lifted constant must live on that backend. A backend that computes op by op
-  (`Reference`, `Torch`) runs it through the public `Tensor.*` calls. A backend
+  lifted constant must live on that backend. The backend that computes op by op
+  (`Reference`) runs it through the public `Tensor.*` calls. A backend
   that compiles (`Ggml`, `Xla`) runs the whole graph as one program of its own
   and does not go through `Tensor.*` (§7), so it supports the ops its lowering knows and
   answers an error naming any other. `value_and_grad` evaluates the output and
@@ -1005,9 +994,9 @@ The price:
 - The rules are the `vjp` of `trace/grad_rules.agc`, one arm per op. `copy`, `contiguous`
   and `to_device` to `Cpu` are the identity (every backend that computes is on
   `Cpu`; a move across devices answers an error). Each rule is tested against
-  a central difference of the traced function on the reference backend. On
-  libtorch, the forward ops of a 2-layer MLP's gradient graph are run and
-  compared with the reference.
+  a central difference of the traced function on the reference backend, and
+  the forward ops of a 2-layer MLP's gradient graph are run on ggml and
+  compared with the reference (`test/trace_test.agc`).
 - A parity suite runs every op of §3.1 traced (`Trace.eval`) and eagerly over
   good and bad inputs: both fail, or both give the same shape, dtype and
   values, and the shape and dtype a trace records are the eager ones.
@@ -1042,7 +1031,7 @@ The price:
   weight (a padding of the kernel or more is an error). `avg_pool2d` is that
   convolution on every plane with a kernel of `1 / kernel^2`. `max_pool2d`
   sends `ct` to the first position of a window that holds the maximum, in
-  row-major order as libtorch does (not the even split of `max`), by taking
+  row-major order (the first maximum, not the even split of `max`), by taking
   each of the `kernel * kernel` offsets of the windows in turn. The weight
   gradient puts the batch in the channel axis of a convolution, which ggml's
   CPU kernel (a 16 MiB buffer, so `(KW * KH * C_in + C_out) * 4` bytes must fit,
