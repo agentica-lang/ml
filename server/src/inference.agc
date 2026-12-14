@@ -1,6 +1,6 @@
 ## The narrow outbound inference boundary of the `server` package: the vocabulary the HTTP adapter (`api`)
 ## uses to talk to the model side without naming it. `api` never imports the scheduler, the chat template or the
-## tokenizer; the Qwen3 adapter (`qwen3_inference`) builds an `Inference` from them, and `server` wires it in.
+## tokenizer; the model adapter (`inference/qwen3`) builds an `Inference` from them, and `server` wires it in.
 ##
 ## The shape of the boundary keeps the contract:
 ##
@@ -70,7 +70,8 @@ end
 ## replica took it, with the last refusal as its reason. `snapshots` is each replica's status as JSON, in order.
 struct Inference
   model_name: String
-  model_type: String
+  ## The name of the chat template of the model's family (`Family.profile`).
+  template: String
   max_positions: Int
   default_max_tokens: Int
   max_max_tokens: Int

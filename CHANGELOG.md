@@ -4,6 +4,10 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### server
+
+- **Breaking:** the chat decisions of each model family are one table, `Family.profile` (`src/inference/family.agc`): the `Chat.apply` template, the stop words and the turn end, chosen by the pure `Family.family_of(model_type, architecture)`, which maps the three names of Qwen4 (`qwen4_moe`, `qwen4_moe_text` and the GGUF architecture `qwen4exp`) to one family with the `qwen4_moe` template; any other name is an error. `Qwen3Inference.from_servers` and `stop_ids` take a `Family.Family` instead of a `model_type` string, and `Inference.model_type` becomes `Inference.template`. Qwen3 is unchanged; Qwen4 is not served yet. The `previous_response_id` refusal and the help text no longer name Qwen3 (ml#741).
+
 ### transformers
 
 - **Breaking:** `Generate.Generator` is `KvDecoder.Core[Qwen3.Qwen3]`, as the `Generator` of every other model, and `Generate.open` builds its `Stepper` once instead of each call of a wrapper (`core(g)` rebuilt it, the `half_weights?` scan of the blocks included). The struct `Generator(model, plans, usable, whole, switches, kv)` is gone, so `Generator(...)` is no longer written by hand (take `Generate.open`) and the `kv` field is `g.stepper.kv`; `model`, `plans`, `usable`, `whole` and `switches` keep their names. Read the device of a generator from `g.stepper.backend` and the longest sequence it takes from `g.stepper.limit` instead of `g.model.device` and `g.model.config.max_position_embeddings`; `Generate.core(g)` stays and returns `g`. The `kv_f32` switch (`AGENTICA_ML_KV_F32`) is read when the generator opens: a copy with other `switches` no longer changes the cache dtype (ml#741).

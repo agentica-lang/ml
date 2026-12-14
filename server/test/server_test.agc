@@ -9,6 +9,7 @@
 ## gone scheduler leaves a client is still real Bond and real HTTP.
 
 import Api from "../src/api"
+import Family from "../src/inference/family"
 import Qwen3Inference from "../src/inference/qwen3"
 import CompileCache from "../src/compile_cache"
 import CompletionStream from "../src/completion/stream"
@@ -618,7 +619,7 @@ end
 def test_stop_ids_names_the_end_tokens() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-    try Test.eq(Qwen3Inference.stop_ids(tok), [257, 258])
+    try Test.eq(Qwen3Inference.stop_ids(tok, Family.Family.Qwen3), [257, 258])
     ok()
   end
 end
@@ -994,7 +995,7 @@ def with_scripted(dir: String, serving: Serving.Server, body: Fn[Live, Result[Vo
     [serving],
     tok,
     "chat-test",
-    "qwen3",
+    Family.Family.Qwen3,
     64,
     Api.DEFAULT_MAX_TOKENS,
     Api.MAX_MAX_TOKENS,
@@ -1122,7 +1123,7 @@ def with_stop_server(dir: String, stop: List[Int], body: Fn[Live, Result[Void]])
     [serving],
     tok,
     "chat-test",
-    model.config.model_type,
+    try Family.family_of(model.config.model_type, ""),
     model.config.max_position_embeddings,
     Api.DEFAULT_MAX_TOKENS,
     Api.MAX_MAX_TOKENS,
@@ -1460,7 +1461,7 @@ end
 
 def standalone(dir: String, content: String, max_new: Int) -> Result[String]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  stops = Qwen3Inference.stop_ids(tok)
+  stops = Qwen3Inference.stop_ids(tok, Family.Family.Qwen3)
   m = try Qwen3.open("#{dir}/chat", Tensor.Backend.Reference)
   g = try Generate.open(m)
   ids = try Generate.generate(g, try prompt_ids(dir, content), max_new, stops)

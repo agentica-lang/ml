@@ -1,7 +1,7 @@
 ## The OpenAI-shaped chat API of the `server` package (ml#90): `GET /health` and `POST /v1/chat/completions` over the
-## inference boundary (`Inference`, built by the Qwen3 adapter over the transformers scheduler, the Qwen3 chat template
-## and the byte-level BPE tokenizer), and `POST /v1/responses` (ml#422) that keeps each response's tokens. Both answer
-## one JSON body, or an event stream with `stream: true`. A request names how to draw (`temperature`, `top_p`, `top_k`,
+## inference boundary (`Inference`, built by the model adapter over the transformers scheduler, the chat template of
+## the model family and the byte-level BPE tokenizer), and `POST /v1/responses` (ml#422) that keeps each response's
+## tokens. Both answer one JSON body, or an event stream with `stream: true`. A request names how to draw (`temperature`, `top_p`, `top_k`,
 ## `seed`) and, on the chat route, `stop` strings (ml#636); with none of them the answer is greedy. A value out of its
 ## range, or a field this server cannot honour, is a bounded 400 that names it, and a queue with no room is a 503,
 ## never a wait. `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636) are a second adapter over the same
@@ -260,7 +260,7 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 # `POST /v1/responses`: the checks of `chat`, then the prompt, new or after the stored tokens of
-# `previous_response_id` (only in the same client scope, and only for the ChatML template of qwen3/qwen3_moe).
+# `previous_response_id` (only in the same client scope, and only for a family whose template names a turn end).
 def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   body = try Bond.json_body(conn, ResponsesRequest.codec)
   parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
@@ -297,7 +297,8 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     some(id) ->
       if api.inference.turn_end.empty?
         return Bond.bad_request(
-          "previous_response_id needs the qwen3 template, the model is #{api.inference.model_type}",
+          "previous_response_id needs a template that continues a stored answer, the model's is " +
+          api.inference.template,
         )
       end
 

@@ -5,6 +5,7 @@
 ## stepping. Run from `server/`.
 
 import Inference from "../src/inference"
+import Family from "../src/inference/family"
 import Qwen3Inference from "../src/inference/qwen3"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Chat from "pkg/transformers/chat"
@@ -31,7 +32,7 @@ end
 def test_adapter_matches_the_concrete_pieces() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-    inference = Qwen3Inference.from_servers([], tok, "chat-test", "qwen3", 64, 128, 512)
+    inference = Qwen3Inference.from_servers([], tok, "chat-test", Family.Family.Qwen3, 64, 128, 512)
     turns = [Inference.Turn(role: "user", content: "hi")]
     want_text = try Chat.apply("qwen3", [Chat.Message(role: "user", content: "hi")])
     try Test.eq(try inference.apply.call(turns, []), want_text)
@@ -48,7 +49,7 @@ def test_adapter_matches_the_concrete_pieces() -> Result[Void]
     try Test.assert(special != "" and special.include?("special token"), "no refusal for #{marked}")
     try Test.eq(inference.not_warmed, Stepping.NOT_WARMED)
     try Test.eq(inference.model_name, "chat-test")
-    try Test.eq(inference.model_type, "qwen3")
+    try Test.eq(inference.template, "qwen3")
     try Test.eq(inference.max_positions, 64)
     ok()
   end
@@ -67,7 +68,7 @@ end
 
 def heard(tok: Bpe.ByteLevelBpe, sent: Serving.Cause, want: Inference.Cause) -> Result[Void]
   failing = script_server(Script.Tokens([], some(Serving.Event.Failed(sent, "any text"))))
-  inference = Qwen3Inference.from_servers([failing], tok, "chat-test", "qwen3", 64, 128, 512)
+  inference = Qwen3Inference.from_servers([failing], tok, "chat-test", Family.Family.Qwen3, 64, 128, 512)
   reply = Inference.open_reply(1)
   try inference.submit.call([104], 1, none, reply)
   try Test.eq(try Inference.recv(reply, FAKE_MS), Inference.Event.Failed(want, "any text"))
@@ -75,16 +76,16 @@ def heard(tok: Bpe.ByteLevelBpe, sent: Serving.Cause, want: Inference.Cause) -> 
   close_script(failing)
 end
 
-## The adapter names the text that closes a turn for the qwen3 template only: the other models cannot continue a stored
-## answer, and the route says so.
-def test_the_turn_end_is_the_qwen3_templates() -> Result[Void]
+## The adapter names the text that closes a turn from the family's table: the models of a template that cannot continue
+## a stored answer have none, and the route says so.
+def test_the_turn_end_is_the_familys() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-    for model_type in ["qwen3", "qwen3_moe"]
-      try Test.eq(Qwen3Inference.from_servers([], tok, "chat-test", model_type, 64, 128, 512).turn_end, "<|im_end|>\n")
+    for family in [Family.Family.Qwen3, Family.Family.Qwen4]
+      try Test.eq(Qwen3Inference.from_servers([], tok, "chat-test", family, 64, 128, 512).turn_end, "<|im_end|>\n")
     end
 
-    try Test.eq(Qwen3Inference.from_servers([], tok, "chat-test", "llama", 64, 128, 512).turn_end, "")
+    try Test.eq(Qwen3Inference.from_servers([], tok, "chat-test", Family.Family.Llama, 64, 128, 512).turn_end, "")
     ok()
   end
 end
@@ -94,7 +95,7 @@ end
 def test_an_empty_pool_refuses_and_snapshots_empty() -> Result[Void]
   with_chat do |dir|
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-    inference = Qwen3Inference.from_servers([], tok, "chat-test", "qwen3", 64, 128, 512)
+    inference = Qwen3Inference.from_servers([], tok, "chat-test", Family.Family.Qwen3, 64, 128, 512)
     refused = inference.submit.call([104], 1, none, Inference.open_reply(1))
     try Test.eq(refused.message, "serving: no replica")
     try Test.eq(try inference.snapshots.call(), [])
@@ -117,7 +118,7 @@ def test_a_closed_queue_falls_over_to_the_next_replica() -> Result[Void]
     # at once, which is what falls over to the next replica.
     try close_script(stopped)
     working = script_server(Script.Tokens([104, 105], none))
-    inference = Qwen3Inference.from_servers([stopped, working], tok, "chat-test", "qwen3", 64, 128, 512)
+    inference = Qwen3Inference.from_servers([stopped, working], tok, "chat-test", Family.Family.Qwen3, 64, 128, 512)
 
     for _ in 0...2
       reply = Inference.open_reply(2)
@@ -145,7 +146,7 @@ def test_events_translate_one_for_one() -> Result[Void]
       Script.Tokens([104], some(Serving.Event.Failed(Serving.Cause.Other, "qwen3: the step failed"))),
     )
 
-    inference = Qwen3Inference.from_servers([failing], tok, "chat-test", "qwen3", 64, 128, 512)
+    inference = Qwen3Inference.from_servers([failing], tok, "chat-test", Family.Family.Qwen3, 64, 128, 512)
 
     reply = Inference.open_reply(2)
     try inference.submit.call([104], 2, none, reply)
@@ -170,7 +171,7 @@ def test_a_failure_after_a_take_never_retries() -> Result[Void]
     )
 
     working = script_server(Script.Tokens([104, 105], none))
-    inference = Qwen3Inference.from_servers([failing, working], tok, "chat-test", "qwen3", 64, 128, 512)
+    inference = Qwen3Inference.from_servers([failing, working], tok, "chat-test", Family.Family.Qwen3, 64, 128, 512)
 
     failed = 0
     for _ in 0...2
@@ -205,7 +206,7 @@ def test_snapshots_come_back_in_replica_order() -> Result[Void]
     tok = try Bpe.open("#{dir}/chat/tokenizer.json")
     first = script_server(Script.Tokens([104], none))
     second = script_server(Script.Tokens([104], none))
-    inference = Qwen3Inference.from_servers([first, second], tok, "chat-test", "qwen3", 64, 128, 512)
+    inference = Qwen3Inference.from_servers([first, second], tok, "chat-test", Family.Family.Qwen3, 64, 128, 512)
     each = try inference.snapshots.call()
     try Test.eq(each.size, 2)
     for snapshot in each

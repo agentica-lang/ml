@@ -5,9 +5,10 @@
 ## request answering on its reply, and only an immediate refusal falling over to the next (a `Failed` after a take is
 ## the stream's error event, never a retry). Status comes back as JSON snapshots in replica order, for the metrics sum.
 ##
-## The stop words of a chat answer are the added tokens of the tokenizer: the end of the assistant's turn, and the end
-## of the text. Absent tokens are absent stops.
+## The stop words of a chat answer are the added tokens of the tokenizer that the family names (`Family.profile`).
+## Absent tokens are absent stops.
 
+import Family from "family"
 import Inference from "../inference"
 import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
@@ -15,17 +16,12 @@ import Stepping from "pkg/transformers/decode/stepping"
 import Chat from "pkg/transformers/chat"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 
-## The text that closes the assistant turn of a stored response, for the models of the qwen3 template.
-TURN_END = "<|im_end|>\n"
-
-## The stop words of a chat answer, as added tokens of the tokenizer.
-STOP_WORDS = ["<|im_end|>", "<|endoftext|>"]
-
-## The stop ids of `tok`: the added tokens whose content ends an answer.
-def stop_ids(tok: Bpe.ByteLevelBpe) -> List[Int]
+## The stop ids of `tok`: the added tokens whose content is a stop word of `family`.
+def stop_ids(tok: Bpe.ByteLevelBpe, family: Family.Family) -> List[Int]
+  words = Family.profile(family).stops
   ids: List[Int] = []
   for a in tok.added
-    if STOP_WORDS.include?(a.content)
+    if words.include?(a.content)
       ids = ids.push(a.id)
     end
   end
@@ -40,28 +36,24 @@ def from_servers(
   servers: List[Serving.Server],
   tok: Bpe.ByteLevelBpe,
   model_name: String,
-  model_type: String,
+  family: Family.Family,
   max_positions: Int,
   default_max_tokens: Int,
   max_max_tokens: Int,
   stop: Optional[List[Int]] = none,
 ) -> Inference.Inference
-  ends = stop.unwrap_or(stop_ids(tok))
+  decisions = Family.profile(family)
+  ends = stop.unwrap_or(stop_ids(tok, family))
   not_warmed = Stepping.NOT_WARMED
-  turn_end = ""
-  if model_type == "qwen3" or model_type == "qwen3_moe"
-    turn_end = TURN_END
-  end
-
   placed: ATS[String, Int] = ATS.new()
   Inference.Inference(
     model_name: model_name,
-    model_type: model_type,
+    template: decisions.template,
     max_positions: max_positions,
     default_max_tokens: default_max_tokens,
     max_max_tokens: max_max_tokens,
     not_warmed: not_warmed,
-    turn_end: turn_end,
+    turn_end: decisions.turn_end,
     apply: ->(turns: List[Inference.Turn], tools: List[Inference.Tool]) {
       messages = turns.map do |t|
         Chat.Message(
@@ -71,7 +63,7 @@ def from_servers(
         )
       end
 
-      Chat.apply(model_type, messages, true, none, tools)
+      Chat.apply(decisions.template, messages, true, none, tools)
     },
     encode: ->(text: String) { Bpe.encode(tok, text) },
     decode: ->(ids: List[Int]) { Bpe.decode(tok, ids) },

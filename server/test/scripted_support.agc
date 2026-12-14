@@ -3,6 +3,7 @@
 ## test runs the real routes over Bond and HTTP with no model step. `with_scripted` serves it with the tokenizer of the
 ## chat fixture of `chat_peer.py`. Not a test file itself.
 
+import Family from "../src/inference/family"
 import Qwen3Inference from "../src/inference/qwen3"
 import Api from "../src/api"
 import Bond from "pkg/bond/bond"
@@ -41,7 +42,7 @@ def with_scripted(
   positions: Int = 64,
 ) -> Result[Void]
   tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", "qwen3", positions, 128, cap)
+  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", Family.Family.Qwen3, positions, 128, cap)
   server = try Bond.start(
     Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key, warmed_tokens: warmed)),
     "127.0.0.1",
