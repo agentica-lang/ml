@@ -1,16 +1,18 @@
 ## The relay of a streamed answer: the task that turns the events of one answer into server-sent events, and the writers
-## of each wire's events (`chat.completion.chunk`, the Responses events, the Anthropic events). `Pump` is what the task
-## owns, `pump_after` seeds it with the first event that the route already consumed, and `pump_events` is the task body.
+## of each wire's events (`chat.completion.chunk`, the Responses events, the Anthropic events), the reasoning of the
+## reply (`Reasoning`) going out before its answer in each. `Pump` is what the task owns, `pump_after` seeds it with
+## the first event that the route already consumed, and `pump_events` is the task body.
 ## Every send waits `EVENT_SEND_TIMEOUT_MS` at most, so a client that left or stopped reading ends its own sequence. It
 ## names neither the routes nor `Api`, so `api.agc` imports it and not the other way round.
 
 import Anthropic from "anthropic"
 import {
   PIECE_WAIT_MS, REPLACEMENT, STALLED, Wire, Ident, Usage, CallOut, FunctionOut, failure_status, response_status,
-  completed_response, response, item_id, kept,
+  completed_response, response, item_id, reasoning_id, kept,
 } from "answer"
 import CompletionStream from "../completion/stream"
 import Inference from "../inference"
+import Reasoning from "../completion/reasoning"
 import ToolCalls from "../completion/tool_calls"
 import Bond from "pkg/bond/bond"
 import Cache from "std/cache"
@@ -73,6 +75,7 @@ private
 struct Delta
   role: JSON.Field[String] = JSON.Field.Absent
   content: JSON.Field[String] = JSON.Field.Absent
+  reasoning_content: JSON.Field[String] = JSON.Field.Absent
   tool_calls: JSON.Field[List[CallOut]] = JSON.Field.Absent
 end
 
@@ -91,12 +94,14 @@ struct Chunk
   usage: JSON.Field[Usage] = JSON.Field.Absent
 end
 
-# Where the relay of one answer is: the stream core's accumulation, the reading of tool calls (none without tools), and
-# the content blocks of an Anthropic stream.
+# Where the relay of one answer is: the stream core's accumulation, the reading of tool calls (none without tools), the
+# content blocks of an Anthropic stream, and how many characters of the reasoning and of the answer went out.
 struct Progress
   stream: CompletionStream.Stream
   walk: Optional[ToolCalls.Walk]
   blocks: Anthropic.Blocks
+  reasoned: Int = 0
+  answered: Int = 0
 end
 
 # What the text of a new token leaves to the relay: go on with the stream that sent it, or stop there because the
@@ -199,28 +204,43 @@ def settle(pump: Pump, progress: Progress, decode: Fn[List[Int], Result[String]]
   end
 end
 
-# Sends what `owed` adds to the visible text: its text as it is, or, when the request offered tools, the parts that
-# `ToolCalls.advance` reads in the visible text (`final` settles what it holds back). None when a send fails (the
-# client left), else the progress after it.
+# Sends what `owed` adds to the visible text: the reasoning that `Reasoning.split` tells apart first, then the answer
+# as it is, or, when the request offered tools, the parts that `ToolCalls.advance` reads in it (`final` settles what
+# they hold back). None when a send fails (the client left), else the progress after it.
 def delivered(pump: Pump, progress: Progress, owed: CompletionStream.Owed, final: Bool) -> Optional[Progress]
+  split = Reasoning.split(owed.sent, pump.ident.think, final)
+  blocks = progress.blocks
+  thought = after(split.reasoning, progress.reasoned)
+  if not thought.empty?
+    case sent_reasoning(pump, thought, blocks)
+      some(next) -> blocks = next
+      none -> return none
+    end
+  end
+
   found: List[ToolCalls.Part] = []
   walk = progress.walk
   index = 0
   case progress.walk
     some(before) ->
-      step = ToolCalls.advance(before, owed.sent, final)
+      step = ToolCalls.advance(before, split.answer, final)
       found = step.parts
       walk = some(step.walk)
       index = before.calls
     none ->
-      if not owed.emit.empty?
-        found = [ToolCalls.Part.Text(owed.emit)]
+      text = after(split.answer, progress.answered)
+      if not text.empty?
+        found = [ToolCalls.Part.Text(text)]
       end
   end
 
-  blocks = progress.blocks
+  output = 0
+  if not split.reasoning.empty?
+    output = 1
+  end
+
   for part in found
-    case sent_part(pump, part, index, blocks)
+    case sent_part(pump, part, index, blocks, output)
       some(next) -> blocks = next
       none -> return none
     end
@@ -231,14 +251,48 @@ def delivered(pump: Pump, progress: Progress, owed: CompletionStream.Owed, final
     end
   end
 
-  some(progress.with(walk: walk, blocks: blocks))
+  some(progress.with(walk: walk, blocks: blocks, reasoned: split.reasoning.length, answered: split.answer.length))
 end
 
-# Sends one part: a text (a call that is not one, too) as a delta, a call as the call of the wire.
-def sent_part(pump: Pump, part: ToolCalls.Part, index: Int, blocks: Anthropic.Blocks) -> Optional[Anthropic.Blocks]
+# The text of `text` after its first `sent` characters: what a delta still owes of a text that only grows.
+def after(text: String, sent: Int) -> String
+  return "" if sent >= text.length
+  text.slice(sent, text.length - sent)
+end
+
+# Sends a piece of the reasoning: a thinking delta, a reasoning text delta, or the `reasoning_content` of a chunk.
+def sent_reasoning(pump: Pump, text: String, blocks: Anthropic.Blocks) -> Optional[Anthropic.Blocks]
+  case pump.ident.wire
+    Wire.Anthropic -> return sent_events(pump, Anthropic.thinking_delta(blocks, text))
+    Wire.Responses ->
+      piece = {
+        "item_id": JSON.from(reasoning_id(pump.ident)),
+        "output_index": JSON.from(0),
+        "content_index": JSON.from(0),
+        "delta": JSON.from(text),
+      }
+
+      return some(blocks) if send_event(pump, "response.reasoning_text.delta", piece)
+    Wire.Chat ->
+      return some(blocks) if send_chunk(pump, Delta(reasoning_content: JSON.Field.Value(text)), JSON.Field.Null)
+  end
+
+  none
+end
+
+# Sends one part: a text (a call that is not one, too) as a delta, a call as the call of the wire. `output` is
+# the index
+# of the message among the output items of a response.
+def sent_part(
+  pump: Pump,
+  part: ToolCalls.Part,
+  index: Int,
+  blocks: Anthropic.Blocks,
+  output: Int,
+) -> Optional[Anthropic.Blocks]
   case part
-    ToolCalls.Part.Text(text) -> sent_text(pump, text, blocks)
-    ToolCalls.Part.Broken(raw) -> sent_text(pump, raw, blocks)
+    ToolCalls.Part.Text(text) -> sent_text(pump, text, blocks, output)
+    ToolCalls.Part.Broken(raw) -> sent_text(pump, raw, blocks, output)
     ToolCalls.Part.Call(call) ->
       return sent_events(pump, Anthropic.tool_use(blocks, call)) if pump.ident.wire == Wire.Anthropic
 
@@ -255,9 +309,9 @@ def sent_part(pump: Pump, part: ToolCalls.Part, index: Int, blocks: Anthropic.Bl
   end
 end
 
-def sent_text(pump: Pump, text: String, blocks: Anthropic.Blocks) -> Optional[Anthropic.Blocks]
+def sent_text(pump: Pump, text: String, blocks: Anthropic.Blocks, output: Int) -> Optional[Anthropic.Blocks]
   return sent_events(pump, Anthropic.text_delta(blocks, text)) if pump.ident.wire == Wire.Anthropic
-  return some(blocks) if send_text(pump, text)
+  return some(blocks) if send_text(pump, text, output)
   none
 end
 
@@ -371,12 +425,12 @@ def opened(pump: Pump) -> Bool
   send_chunk(pump, Delta(role: JSON.Field.Value("assistant"), content: JSON.Field.Value("")), JSON.Field.Null)
 end
 
-# One piece of the answer's text.
-def send_text(pump: Pump, text: String) -> Bool
+# One piece of the answer's text; `output` is the index of the message among the output items of a response.
+def send_text(pump: Pump, text: String, output: Int) -> Bool
   if pump.ident.turn.some?
     piece = {
       "item_id": JSON.from(item_id(pump.ident)),
-      "output_index": JSON.from(0),
+      "output_index": JSON.from(output),
       "content_index": JSON.from(0),
       "delta": JSON.from(text),
     }
@@ -388,10 +442,11 @@ def send_text(pump: Pump, text: String) -> Bool
 end
 
 # The last event of a response: `response.completed`, or `response.incomplete` when the budget cut the answer, with
-# the whole text and the usage.
+# the whole reasoning and text of the visible `text`, and the usage.
 def send_response(pump: Pump, text: String, completion_tokens: Int, reason: String) -> Bool
   status = response_status(reason)
-  body = completed_response(pump.ident, text, completion_tokens, status)
+  split = Reasoning.split(text, pump.ident.think, true)
+  body = completed_response(pump.ident, split.answer, split.reasoning, completion_tokens, status)
   send_event(pump, "response.#{status}", {"response": body})
 end
 

@@ -26,7 +26,8 @@ FIXTURE = "../transformers/test/fixtures/qwen4_gguf_q4km.gguf"
 NEW = 6
 
 ## A chat of the route is the greedy decoding of its prompt: whole and streamed it gives the text that `generate` gives
-## over the same ids (`<|im_end|>` and `<|endoftext|>` end it), through the engine of the family and one replica.
+## over the same ids (`<|im_end|>` and `<|endoftext|>` end it), through the engine of the family and one replica. The
+## template opens the `<think>` block and the random fixture never closes it, so all of it is reasoning (trimmed).
 def test_a_qwen4_gguf_answers_a_chat_with_its_greedy_text() -> Result[Void]
   return ok() if not ggml?()
   with_tokenizer do |tok|
@@ -45,38 +46,10 @@ def test_a_qwen4_gguf_answers_a_chat_with_its_greedy_text() -> Result[Void]
 
     port = Server.local_port(hosted.running)
     whole = whole_answer(port)
-    streamed = Replicas.answer_to(port, "hi", NEW)
+    streamed = streamed_reasoning(port)
     stop = Server.stop(hosted.running)
-    try Test.eq(try whole, want)
-    try Test.eq(try streamed, want)
-    stop
-  end
-end
-
-## The tools of a request are an error, not a call: the template of `qwen4_moe` renders none.
-def test_a_request_with_tools_is_refused() -> Result[Void]
-  return ok() if not ggml?()
-  with_tokenizer do |tok|
-    hosted = try Server.start_with(
-      engine_of(tok),
-      FIXTURE,
-      "qwen4",
-      "127.0.0.1",
-      0,
-      limits(),
-      backends: cpu(),
-      weights: Tensor.Dtype.Q4_K,
-    )
-
-    tool = "{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":{\"type\":\"object\"}}}"
-    res = HTTP.post_response(
-      "http://127.0.0.1:#{Server.local_port(hosted.running)}/v1/chat/completions",
-      "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"tools\":[#{tool}]}".bytes,
-      [HTTP.Header(name: "Content-Type", value: "application/json")],
-    )
-
-    stop = Server.stop(hosted.running)
-    try Test.eq((try res).status, 400)
+    try Test.eq(try whole, want.strip)
+    try Test.eq(try streamed, want.strip)
     stop
   end
 end
@@ -180,7 +153,24 @@ def greedy_text(tok: Bpe.ByteLevelBpe) -> Result[String]
   Bpe.decode(tok, try made)
 end
 
-# The text of the whole (not streamed) answer of the chat route to "hi".
+# The `reasoning_content` deltas of the streamed answer of the chat route to "hi", joined.
+def streamed_reasoning(port: Int) -> Result[String]
+  out = try Replicas.stream(port, "/v1/chat/completions", Replicas.request_to("hi", NEW))
+  pieces: List[String] = []
+  for line in out.split("\n")
+    next if not line.start_with?("data: {")
+    delta = (try (try (try JSON.parse(line.slice(6, line.length - 6))).get("choices")).at(0)).get("delta")
+    next if not delta.ok?
+    found = delta.unwrap!.get("reasoning_content")
+    if found.ok?
+      pieces = pieces.push(try found.unwrap!.string)
+    end
+  end
+
+  ok(pieces.join(""))
+end
+
+# The reasoning of the whole (not streamed) answer of the chat route to "hi", whose content is empty.
 def whole_answer(port: Int) -> Result[String]
   res = try HTTP.post_response(
     "http://127.0.0.1:#{port}/v1/chat/completions",
@@ -190,7 +180,9 @@ def whole_answer(port: Int) -> Result[String]
 
   return error("the whole answer got status #{res.status}") if res.status != 200
   body = try JSON.parse(try HTTP.text(res.body, res.headers))
-  (try (try (try (try body.get("choices")).at(0)).get("message")).get("content")).string
+  message = try (try (try body.get("choices")).at(0)).get("message")
+  try Test.eq(try (try message.get("content")).string, "")
+  (try message.get("reasoning_content")).string
 end
 
 # An error unless `Server.start` of the fixture under `limits` fails with `first` and `second` in its message.

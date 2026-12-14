@@ -10,11 +10,13 @@
 ## top-level `system` (a text or text blocks), `temperature`, `top_p`, `top_k`, `stop_sequences`, `stream`, and
 ## `tools` (custom ones) with a `tool_choice` of `auto` or `none`. The blocks of a message are `text`, and `tool_use`
 ## (of an assistant turn) and `tool_result` (of a user turn) for the calls: they reach the template as the calls and
-## the `tool` turns that it reads (`ToolCalls` reads the calls of a reply back, with no guarantee). The text blocks of
-## one `system` or one message content are joined with a line break. A tool that forces a call (`any`, `tool`),
-## thinking, images, documents and every other kind of block are a 400 that names them. The wire shapes follow the
-## public Messages API reference; `ping` events are not sent, and `anthropic-version` and the other headers are
-## ignored.
+## the `tool` turns that it reads (`ToolCalls` reads the calls of a reply back, with no guarantee). The reasoning of a
+## reply is a `thinking` block before the rest (with an empty `signature`: nothing signs it), and the `thinking` and
+## `redacted_thinking` blocks that a client sends back in an assistant turn are dropped, as the templates drop the
+## reasoning of past turns. The text blocks of one `system` or one message content are joined with a line break. A tool
+## that forces a call (`any`, `tool`), the `thinking` field, images, documents and every other kind of block are a 400
+## that names them. The wire shapes follow the public Messages API reference; `ping` events are not sent, and
+## `anthropic-version` and the other headers are ignored.
 
 import Inference from "../inference"
 import ToolCalls from "../completion/tool_calls"
@@ -22,6 +24,9 @@ import Bond from "pkg/bond/bond"
 
 ## The fields this server cannot honour, each a 400 that names it (a field that is `null` counts as absent).
 REFUSED = ["thinking", "mcp_servers", "output_config"]
+
+## The blocks of reasoning that an assistant turn sent back may hold, dropped.
+THINKING = ["thinking", "redacted_thinking"]
 
 ## What the request names, as the routes use it.
 struct Request
@@ -36,11 +41,17 @@ struct Request
   stream: Bool = false
 end
 
-## Where a stream is among its content blocks: the index of the next block to open, and whether the last one is a text
-## block that deltas still go to.
+## The kind of content block that the deltas of a stream still go to.
+enum Open
+  Nothing
+  Text
+  Thinking
+end
+
+## Where a stream is among its content blocks: the index of the next block to open, and the block that is still open.
 struct Blocks
   next: Int = 0
-  text_open: Bool = false
+  open: Open = Open.Nothing
 end
 
 ## Events and the blocks after them.
@@ -87,11 +98,13 @@ def request(body: JSON.Value, counting: Bool) -> Result[Request]
   )
 end
 
-## The `message` of a whole answer: its content (the text, and a `tool_use` block for each call; an answer with neither
-## is one empty text block), why it ended (`stop_reason`) and the usage.
+## The `message` of a whole answer: its content (a `thinking` block for its `reasoning` when there is one, the text,
+## and a `tool_use` block for each call; an answer with none of them is one empty text block), why it ended
+## (`stop_reason`) and the usage.
 def message(
   id: String,
   model: String,
+  reasoning: String,
   found: List[ToolCalls.Part],
   reason: String,
   matched: String,
@@ -99,6 +112,10 @@ def message(
   output_tokens: Int,
 ) -> JSON.Value
   blocks: List[JSON.Value] = []
+  if not reasoning.empty?
+    blocks = [JSON.from({"type": JSON.from("thinking"), "thinking": JSON.from(reasoning), "signature": JSON.from("")})]
+  end
+
   calls = 0
   for part in found
     case part
@@ -154,29 +171,20 @@ end
 
 ## A piece of the text of the answer: in the text block that is open, or in a new one.
 def text_delta(blocks: Blocks, text: String) -> Spelled
-  events: List[Bytes] = []
-  at = blocks.next
-  if blocks.text_open
-    at = blocks.next - 1
-  else
-    block = {"type": JSON.from("text"), "text": JSON.from("")}
-    events = [event("content_block_start", {"index": JSON.from(at), "content_block": JSON.object(block)})]
-  end
+  delta_in(blocks, Open.Text, {"type": JSON.from("text"), "text": JSON.from("")}, "text_delta", "text", text)
+end
 
-  delta = {"type": JSON.from("text_delta"), "text": JSON.from(text)}
-  events = events.push(event("content_block_delta", {"index": JSON.from(at), "delta": JSON.object(delta)}))
-  Spelled(events: events, blocks: Blocks(next: at + 1, text_open: true))
+## A piece of the reasoning of the answer: in the thinking block that is open, or in a new one.
+def thinking_delta(blocks: Blocks, text: String) -> Spelled
+  block = {"type": JSON.from("thinking"), "thinking": JSON.from(""), "signature": JSON.from("")}
+  delta_in(blocks, Open.Thinking, block, "thinking_delta", "thinking", text)
 end
 
 ## A call as a `tool_use` block of its own: it starts empty and gets its whole `input` as one `input_json_delta`, once
 ## the call is closed.
 def tool_use(blocks: Blocks, call: ToolCalls.ToolCall) -> Spelled
   at = blocks.next
-  events: List[Bytes] = []
-  if blocks.text_open
-    events = [event("content_block_stop", {"index": JSON.from(at - 1)})]
-  end
-
+  events = closed(blocks)
   start = {
     "type": JSON.from("tool_use"),
     "id": JSON.from(tool_id()),
@@ -194,7 +202,7 @@ def tool_use(blocks: Blocks, call: ToolCalls.ToolCall) -> Spelled
     ]
   )
 
-  Spelled(events: events, blocks: Blocks(next: at + 1, text_open: false))
+  Spelled(events: events, blocks: Blocks(next: at + 1))
 end
 
 ## The end of a stream: the text block closed if it is open, the reason and the output tokens, and `message_stop`. A
@@ -202,10 +210,8 @@ end
 def finished(reason: String, matched: String, calls: Int, output_tokens: Int, blocks: Blocks) -> List[Bytes]
   why = stop_reason(reason, matched, calls)
   delta = {"stop_reason": JSON.from(why), "stop_sequence": stop_sequence(reason, matched, calls)}
-  closing: List[Bytes] = []
-  if blocks.text_open
-    closing = [event("content_block_stop", {"index": JSON.from(blocks.next - 1)})]
-  elsif blocks.next == 0 and calls == 0
+  closing = closed(blocks)
+  if blocks.next == 0 and calls == 0
     empty = {"type": JSON.from("text"), "text": JSON.from("")}
     closing = [
       event("content_block_start", {"index": JSON.from(0), "content_block": JSON.object(empty)}),
@@ -246,6 +252,36 @@ def error_type(status: Int) -> String
 end
 
 private
+
+# A piece of a block of the kind `kind`, opened as `block` unless it is the open one (which closes any other).
+def delta_in(
+  blocks: Blocks,
+  kind: Open,
+  block: Map[String, JSON.Value],
+  delta_type: String,
+  field: String,
+  text: String,
+) -> Spelled
+  events: List[Bytes] = []
+  at = blocks.next - 1
+  if blocks.open != kind
+    at = blocks.next
+    events = (
+      closed(blocks) +
+      [event("content_block_start", {"index": JSON.from(at), "content_block": JSON.object(block)})]
+    )
+  end
+
+  delta = {"type": JSON.from(delta_type), field: JSON.from(text)}
+  events = events.push(event("content_block_delta", {"index": JSON.from(at), "delta": JSON.object(delta)}))
+  Spelled(events: events, blocks: Blocks(next: at + 1, open: kind))
+end
+
+# The stop of the block that is open, none when none is.
+def closed(blocks: Blocks) -> List[Bytes]
+  return [] if blocks.open == Open.Nothing
+  [event("content_block_stop", {"index": JSON.from(blocks.next - 1)})]
+end
 
 # One event of the stream: its type as the SSE event name and in the body.
 def event(kind: String, fields: Map[String, JSON.Value]) -> Bytes
@@ -416,6 +452,8 @@ def turns_of(item: JSON.Value, index: Int) -> Result[List[Inference.Turn]]
       turns = turns.push(Inference.Turn(role: "tool", content: try result_text(block, "#{where}.content")))
     elsif kind == "tool_use"
       calls = calls.push(try call_of(block, "#{where}.content"))
+    elsif role == "assistant" and THINKING.include?(kind)
+      nil
     else
       text = try block_text(block, "#{where}.content", role == "assistant")
       if not text.empty?

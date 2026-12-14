@@ -1,6 +1,7 @@
 ## `Chat.apply` against Hugging Face's `apply_chat_template` (`chat_golden.py`, `fixtures/chat_golden.json`) for the
 ## templates of Qwen2.5-Instruct and Qwen3, against `chat35_golden.py` (`fixtures/chat35_golden.json`) for the one
-## of Qwen3.5, against `chat_qwen4_golden.py` (`fixtures/chat_qwen4_golden.json`) for Qwen4 MoE, against
+## of Qwen3.5, against `chat_qwen4_golden.py` (`fixtures/chat_qwen4_golden.json`) for Qwen4 MoE (and
+## `chat_qwen4_tools_golden.py` with tools), against
 ## `chat_lfm3_golden.py` (`fixtures/chat_lfm3_golden.json`) for the one of LFM3, with tools, and against
 ## `chat_smolvlm_golden.py` (`fixtures/chat_smolvlm_golden.json`) for the one of SmolVLM, with images.
 ## Run from `transformers/`.
@@ -245,6 +246,34 @@ def test_what_a_template_does_not_read_is_an_error() -> Result[Void]
   Test.error?(Chat.apply("lfm3", hi, true, none, [{"name": JSON.from("f"), "defer_loading": JSON.from("yes")}]))
 end
 
+## The template of Qwen4 MoE with tools, tool calls and tool answers (`chat_qwen4_tools_golden.py`, rendered by Jinja2
+## from the `tokenizer.chat_template` of the Qwen4-35B-A3B GGUF file).
+def test_the_text_is_that_of_the_template_of_qwen4_with_tools() -> Result[Void]
+  golden = try JSON.parse(try File.read_text("test/fixtures/chat_qwen4_tools_golden.json"))
+  cases = try JSON.list(try JSON.get(golden, "cases"))
+  try Test.eq(cases.size, 3)
+  for c in cases
+    effort: Optional[String] = none
+    if given(c, "reasoning_effort").some?
+      effort = some(try JSON.string(given(c, "reasoning_effort").unwrap!))
+    end
+
+    made = try Chat.apply(
+      "qwen4_moe",
+      try messages_of(try JSON.list(try JSON.get(c, "messages"))),
+      true,
+      none,
+      try tools_of(try JSON.list(try JSON.get(c, "tools"))),
+      false,
+      effort,
+    )
+
+    try Test.eq(made, try JSON.string(try JSON.get(c, "text")))
+  end
+
+  ok()
+end
+
 def test_the_text_is_that_of_the_template_of_qwen4() -> Result[Void]
   golden = try JSON.decode(try File.read_text("test/fixtures/chat_qwen4_golden.json"), GoldenQwen4)
   try Test.eq(golden.cases.size, 31)
@@ -261,10 +290,8 @@ def test_the_text_is_that_of_the_template_of_qwen4() -> Result[Void]
   hi = [Chat.Message(role: "user", content: "Hi")]
   try Test.error?(Chat.apply("qwen3", hi, true, none, [], false, some("low")))
   try Test.error?(Chat.apply("lfm3", hi, true, none, [], false, some("low")))
-  try Test.error?(Chat.apply("qwen4_moe", hi, true, none, [{"name": JSON.from("f")}]))
   try Test.error?(Chat.apply("qwen4_moe", hi, true, none, [], true))
   try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "user", content: "Hi", thinking: some("t"))]))
-  try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "tool", content: "42")]))
   try Test.error?(Chat.apply("qwen4_moe", [Chat.Message(role: "narrator", content: "42")]))
   try Test.error?(
     Chat.apply(

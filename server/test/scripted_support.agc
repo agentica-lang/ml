@@ -31,7 +31,7 @@ end
 
 ## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against
 ## its port. `cap` is the most `max_tokens` a chat request may name, `warmed` the tokens warmed (0 for none), and
-## `positions` the context.
+## `positions` the context. `family` decides the template, the reasoning and the format of the calls.
 def with_scripted(
   dir: String,
   serving: Serving.Server,
@@ -40,9 +40,10 @@ def with_scripted(
   cap: Int = 512,
   warmed: Int = 0,
   positions: Int = 64,
+  family: Family.Family = Family.Family.Qwen3,
 ) -> Result[Void]
-  tok = try Bpe.open("#{dir}/chat/tokenizer.json")
-  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", Family.Family.Qwen3, positions, 128, cap)
+  tok = try tokenizer(dir, family)
+  inference = Qwen3Inference.from_servers([serving], tok, "chat-test", family, positions, 128, cap)
   server = try Bond.start(
     Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key, warmed_tokens: warmed)),
     "127.0.0.1",
@@ -53,6 +54,27 @@ def with_scripted(
   Bond.stop(server)
   _ = Bond.wait(server)
   result
+end
+
+## The tokenizer of the chat fixture for `family`: for Qwen4 the tags (`TAGS`) are special tokens, as its GGUF file
+## marks them, so the routes read them only because the adapter decodes them as their text.
+def tokenizer(dir: String, family: Family.Family) -> Result[Bpe.ByteLevelBpe]
+  return Bpe.open("#{dir}/chat/tokenizer.json") if family != Family.Family.Qwen4
+
+  doc = try JSON.parse(try File.read_text("#{dir}/chat/tokenizer.json"))
+  added: List[JSON.Value] = []
+  for token in try (try doc.get("added_tokens")).list
+    marked = token
+    if TAGS.include?(try (try token.get("content")).string)
+      marked = JSON.object((try fields_of(token)).put("special", JSON.from(true)))
+    end
+
+    added = added.push(marked)
+  end
+
+  path = "#{dir}/chat/tokenizer_marked.json"
+  try File.write_text(path, JSON.encode(JSON.object((try fields_of(doc)).put("added_tokens", JSON.array(added)))))
+  Bpe.open(path)
 end
 
 ## A `Serving.Server` that answers each request with the bytes of `text` as tokens and then `Done`, and reports it on
@@ -136,4 +158,11 @@ def script_ids(script: Script) -> List[Int]
   end
 
   out
+end
+
+def fields_of(value: JSON.Value) -> Result[Map[String, JSON.Value]]
+  case JSON.node(value)
+    JSON.Node.Object(fields) -> ok(fields)
+    _ -> error("not a JSON object: #{JSON.encode(value)}")
+  end
 end

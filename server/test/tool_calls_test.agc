@@ -19,14 +19,14 @@ def shown(found: List[ToolCalls.Part]) -> List[String]
   end
 end
 
-## The parts that walking `text` one character at a time gives, the consecutive texts joined.
-def walked(text: String) -> List[String]
-  walk = ToolCalls.start()
+## The parts that walking `text` one character at a time from `walk` gives, the consecutive texts joined.
+def walked(text: String, walk: Optional[ToolCalls.Walk] = none) -> List[String]
   found: List[ToolCalls.Part] = []
+  at = walk.unwrap_or(ToolCalls.start())
   for n in 1..text.length
-    step = ToolCalls.advance(walk, text.slice(0, n), n == text.length)
+    step = ToolCalls.advance(at, text.slice(0, n), n == text.length)
     found = found + step.parts
-    walk = step.walk
+    at = step.walk
   end
 
   joined: List[String] = []
@@ -112,4 +112,44 @@ def test_a_walk_over_the_text_gives_the_parts_of_the_whole() -> Result[Void]
   end
 
   ok()
+end
+
+## Qwen4's calls (ml#751): a `<function=...>` element with a `<parameter=...>` per argument, each value a text where the
+## tool's schema says so and JSON otherwise; what does not read as one stays text, whole or walked.
+def test_a_function_block_is_a_call_in_the_format_of_qwen4() -> Result[Void]
+  tools = [
+    {
+      "type": JSON.from("function"),
+      "function": try JSON.parse(
+        "{\"name\":\"get_weather\",\"parameters\":{\"type\":\"object\",\"properties\":" +
+        "{\"city\":{\"type\":\"string\"},\"zip\":{\"type\":[\"string\",\"null\"]},\"days\":{\"type\":\"integer\"}}}}",
+      ),
+    },
+  ]
+
+  walk = ToolCalls.start(ToolCalls.Format.Functions, tools)
+  call = (
+    "<tool_call>\n<function=get_weather>\n<parameter=city>\n42\n</parameter>\n<parameter=zip>\n08001\n</parameter>\n" +
+    "<parameter=days>\n2\n</parameter>\n<parameter=units>\n{\"c\": true}\n</parameter>\n<parameter=note>\nnot json\n" +
+    "</parameter>\n</function>\n</tool_call>"
+  )
+
+  weather = "C:get_weather {\"city\":\"42\",\"zip\":\"08001\",\"days\":2,\"units\":{\"c\":true},\"note\":\"not json\"}"
+  now = "<tool_call>\n<function=now>\n</function>\n</tool_call>"
+  broken = "<tool_call>\n<function=f>\nstray <parameter=a>\n1\n</parameter>\n</function>\n</tool_call>"
+  open = "<tool_call>\n<function=f>\n<parameter=a>\n1\n</function>\n</tool_call>"
+  cases = {
+    "Let me look.\n#{call}#{now}": ["T:Let me look.", weather, "C:now {}"],
+    broken: ["B:#{broken}"],
+    open: ["B:#{open}"],
+    "<tool_call>\n<function=>\n</function>\n</tool_call>": ["B:<tool_call>\n<function=>\n</function>\n</tool_call>"],
+    "<tool_call>\n{\"name\": \"f\"}\n</tool_call>": ["B:<tool_call>\n{\"name\": \"f\"}\n</tool_call>"],
+  }
+
+  for text in cases.keys
+    try Test.eq(shown(ToolCalls.advance(walk, text, true).parts), cases[text])
+    try Test.eq(walked(text, some(walk)), cases[text])
+  end
+
+  Test.eq(shown(ToolCalls.parts(now, ToolCalls.Format.Functions)), ["C:now {}"])
 end
