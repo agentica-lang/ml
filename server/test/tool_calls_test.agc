@@ -3,6 +3,7 @@
 ## parts as the whole. Pure: no model, no server. Run from `server/`.
 
 import ToolCalls from "../src/completion/tool_calls"
+import Chat from "pkg/transformers/chat"
 
 CALL = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Madrid\"}}\n</tool_call>"
 
@@ -152,4 +153,44 @@ def test_a_function_block_is_a_call_in_the_format_of_qwen4() -> Result[Void]
   end
 
   Test.eq(shown(ToolCalls.parts(now, ToolCalls.Format.Functions)), ["C:now {}"])
+end
+
+## A Qwen4 call read from a reply and sent back as the call of an assistant turn renders as the block the model wrote:
+## the reading and the template's writing of `<function=...>` agree, text and JSON values alike.
+def test_a_qwen4_call_read_back_renders_as_it_was_written() -> Result[Void]
+  tools = [
+    {
+      "type": JSON.from("function"),
+      "function": try JSON.parse(
+        "{\"name\":\"f\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":" +
+        "{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]},\"n\":{\"type\":\"integer\"}}}}",
+      ),
+    },
+  ]
+
+  block = (
+    "<tool_call>\n<function=f>\n<parameter=code>\n123\n</parameter>\n<parameter=n>\n2\n</parameter>\n" +
+    "<parameter=o>\n{\"a\": [1, true]}\n</parameter>\n</function>\n</tool_call>"
+  )
+
+  read = ToolCalls.parts(block, ToolCalls.Format.Functions, tools)
+  try Test.eq(shown(read), ["C:f {\"code\":\"123\",\"n\":2,\"o\":{\"a\":[1,true]}}"])
+  call = try sent_back(read[0])
+  turns = [Chat.Message(role: "user", content: "Go"), Chat.Message(role: "assistant", content: "", tool_calls: [call])]
+
+  rendered = try Chat.apply("qwen4_moe", turns, false, none, tools)
+  Test.assert(rendered.include?("<think></think>#{block}<|im_end|>"), rendered)
+end
+
+# The call of `part` as the call of an assistant turn.
+def sent_back(part: ToolCalls.Part) -> Result[Chat.ToolCall]
+  case part
+    ToolCalls.Part.Call(c) ->
+      case JSON.node(c.arguments)
+        JSON.Node.Object(fields) -> ok(Chat.ToolCall(name: c.name, arguments: fields))
+        _ -> error("the arguments are not an object")
+      end
+
+    _ -> error("not a call")
+  end
 end

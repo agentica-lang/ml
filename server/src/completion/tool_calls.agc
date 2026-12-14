@@ -83,14 +83,6 @@ def parts(text: String, format: Format = Format.Json, tools: List[Map[String, JS
   advance(start(format, tools), text, true).parts
 end
 
-## The call that the text between two tags is in `format`, none when it is not one.
-def call_of(body: String, walk: Walk) -> Optional[ToolCall]
-  case walk.format
-    Format.Json -> parse(body)
-    Format.Functions -> parse_function(body, walk.texts)
-  end
-end
-
 ## The call of a `Json` block, none when it is not one: a JSON object with a `name` text and, when it has
 ## `arguments`, an object (or a text that holds one, as OpenAI's own calls write it).
 def parse(body: String) -> Optional[ToolCall]
@@ -192,9 +184,33 @@ def advance(walk: Walk, visible: String, final: Bool) -> Advance
   Advance(parts: found, walk: walk.with(mode: mode, calls: calls))
 end
 
-## The call of a `Functions` block, none when it is not one: `<function=NAME>`, then a `<parameter=KEY>` element per
-## argument, each closed, with only whitespace between them. A value is the text between the line breaks that open and
-## close it; it is a text for a key of `texts` (the text parameters of each tool), else the JSON it holds, else a text.
+private
+
+FUNCTION = "<function="
+
+FUNCTION_END = "</function>"
+
+PARAMETER = "<parameter="
+
+PARAMETER_END = "</parameter>"
+
+# A tool's name and its text parameters.
+struct NamedTexts
+  name: String
+  keys: List[String]
+end
+
+# The call that the text between two tags is in `format`, none when it is not one.
+def call_of(body: String, walk: Walk) -> Optional[ToolCall]
+  case walk.format
+    Format.Json -> parse(body)
+    Format.Functions -> parse_function(body, walk.texts)
+  end
+end
+
+# The call of a `Functions` block, none when it is not one: `<function=NAME>`, then a `<parameter=KEY>` element per
+# argument, each closed, with only whitespace between them. A value is the text between the line breaks that open and
+# close it; it is a text for a key of `texts` (the text parameters of each tool), else the JSON it holds, else a text.
 def parse_function(body: String, texts: Map[String, List[String]]) -> Optional[ToolCall]
   block = body.strip
   return none if not block.start_with?(FUNCTION) or not block.end_with?(FUNCTION_END)
@@ -223,22 +239,6 @@ def parse_function(body: String, texts: Map[String, List[String]]) -> Optional[T
   some(ToolCall(name: name, arguments: JSON.object(arguments)))
 end
 
-private
-
-FUNCTION = "<function="
-
-FUNCTION_END = "</function>"
-
-PARAMETER = "<parameter="
-
-PARAMETER_END = "</parameter>"
-
-# A tool's name and its text parameters.
-struct NamedTexts
-  name: String
-  keys: List[String]
-end
-
 # The parameters of each tool of `tools` whose schema type is a text (`"string"`, or a list of types that holds it). A
 # tool whose schema has no properties has none.
 def text_parameters(tools: List[Map[String, JSON.Value]]) -> Map[String, List[String]]
@@ -263,7 +263,15 @@ def named_texts(function: JSON.Value) -> Result[NamedTexts]
   end
 end
 
+# True when `schema` types a text: `"string"`, a list of types that holds it, or an `anyOf` / `oneOf` branch that does.
 def text_type?(schema: JSON.Value) -> Bool
+  for union in ["anyOf", "oneOf"]
+    branches = schema.get(union)
+    if branches.ok? and branches.unwrap!.kind == "array"
+      return true if branches.unwrap!.list.unwrap!.any? { |b| text_type?(b) }
+    end
+  end
+
   kind = schema.get("type")
   return false if not kind.ok?
   case JSON.node(kind.unwrap!)

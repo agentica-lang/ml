@@ -85,7 +85,9 @@ def from_servers(
   )
 end
 
-## The text of the ids of a reply: `Bpe.decode`, with the special tokens of `tags` (by id) written as their text.
+private
+
+# The text of the ids of a reply: `Bpe.decode`, with the special tokens of `tags` (by id) written as their text.
 def decode_reply(tok: Bpe.ByteLevelBpe, tags: Map[Int, String], ids: List[Int]) -> Result[String]
   return Bpe.decode(tok, ids) if tags.empty?
   pieces: List[String] = []
@@ -101,8 +103,6 @@ def decode_reply(tok: Bpe.ByteLevelBpe, tags: Map[Int, String], ids: List[Int]) 
 
   ok(pieces.push(try Bpe.decode(tok, run)).join(""))
 end
-
-private
 
 # The special tokens of `tok` that are reply tags, by id: the ones `Bpe.decode` would skip.
 def special_tags(tok: Bpe.ByteLevelBpe) -> Map[Int, String]
@@ -122,12 +122,20 @@ end
 ## The texts are the contents, the names and arguments of the calls, and the tools. Empty when none does. The tags that
 ## Qwen3 lists as added tokens that are not special (`<tool_call>`, `<tool_response>`, `<think>`) are allowed: a reply
 ## that is text holding one (a block that is not a call) comes back to the server in the next request, and a client
-## says the same with the roles and calls it controls. The policy is the one of every route.
+## says the same with the roles and calls it controls. The policy is the one of every route. Where the tokenizer marks
+## the reply tags (`REPLY_TAGS`) special (Qwen4), the content of an assistant turn may still hold them: the server
+## decodes them as their text, so a reply that holds one (a block that is not a call) comes back as it was made, and
+## encoding it gives the ids the model wrote.
 def special_text(tok: Bpe.ByteLevelBpe, turns: List[Inference.Turn], tools: List[Inference.Tool]) -> String
   control = tok.added.select { |a| a.special or (a.content.start_with?("<|") and a.content.end_with?("|>")) }
   for m in turns
     texts = [m.content] + m.calls.map do |c| c.name + JSON.encode(JSON.object(c.arguments)) end
-    for a in control
+    guarded = control
+    if m.role == "assistant"
+      guarded = control.select { |a| not REPLY_TAGS.include?(a.content) }
+    end
+
+    for a in guarded
       for t in texts
         return "a message holds #{a.content}, the text of a special token" if t.include?(a.content)
       end

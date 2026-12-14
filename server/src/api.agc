@@ -240,6 +240,11 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   tools = try named(ChatRequestWire.tools(parsed))
   options = try generation(body.temperature, body.top_p, body.top_k, body.seed, try stop_list(parsed))
   thinking = try thinking_of(parsed)
+  if thinking.some? and not api.inference.thinks
+    return Bond.bad_request(
+      "chat_template_kwargs.enable_thinking is an option of a model that reasons, not of #{api.inference.template}",
+    )
+  end
 
   policy = policy_of(api)
   max_tokens = api.inference.default_max_tokens

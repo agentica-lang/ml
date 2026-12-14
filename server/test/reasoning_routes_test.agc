@@ -220,6 +220,18 @@ def switched(port: Int, dir: String, seen: Channel[Serving.Submit]) -> Result[Vo
   bad = try Peer.ask(port, "/v1/chat/completions", "{#{USER},\"chat_template_kwargs\":{\"enable_thinking\":1}}")
   try Test.eq(try Peer.number(bad, ["status"]), 400)
 
+  # a reply that held a block that is not a call goes back as it was made, the tags of an assistant turn included
+  broken = (
+    "\"messages\":[{\"role\":\"user\",\"content\":\"Capital?\"},{\"role\":\"assistant\",\"content\":" +
+    "\"<tool_call>\\n<function=f>\\nstray\"},{\"role\":\"user\",\"content\":\"Thanks\"}]"
+  )
+
+  sent_broken = try Peer.ask(port, "/v1/chat/completions", "{\"max_tokens\":300,#{broken}}")
+  try Test.eq(try Peer.number(sent_broken, ["status"]), 200)
+  _ = try seen.recv(10_000)
+  user_tag = "\"messages\":[{\"role\":\"user\",\"content\":\"<tool_call>\"}]"
+  try Test.eq(try Peer.number(try Peer.ask(port, "/v1/chat/completions", "{#{user_tag}}"), ["status"]), 400)
+
   history = (
     "\"messages\":[{\"role\":\"user\",\"content\":\"Capital?\"},{\"role\":\"assistant\",\"content\":[" +
     "{\"type\":\"thinking\",\"thinking\":\"t\",\"signature\":\"\"},{\"type\":\"text\",\"text\":\"Paris.\"}]}," +

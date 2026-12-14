@@ -465,7 +465,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   ids of the calls (`call_...`, `toolu_...`) are made here. The text of a control token (one marked special, or written
   `<|...|>`) is refused in every message of every route; Qwen3's tags `<tool_call>`, `<tool_response>` and `<think>` are
   not control tokens, so on `/v1/responses` too a client may write them in its own text, which changes only its own
-  prompt (Qwen4's GGUF marks them control tokens, so there they are refused too).
+  prompt (Qwen4's GGUF marks them control tokens, so there they are refused, except `<think>`, `</think>`, `<tool_call>`
+  and `</tool_call>` in an assistant turn, which may send back a reply that holds a block that is not a call).
 - Reasoning (ml#751): for Qwen3 and Qwen4, the `<think>` block of a reply is its reasoning, kept out of the answer: the
   text up to `</think>` when the template opened the block in the prompt (Qwen4), or a block that the reply opens at
   its start (Qwen3; a reply that does not open one is all answer). The reasoning is trimmed, and so is the start of the
@@ -475,8 +476,10 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   (`content` of `reasoning_text`, and `response.reasoning_text.delta` events, the message's text deltas then at
   `output_index` 1). A reply without reasoning has none of them. Tool calls are read in the answer only. A stream holds
   back what may still become a marker, as it does a stop string. The chat route's `chat_template_kwargs.enable_thinking`
-  (true or false, as vLLM reads it) is passed to the template, which closes the block in the prompt when false; the
-  Anthropic `thinking` field and the Responses `reasoning` field stay 400s. The reasoning that a client sends back
+  (true or false, as vLLM reads it, and a 400 for a family that does not reason) is passed to the template, which closes
+  the block in the prompt when false; the Anthropic `thinking` field and the Responses `reasoning` field stay 400s, so
+  those routes always reason on Qwen4 (at the template's high effort). Stop strings match the whole decoded reply,
+  reasoning included (as vLLM's do): a stop that occurs in the reasoning ends the answer there, often with no content. The reasoning that a client sends back
   (`thinking` and `redacted_thinking` blocks of an assistant turn, `reasoning` items of a Responses `input`) is dropped,
   as the templates drop the reasoning of past turns.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
