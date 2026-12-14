@@ -495,7 +495,8 @@ def compiled_batch[M](c: KvDecoder.Core[M], rows: List[Row]) -> Result[List[Tens
 end
 
 ## One batch step over `xs`, the rows one after the other (each row's fed, keys and values): the rows' ids, positions
-## and picks become one batch and the caches one, one forward runs over the batch (`Batched.rows`), and its outputs are the rows apart (`batch_outputs`). On a device the graph fuses all of it;
+## and picks become one batch and the caches one, one forward runs over the batch (`Batched.rows`), and its outputs are
+## the rows apart (`batch_outputs`). On a device the graph fuses all of it;
 ## elsewhere the same ops run eagerly.
 def batch_over[M](
   s: KvDecoder.Stepper[M],

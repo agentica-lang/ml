@@ -375,14 +375,14 @@ def stats(s: Server) -> Result[ServingStats.Stats]
 end
 
 ## An error when `limits.max_batch` is wider than the batches of `g` (`Generate.batch_limit`: 1 for a model with
-## recurrent states or host inputs, which steps alone), or when a batch wider
+## recurrent states, host inputs or no batched forward, which steps alone), or when a batch wider
 ## than `Generate.MAX_HOST_BATCH` would not run over a slot cache (`slotted?`): only the slots of XLA take up to
 ## `Generate.MAX_BATCH` rows, where a batch of caches would hold every row's cache apart (ml#558).
 def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
   most = Generate.batch_limit(g)
   if most > 0 and limits.max_batch > most
     why = case most
-      1 -> ": a model with recurrent states or host inputs steps alone"
+      1 -> ": a model with recurrent states, host inputs or no batched forward steps alone"
       _ -> ""
     end
 
