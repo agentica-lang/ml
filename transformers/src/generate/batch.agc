@@ -93,12 +93,12 @@ end
 
 ## Whether the steps of `c` may be batched: `batch_limit` is more than one (every real execution backend, for a model
 ## whose rows the batched forward carries).
-def pairs(c: KvDecoder.Core[Qwen3.Qwen3]) -> Bool = batch_limit(c) > 1
+def pairs[M](c: KvDecoder.Core[M]) -> Bool = batch_limit(c) > 1
 
 ## The widest batch the steps of `c` take: `batch_width` of its backend, or 1 for a model with recurrent states or host
 ## inputs (`Stepper.states`, `Stepper.inputs`): the batched forward carries the keys and values of each row only, so
 ## those rows step alone.
-def batch_limit(c: KvDecoder.Core[Qwen3.Qwen3]) -> Int
+def batch_limit[M](c: KvDecoder.Core[M]) -> Int
   return [batch_width(c.stepper.backend), 1].min.unwrap! if alone?(c.stepper)
   batch_width(c.stepper.backend)
 end
@@ -444,7 +444,7 @@ def batch_key(rows: List[Row]) -> String
   "batch " + rows.map { |r| Stepping.plan_key(1, r.rows, r.room, r.room, Stepping.Head.Pick) }.join(" ")
 end
 
-def prepared(s: KvDecoder.Stepper[Qwen3.Qwen3], cache: Cache, id: Int, room: Int) -> Result[Row]
+def prepared[M](s: KvDecoder.Stepper[M], cache: Cache, id: Int, room: Int) -> Result[Row]
   bad = Stepping.check_ids(s.limit, s.vocab, cache.length, [id])
   return error(bad.message) if not bad.ok?
 
@@ -453,12 +453,12 @@ def prepared(s: KvDecoder.Stepper[Qwen3.Qwen3], cache: Cache, id: Int, room: Int
 end
 
 ## The cache of one row of a batch step after it: the keys, then the values, one token longer, at the same delta.
-def stepped_cache(s: KvDecoder.Stepper[Qwen3.Qwen3], old: Cache, kept: List[Tensor.Tensor]) -> Cache
+def stepped_cache[M](s: KvDecoder.Stepper[M], old: Cache, kept: List[Tensor.Tensor]) -> Cache
   KvDecoder.Cache(keys: kept.take(s.layers), values: kept.drop(s.layers), length: old.length + 1, delta: old.delta)
 end
 
 ## An error when a batch step gave other tensors than one head per row and the keys and values of every layer each.
-def counted_batch(s: KvDecoder.Stepper[Qwen3.Qwen3], outs: List[Tensor.Tensor], rows: Int) -> Result[Void]
+def counted_batch[M](s: KvDecoder.Stepper[M], outs: List[Tensor.Tensor], rows: Int) -> Result[Void]
   want = rows * (1 + 2 * s.layers)
   return ok() if outs.size == want
   error("a batch step of #{rows} rows gave #{outs.size} tensors, expected #{want}")
@@ -466,7 +466,7 @@ end
 
 ## The keys and values of one row of a batch step in the memory `Stepper.kv` says: a tensor that is somewhere else
 ## is copied and the copy replaces it (the old one is closed), as `hosted` of `decode/kv_step.agc` keeps the one row of one step.
-def hosted_batch(s: KvDecoder.Stepper[Qwen3.Qwen3], outs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
+def hosted_batch[M](s: KvDecoder.Stepper[M], outs: List[Tensor.Tensor]) -> Result[List[Tensor.Tensor]]
   kept: List[Tensor.Tensor] = []
   for i in 0...outs.size
     t = outs[i]
@@ -610,4 +610,4 @@ def eager_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[
 end
 
 # A model whose rows the batched forward cannot carry: its cache holds recurrent states, or its step takes host inputs.
-def alone?(s: KvDecoder.Stepper[Qwen3.Qwen3]) -> Bool = s.states > 0 or s.inputs.some?
+def alone?[M](s: KvDecoder.Stepper[M]) -> Bool = s.states > 0 or s.inputs.some?
