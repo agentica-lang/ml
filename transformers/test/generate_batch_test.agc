@@ -328,8 +328,9 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
       try Test.eq(GenerateBatch.pairs(alone), false)
       try S.expect_error(GenerateBatch.step_batch(alone, []), "steps alone")
       pool = try Generate.open_pool(g, 2, 16)
-      try S.expect_error(GenerateBatch.step_batch_paged(alone, pool, []), "steps alone")
+      refused = GenerateBatch.step_batch_paged(alone, pool, [])
       KvDecoder.close_pool(pool)
+      try S.expect_error(refused, "steps alone")
     end
 
     defaults = Serving.Limits()

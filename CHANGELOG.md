@@ -6,7 +6,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
-- **Behavior:** `Generate.batch_limit` is 1 and `Generate.pairs` is false for a model with recurrent states or host inputs (`Stepper.states > 0` or `Stepper.inputs`, such as Qwen4), whatever its backend; `step_batch` and `step_batch_paged` refuse it, as the batched forward carries keys and values only, and `Serving` refuses a `max_batch` over 1 for it. `pairs` is now `batch_limit > 1`: Qwen3 is unchanged (ml#741).
+- `Generate.batch_limit` is 1 and `Generate.pairs` is false for a model with recurrent states or host inputs (`Stepper.states > 0` or `Stepper.inputs`, such as Qwen4), whatever its backend; `step_batch` and `step_batch_paged` refuse it, as the batched forward carries keys and values only, and `Serving` refuses a `max_batch` over 1 for it (a guard for the models of ml#741 that reach `Serving`: no Qwen3 is affected). `pairs` is now `batch_limit > 1`: Qwen3 is unchanged (ml#741).
 
 ## [0.10.0-beta.1] - 2026-12-10
 

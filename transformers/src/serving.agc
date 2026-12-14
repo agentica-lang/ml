@@ -144,7 +144,9 @@ def start(
   pool: Optional[Generate.Pool] = none
   if limits.kv_blocks > 0
     # A pool is stepped in batches (`step_paged` alone for one row): the rounds without batches keep caches.
-    return error("serving: kv_blocks needs a backend that batches, not #{g.model.device}") if not Generate.pairs(g)
+    if not Generate.pairs(g)
+      return error("serving: kv_blocks needs a model and a backend that batch, not #{g.model.device} with this model")
+    end
 
     # After a `prepare`, which may open a pool of its own for its warm-up, the task opens it.
     if prepare.none?
@@ -377,7 +379,12 @@ end
 def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
   most = Generate.batch_limit(g)
   if most > 0 and limits.max_batch > most
-    return error("serving: max_batch is #{limits.max_batch}, at most #{most} on #{g.model.device}")
+    why = case most
+      1 -> ": a model with recurrent states or host inputs steps alone"
+      _ -> ""
+    end
+
+    return error("serving: max_batch is #{limits.max_batch}, at most #{most} on #{g.model.device}#{why}")
   end
 
   if batch_width(g, limits) > Generate.MAX_HOST_BATCH and !slotted?(g, limits)
