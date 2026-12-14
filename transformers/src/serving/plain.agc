@@ -3,7 +3,9 @@
 ## `plain_round` runs in this order. A run without lanes takes it every round; the lane and slot rounds (`serving/slots`)
 ## and the draft rounds fall back on it for what they do not keep on the device.
 
-import Generate from "../generate"
+import GenerateBatch from "../generate/batch"
+import GenerateSlots from "../generate/slots"
+import KvDecoder from "../kv_decoder"
 import ServingStats from "stats"
 import ShapeRules from "pkg/tensor/shape_rules"
 import {Args, Batched, Ended, Limits, Live, Moved, State, graph_width, step_width, prefill_widths} from "run"
@@ -12,7 +14,7 @@ import {counted_before, fail_row, lost, noted, note, settle_row} from "settle"
 ## The prompts of the sequences that have not run one: together over slots where they can (`prefilled_together`),
 ## the others alone (`prefill`); with `own`, each alone on a cache of its own, outside the slots and the pool (a run that
 ## drafts, `drafted_round`). A step that lost the pool or the slots ends the round (`lost`).
-def prompts_run(a: Args, st: State, own: Bool) -> State
+def prompts_run[M](a: Args[M], st: State, own: Bool) -> State
   if !own
     st = prefilled_together(a, st)
     return st if st.broken.some?
@@ -70,7 +72,7 @@ def prompts_run(a: Args, st: State, own: Bool) -> State
         stats = settled.stats
         ended = ended + settled.ended
       error(e) ->
-        if pool.some? and Generate.check_ids(a.g, 0, r.want.prompt).ok?
+        if pool.some? and KvDecoder.check_ids(a.g, 0, r.want.prompt).ok?
           return lost(a, st.with(active: active, stats: stats, pool: pool, ended: ended, slots: slots), e.message)
         end
 
@@ -84,10 +86,10 @@ def prompts_run(a: Args, st: State, own: Bool) -> State
 end
 
 ## One step of every active sequence, in order: each prompt first (together over slots, `prefilled_together`, else
-## alone through `Generate.step`), then one decode step
-## per batch: where the model batches on its backend (`Generate.pairs`), every decode-ready row shares a graph through
-## `Generate.step_batch`, up to `Args.batch_width` rows in each batch (the one step of a batch of two or more is counted
-## in `Stats.pair_runs`; a lone row and an inevitable remainder of one take `Generate.step`, as before). The batches start at
+## alone through `KvDecoder.step`), then one decode step
+## per batch: where the model batches on its backend (`GenerateBatch.pairs`), every decode-ready row shares a graph through
+## `GenerateBatch.step_batch`, up to `Args.batch_width` rows in each batch (the one step of a batch of two or more is counted
+## in `Stats.pair_runs`; a lone row and an inevitable remainder of one take `KvDecoder.step`, as before). The batches start at
 ## `State.cursor` and wrap, so a run whose active rows are wider than the width moves every row through every position
 ## and no row is skipped. Every real execution backend batches: the reference backend and libtorch eagerly, ggml and XLA
 ## through their compiled step. A ggml device batches whether it is the CPU engine, a card or the software Vulkan
@@ -96,7 +98,7 @@ end
 ## sequence without stalling the rest.
 ## A failing step already consumed its cache, so there is nothing to finish; a failing batch step consumed every cache
 ## of the batch, so every sequence of it ends.
-def plain_round(a: Args, st: State) -> State
+def plain_round[M](a: Args[M], st: State) -> State
   st = prompts_run(a, st, false)
   return st if st.broken.some?
   active = st.active
@@ -113,8 +115,8 @@ def plain_round(a: Args, st: State) -> State
 
   # Only where the backend batches: every row whose prompt ran is in a batch (every active row after the loop above).
   # A batch of two or more uses `step_batch` (`step_batch_paged` over a pool); a lone row or an inevitable remainder of
-  # one uses the old `Generate.step` (`step_paged`).
-  if Generate.pairs(a.g) and !active.empty?
+  # one uses the old `KvDecoder.step` (`step_paged`).
+  if GenerateBatch.pairs(a.g) and !active.empty?
     start = st.cursor % active.size
     active = active.drop(start) + active.take(start)
     base = 0
@@ -154,7 +156,7 @@ def plain_round(a: Args, st: State) -> State
     r = active[t - off]
     before = counted_before(a)
     t0 = a.now.call()
-    case Generate.step(a.g, r.cache, [r.last])
+    case KvDecoder.step(a.g, r.cache, [r.last])
       ok(p) ->
         t1 = a.now.call()
         decode_ms = [t1 - t0, 0].max.unwrap!
@@ -183,13 +185,13 @@ end
 private
 
 ## Over slots, the prompts of two or more rows that have not run yet go into free slots in one graph
-## (`Generate.prefill_slots`, ml#587): the first of them in the order of `active`, as many as there are free slots and
+## (`GenerateSlots.prefill_slots`, ml#587): the first of them in the order of `active`, as many as there are free slots and
 ## the widest count `prefill_widths` allows (so one long prompt among the first stops the short ones behind it from
 ## joining); each is counted as a prefill, and the graph in `prefill_batches`. The others run alone after, and so do
-## all of them when the graph's plan would be refused (`Generate.prefill_ready?`). A prompt that `Generate.check_ids`
+## all of them when the graph's plan would be refused (`GenerateSlots.prefill_ready?`). A prompt that `KvDecoder.check_ids`
 ## refuses is left to `prefill`, which fails it alone, and so is every prompt while the slots hold no cache yet. A step
 ## that fails lost the slots (`lost`).
-def prefilled_together(a: Args, st: State) -> State
+def prefilled_together[M](a: Args[M], st: State) -> State
   return st if st.slots.none?
   q = st.slots.unwrap!
   # the slots hold no cache before the first prompt, which runs alone: one plan per count, not two
@@ -200,7 +202,7 @@ def prefilled_together(a: Args, st: State) -> State
   for k in 0...st.active.size
     r = st.active[k]
     next if r.fed or waiting.size >= free.size
-    next if !Generate.check_ids(a.g, 0, r.want.prompt).ok? or !Generate.check_ids(a.g, r.want.prompt.size, [0]).ok?
+    next if !KvDecoder.check_ids(a.g, 0, r.want.prompt).ok? or !KvDecoder.check_ids(a.g, r.want.prompt.size, [0]).ok?
     waiting = waiting.push(k)
   end
 
@@ -215,11 +217,11 @@ def prefilled_together(a: Args, st: State) -> State
   end
 
   return st if rows.empty?
-  prompts = (0...rows.size).map { |j| Generate.SlotPrompt(slot: free[j], ids: st.active[rows[j]].want.prompt) }
-  return st if !Generate.prefill_ready?(a.g, q, prompts)
+  prompts = (0...rows.size).map { |j| GenerateSlots.SlotPrompt(slot: free[j], ids: st.active[rows[j]].want.prompt) }
+  return st if !GenerateSlots.prefill_ready?(a.g, q, prompts)
   before = counted_before(a)
   t0 = a.now.call()
-  done = Generate.prefill_slots(a.g, q, prompts)
+  done = GenerateSlots.prefill_slots(a.g, q, prompts)
   return lost(a, st.with(slots: none), "serving: the slots are lost: #{done.message}") if not done.ok?
   step = done.unwrap!
 
@@ -235,7 +237,7 @@ def prefilled_together(a: Args, st: State) -> State
 
   moved = Moved(
     ids: step.ids,
-    caches: rows.map { |_| Generate.start() },
+    caches: rows.map { |_| KvDecoder.start() },
     tables: rows.map { |k| st.active[k].table },
     pool: none,
     slots: some(step.slots),
@@ -264,25 +266,30 @@ def prefilled_together(a: Args, st: State) -> State
   st.with(active: active, stats: stats, slots: some(step.slots), ended: ended)
 end
 
-## The prompt of `r` run alone: `Generate.step` over its cache, or `step_paged` over its table of `pool`
+## The prompt of `r` run alone: `KvDecoder.step` over its cache, or `step_paged` over its table of `pool`
 ## (`prefill_paged`, which takes the published blocks the prompt starts with, with `Limits.reuse_prefixes`). The ids
 ## are checked first, so that over a pool an error of the step itself is one that lost the pool. Over `slots` the cache
-## of the prompt goes into the lowest free slot (`Generate.fill_slot`), once the prompt leaves a position for its answer;
+## of the prompt goes into the lowest free slot (`GenerateSlots.fill_slot`), once the prompt leaves a position for its answer;
 ## a write that fails lost the slots (`Moved.lost`).
-def prefill(a: Args, pool: Optional[Generate.Pool], slots: Optional[Generate.Slots], r: Live) -> Result[Moved]
+def prefill[M](
+  a: Args[M],
+  pool: Optional[KvDecoder.Pool],
+  slots: Optional[GenerateSlots.Slots],
+  r: Live,
+) -> Result[Moved]
   case slots
     some(q) ->
       # a prompt with no position left for its answer fails alone, before it takes a slot
-      try Generate.check_ids(a.g, r.want.prompt.size, [0])
-      slot = Generate.free_slot(q)
+      try KvDecoder.check_ids(a.g, r.want.prompt.size, [0])
+      slot = GenerateSlots.free_slot(q)
       return error("serving: no free slot for an admitted sequence (a bug of the bookkeeping)") if slot < 0
-      p = try Generate.step(a.g, r.cache, r.want.prompt)
-      case Generate.fill_slot(a.g, q, slot, p.cache)
+      p = try KvDecoder.step(a.g, r.cache, r.want.prompt)
+      case GenerateSlots.fill_slot(a.g, q, slot, p.cache)
         ok(filled) ->
           return ok(
             Moved(
               ids: [p.id],
-              caches: [Generate.start()],
+              caches: [KvDecoder.start()],
               tables: [r.table],
               pool: none,
               slots: some(filled),
@@ -291,8 +298,8 @@ def prefill(a: Args, pool: Optional[Generate.Pool], slots: Optional[Generate.Slo
             ),
           )
         error(e) ->
-          Generate.finish(p.cache)
-          Generate.close_slots(q)
+          KvDecoder.finish(p.cache)
+          GenerateSlots.close_slots(q)
           return ok(
             Moved(
               ids: [],
@@ -309,29 +316,29 @@ def prefill(a: Args, pool: Optional[Generate.Pool], slots: Optional[Generate.Slo
 
   case pool
     none ->
-      p = try Generate.step(a.g, r.cache, r.want.prompt)
+      p = try KvDecoder.step(a.g, r.cache, r.want.prompt)
       ok(Moved(ids: [p.id], caches: [p.cache], tables: [r.table], pool: none))
     some(q) ->
-      try Generate.check_ids(a.g, 0, r.want.prompt)
+      try KvDecoder.check_ids(a.g, 0, r.want.prompt)
       p = case a.limits.reuse_prefixes
-        true -> try Generate.prefill_paged(a.g, q, r.want.prompt)
-        _ -> try Generate.step_paged(a.g, q, r.table, r.want.prompt)
+        true -> try KvDecoder.prefill_paged(a.g, q, r.want.prompt)
+        _ -> try KvDecoder.step_paged(a.g, q, r.table, r.want.prompt)
       end
 
-      ok(Moved(ids: [p.id], caches: [Generate.start()], tables: [p.table], pool: some(p.pool), reused: p.reused))
+      ok(Moved(ids: [p.id], caches: [KvDecoder.start()], tables: [p.table], pool: some(p.pool), reused: p.reused))
   end
 end
 
-## One decode step of the rows at `indices`, on a backend `Generate.pairs` accepts: each row settles its own pick on
+## One decode step of the rows at `indices`, on a backend `GenerateBatch.pairs` accepts: each row settles its own pick on
 ## its own channel, so a slow or gone consumer ends only its row and its peers run on. A lone row is the old
-## `Generate.step` (`step_paged` over a pool); two or more share one `Generate.step_batch` (`step_batch_paged`). A
+## `KvDecoder.step` (`step_paged` over a pool); two or more share one `GenerateBatch.step_batch` (`step_batch_paged`). A
 ## failing step consumed every cache it was given, so every row of it fails; over a pool it lost the pool
 ## (`Batched.lost`), after a row whose id cannot follow its tokens failed alone. Over `slots` the rows take one
-## `Generate.step_slots`, even alone, after such a row failed and freed its slot; a failing step lost the slots.
-def batch_rows(
-  a: Args,
-  pool: Optional[Generate.Pool],
-  slots: Optional[Generate.Slots],
+## `GenerateSlots.step_slots`, even alone, after such a row failed and freed its slot; a failing step lost the slots.
+def batch_rows[M](
+  a: Args[M],
+  pool: Optional[KvDecoder.Pool],
+  slots: Optional[GenerateSlots.Slots],
   active: List[Live],
   indices: List[Int],
   stats: ServingStats.Stats,
@@ -344,11 +351,11 @@ def batch_rows(
       off = 0
       for idx in indices
         r = dropped[idx - off]
-        case Generate.check_ids(a.g, freed.lengths[r.slot], [r.last])
+        case KvDecoder.check_ids(a.g, freed.lengths[r.slot], [r.last])
           ok(_) -> kept = kept.push(idx - off)
           error(e) ->
             dropped = fail_row(r, e.message, idx - off, dropped)
-            freed = Generate.release_slot(freed, r.slot)
+            freed = GenerateSlots.release_slot(freed, r.slot)
             off += 1
         end
       end
@@ -367,7 +374,7 @@ def batch_rows(
     off = 0
     for idx in indices
       r = dropped[idx - off]
-      case Generate.check_ids(a.g, r.table.length, [r.last])
+      case KvDecoder.check_ids(a.g, r.table.length, [r.last])
         ok(_) -> kept = kept.push(idx - off)
         error(e) ->
           dropped = fail_row(r, e.message, idx - off, dropped)
@@ -386,10 +393,10 @@ def batch_rows(
 end
 
 ## The decode step of the rows at `indices` (see `batch_rows`).
-def stepped_rows(
-  a: Args,
-  pool: Optional[Generate.Pool],
-  slots: Optional[Generate.Slots],
+def stepped_rows[M](
+  a: Args[M],
+  pool: Optional[KvDecoder.Pool],
+  slots: Optional[GenerateSlots.Slots],
   active: List[Live],
   indices: List[Int],
   stats: ServingStats.Stats,
@@ -456,12 +463,12 @@ def stepped_rows(
   end
 end
 
-## The step of the rows at `indices`: over their caches, `Generate.step` for one and `step_batch` for more; over
+## The step of the rows at `indices`: over their caches, `KvDecoder.step` for one and `step_batch` for more; over
 ## `pool`, `step_paged` for one and `step_batch_paged` for more; over `slots`, `step_slots` for any number.
-def decode(
-  a: Args,
-  pool: Optional[Generate.Pool],
-  slots: Optional[Generate.Slots],
+def decode[M](
+  a: Args[M],
+  pool: Optional[KvDecoder.Pool],
+  slots: Optional[GenerateSlots.Slots],
   active: List[Live],
   indices: List[Int],
 ) -> Result[Moved]
@@ -469,11 +476,11 @@ def decode(
   case slots
     some(q) ->
       highest = (0...q.lengths.size).select { |i| q.lengths[i] >= 0 }.max.unwrap_or(0)
-      b = try Generate.step_slots(a.g, q, rows.map { |r| Generate.SlotRow(slot: r.slot, id: r.last) })
+      b = try GenerateSlots.step_slots(a.g, q, rows.map { |r| GenerateSlots.SlotRow(slot: r.slot, id: r.last) })
       return ok(
         Moved(
           ids: b.ids,
-          caches: rows.map { |_r| Generate.start() },
+          caches: rows.map { |_r| KvDecoder.start() },
           tables: rows.map { |r| r.table },
           pool: none,
           slots: some(b.slots),
@@ -487,13 +494,13 @@ def decode(
   case pool
     none ->
       if rows.size == 1
-        p = try Generate.step(a.g, rows[0].cache, [rows[0].last])
+        p = try KvDecoder.step(a.g, rows[0].cache, [rows[0].last])
         return ok(Moved(ids: [p.id], caches: [p.cache], tables: [rows[0].table], pool: none))
       end
 
-      picks = try Generate.step_batch(
+      picks = try GenerateBatch.step_batch(
         a.g,
-        rows.map { |r| Generate.BatchRow(cache: r.cache, id: r.last) },
+        rows.map { |r| GenerateBatch.BatchRow(cache: r.cache, id: r.last) },
         width: graph_width(a, rows.size),
       )
 
@@ -507,11 +514,16 @@ def decode(
       )
     some(q) ->
       if rows.size == 1
-        p = try Generate.step_paged(a.g, q, rows[0].table, [rows[0].last])
-        return ok(Moved(ids: [p.id], caches: [Generate.start()], tables: [p.table], pool: some(p.pool)))
+        p = try KvDecoder.step_paged(a.g, q, rows[0].table, [rows[0].last])
+        return ok(Moved(ids: [p.id], caches: [KvDecoder.start()], tables: [p.table], pool: some(p.pool)))
       end
 
-      b = try Generate.step_batch_paged(a.g, q, rows.map { |r| Generate.PagedRow(table: r.table, id: r.last) })
-      ok(Moved(ids: b.ids, caches: rows.map { |_r| Generate.start() }, tables: b.tables, pool: some(b.pool)))
+      b = try GenerateBatch.step_batch_paged(
+        a.g,
+        q,
+        rows.map { |r| GenerateBatch.PagedRow(table: r.table, id: r.last) },
+      )
+
+      ok(Moved(ids: b.ids, caches: rows.map { |_r| KvDecoder.start() }, tables: b.tables, pool: some(b.pool)))
   end
 end

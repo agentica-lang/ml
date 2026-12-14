@@ -21,14 +21,14 @@ import Stepping from "../decode/stepping"
 ## - `expired_requests`: queued requests dropped after reaching `max_queue_wait_ms`.
 ## - `rejected_requests`: requests refused immediately with `saturated`.
 ## - `prefill_requests`: requests whose prompt ran, alone or with others (`prefill_batches`).
-## - `prefill_batches`: graphs that ran the prompts of two or more requests together (`Generate.prefill_slots`).
+## - `prefill_batches`: graphs that ran the prompts of two or more requests together (`GenerateSlots.prefill_slots`).
 ## - `decode_steps`: completed decode steps (singleton or batched).
 ## - `first_token_requests`: requests that emitted at least one non-stop token.
 ## - `generated_tokens`: non-stop tokens delivered to `reply` across prefill and decode steps.
 ## - `total_queue_wait_ms`: cumulative monotonic milliseconds from `submit` to admission across `admitted_requests`.
-## - `total_prefill_ms`: cumulative monotonic milliseconds spent in successful prefills (`Generate.step`,
+## - `total_prefill_ms`: cumulative monotonic milliseconds spent in successful prefills (`KvDecoder.step`,
 ##   `prefill_slots`).
-## - `total_decode_ms`: cumulative monotonic milliseconds spent in successful decode `Generate.step` / `step_batch` calls.
+## - `total_decode_ms`: cumulative monotonic milliseconds spent in successful decode `KvDecoder.step` / `step_batch` calls.
 ## - `total_ttft_ms`: cumulative monotonic milliseconds from `submit` to first non-stop token delivery.
 ## - `prefilled_tokens`: prompt tokens computed by prefill steps (the padding of a prompt is not counted).
 ## - `reused_tokens`: prompt tokens taken from the published blocks of earlier sequences (`Limits.reuse_prefixes`).
@@ -38,7 +38,7 @@ import Stepping from "../decode/stepping"
 ##   had none (a miss), and steps that found theirs; `compile_ms`, `execute_ms`: the ms of the compiles and of the runs;
 ##   `upload_ms`, `fetch_ms`, `pick_ms`: around the runs, building the inputs on the device, reading the picks and the
 ##   cache back, and choosing the ids (`Stepping.Counters`; 0 on a backend that does not compile); `refused_plans`: the
-##   steps refused because their plan was missing from sealed plans (`Generate.seal`).
+##   steps refused because their plan was missing from sealed plans (`Stepping.seal`).
 ## - `step_ms_p50`, `step_ms_p95`: the median and the 95th percentile of the last `Serving.STEP_WINDOW` prefill and decode
 ##   steps, in ms.
 ## - With a draft model (`Draft`, ml#603): `spec_pauses` and `spec_resumes`, the times the live count stopped the

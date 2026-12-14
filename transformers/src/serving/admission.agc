@@ -3,7 +3,7 @@
 ## wait leave, and the blocks a request may hold. Pure over `State` and `Args`, but for the reads of the clock and the
 ## sends of a failure to the reply channel of the request it names.
 
-import Generate from "../generate"
+import GenerateBatch from "../generate/batch"
 import KvDecoder from "../kv_decoder"
 import Paged from "pkg/nn/paged"
 import Sample from "../sample"
@@ -12,8 +12,8 @@ import SpecPolicy from "../decode/spec_policy"
 import {Args, Cause, Command, Ended, Event, Live, Queued, Spec, State, Submit, drawing?, release} from "run"
 
 ## One command taken from the inbox.
-def ingest(
-  a: Args,
+def ingest[M](
+  a: Args[M],
   cmd: Command,
   active: List[Live],
   pending: List[Queued],
@@ -29,7 +29,7 @@ end
 
 ## `pool` with the table of `e` released, its computed tokens named first when prefixes are reused. A naming that
 ## fails only loses the reuse: the table is released unnamed, and the failure is logged.
-def given_back(a: Args, pool: Generate.Pool, e: Ended) -> Result[Generate.Pool]
+def given_back[M](a: Args[M], pool: KvDecoder.Pool, e: Ended) -> Result[KvDecoder.Pool]
   if a.limits.reuse_prefixes and e.table.length > 0
     case KvDecoder.publish_paged(pool, e.table, e.tokens.take(e.table.length))
       ok(named) -> return KvDecoder.release_paged(named, e.table)
@@ -57,7 +57,7 @@ def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: Servin
 end
 
 ## Fails waiting requests whose queue deadline has passed before admission, freeing their pending slots.
-def expire(a: Args, st: State) -> State
+def expire[M](a: Args[M], st: State) -> State
   return st if st.pending.empty?
 
   now = a.now.call()
@@ -77,7 +77,7 @@ end
 
 ## Moves waiting requests into free active slots, in order, expiring any whose deadline elapsed during `drain`. New
 ## rounds step them.
-def admit(a: Args, st: State) -> State
+def admit[M](a: Args[M], st: State) -> State
   return st if st.pending.empty?
 
   active = st.active
@@ -116,8 +116,8 @@ private
 
 ## A request: answered at once when it needs no step, expired if its queue deadline already passed, else live, waiting,
 ## or refused saturated.
-def requested(
-  a: Args,
+def requested[M](
+  a: Args[M],
   s: Submit,
   active: List[Live],
   pending: List[Queued],
@@ -260,7 +260,7 @@ end
 
 ## The live sequence of a request: an empty cache and table, nothing fed yet, the blocks it may hold, and with a draft
 ## model an empty draft cache and a new policy state.
-def fresh(a: Args, s: Submit, started_ms: Int, need: Int) -> Live
+def fresh[M](a: Args[M], s: Submit, started_ms: Int, need: Int) -> Live
   draw = 0
   case s.sampling
     some(drawing) -> draw = Sample.start(drawing)
@@ -269,13 +269,13 @@ def fresh(a: Args, s: Submit, started_ms: Int, need: Int) -> Live
 
   spec: Optional[Spec] = none
   case a.draft
-    some(d) -> spec = some(Spec(draft: Generate.start(), policy: SpecPolicy.open(d.policy)))
+    some(d) -> spec = some(Spec(draft: KvDecoder.start(), policy: SpecPolicy.open(d.policy)))
     none -> nil
   end
 
   Live(
     want: s,
-    cache: Generate.start(),
+    cache: KvDecoder.start(),
     table: Paged.Table(),
     need: need,
     ids: [],
@@ -289,13 +289,13 @@ end
 
 ## The blocks the sequence of `s` may hold in the pool of the run, 0 without one and for a sampled sequence, whose cache
 ## is its own.
-def needed(a: Args, s: Submit) -> Int
+def needed[M](a: Args[M], s: Submit) -> Int
   return 0 if a.limits.kv_blocks == 0 or drawing?(s)
-  Generate.paged_blocks(a.g, s.prompt.size, s.max_new, a.limits.kv_block_size)
+  GenerateBatch.paged_blocks(a.g, s.prompt.size, s.max_new, a.limits.kv_block_size)
 end
 
 ## Whether a sequence that may hold `need` blocks fits beside the blocks the `active` ones may hold.
-def fits(a: Args, active: List[Live], need: Int) -> Bool
+def fits[M](a: Args[M], active: List[Live], need: Int) -> Bool
   return true if a.limits.kv_blocks == 0
   held = 0
   for live in active

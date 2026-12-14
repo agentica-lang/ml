@@ -4,9 +4,11 @@
 ## the widths it prefills and warms (`batch_width`, `slotted?`, `prefill_widths`, `widths`, `PREFILL_BATCH_TOKENS`), the
 ## slot cache and the graph widths of its steps (`opened_slots`, `bucket`). `serving.agc` re-exports the public ones and
 ## holds the scheduler; the modules that split it import these. No scheduler code lives here; the helpers call only
-## `Generate`.
+## `KvDecoder` and `generate/`.
 
-import Generate from "../generate"
+import GenerateBatch from "../generate/batch"
+import GenerateSlotLane from "../generate/slot_lane"
+import GenerateSlots from "../generate/slots"
 import KvDecoder from "../kv_decoder"
 import Paged from "pkg/nn/paged"
 import Sample from "../sample"
@@ -25,16 +27,16 @@ COMMAND_WAIT_MS = 5000
 PREFILL_BATCH_TOKENS = 1024
 
 ## What one run is owed: at most `max_active` sequences step at once, at most `max_pending` more wait, at most
-## `max_batch` of the decode-ready ones share one graph (`1..Generate.MAX_BATCH`, 2 by default), and a queued request
+## `max_batch` of the decode-ready ones share one graph (`1..GenerateSlots.MAX_BATCH`, 2 by default), and a queued request
 ## waits at most `max_queue_wait_ms` ms before admission (`DEFAULT_MAX_QUEUE_WAIT_MS` by default). The width actually
 ## used is clamped to the active rows, so a `max_batch` wider than `max_active` still starts; `max_batch: 1` steps
 ## every row alone. A caller that names none of them gets two active, four pending, two per batch and 30 s in the queue
 ## (`check_limits` is what a run accepts). `kv_blocks` above 0 keeps every sequence in one paged pool of that many
-## blocks of `kv_block_size` tokens (`Generate.open_pool`, ggml and the reference backend) in place of a cache each: a
-## request is admitted when the blocks it may hold (`Generate.paged_blocks`) are free of the ones the active sequences
+## blocks of `kv_block_size` tokens (`KvDecoder.open_pool`, ggml and the reference backend) in place of a cache each: a
+## request is admitted when the blocks it may hold (`GenerateBatch.paged_blocks`) are free of the ones the active sequences
 ## may hold, waits in the queue while they are not, and fails when the pool could never hold it. 0 keeps a cache per
 ## sequence. `reuse_prefixes` (with a pool, ml#422) names the full blocks of every sequence's computed tokens when it
-## ends, and a prompt that starts with them takes them instead of computing them again (`Generate.prefill_paged`): on
+## ends, and a prompt that starts with them takes them instead of computing them again (`KvDecoder.prefill_paged`): on
 ## the reference backend the ids are those of a cold prompt; on ggml the reused rows are the pool's `F16`, where a cold
 ## prompt reads `F32`, so the logits differ within that rounding and an id may flip at a near tie. On ggml each new
 ## width of the rest of a prompt compiles a plan, and the plans are kept.
@@ -53,7 +55,7 @@ struct Limits
   ## How many steps a lane keeps in flight (a lone sequence's, `laned_start`, or the slots', `slot_laned`): 0 takes
   ## the depth the generator read from `AGENTICA_ML_LANE_DEPTH` when it opened, 2 when it was not set. A depth at or
   ## above the ids a sequence still needs issues every step at once, and then a lone sequence's lane cannot be handed
-  ## back (`Generate.lane_suspendable?`).
+  ## back (`KvDecoder.lane_suspendable?`).
   lane_depth: Int = 0
   ## One line per step on standard output (`step_line`): what ran, on which device, and where its time went.
   debug: Bool = false
@@ -73,8 +75,8 @@ end
 
 ## A draft model of the run (ml#603): a second generator of the same token ids, with a cache of its own per sequence,
 ## and the policy that picks its draft length (`SpecPolicy`). `start` lends it to the scheduler task with the target's.
-struct Draft
-  generator: Generate.Generator
+struct Draft[M]
+  generator: KvDecoder.Core[M]
   policy: SpecPolicy.Config
 end
 
@@ -117,10 +119,10 @@ enum Command
 end
 
 ## What the scheduler task runs on.
-struct Args
-  g: Generate.Generator
+struct Args[M]
+  g: KvDecoder.Core[M]
   limits: Limits
-  ## `Limits.max_batch` clamped to the active rows (`batch_width`): at most `Generate.batch_limit`, which
+  ## `Limits.max_batch` clamped to the active rows (`batch_width`): at most `GenerateBatch.batch_limit`, which
   ## `check_width` keeps.
   batch_width: Int
   inbox: Channel[Command]
@@ -128,7 +130,7 @@ struct Args
   ## The ms of the last `STEP_WINDOW` steps.
   steps: Channel[List[Int]]
   ## The pool of `Limits.kv_blocks`, none for a cache per sequence.
-  pool: Optional[Generate.Pool] = none
+  pool: Optional[KvDecoder.Pool] = none
   ## The decode steps run over a slot cache (`slotted?`).
   slotted: Bool = false
   ## A sequence that runs alone may keep its steps in flight in a lane (`laned_start`): the backend has lanes and the
@@ -140,10 +142,10 @@ struct Args
   ## How many steps a lane keeps in flight (`Limits.lane_depth`, else the one the generator read when it opened), checked by `start`.
   lane_depth: Int = 2
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
-  prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none
+  prepare: Optional[Fn[KvDecoder.Core[M], Result[Void]]] = none
   prepared: Channel[String]
   ## The draft model of the run (`start`), none without one.
-  draft: Optional[Draft] = none
+  draft: Optional[Draft[M]] = none
   ## The time the run works by (`Pace.clock`, else `Time.monotonic_ms`).
   now: Fn[Int]
   ## Awaited before each round with an active sequence (`Pace.before_round`).
@@ -155,7 +157,7 @@ end
 ## submission timestamp (monotonic ms).
 struct Live
   want: Submit
-  cache: Generate.Cache
+  cache: KvDecoder.Cache
   table: Paged.Table
   need: Int = 0
   ids: List[Int]
@@ -168,7 +170,7 @@ struct Live
   slot: Int = -1
   ## The lane that runs it while it is alone (`laned_start`): its cache is in the lane then and `cache` is empty.
   lane: Optional[KvDecoder.Lane] = none
-  ## The plans of a lane were not all there when it was asked (`Generate.lane_ready?`): it is not asked again.
+  ## The plans of a lane were not all there when it was asked (`KvDecoder.lane_ready?`): it is not asked again.
   lane_refused: Bool = false
   ## With a draft model: the draft's cache and the policy's state (`Spec`).
   spec: Optional[Spec] = none
@@ -179,7 +181,7 @@ end
 ## A sequence of a run with a draft model: the draft's cache (a prefix of its tokens, empty while it does not draft) and
 ## the state of its policy, which it keeps while the drafting pauses.
 struct Spec
-  draft: Generate.Cache
+  draft: KvDecoder.Cache
   policy: SpecPolicy.State
   ## The prompt and the ids after the last draft round, kept so that the next one does not join them again; stale (and
   ## joined again) after the rounds without a draft.
@@ -203,14 +205,14 @@ struct State
   stopped: Bool
   cursor: Int = 0
   stats: ServingStats.Stats
-  pool: Optional[Generate.Pool] = none
+  pool: Optional[KvDecoder.Pool] = none
   ended: List[Ended] = []
   broken: Optional[String] = none
   ## The slot cache of a run that is `slotted?`. While a slot lane is open its tensors are the lane's: `slots` holds the
   ## lengths and positions alone (no tensors) until `slot_unlane` gives them back.
-  slots: Optional[Generate.Slots] = none
+  slots: Optional[GenerateSlots.Slots] = none
   ## The lane that runs every live sequence of a slotted run (`slot_laned`), none while a prompt or a plain step runs.
-  slot_lane: Optional[Generate.SlotLane] = none
+  slot_lane: Optional[GenerateSlotLane.SlotLane] = none
   ## With a draft model: the live count stopped the drafting (`spec_mode`).
   spec_paused: Bool = false
   ## With a draft model: the sequences are where a run without one keeps them (the slots, a lane), their draft caches
@@ -224,10 +226,10 @@ struct Batched
   active: List[Live]
   removed: Int
   stats: ServingStats.Stats
-  pool: Optional[Generate.Pool] = none
+  pool: Optional[KvDecoder.Pool] = none
   ended: List[Ended] = []
   lost: Optional[String] = none
-  slots: Optional[Generate.Slots] = none
+  slots: Optional[GenerateSlots.Slots] = none
 end
 
 ## What settling one row of a step leaves: the sequences, where the scan goes on (`next` is the row itself when the
@@ -252,16 +254,16 @@ end
 ## one), and the pool after the step.
 struct Moved
   ids: List[Int]
-  caches: List[Generate.Cache]
+  caches: List[KvDecoder.Cache]
   tables: List[Paged.Table]
-  pool: Optional[Generate.Pool]
+  pool: Optional[KvDecoder.Pool]
   reused: Int = 0
   ## The state of the generator of the draws after the step of a sampled sequence (`sampled_round`), one per row; empty
   ## for the rows that pick greedily.
   states: List[Int] = []
   ## Over a slot cache: the slots after the step, the slot of each row, and the width of the step's graph; `lost`
   ## when a prompt ran but its write into the slots failed, which consumed them.
-  slots: Optional[Generate.Slots] = none
+  slots: Optional[GenerateSlots.Slots] = none
   slot_of: List[Int] = []
   width: Int = 0
   lost: Optional[String] = none
@@ -269,10 +271,10 @@ end
 
 ## Ends the sequence `r`: its cache and its draft cache are finished and its lane, if it has one, is closed.
 def release(r: Live) -> Void
-  Generate.finish(r.cache)
+  KvDecoder.finish(r.cache)
   draft_ended(r)
   case r.lane
-    some(l) -> Generate.lane_close(l)
+    some(l) -> KvDecoder.lane_close(l)
     none -> nil
   end
 end
@@ -280,7 +282,7 @@ end
 ## Finishes the draft cache of `r`, if it has one.
 def draft_ended(r: Live) -> Void
   case r.spec
-    some(sp) -> Generate.finish(sp.draft)
+    some(sp) -> KvDecoder.finish(sp.draft)
     none -> nil
   end
 end
@@ -298,50 +300,50 @@ def drawing?(s: Submit) -> Bool
 end
 
 ## The empty slot cache of a run that is `slotted?` (`batch_width` slots of `Limits.slot_room` rows), none otherwise.
-def opened_slots(a: Args) -> Result[Optional[Generate.Slots]]
+def opened_slots[M](a: Args[M]) -> Result[Optional[GenerateSlots.Slots]]
   return ok(none) if !a.slotted
-  ok(some(try Generate.open_slots(a.batch_width, a.limits.slot_room)))
+  ok(some(try GenerateSlots.open_slots(a.batch_width, a.limits.slot_room)))
 end
 
 ## The rows of the graph of the step `m` of `n` rows: its own width over slots, else `graph_width`.
-def step_width(a: Args, m: Moved, n: Int) -> Int
+def step_width[M](a: Args[M], m: Moved, n: Int) -> Int
   return m.width if m.width > 0
   graph_width(a, n)
 end
 
 ## The rows of the graph that `n` rows of a contiguous-cache batch take: `bucket` where the backend pads its batches
-## (`Generate.buckets?`), else `n`.
-def graph_width(a: Args, n: Int) -> Int
-  return n if not Generate.buckets?(a.g)
+## (`KvDecoder.buckets?`), else `n`.
+def graph_width[M](a: Args[M], n: Int) -> Int
+  return n if not KvDecoder.buckets?(a.g.stepper.backend)
   bucket(n, a.batch_width)
 end
 
 ## The widest batch of a run of `g` under `limits`: no wider than the rows that can be active.
-def batch_width(g: Generate.Generator, limits: Limits) -> Int
-  [limits.max_batch, limits.max_active, Generate.batch_limit(g)].min.unwrap!
+def batch_width[M](g: KvDecoder.Core[M], limits: Limits) -> Int
+  [limits.max_batch, limits.max_active, GenerateBatch.batch_limit(g)].min.unwrap!
 end
 
-## Whether a run of `g` under `limits` decodes over a slot cache (`Generate.step_slots`, ml#557) instead of a cache per
-## sequence: on a backend with slots (`Generate.slots?`, XLA), without a pool, when every active sequence has a slot
+## Whether a run of `g` under `limits` decodes over a slot cache (`GenerateSlots.step_slots`, ml#557) instead of a cache per
+## sequence: on a backend with slots (`GenerateSlots.slots?`, XLA), without a pool, when every active sequence has a slot
 ## (`max_active` at most the batch width) and batches of two or more run. Its slots are `batch_width`.
-def slotted?(g: Generate.Generator, limits: Limits) -> Bool
+def slotted?[M](g: KvDecoder.Core[M], limits: Limits) -> Bool
   width = batch_width(g, limits)
-  Generate.slots?(g) and limits.kv_blocks == 0 and width >= 2 and limits.max_active <= width
+  GenerateSlots.slots?(g) and limits.kv_blocks == 0 and width >= 2 and limits.max_active <= width
 end
 
-## The counts of prompts of up to `tokens` ids that a slotted run prefills in one graph (`Generate.prefill_slots`,
-## ml#587): the `widths` of 2 or more whose prompts, padded to their span (`Generate.prompt_span`), hold at most
+## The counts of prompts of up to `tokens` ids that a slotted run prefills in one graph (`GenerateSlots.prefill_slots`,
+## ml#587): the `widths` of 2 or more whose prompts, padded to their span (`GenerateSlots.prompt_span`), hold at most
 ## `PREFILL_BATCH_TOKENS` tokens, so that a graph of prompts stays the size of one long prompt; none for a run that is
 ## not `slotted?`. The scheduler and the server's warm-up both read it.
-def prefill_widths(g: Generate.Generator, limits: Limits, tokens: Int) -> List[Int]
+def prefill_widths[M](g: KvDecoder.Core[M], limits: Limits, tokens: Int) -> List[Int]
   return [] if !slotted?(g, limits)
-  span = Generate.prompt_span(g, tokens)
+  span = GenerateSlots.prompt_span(g, tokens)
   widths(g, limits).select { |w| w >= 2 and w * span <= PREFILL_BATCH_TOKENS }
 end
 
-## The widths of the batch graphs a run of `g` under `limits` takes where it pads (`Generate.buckets?`; `bucket` of
+## The widths of the batch graphs a run of `g` under `limits` takes where it pads (`KvDecoder.buckets?`; `bucket` of
 ## each count of rows), the ones a warm-up compiles: `[1]` where it does not batch.
-def widths(g: Generate.Generator, limits: Limits) -> List[Int]
+def widths[M](g: KvDecoder.Core[M], limits: Limits) -> List[Int]
   widest = batch_width(g, limits)
   return [1] if widest < 1
   (1..widest).to_a.map { |n| bucket(n, widest) }.uniq

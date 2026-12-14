@@ -329,7 +329,7 @@ def open_draft(dm: DraftModel, backend: Tensor.Backend) -> Result[Drafted]
 end
 
 ## The draft of the scheduler of replica `i`: its draft model's generator and the policy of `dm`, none without one.
-def serving_draft(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Optional[Serving.Draft]
+def serving_draft(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Optional[Serving.Draft[Qwen3.Qwen3]]
   return none if dm.none? or i >= drafts.size
   some(Serving.Draft(generator: drafts[i].generator, policy: dm.unwrap!.policy))
 end

@@ -2,7 +2,9 @@
 ## `lanes_suspended`), the slot lane of a slotted run (`slot_round`, `slot_laned`, `slot_lane_pass`, `slot_unlane`) and
 ## `undrafted_round`, which picks among them and `plain_round` for a run without a draft model.
 
-import Generate from "../generate"
+import GenerateSlotLane from "../generate/slot_lane"
+import {Slots} from "../generate/slots"
+import KvDecoder from "../kv_decoder"
 import ServingStats from "stats"
 import ShapeRules from "pkg/tensor/shape_rules"
 import {Args, Batched, Ended, Live, Moved, State, sampled?} from "run"
@@ -10,7 +12,7 @@ import {counted_before, fail_row, lost, noted, note, reclaim, settle_row} from "
 import {plain_round} from "plain"
 
 ## A round as a run without a draft model takes it (see `round`).
-def undrafted_round(a: Args, st: State) -> State
+def undrafted_round[M](a: Args[M], st: State) -> State
   return slot_round(a, st) if a.slot_lane
   return plain_round(a, st) if !a.lanes
   st = laned_start(a, unlaned(a, st))
@@ -25,19 +27,19 @@ end
 
 ## `st` where every lane that can gave its sequence back: the ids its steps ran ahead go to the consumer (`settle_row`,
 ## so a stop id or `max_new` ends the sequence there), and the sequence goes on as one with a cache.
-def lanes_suspended(a: Args, st: State) -> State
+def lanes_suspended[M](a: Args[M], st: State) -> State
   active = st.active
   stats = st.stats
   ended = st.ended
   i = 0
   while i < active.size
     r = active[i]
-    if r.lane.none? or !Generate.lane_suspendable?(r.lane.unwrap!)
+    if r.lane.none? or !KvDecoder.lane_suspendable?(r.lane.unwrap!)
       i += 1
       next
     end
 
-    case Generate.lane_suspend(r.lane.unwrap!)
+    case KvDecoder.lane_suspend(r.lane.unwrap!)
       ok(h) ->
         now = a.now.call()
         stats = stats.with(lane_handovers: stats.lane_handovers + 1)
@@ -68,7 +70,7 @@ end
 
 ## The next id of each sequence of `st.active`, all in lanes: it goes to the consumer as a decode step does
 ## (`settle_row`), and a sequence that ends closes its lane.
-def lane_pass(a: Args, st: State) -> State
+def lane_pass[M](a: Args[M], st: State) -> State
   active = st.active
   stats = st.stats
   ended = st.ended
@@ -77,7 +79,7 @@ def lane_pass(a: Args, st: State) -> State
     r = active[i]
     before = counted_before(a)
     t0 = a.now.call()
-    case Generate.lane_next(r.lane.unwrap!)
+    case KvDecoder.lane_next(r.lane.unwrap!)
       ok(p) ->
         case p.id
           some(id) ->
@@ -88,12 +90,12 @@ def lane_pass(a: Args, st: State) -> State
               total_decode_ms: stats.total_decode_ms + decode_ms,
             )
 
-            moved = Moved(ids: [id], caches: [Generate.start()], tables: [r.table], pool: none)
+            moved = Moved(ids: [id], caches: [KvDecoder.start()], tables: [r.table], pool: none)
             number = stats.prefill_requests + stats.decode_steps
             noted(a, t1 - t0, -> { note(a, "decode", [r], moved, t0 - r.last_ms, t0, t1) }, before, number)
             settled = settle_row(r.with(lane: some(p.lane)), moved, 0, i, active, stats, t1)
             if settled.removed
-              Generate.lane_close(p.lane)
+              KvDecoder.lane_close(p.lane)
             end
 
             active = settled.active
@@ -115,18 +117,18 @@ def lane_pass(a: Args, st: State) -> State
 end
 
 ## `st` with the slot lane closed when no sequence is live: its slots are given back.
-def parked(a: Args, st: State) -> State
+def parked[M](a: Args[M], st: State) -> State
   return st if st.slot_lane.none? or st.active.any? { |r| !sampled?(r) }
   slot_unlane(a, st)
 end
 
-## `st` with the slot lane's slots back (`Generate.slot_lane_suspend`): the ids of the steps that ran ahead go to their
+## `st` with the slot lane's slots back (`GenerateSlotLane.slot_lane_suspend`): the ids of the steps that ran ahead go to their
 ## sequences as a step's do (`slot_settled`, so a stop id or `max_new` ends the sequence there), and the lengths and
 ## positions of the slots are those of the tokens each sequence holds. A lane that cannot give them back lost the
 ## slots.
-def slot_unlane(a: Args, st: State) -> State
+def slot_unlane[M](a: Args[M], st: State) -> State
   lane = st.slot_lane.unwrap!
-  case Generate.slot_lane_suspend(lane, st.slots.unwrap!)
+  case GenerateSlotLane.slot_lane_suspend(lane, st.slots.unwrap!)
     ok(back) ->
       active = st.active
       stats = st.stats.with(lane_handovers: st.stats.lane_handovers + 1)
@@ -153,19 +155,19 @@ end
 
 private
 
-## `st` with its only live sequence in a lane (`Generate.lane_open`) when its prompt ran, it is the only one and the
-## plans of a lane exist (`Generate.lane_ready?`).
-def laned_start(a: Args, st: State) -> State
+## `st` with its only live sequence in a lane (`KvDecoder.lane_open`) when its prompt ran, it is the only one and the
+## plans of a lane exist (`KvDecoder.lane_ready?`).
+def laned_start[M](a: Args[M], st: State) -> State
   return st if st.active.size != 1
   r = st.active[0]
   return st if r.lane.some? or r.lane_refused or !r.fed or r.ids.empty?
   remaining = r.want.max_new - r.ids.size
-  return st.with(active: [r.with(lane_refused: true)]) if !Generate.lane_ready?(a.g, r.cache, remaining)
+  return st.with(active: [r.with(lane_refused: true)]) if !KvDecoder.lane_ready?(a.g, r.cache, remaining)
 
-  case Generate.lane_open(a.g, r.cache, r.last, remaining, a.lane_depth)
+  case KvDecoder.lane_open(a.g, r.cache, r.last, remaining, a.lane_depth)
     ok(l) ->
       st.with(
-        active: [r.with(cache: Generate.start(), lane: some(l))],
+        active: [r.with(cache: KvDecoder.start(), lane: some(l))],
         stats: st.stats.with(lane_opens: st.stats.lane_opens + 1),
       )
     error(e) ->
@@ -175,7 +177,7 @@ def laned_start(a: Args, st: State) -> State
 end
 
 ## `st` where the lanes of the sequences that are no longer alone gave their sequences back (`lanes_suspended`).
-def unlaned(a: Args, st: State) -> State
+def unlaned[M](a: Args[M], st: State) -> State
   return st if st.active.size <= 1
   lanes_suspended(a, st)
 end
@@ -185,7 +187,7 @@ end
 ## (`slot_lane_pass`): the state of the slots stays on the device and the steps in flight go on while the ids are
 ## settled, one round behind. A sequence that arrives, one that has no row left in the room, or a narrower width gives
 ## the slots back first (`slot_unlaned`); the prompts and the steps that follow run as without a lane (`plain_round`).
-def slot_round(a: Args, st: State) -> State
+def slot_round[M](a: Args[M], st: State) -> State
   st = reclaim(a, slot_unlaned(a, st))
   return st if st.broken.some?
   st = slot_laned(a, st)
@@ -193,17 +195,17 @@ def slot_round(a: Args, st: State) -> State
   plain_round(a, st)
 end
 
-## `st` with its sequences in a slot lane (`Generate.slot_lane_open`) when there is no lane, every live sequence has its
-## prompt run (so none waits for a prefill) and the plan of the lane step exists (`Generate.slot_lane_ready?`).
-def slot_laned(a: Args, st: State) -> State
+## `st` with its sequences in a slot lane (`GenerateSlotLane.slot_lane_open`) when there is no lane, every live sequence has its
+## prompt run (so none waits for a prefill) and the plan of the lane step exists (`GenerateSlotLane.slot_lane_ready?`).
+def slot_laned[M](a: Args[M], st: State) -> State
   return st if st.slot_lane.some? or st.slots.none? or st.active.empty?
   return st if st.active.any? { |r| !r.fed or r.slot < 0 }
   q = st.slots.unwrap!
-  rows = st.active.map { |r| Generate.LaneRow(slot: r.slot, id: r.last, steps: r.want.max_new - r.ids.size) }
-  return st if a.limits.slot_room <= 0 and !Generate.slot_lane_compiled?(a.g, q, rows)
-  return st if !Generate.slot_lane_ready?(a.g, q, rows)
+  rows = st.active.map { |r| GenerateSlotLane.LaneRow(slot: r.slot, id: r.last, steps: r.want.max_new - r.ids.size) }
+  return st if a.limits.slot_room <= 0 and !GenerateSlotLane.slot_lane_compiled?(a.g, q, rows)
+  return st if !GenerateSlotLane.slot_lane_ready?(a.g, q, rows)
   kept = st.with(slots: some(q.with(keys: [], values: [])))
-  case Generate.slot_lane_open(a.g, q, rows, a.lane_depth)
+  case GenerateSlotLane.slot_lane_open(a.g, q, rows, a.lane_depth)
     ok(l) -> kept.with(slot_lane: some(l), stats: st.stats.with(lane_opens: st.stats.lane_opens + 1))
     error(e) -> lost(a, kept, "serving: the slots are lost: #{e.message}")
   end
@@ -211,7 +213,7 @@ end
 
 ## `st` where the slot lane gave its slots back when it no longer fits its sequences: a sequence has no row in the lane
 ## (it arrived, or its steps outran the room), or the live slots need a narrower graph.
-def slot_unlaned(a: Args, st: State) -> State
+def slot_unlaned[M](a: Args[M], st: State) -> State
   return st if st.slot_lane.none?
   lane = st.slot_lane.unwrap!
   fits = !st.active.empty?
@@ -234,11 +236,11 @@ end
 
 ## The next ids of the slot lane, one per live sequence: they go to their consumers as a decode step's do
 ## (`slot_settled`). A step that failed lost the slots.
-def slot_lane_pass(a: Args, st: State) -> State
+def slot_lane_pass[M](a: Args[M], st: State) -> State
   lane = st.slot_lane.unwrap!
   before = counted_before(a)
   t0 = a.now.call()
-  case Generate.slot_lane_next(lane)
+  case GenerateSlotLane.slot_lane_next(lane)
     ok(p) ->
       case p.ids
         some(ids) ->
@@ -258,7 +260,7 @@ def slot_lane_pass(a: Args, st: State) -> State
 
           moved = Moved(
             ids: rows.map { |r| ids[r.slot] },
-            caches: rows.map { |_r| Generate.start() },
+            caches: rows.map { |_r| KvDecoder.start() },
             tables: rows.map { |r| r.table },
             pool: none,
             slot_of: rows.map { |r| r.slot },
@@ -300,7 +302,7 @@ def slot_settled(active: List[Live], ids: List[Int], stats: ServingStats.Stats, 
 
   moved = Moved(
     ids: at.map { |i| ids[active[i].slot] },
-    caches: at.map { |_i| Generate.start() },
+    caches: at.map { |_i| KvDecoder.start() },
     tables: at.map { |i| active[i].table },
     pool: none,
     slot_of: at.map { |i| active[i].slot },
