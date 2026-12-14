@@ -6,7 +6,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
-- The chat decisions of each model family are one table, `Family.profile` (`src/inference/family.agc`): the `Chat.apply` template, the stop words and the turn end, chosen by the pure `Family.family_of(model_type, architecture)`, which maps the three names of Qwen4 (`qwen4_moe`, `qwen4_moe_text` and the GGUF architecture `qwen4exp`) to one family with the `qwen4_moe` template; any other name is an error. `Qwen3Inference.from_servers` and `stop_ids` take a `Family.Family` instead of a `model_type` string, and `Inference.model_type` becomes `Inference.template`. Qwen3 is unchanged; Qwen4 is not served yet. The `previous_response_id` refusal and the help text no longer name Qwen3 (ml#741).
+- **Breaking:** the chat decisions of each model family are one table, `Family.profile` (`src/inference/family.agc`): the `Chat.apply` template, the stop words and the turn end, chosen by the pure `Family.family_of(model_type, architecture)`, which maps the three names of Qwen4 (`qwen4_moe`, `qwen4_moe_text` and the GGUF architecture `qwen4exp`) to one family with the `qwen4_moe` template; any other name is an error. `Qwen3Inference.from_servers` and `stop_ids` take a `Family.Family` instead of a `model_type` string, and `Inference.model_type` becomes `Inference.template`. Qwen3 is unchanged; Qwen4 is not served yet. The `previous_response_id` refusal and the help text no longer name Qwen3 (ml#741).
 
 ### transformers
 
