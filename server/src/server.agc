@@ -784,10 +784,9 @@ def started[M](engine: Engine.Engine[M], launch: Launch) -> Result[Running]
   ok(hosted.running)
 end
 
-# Opens the tokenizer and the replicas of `launch` with `engine`, then serves them: the same steps for every
-# family. The
-# listener is bound once the schedulers run, before their warm-ups end (ml#500): `/health` and the generation routes
-# answer 503 until `finish` returns and the routes are opened with the warmed tokens.
+# Opens the tokenizer and the replicas of `launch` with `engine`, then serves them: the same steps for every family.
+# The listener is bound once the schedulers run, before their warm-ups end (ml#500): `/health` and the generation
+# routes answer 503 until `finish` returns and the routes are opened with the warmed tokens.
 def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Hosted[M]]
   startup = launch.startup
   try check_draft_family(engine, startup.draft)
@@ -819,8 +818,11 @@ def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Hosted[M]]
   bound = Bond.start(Api.app(api), launch.host, launch.port)
   case bound
     ok(server) ->
-      puts("listening on #{launch.host}:#{Bond.local_port(server)}, warming up")
-      IO.flush()
+      if startup.warm > 0
+        puts("listening on #{launch.host}:#{Bond.local_port(server)}, warming up")
+        IO.flush()
+      end
+
       announce(launch.listening, Bond.local_port(server))
     error(_) -> nil
   end

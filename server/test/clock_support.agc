@@ -267,9 +267,8 @@ end
 
 private
 
-# The real time, once `d` is open; a read that waits longer than `WAIT_MS` fails the warm-up, so a test that
-# never opens
-# the door ends.
+# The real time, once `d` is open; a read that waits longer than `WAIT_MS` fails the warm-up, so a test that never
+# opens the door ends.
 def through(d: Channel[Bool]) -> Int
   _ = d.recv(WAIT_MS)
   _ = d.send(true, 0)

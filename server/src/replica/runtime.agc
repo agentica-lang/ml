@@ -49,7 +49,8 @@ struct Drafted[M]
   backend: Tensor.Backend
 end
 
-## What `begin` and `finish` borrow to open, warm and seal: one replica per backend of `backends`, warmed up to `warm` tokens.
+## What `begin` and `finish` borrow to open, warm and seal: one replica per backend of `backends`, warmed up to `warm`
+## tokens.
 ## `compile_on_demand` (`none`: seal on a NeuronCore with `warm`, as `server` documents), `require_precompiled` and
 ## `put_all` (`prepare`) are the compile-cache policy; `cache_root` is Neuron's local cache folder when set.
 struct Startup

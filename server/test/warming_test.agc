@@ -63,6 +63,21 @@ def test_the_listener_answers_warming_until_the_replicas_are_ready() -> Result[V
   end
 end
 
+## A port that is taken is an error of the start, and the server that holds it goes on serving.
+def test_a_taken_port_fails_the_start() -> Result[Void]
+  Replicas.with_chat do |dir|
+    limits = Serving.Limits(max_active: 1, max_batch: 1)
+    first = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits)
+    port = Server.local_port(first)
+    second = Server.start("#{dir}/chat", "chat-test", "127.0.0.1", port, limits)
+    health = get(port, "/health")
+    stopped = Server.stop(first)
+    try Test.assert(!second.ok?, "a second server took the port of the first")
+    try Test.eq(try health, "200 {\"status\":\"ok\"}")
+    stopped
+  end
+end
+
 private
 
 # The routes of the server at `port`, which `listening` hears while its warm-up is held.

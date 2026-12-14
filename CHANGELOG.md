@@ -14,7 +14,6 @@ All packages are released together at one version, each on its own tag, `<packag
 - `Server.start` binds the HTTP listener before the replicas warm up, and returns once they are ready (ml#500): until then `/health` is a 503 `{"status":"warming"}`, `/v1/chat/completions`, `/v1/responses` and `/v1/messages` are a 503, and `/metrics` answers `{"ready":false,"replicas_ready":[...]}`; once ready `/metrics` also has `ready` and `replicas_ready`. `Api.Api` has a `gate` (`Api.closed_gate`, `Api.open_routes`), `Inference.Inference` a `replicas_ready`, and `Server.start` a `listening` channel that hears the port once it is bound.
 - **Breaking:** `ReplicaRuntime.boot` is two calls: `begin` (opens the replicas and starts their schedulers, returns `Starting[M]`) and `finish` (waits for the warm-ups and seals, returns `Booted[M]`) (ml#500).
 
-
 ## [0.10.0] - 2026-12-14
 
 ### tensor

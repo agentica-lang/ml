@@ -494,8 +494,9 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   replica is ready and its plans are sealed, `GET /health` is a 503 `{"status":"warming"}`, `/v1/chat/completions`,
   `/v1/responses` and `/v1/messages` are a 503 (`count_tokens` reads no replica and answers), and `GET /metrics` is
   `{"ready":false,"replicas_ready":[true,false]}`. A start that fails, or a port that cannot be bound, ends with
-  its error as before (a port is found taken only once the warm-up ended).
-- `GET /metrics` returns JSON from `Serving.stats`, summed over the replicas, with `ready` and `replicas_ready`, with each replica's own under
+  its error as before (a port is found taken only once the warm-up ended). With `--api-key-env` the key is needed on
+  `/health` too, so a probe without it gets a 401, warming or not.
+- `GET /metrics` returns JSON from `Serving.stats`, summed over the replicas, with `ready` and `replicas_ready` (whose warm-up ended, in order), with each replica's own under
   `replicas` (so `tokens_per_second` is the sum of their rates, and `rejected_requests` counts each replica's
   refusals, one request refused by two counting twice): `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,

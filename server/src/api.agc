@@ -137,7 +137,7 @@ end
 def open_routes(api: Api, warmed_tokens: Int) -> Void
   case api.gate
     some(gate) ->
-      gate.put("warmed_tokens", warmed_tokens)
+      gate.put(WARMED, warmed_tokens)
       gate.put(READY, 1)
     none -> nil
   end
@@ -163,9 +163,11 @@ end
 
 private
 
-# The refusal of a route that needs the replicas while they warm up, and the key of the gate that says they are ready.
+# The refusal of a route that needs the replicas while they warm up, and the keys of the gate: that they are ready, and
+# the tokens they serve within (which replace `Api.warmed_tokens`).
 WARMING = "the replicas are warming up"
 READY = "ready"
+WARMED = "warmed_tokens"
 
 struct StreamOptions
   include_usage: Optional[Bool] = none
@@ -235,7 +237,7 @@ end
 # The tokens the replicas serve within: what `open_routes` was given, else `api.warmed_tokens`.
 def warmed_tokens_of(api: Api) -> Int
   case api.gate
-    some(gate) -> gate.get("warmed_tokens").unwrap_or(api.warmed_tokens)
+    some(gate) -> gate.get(WARMED).unwrap_or(api.warmed_tokens)
     none -> api.warmed_tokens
   end
 end
