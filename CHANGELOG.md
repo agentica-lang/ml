@@ -4,6 +4,10 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### tensor
+
+- Fix: `Tensor.conv1d` refuses a kernel of size 0, and the 1D and 2D window ops refuse a `padding` so large that the padded length overflows an `Int`, instead of halting (ml#755).
+
 ## [0.10.0] - 2026-12-14
 
 ### tensor

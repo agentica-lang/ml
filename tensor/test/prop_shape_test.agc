@@ -107,6 +107,54 @@ def test_concat_of_three_is_the_fold_of_pairs() -> Result[Void]
   ok()
 end
 
+## The number of places a window of `kernel` positions starts in `length` padded by `padding` on each side, moved by
+## `stride`, counted one by one.
+def window_starts(length: Int, kernel: Int, stride: Int, padding: Int) -> Int
+  count = 0
+  start = 0
+  while start + kernel <= length + 2 * padding
+    count += 1
+    start += stride
+  end
+
+  count
+end
+
+def conv1d_length(length: Int, kernel: Int, stride: Int, padding: Int) -> Result[Int]
+  input = try Support.tensor(
+    Support.backends()[0],
+    Support.Spec(shape: [1, 1, length], data: (0...length).map do |_i: Int| 1.0 end),
+  )
+
+  weight = try Support.tensor(
+    Support.backends()[0],
+    Support.Spec(shape: [1, 1, kernel], data: (0...kernel).map do |_i: Int| 1.0 end),
+  )
+
+  out = try Tensor.conv1d(input, weight, stride, padding)
+  ok(Tensor.shape(out)[2])
+end
+
+# ml#755: `conv1d` accepts exactly the windows that fit (a kernel of 1 or more, no wider than the padded input), and
+# then leaves one output per window start, at least one.
+def test_conv1d_accepts_the_windows_that_fit_and_leaves_one_output_per_start() -> Result[Void]
+  gen = Prop.pair(Prop.pair(Prop.int(1, 6), Prop.int(0, 5)), Prop.pair(Prop.int(1, 3), Prop.int(0, 3)))
+  Prop.check(gen, Prop.Config(runs: Support.RUNS)) do |p: Prop.Pair[Prop.Pair[Int, Int], Prop.Pair[Int, Int]]|
+    length = p.first.first
+    kernel = p.first.second
+    stride = p.second.first
+    padding = p.second.second
+    fits = kernel >= 1 and length + 2 * padding >= kernel
+    case conv1d_length(length, kernel, stride, padding)
+      ok(n) ->
+        try Prop.eq(fits, true)
+        try Prop.eq(n, window_starts(length, kernel, stride, padding))
+        Prop.eq(n >= 1, true)
+      error(_) -> Prop.eq(fits, false)
+    end
+  end
+end
+
 def test_the_torch_side_of_the_shape_laws_is_compared_or_absent() -> Result[Void] = Support.compared_or_absent()
 
 ## `from_list` then `to_list` gives the values back, as the dtype, in a rank-1
