@@ -61,7 +61,7 @@ struct SlotCarry
 end
 
 ## True when `c` decodes its batches over `Slots` (`step_slots`): on XLA, for a model without states.
-def slots?(c: KvDecoder.Core[Qwen3.Qwen3]) -> Bool
+def slots?[M](c: KvDecoder.Core[M]) -> Bool
   case c.stepper.backend
     # as for `pairable`: no batch on XLA's Vulkan device
     Tensor.Backend.Xla(Tensor.Device.Vulkan(_)) -> false
@@ -87,15 +87,14 @@ end
 ## The bytes of the keys and values of `count` slots of `room` rows on the device of `c`: every layer's two tensors
 ## `[count, kv_heads, room, head_dim]` in the dtype its cache keeps (`KvDecoder.cache_dtype`), so that a server checks
 ## them against the device's free memory before it warms (ml#558).
-def slot_bytes(c: KvDecoder.Core[Qwen3.Qwen3], count: Int, room: Int) -> Int
+def slot_bytes[M](c: KvDecoder.Core[M], count: Int, room: Int) -> Int
   s = c.stepper
-  config = c.model.config
   each = 4
   if KvDecoder.cache_dtype(s).some?
     each = 2
   end
 
-  count * s.layers * 2 * config.num_key_value_heads * room * config.head_dim * each
+  count * s.layers * 2 * s.kv_shape[0] * room * s.kv_shape[1] * each
 end
 
 ## The lowest free slot of `slots` (`ShapeRules.free_slot`), `-1` when every slot holds a sequence.
@@ -303,12 +302,12 @@ def prefill_slots(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, prompts: List[Sl
 end
 
 ## The length `prefill_slots` pads prompts of at most `longest` ids to (`Padded.capacity`): one plan per span.
-def prompt_span(c: KvDecoder.Core[Qwen3.Qwen3], longest: Int) -> Int = Padded.capacity(longest, c.stepper.limit)
+def prompt_span[M](c: KvDecoder.Core[M], longest: Int) -> Int = Padded.capacity(longest, c.stepper.limit)
 
 ## Whether `prefill_slots(c, slots, prompts)` would run its graph now: slots too short for the prompts, a sealed
 ## generator without its plan, or plans busy past the lookup's wait refuse it, and a caller then runs the prompts
 ## alone instead of losing `slots`.
-def prefill_ready?(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, prompts: List[SlotPrompt]) -> Bool
+def prefill_ready?[M](c: KvDecoder.Core[M], slots: Slots, prompts: List[SlotPrompt]) -> Bool
   return false if prompts.empty?
   return false if grows?(slots, prefill_room(c, slots, prompts.map { |p| p.ids.size }.max.unwrap!))
   Stepping.ready?(c.plans, prefill_key(c, slots, prompts))
@@ -317,11 +316,11 @@ end
 def grows?(slots: Slots, room: Int) -> Bool = !slots.keys.empty? and slot_room(slots) < room
 
 ## The rows of every slot after `prefill_slots` of prompts of at most `longest` ids into `slots`.
-def prefill_room(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, longest: Int) -> Int
+def prefill_room[M](c: KvDecoder.Core[M], slots: Slots, longest: Int) -> Int
   prefill_rows(c.stepper.limit, longest, slots.reserve, slot_room(slots))
 end
 
-def prefill_key(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, prompts: List[SlotPrompt]) -> String
+def prefill_key[M](c: KvDecoder.Core[M], slots: Slots, prompts: List[SlotPrompt]) -> String
   longest = prompts.map { |p| p.ids.size }.max.unwrap!
   span = prompt_span(c, longest)
   slot_prefill_key(prompts.size, span, prefill_room(c, slots, longest), slots.lengths.size, slots.keys.empty?)
@@ -509,7 +508,7 @@ end
 
 ## Why `rows` cannot step over `slots`, none when they can: each row names a distinct live slot and an id that may
 ## follow its tokens.
-def slot_rows_error(s: KvDecoder.Stepper[Qwen3.Qwen3], slots: Slots, rows: List[SlotRow]) -> Optional[String]
+def slot_rows_error[M](s: KvDecoder.Stepper[M], slots: Slots, rows: List[SlotRow]) -> Optional[String]
   return some("step_slots steps at least one row") if rows.empty?
   return some("step_slots needs the slots of a prompt, filled with fill_slot") if slots.keys.empty?
   seen: List[Int] = []
@@ -534,7 +533,7 @@ end
 
 ## `slots` with room for `room` rows: its tensors padded with zero rows by a compiled plan of `c` (made of zeros by
 ## `slots_filled` when it has none yet). Consumed, even when this fails.
-def slots_grown(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, room: Int) -> Result[Slots]
+def slots_grown[M](c: KvDecoder.Core[M], slots: Slots, room: Int) -> Result[Slots]
   return ok(slots) if slots.keys.empty? or slot_room(slots) >= room
   tensors = slots.keys + slots.values
   split = KvDecoder.grouped?(c.stepper.backend)

@@ -61,7 +61,7 @@ end
 ## `c` may leave their ids on the device (`KvDecoder.lanes?`) and slots exist for them, `rows` are all the live slots,
 ## each with a position the slot holds and a row left for its next token, and the plan of the lane step is compiled or
 ## may be (not sealed away, `Stepping.ready?`).
-def slot_lane_ready?(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, rows: List[LaneRow]) -> Bool
+def slot_lane_ready?[M](c: KvDecoder.Core[M], slots: Slots, rows: List[LaneRow]) -> Bool
   return false if !slots?(c) or !KvDecoder.lanes?(c) or slots.keys.empty? or rows.empty?
   return false if rows.size != slots.lengths.select { |n| n >= 0 }.size
   room = slot_room(slots)
@@ -77,7 +77,7 @@ def slot_lane_ready?(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, rows: List[La
   Stepping.ready?(c.plans, slot_lane_key(lane_width(rows, slots.lengths.size), room, slots.lengths.size))
 end
 
-def slot_lane_compiled?(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, rows: List[LaneRow]) -> Bool
+def slot_lane_compiled?[M](c: KvDecoder.Core[M], slots: Slots, rows: List[LaneRow]) -> Bool
   Stepping.compiled?(
     c.plans,
     slot_lane_key(lane_width(rows, slots.lengths.size), slot_room(slots), slots.lengths.size),

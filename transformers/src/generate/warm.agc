@@ -20,7 +20,7 @@ import Stepping from "../decode/stepping"
 
 ## True when `precompile_*` can compile the plans of `c` from shapes alone: a step on XLA that takes the ids, the positions
 ## and the mask over a plain cache (no states, no extra inputs).
-def shape_plans?(c: KvDecoder.Core[Qwen3.Qwen3]) -> Bool
+def shape_plans?[M](c: KvDecoder.Core[M]) -> Bool
   s = c.stepper
   KvDecoder.buckets?(s.backend) and s.states == 0 and s.inputs.none?
 end
@@ -79,7 +79,7 @@ end
 
 ## The prompt of `tokens` of a cache that starts empty (`step`), or with `top` above 0 its step of the `top` largest
 ## logits (`step_top`).
-def precompile_prompt(c: KvDecoder.Core[Qwen3.Qwen3], tokens: Int, top: Int = 0) -> Result[Void]
+def precompile_prompt[M](c: KvDecoder.Core[M], tokens: Int, top: Int = 0) -> Result[Void]
   s = c.stepper
   room = Padded.capacity(tokens, s.limit)
   inputs = [
@@ -99,7 +99,7 @@ def headed(top: Int) -> Stepping.Head
 end
 
 ## The growth of a cache of `from` rows to `room` (`grown`).
-def precompile_growth(c: KvDecoder.Core[Qwen3.Qwen3], from: Int, room: Int) -> Result[Void]
+def precompile_growth[M](c: KvDecoder.Core[M], from: Int, room: Int) -> Result[Void]
   s = c.stepper
   rows = Padded.capacity(from, s.limit)
   return ok() if rows >= room
@@ -149,7 +149,7 @@ end
 
 ## The step of `width` tokens of a draft round over a cache of its own of `room` rows (ml#603): the target's verify
 ## step (`step_picks`) for more than one, a plain step (`step`) for one.
-def precompile_verify(c: KvDecoder.Core[Qwen3.Qwen3], width: Int, room: Int) -> Result[Void]
+def precompile_verify[M](c: KvDecoder.Core[M], width: Int, room: Int) -> Result[Void]
   s = c.stepper
   fed = [
     fed_spec(s, [width], Tensor.Dtype.I32),
@@ -168,7 +168,7 @@ def precompile_verify(c: KvDecoder.Core[Qwen3.Qwen3], width: Int, room: Int) -> 
 end
 
 ## The rollback of a cache of `room` rows to any length (`rollback`).
-def precompile_rollback(c: KvDecoder.Core[Qwen3.Qwen3], room: Int) -> Result[Void]
+def precompile_rollback[M](c: KvDecoder.Core[M], room: Int) -> Result[Void]
   s = c.stepper
   caches = kv_specs(s, [1, s.kv_shape[0], room, s.kv_shape[1]])
   _ = try KvDecoder.rollback_plan(
@@ -213,13 +213,13 @@ def precompile_slot_prefill(
 end
 
 ## The spec of an input of a step (`shape`, `dtype`), which a group of devices holds whole.
-def fed_spec(s: KvDecoder.Stepper[Qwen3.Qwen3], shape: List[Int], dtype: Tensor.Dtype) -> Trace.Spec
+def fed_spec[M](s: KvDecoder.Stepper[M], shape: List[Int], dtype: Tensor.Dtype) -> Trace.Spec
   Trace.Spec(shape: shape, dtype: dtype, backend: s.backend, split: splits_of(s.backend)[0])
 end
 
 ## The specs of the keys then the values of a cache whose tensors are `shape`, in the dtype the cache keeps, split by
 ## heads on a group of devices.
-def kv_specs(s: KvDecoder.Stepper[Qwen3.Qwen3], shape: List[Int]) -> List[Trace.Spec]
+def kv_specs[M](s: KvDecoder.Stepper[M], shape: List[Int]) -> List[Trace.Spec]
   dtype = KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32)
   List.repeat(Trace.Spec(shape: shape, dtype: dtype, backend: s.backend, split: splits_of(s.backend)[1]), 2 * s.layers)
 end
