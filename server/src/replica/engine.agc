@@ -1,5 +1,5 @@
 ## What a model family gives the replica layer: the one value (`Engine`) that `server` picks from the family of a
-## checkpoint and hands to `boot`, so that everything below it is generic in the model type `M`. A family adds an
+## checkpoint and hands to `begin`, so that everything below it is generic in the model type `M`. A family adds an
 ## engine here, never a branch in the replica code.
 
 import Family from "../inference/family"

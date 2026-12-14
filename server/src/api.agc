@@ -121,6 +121,26 @@ struct Api
   api_key: Optional[String] = none
   ## The tokens of prompt and answer whose plans the replicas warmed and sealed; 0 for no bound.
   warmed_tokens: Int = 0
+  ## Present while the replicas warm up behind a listener that is bound already (`open_routes` fills it once they are
+  ## ready): until then `/health` and the generation routes answer 503 `warming`. Without it every route is open.
+  gate: Optional[ATS[String, Int]] = none
+end
+
+## The table of the `gate` of an `Api` whose routes are not open yet.
+def closed_gate() -> ATS[String, Int]
+  gate: ATS[String, Int] = ATS.new()
+  gate
+end
+
+## Opens the routes of `api` once its replicas are ready and sealed, with the `warmed_tokens` they serve within
+## (`Api.warmed_tokens` for an `Api` with no gate).
+def open_routes(api: Api, warmed_tokens: Int) -> Void
+  case api.gate
+    some(gate) ->
+      gate.put("warmed_tokens", warmed_tokens)
+      gate.put(READY, 1)
+    none -> nil
+  end
 end
 
 ## The routes: `GET /health`, `GET /metrics`, and `POST /v1/chat/completions`, `POST /v1/responses` and
@@ -133,7 +153,7 @@ def app(api: Api) -> Bond.App
   end
 
   routes
-    |> Bond.get("/health", &health)
+    |> Bond.get("/health", ->(conn) { health(api, conn) })
     |> Bond.get("/metrics", ->(conn) { metrics(api, conn) })
     |> Bond.post("/v1/chat/completions", ->(conn) { chat(api, conn) })
     |> Bond.post("/v1/responses", ->(conn) { responses(api, conn) })
@@ -142,6 +162,10 @@ def app(api: Api) -> Bond.App
 end
 
 private
+
+# The refusal of a route that needs the replicas while they warm up, and the key of the gate that says they are ready.
+WARMING = "the replicas are warming up"
+READY = "ready"
 
 struct StreamOptions
   include_usage: Optional[Bool] = none
@@ -200,11 +224,35 @@ enum Admitted
   Refused(Int, String)
 end
 
-def health(conn: Bond.Conn) -> Result[Bond.Conn] = ok(Bond.json(conn, 200, JSON.from({"status": "ok"})))
+# Whether the replicas of `api` are ready and sealed: always for an `Api` with no gate.
+def ready?(api: Api) -> Bool
+  case api.gate
+    some(gate) -> gate.get(READY).unwrap_or(0) == 1
+    none -> true
+  end
+end
+
+# The tokens the replicas serve within: what `open_routes` was given, else `api.warmed_tokens`.
+def warmed_tokens_of(api: Api) -> Int
+  case api.gate
+    some(gate) -> gate.get("warmed_tokens").unwrap_or(api.warmed_tokens)
+    none -> api.warmed_tokens
+  end
+end
+
+def health(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  return ok(Bond.json(conn, 503, JSON.from({"status": "warming"}))) if not ready?(api)
+  ok(Bond.json(conn, 200, JSON.from({"status": "ok"})))
+end
 
 ## The counts of every replica summed, as one scheduler's stats, with each replica's own under `replicas`. A
 ## replica that will not answer its status fails the whole scrape with its reason, as one scheduler's would.
 def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  states = replicas_state(api)
+  if not ready?(api)
+    return ok(Bond.json(conn, 200, JSON.object({"ready": JSON.from(false), "replicas_ready": states})))
+  end
+
   each: List[JSON.Value] = []
   case api.inference.snapshots.call()
     ok(found) -> each = found
@@ -212,7 +260,23 @@ def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 
   out = Metrics.combined(each).put("not_warmed_requests", JSON.from(api.counters.get("not_warmed").unwrap_or(0)))
-  ok(Bond.json(conn, 200, JSON.object(out.put("replicas", JSON.array(each)))))
+  ok(
+    Bond.json(
+      conn,
+      200,
+      JSON.object(out.put("ready", JSON.from(true)).put("replicas_ready", states).put("replicas", JSON.array(each))),
+    ),
+  )
+end
+
+# Whether each replica has ended its warm-up, in order.
+def replicas_state(api: Api) -> JSON.Value
+  states = case api.inference.replicas_ready
+    some(read) -> read.call()
+    none -> []
+  end
+
+  JSON.array(states.map { |on| JSON.from(on) })
 end
 
 ## The shared budget and admission bounds of `api`, as the transport-neutral `Completion.Policy`.
@@ -221,17 +285,19 @@ def policy_of(api: Api) -> Completion.Policy
     default_max_tokens: api.inference.default_max_tokens,
     max_max_tokens: api.inference.max_max_tokens,
     max_positions: api.inference.max_positions,
-    warmed_tokens: api.warmed_tokens,
+    warmed_tokens: warmed_tokens_of(api),
   )
 end
 
 ## The 503 of a request past the warmed tokens, counted once as `not_warmed_requests`.
 def not_warmed(api: Api, prompt: Int, max_tokens: Int) -> String
   _ = api.counters.add("not_warmed", 1)
-  Completion.warmed_message(api.inference.not_warmed, prompt, max_tokens, api.warmed_tokens)
+  Completion.warmed_message(api.inference.not_warmed, prompt, max_tokens, warmed_tokens_of(api))
 end
 
 def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  return refusal(conn, 503, WARMING) if not ready?(api)
+
   body = try Bond.json_body(conn, ChatRequest.codec)
   return Bond.bad_request("n is not supported: this server answers once") if body.n.some?
 
@@ -285,6 +351,8 @@ end
 # `POST /v1/responses`: the checks of `chat`, then the prompt, new or after the stored tokens of
 # `previous_response_id` (only in the same client scope, and only for a family whose template names a turn end).
 def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  return refusal(conn, 503, WARMING) if not ready?(api)
+
   body = try Bond.json_body(conn, ResponsesRequest.codec)
   parsed = try bad_request("the body is not JSON", JSON.parse(try Bond.body_text(conn)))
   for name in UNSUPPORTED
@@ -452,6 +520,8 @@ end
 # `POST /v1/messages`: the request of the Anthropic API (`Anthropic.request`) through the budget, prompt, admission and
 # engine of `chat`, answered as a message or as its stream of events. Every refusal is in Anthropic's error shape.
 def messages(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
+  return ok(anthropic_refusal(conn, 503, WARMING)) if not ready?(api)
+
   case begun(api, conn)
     ok(answered) -> ok(answered)
     error(e) -> ok(anthropic_refusal(conn, 400, e.message))

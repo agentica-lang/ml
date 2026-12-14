@@ -7,7 +7,7 @@
 ## replica the model and the generator (in that order, undoing what it opened when the next step fails) and lends
 ## the generator to its scheduler, then `start` serves the app; `stop` ends the HTTP server, then each scheduler
 ## (ownership of the generator returns to the caller), then its generator and model. A model lives as long as any
-## relay can name its scheduler. The replica lifecycle (`boot`, `close_replicas`) lives in `replica_runtime`, the
+## relay can name its scheduler. The replica lifecycle (`begin`, `finish`, `close_replicas`) lives in `replica_runtime`, the
 ## startup warm-up coordination (`warmed_into`, `warm_grouped`, the replica meetings and the planning helpers) in
 ## `warmup_coord`, with the per-shape execution of `warmup_steps`.
 
@@ -94,6 +94,9 @@ end
 ## while few streams decode (`Serving.Draft`); the draft runs on one device, the first of a `--split` group, with plans
 ## compiled on demand (`ReplicaRuntime.check_draft`). `pace` is what a test replaces: the clock of the schedulers and
 ## of the warm-up, and the round gate (`Serving.Pace`); replicas that share a pace share its one gate.
+## The listener is bound before the replicas warm up (ml#500): until they are ready and sealed, `GET /health` is a 503
+## `{"status":"warming"}`, the generation routes are a 503, and `/metrics` says which replicas are ready; `start`
+## returns once they are. `listening` hears the port as soon as it is bound.
 def start(
   dir: String,
   model_name: String,
@@ -113,6 +116,7 @@ def start(
   compute: Tensor.Dtype = Tensor.Dtype.BF16,
   draft: Optional[ReplicaRuntime.DraftModel] = none,
   pace: Optional[Serving.Pace] = none,
+  listening: Optional[Channel[Int]] = none,
 ) -> Result[Running]
   launch = try launch_of(
     dir,
@@ -133,6 +137,7 @@ def start(
     compute,
     draft,
     pace,
+    listening,
   )
 
   # The one place that maps a family to its engine: `Qwen3.Qwen3` opens the Qwen2, Qwen3 and Llama checkpoints,
@@ -167,6 +172,7 @@ def start_with[M](
   compute: Tensor.Dtype = Tensor.Dtype.BF16,
   draft: Optional[ReplicaRuntime.DraftModel] = none,
   pace: Optional[Serving.Pace] = none,
+  listening: Optional[Channel[Int]] = none,
 ) -> Result[Hosted[M]]
   launch = try launch_of(
     dir,
@@ -187,6 +193,7 @@ def start_with[M](
     compute,
     draft,
     pace,
+    listening,
   )
 
   if not Engine.opens?(engine, launch.family)
@@ -672,6 +679,7 @@ struct Launch
   host: String
   port: Int
   auth: Auth
+  listening: Optional[Channel[Int]]
 end
 
 # The command of `options` (`parser`), over the compile-cache store its `--compile-cache` names.
@@ -700,6 +708,7 @@ def launch_of(
   compute: Tensor.Dtype,
   draft: Optional[ReplicaRuntime.DraftModel],
   pace: Optional[Serving.Pace],
+  listening: Optional[Channel[Int]],
 ) -> Result[Launch]
   try check_auth(host, auth)
 
@@ -743,6 +752,7 @@ def launch_of(
       host: host,
       port: port,
       auth: auth,
+      listening: listening,
     ),
   )
 end
@@ -774,23 +784,25 @@ def started[M](engine: Engine.Engine[M], launch: Launch) -> Result[Running]
   ok(hosted.running)
 end
 
-# Opens the tokenizer and the replicas of `launch` with `engine`, then serves them: the same steps for every family.
+# Opens the tokenizer and the replicas of `launch` with `engine`, then serves them: the same steps for every
+# family. The
+# listener is bound once the schedulers run, before their warm-ups end (ml#500): `/health` and the generation routes
+# answer 503 until `finish` returns and the routes are opened with the warmed tokens.
 def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Hosted[M]]
   startup = launch.startup
   try check_draft_family(engine, startup.draft)
   tok = try engine.tokenizer.call(startup.dir)
 
-  # the replicas, from the compile-cache fetch to the seal, with the scheduler warm-up in between
-  booted = try ReplicaRuntime.boot(engine, startup)
-  replicas = booted.replicas
+  # the replicas, from the compile-cache fetch to the start of their schedulers, whose warm-ups run
+  starting = try ReplicaRuntime.begin(engine, startup)
   limits = startup.limits
   answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
   inference = Qwen3Inference.from_servers(
-    replicas.map { |r| r.serving },
+    starting.started,
     tok,
     launch.model_name,
     launch.family,
-    replicas[0].generator.stepper.limit,
+    starting.opened[0].generator.stepper.limit,
     Api.DEFAULT_MAX_TOKENS,
     Api.MAX_MAX_TOKENS,
   )
@@ -801,14 +813,46 @@ def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Hosted[M]]
     answer_timeout_ms: answer_timeout_ms,
     responses: some(Cache.memory(Api.RESPONSES_BYTES)),
     api_key: launch.auth.api_key,
-    warmed_tokens: booted.warmed_tokens,
+    gate: some(Api.closed_gate()),
   )
 
-  case Bond.start(Api.app(api), launch.host, launch.port)
-    ok(server) -> ok(hosted_of(engine, server, replicas, booted.stored))
+  bound = Bond.start(Api.app(api), launch.host, launch.port)
+  case bound
+    ok(server) ->
+      puts("listening on #{launch.host}:#{Bond.local_port(server)}, warming up")
+      IO.flush()
+      announce(launch.listening, Bond.local_port(server))
+    error(_) -> nil
+  end
+
+  booted = ReplicaRuntime.finish(engine, startup, starting)
+  case bound
+    ok(server) ->
+      case booted
+        ok(b) ->
+          Api.open_routes(api, b.warmed_tokens)
+          ok(hosted_of(engine, server, b.replicas, b.stored))
+        error(e) ->
+          Bond.stop(server)
+          _ = Bond.wait(server)
+          error(e.message)
+      end
+
     error(e) ->
-      _ = ReplicaRuntime.close_replicas(engine, replicas)
+      # a port that cannot be bound is known only now: the replicas had warmed up already
+      if booted.ok?
+        _ = ReplicaRuntime.close_replicas(engine, booted.unwrap!.replicas)
+      end
+
       error(e.message)
+  end
+end
+
+# Tells the test that waits on `listening` which port the listener is bound to.
+def announce(listening: Optional[Channel[Int]], port: Int) -> Void
+  case listening
+    some(ch) -> _ = ch.send(port, 0)
+    none -> nil
   end
 end
 

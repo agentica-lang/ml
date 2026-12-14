@@ -92,6 +92,9 @@ struct Inference
   special_text: Fn[List[Turn], List[Tool], String]
   submit: Fn[List[Int], Int, Optional[Sample.Sampling], Reply, Result[Void]]
   snapshots: Fn[Result[List[JSON.Value]]]
+  ## Whether each replica's warm-up has ended, in order, read without waiting; none for a boundary whose replicas are
+  ## ready by the time it is built.
+  replicas_ready: Optional[Fn[List[Bool]]] = none
 end
 
 ## An error unless the `names` of the tools of a request are all there (no empty one) and all different: the model could
