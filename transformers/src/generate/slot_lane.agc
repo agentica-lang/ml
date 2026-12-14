@@ -1,4 +1,4 @@
-## The slot lane of the Qwen3 generator on XLA (ml#604), after the persistent batch of vLLM's model runner:
+## The slot lane of a generator on XLA (ml#604), after the persistent batch of vLLM's model runner:
 ## `slot_lane_open` decodes some `LaneRow`s over `Slots` with the state of every slot on the device and its steps in
 ## flight, and `slot_lane_next`, `slot_lane_suspend` (the slots back) and `slot_lane_close` pull its ids and end it, as
 ## `KvLane` does for one sequence. `slot_lane_ready?`, `slot_lane_compiled?` and `slot_lane_key` tell whether a lane of
@@ -13,8 +13,6 @@ import DecodeLane from "../decode/lane"
 import {Slots, SlotCarry, slots?, slot_room, close_slots} from "slots"
 import KvDecoder from "../kv_decoder"
 import Lift from "../lift"
-import Qwen3 from "../qwen3"
-import Qwen3Batch from "../qwen3/batch"
 import Stepping from "../decode/stepping"
 
 ## The last step of a slot lane, which is never reached: a lane lives until its caller closes or suspends it.
@@ -93,7 +91,7 @@ end
 ## caller does not follow with a settle (a sequence that ended on a stop id) cost nothing but the same graph. A refusal
 ## before the first step (`slot_lane_ready?`) leaves `slots` with the caller; after it the lane has them, also when this
 ## fails.
-def slot_lane_open(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, rows: List[LaneRow], depth: Int) -> Result[SlotLane]
+def slot_lane_open[M](c: KvDecoder.Core[M], slots: Slots, rows: List[LaneRow], depth: Int) -> Result[SlotLane]
   return error("slot_lane_open: the lane is not ready for these rows") if !slot_lane_ready?(c, slots, rows)
   s = c.stepper
   capacity = slots.lengths.size
@@ -187,21 +185,22 @@ end
 
 ## The plan of a lane step of `width` slots over `capacity` slots of `room` rows, for inputs of `specs` (the state, then
 ## the keys and the values).
-def slot_lane_plan(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def slot_lane_plan[M](
+  c: KvDecoder.Core[M],
   width: Int,
   room: Int,
   capacity: Int,
   specs: List[Trace.Spec],
 ) -> Result[Trace.Compiled]
   s = c.stepper
+  b = try KvDecoder.batched_of(s)
   Stepping.planned(
     c.plans,
     slot_lane_key(width, room, capacity),
     [],
     [],
     specs,
-    ->(xs: List[Tensor.Tensor]) { Qwen3Batch.slot_lane_batch(s.traced.call(c.model), xs, s.layers, c.usable) },
+    ->(xs: List[Tensor.Tensor]) { b.slot_lane.call(s.traced.call(c.model), xs, s.layers, c.usable) },
     Trace.Phase.Decode,
     checked: false,
   )
@@ -230,8 +229,8 @@ end
 
 ## The `DecodeLane.Device` of a slot lane of `width` slots in `room` rows: a step is `slot_lane_step`, a run is waited for
 ## with `Trace.finish`, the ids of a head (the state) are read as floats.
-def slot_lane_device(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def slot_lane_device[M](
+  c: KvDecoder.Core[M],
   width: Int,
   room: Int,
   capacity: Int,
@@ -259,8 +258,8 @@ end
 ## keys and values of `carry` are consumed (our handles are closed here), and `head` is only read: the lane closes it
 ## when nothing uses it. The program has no flag of an index outside the rows: its ids come from picks and the host
 ## checked the ones it gave.
-def slot_lane_step(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def slot_lane_step[M](
+  c: KvDecoder.Core[M],
   carry: SlotCarry,
   head: Tensor.Tensor,
   width: Int,

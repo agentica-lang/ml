@@ -1,4 +1,4 @@
-## The slot cache of the Qwen3 generator on XLA (ml#557): `Slots`, the keys and values of many sequences held on the
+## The slot cache of a generator on XLA (ml#557): `Slots`, the keys and values of many sequences held on the
 ## device, one sequence a slot, and the steps over them: `open_slots`, `fill_slot` (a prompt's cache into a slot),
 ## `step_slots` (one token for each of some slots), `prefill_slots` (many prompts in one graph), `slot_cache` (a slot as
 ## the cache of a sequence), `free_slot`, `release_slot` and `close_slots`. They take the `KvDecoder.Core` of the
@@ -8,15 +8,11 @@
 ## `fill_room`, `prefill_rows`).
 
 import Padded from "pkg/nn/kv"
-import Nn from "pkg/nn/nn"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
-import Feed from "../feed"
 import KvDecoder from "../kv_decoder"
 import Lift from "../lift"
-import Qwen3 from "../qwen3"
-import Qwen3Batch from "../qwen3/batch"
 import Stepping from "../decode/stepping"
 
 ## The widest batch a step runs on any backend: one graph over at most this many rows, on XLA (ml#558).
@@ -60,12 +56,14 @@ struct SlotCarry
   values: List[Tensor.Tensor]
 end
 
-## True when `c` decodes its batches over `Slots` (`step_slots`): on XLA, for a model without states.
+## True when `c` decodes its batches over `Slots` (`step_slots`): on XLA, for a model without states that has batched
+## forwards (`Stepper.batched`) and the shape of its keys (`Stepper.kv_shape`, which `slot_bytes` reads).
 def slots?[M](c: KvDecoder.Core[M]) -> Bool
-  case c.stepper.backend
+  s = c.stepper
+  case s.backend
     # as for `pairable`: no batch on XLA's Vulkan device
     Tensor.Backend.Xla(Tensor.Device.Vulkan(_)) -> false
-    Tensor.Backend.Xla(_) -> c.stepper.states == 0
+    Tensor.Backend.Xla(_) -> s.states == 0 and s.batched.some? and !s.kv_shape.empty?
     _ -> false
   end
 end
@@ -113,7 +111,7 @@ end
 ## grow first to the room the cache needs. A refusal before the write (a backend without slots, a slot that is not
 ## free, a cache that holds no prompt of this model) leaves both with the caller; once the write starts, both `slots`
 ## and `cache` are consumed, even when it fails.
-def fill_slot(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, slot: Int, cache: Cache) -> Result[Slots]
+def fill_slot[M](c: KvDecoder.Core[M], slots: Slots, slot: Int, cache: Cache) -> Result[Slots]
   return error("fill_slot runs on XLA only, for a model without states: this #{c.stepper.backend}") if !slots?(c)
   if slot < 0 or slot >= slots.lengths.size or slots.lengths[slot] >= 0
     return error("fill_slot needs a free slot of 0...#{slots.lengths.size}, got #{slot}")
@@ -156,7 +154,7 @@ end
 ## left to write: release it first. The ids are those `step_batch` gives for the same rows. A refusal before the step
 ## (a backend without slots, a bad row, a full slot) leaves `slots` with the caller; once the step starts they are
 ## consumed, even when it fails.
-def step_slots(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, rows: List[SlotRow]) -> Result[SlotStep]
+def step_slots[M](c: KvDecoder.Core[M], slots: Slots, rows: List[SlotRow]) -> Result[SlotStep]
   s = c.stepper
   return error("step_slots runs on XLA only, for a model without states: this #{s.backend}") if !slots?(c)
   capacity = slots.lengths.size
@@ -228,7 +226,7 @@ end
 ## refusal before the step (a backend without slots, a slot that is not free or given twice, a prompt with no room for
 ## its answer, slots that hold caches with fewer rows than the prompts need: they never grow here) leaves `slots` with
 ## the caller; from the building of its inputs on they are consumed, even when the step fails.
-def prefill_slots(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, prompts: List[SlotPrompt]) -> Result[SlotStep]
+def prefill_slots[M](c: KvDecoder.Core[M], slots: Slots, prompts: List[SlotPrompt]) -> Result[SlotStep]
   s = c.stepper
   return error("prefill_slots runs on XLA only, for a model without states: this #{s.backend}") if !slots?(c)
   return error("prefill_slots takes at least one prompt") if prompts.empty?
@@ -337,7 +335,7 @@ end
 ## (`step`, `step_picks`). One compiled plan of `c` per room, count of slots and rows. `slots` is not consumed and the
 ## slot stays live: `release_slot` frees it. A slot whose position is not its length (a cache with a delta) is refused:
 ## its rows would not be those of such a cache.
-def slot_cache(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, slot: Int) -> Result[Cache]
+def slot_cache[M](c: KvDecoder.Core[M], slots: Slots, slot: Int) -> Result[Cache]
   return error("slot_cache runs on XLA only, for a model without states: this #{c.stepper.backend}") if !slots?(c)
   if slot < 0 or slot >= slots.lengths.size or slots.lengths[slot] < 1 or slots.keys.empty?
     return error("slot_cache needs a slot of 0...#{slots.lengths.size} that holds a sequence, got #{slot}")
@@ -373,8 +371,8 @@ end
 ## The plan that reads the first `rows` rows of one slot of `capacity` slots of `room` rows (`slot_cache`), for inputs of
 ## `specs` (the slots' tensors, then the index of the slot): compiled, or found in the plans of `c`. `slot_cache` asks it
 ## of the tensors it holds and a warm-up from shapes of the specs it would have.
-def slot_read_plan(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def slot_read_plan[M](
+  c: KvDecoder.Core[M],
   rows: Int,
   room: Int,
   capacity: Int,
@@ -406,29 +404,30 @@ end
 ## The plan of a step of `width` slots over `capacity` slots of `room` rows, for inputs of `specs` (the ids, the
 ## positions, the picks, the writes, then the keys and the values): compiled, or found in the plans of `c`. The step
 ## asks it of the tensors it holds and a warm-up from shapes of the specs it would have (the plans below do the same).
-def slot_decode_plan(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def slot_decode_plan[M](
+  c: KvDecoder.Core[M],
   width: Int,
   room: Int,
   capacity: Int,
   specs: List[Trace.Spec],
 ) -> Result[Trace.Compiled]
   s = c.stepper
+  b = try KvDecoder.batched_of(s)
   Stepping.planned(
     c.plans,
     slot_decode_key(width, room, capacity),
     [],
     [],
     specs,
-    ->(xs: List[Tensor.Tensor]) { Qwen3Batch.slot_batch(s.traced.call(c.model), xs, s.layers, c.usable) },
+    ->(xs: List[Tensor.Tensor]) { b.slots.call(s.traced.call(c.model), xs, s.layers, c.usable) },
     Trace.Phase.Decode,
   )
 end
 
 ## The plan that writes a prompt whose cache has `rows` rows into slots of `capacity` slots of `room` rows, for inputs
 ## of `specs` (the slots' tensors, none when `fresh`, the cache's, then the starts).
-def slot_fill_plan(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def slot_fill_plan[M](
+  c: KvDecoder.Core[M],
   rows: Int,
   room: Int,
   capacity: Int,
@@ -450,8 +449,8 @@ end
 
 ## The plan that prefills `count` prompts padded to `span` into slots of `capacity` slots of `room` rows, for inputs of
 ## `specs` (the ids, the one-hots, the writes, then the slots' tensors, none when `fresh`).
-def slot_prefill_plan(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def slot_prefill_plan[M](
+  c: KvDecoder.Core[M],
   count: Int,
   span: Int,
   room: Int,
@@ -460,7 +459,8 @@ def slot_prefill_plan(
   specs: List[Trace.Spec],
 ) -> Result[Trace.Compiled]
   s = c.stepper
-  slab = Slab(
+  b = try KvDecoder.batched_of(s)
+  slab = KvDecoder.Slab(
     capacity: capacity,
     room: room,
     dtype: KvDecoder.cache_dtype(s).unwrap_or(Tensor.Dtype.F32),
@@ -474,22 +474,12 @@ def slot_prefill_plan(
     [],
     [],
     specs,
-    ->(xs: List[Tensor.Tensor]) { prompt_batch(s.traced.call(c.model), xs, s.layers, c.usable, slab) },
+    ->(xs: List[Tensor.Tensor]) { b.prompts.call(s.traced.call(c.model), xs, s.layers, c.usable, slab) },
     Trace.Phase.Prompt,
   )
 end
 
 private
-
-## The slot tensors a prompt batch writes into: made of zeros `[capacity, kv_heads, room, head_dim]` of `dtype` when
-## `fresh` (kept split by heads on a group with `split`), else the inputs.
-struct Slab
-  capacity: Int
-  room: Int
-  dtype: Tensor.Dtype
-  split: Bool
-  fresh: Bool
-end
 
 ## The key of the plan of a step of `width` slots over `capacity` slots of `room` rows (`step_slots`).
 def slot_decode_key(width: Int, room: Int, capacity: Int) -> String = "slots #{width} #{room} #{capacity}"
@@ -559,7 +549,7 @@ end
 
 ## The keys and values of `cache` written into `slot` of `slots` from `ShapeRules.slot_prefill_start`, in place (the
 ## slots of zeros of `need` rows when they have no tensors yet). `slots` is consumed, `cache` is not.
-def slots_filled(c: KvDecoder.Core[Qwen3.Qwen3], slots: Slots, slot: Int, cache: Cache, need: Int) -> Result[Slots]
+def slots_filled[M](c: KvDecoder.Core[M], slots: Slots, slot: Int, cache: Cache, need: Int) -> Result[Slots]
   s = c.stepper
   capacity = slots.lengths.size
   start = ShapeRules.slot_prefill_start(slot).map { |v| Tensor.Values.Int(v) }
@@ -684,64 +674,6 @@ def prompt_inputs(prompts: List[SlotPrompt], span: Int, backend: Tensor.Backend)
   end
 
   ok(made)
-end
-
-## The traced step of `prefill_slots` over `xs` (`prompt_inputs`, then the slots' keys and values per layer, none when
-## `slab.fresh`): one forward over the prompts `[n, span]`, each layer writing every token's key and value into its
-## slot (`Tensor.slot_rows`) and attending causally over the prompt's own keys. The outputs are the pick `[1]` of each
-## prompt, then the written keys and values.
-def prompt_batch(
-  m: Qwen3.Qwen3,
-  xs: List[Tensor.Tensor],
-  layers: Int,
-  usable: Int,
-  slab: Slab,
-) -> Result[List[Tensor.Tensor]]
-  shape = Tensor.shape(xs[0])
-  n = shape[0]
-  span = shape[1]
-  pairs = xs[2]
-  flat = try Tensor.reshape(xs[0], [n * span])
-  h = try Tensor.reshape(try Nn.embedding(m.tokens, flat), [n, span, m.config.hidden_size])
-  keys: List[Tensor.Tensor] = []
-  values: List[Tensor.Tensor] = []
-  for i in 0...layers
-    b = m.stack.blocks[i]
-    x = try Nn.layer_norm(b.norm1, h)
-    heads = try Nn.project(b.attention, x, x)
-    old_key = try slab_of(xs, 3 + i, heads.key, slab)
-    old_value = try slab_of(xs, 3 + layers + i, heads.value, slab)
-    key = try Tensor.slot_rows(old_key, try KvDecoder.kept(try token_rows(heads.key), slab.split), pairs)
-    value = try Tensor.slot_rows(old_value, try KvDecoder.kept(try token_rows(heads.value), slab.split), pairs)
-    if slab.fresh
-      key = try KvDecoder.kept(key, slab.split)
-      value = try KvDecoder.kept(value, slab.split)
-    end
-
-    keys = keys.push(key)
-    values = values.push(value)
-    seen = try Nn.attend(b.attention, heads.query, heads.key, heads.value, causal: true)
-    mid = try Tensor.add(h, seen)
-    h = try Tensor.add(mid, try Feed.feed(b.feed, try Nn.layer_norm(b.norm2, mid)))
-  end
-
-  heads = try Qwen3Batch.batch_head(m, h, xs[1], usable)
-  ok(heads + keys + values)
-end
-
-## The slot tensor `xs[at]`, or zeros for every slot when the slab is fresh (`like` gives the heads and head width).
-def slab_of(xs: List[Tensor.Tensor], at: Int, like: Tensor.Tensor, slab: Slab) -> Result[Tensor.Tensor]
-  return ok(xs[at]) if !slab.fresh
-  shape = Tensor.shape(like)
-  zeros = try Tensor.zeros([slab.capacity, shape[1], slab.room, shape[3]], slab.dtype, Tensor.backend(like))
-  KvDecoder.kept(zeros, slab.split)
-end
-
-## The heads `[n, kv_heads, span, head_dim]` as one row per token, `[n * span, kv_heads, 1, head_dim]`, in the order of
-## the pairs of `prompt_inputs`.
-def token_rows(t: Tensor.Tensor) -> Result[Tensor.Tensor]
-  shape = Tensor.shape(t)
-  Tensor.reshape(try Tensor.permute(t, [0, 2, 1, 3]), [shape[0] * shape[2], shape[1], 1, shape[3]])
 end
 
 ## The inputs of a step over slots, row `r` being slot `r`: the ids `[width]`, the positions `[width]`, the picks

@@ -84,6 +84,38 @@ struct Attended
   value: Tensor.Tensor
 end
 
+## The slot tensors a prompt batch writes into: made of zeros `[capacity, kv_heads, room, head_dim]` of `dtype` when
+## `fresh` (kept split by heads on a group with `split`), else the inputs.
+struct Slab
+  capacity: Int
+  room: Int
+  dtype: Tensor.Dtype
+  split: Bool
+  fresh: Bool
+end
+
+## The batched forwards of a model whose rows `generate/batch.agc`, `generate/slots.agc` and `generate/slot_lane.agc`
+## can step in one graph, as graphs of tensors with no cache or plan of their own: `Stepper.batched` holds them, none
+## for a model that steps its rows alone. Each takes the model, the inputs of the step, the `layers` and the `usable`
+## ids, and gives the picks then the keys and values.
+##
+## - `rows(m, xs, layers, room, usable)`: the rows of a batch step, each at its own position over its own cache (`xs`),
+##   padded to `room`.
+## - `in_place(m, xs, rows, layers, usable)`: the same step on XLA, the rows writing their caches in place.
+## - `paged(m, xs, rows, layers, usable, in_place)`: the rows read and write a pool (`in_place` on ggml).
+## - `slots(m, xs, layers, usable)`: the rows are slots (`step_slots`).
+## - `slot_lane(m, xs, layers, usable)`: the rows are the slots of a lane, whose state is on the device.
+## - `prompts(m, xs, layers, usable, slab)`: many prompts in one forward, writing every token into its slot
+##   (`prefill_slots`).
+struct Batched[M]
+  rows: Fn[M, List[Tensor.Tensor], Int, Int, Int, Result[List[Tensor.Tensor]]]
+  in_place: Fn[M, List[Tensor.Tensor], Int, Int, Int, Result[List[Tensor.Tensor]]]
+  paged: Fn[M, List[Tensor.Tensor], Int, Int, Int, Bool, Result[List[Tensor.Tensor]]]
+  slots: Fn[M, List[Tensor.Tensor], Int, Int, Result[List[Tensor.Tensor]]]
+  slot_lane: Fn[M, List[Tensor.Tensor], Int, Int, Result[List[Tensor.Tensor]]]
+  prompts: Fn[M, List[Tensor.Tensor], Int, Int, Slab, Result[List[Tensor.Tensor]]]
+end
+
 ## What a model gives the decoder, `M` being its type. `stepped(model, request)` is the graph of a step: its outputs are
 ## the head (the logits `[vocab]`, the choice `[1]` or the candidates, by `request.mode`), then the keys and the values
 ## of every layer with a cache, then its states. `traced` is the model with its tensors as `Trace` constants.
@@ -121,6 +153,8 @@ struct Stepper[M]
   ## before (`Cache.fed`), the ids of the step and its width (a prompt is padded to it), its tensors go after the ids,
   ## the positions, the one-hot and the padding of a prompt, and are closed after the step.
   inputs: Optional[Fn[List[Int], List[Int], Int, Tensor.Backend, Result[List[Tensor.Tensor]]]] = none
+  ## The batched forwards of the model (`Batched`); none for a model that steps its rows alone.
+  batched: Optional[Batched[M]] = none
   traced: Fn[M, M]
   stepped: Fn[M, Request, Result[List[Tensor.Tensor]]]
 end
@@ -157,6 +191,14 @@ struct Core[M]
   whole: Bool
   ## The environment switches read when the generator opened.
   switches: Switches
+end
+
+## The batched forwards of `s`, or an error for a model that has none.
+def batched_of[M](s: Stepper[M]) -> Result[Batched[M]]
+  case s.batched
+    some(b) -> ok(b)
+    none -> error("this model has no batched forward: its rows step alone")
+  end
 end
 
 ## The cache `t` a step without `in_place` wrote, as the step answers it: on a group of XLA devices already in the dtype

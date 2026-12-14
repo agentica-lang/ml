@@ -1,4 +1,4 @@
-## The warm-up of the Qwen3 generator: the `precompile_*` functions compile the plans that a warm-up job would run, from
+## The warm-up of a generator: the `precompile_*` functions compile the plans that a warm-up job would run, from
 ## shapes alone (`fed_spec`, `kv_specs` and `splits_of` make the specs, `headed` the head a plan asks for), so that
 ## nothing is uploaded or run and no job holds device memory while it compiles. Each asks for the plan that its runtime
 ## step asks for, in the module that owns the step (`generate/slots.agc`, `generate/slot_lane.agc`,
@@ -15,7 +15,6 @@ import {slot_lane_plan} from "slot_lane"
 import GenerateSlots from "slots"
 import {slot_read_plan, slot_prefill_plan, prefill_rows} from "slots"
 import KvDecoder from "../kv_decoder"
-import Qwen3 from "../qwen3"
 import Stepping from "../decode/stepping"
 
 ## True when `precompile_*` can compile the plans of `c` from shapes alone: a step on XLA that takes the ids, the positions
@@ -30,7 +29,7 @@ end
 ## functions, with the keys and the traced functions they share), with the specs that the step's tensors would have, so
 ## that the step that runs finds it. `precompile_slot_decode` is the step of `width` slots over `capacity` slots of
 ## `room` rows.
-def precompile_slot_decode(c: KvDecoder.Core[Qwen3.Qwen3], width: Int, capacity: Int, room: Int) -> Result[Void]
+def precompile_slot_decode[M](c: KvDecoder.Core[M], width: Int, capacity: Int, room: Int) -> Result[Void]
   s = c.stepper
   n = ShapeRules.slot_width(width - 1, capacity)
   caches = kv_specs(s, [capacity, s.kv_shape[0], room, s.kv_shape[1]])
@@ -51,7 +50,7 @@ end
 
 ## The writes of a prompt of `tokens` into slots of `capacity` slots of at least `reserve` rows (`fill_slot`), into
 ## slots that hold no caches yet and into slots that do.
-def precompile_slot_fill(c: KvDecoder.Core[Qwen3.Qwen3], tokens: Int, capacity: Int, reserve: Int) -> Result[Void]
+def precompile_slot_fill[M](c: KvDecoder.Core[M], tokens: Int, capacity: Int, reserve: Int) -> Result[Void]
   s = c.stepper
   rows = Padded.capacity(tokens, s.limit)
   room = GenerateSlots.fill_room(s.limit, tokens, rows, reserve)
@@ -70,7 +69,7 @@ def precompile_slot_fill(c: KvDecoder.Core[Qwen3.Qwen3], tokens: Int, capacity: 
 end
 
 ## The read of a sequence of `rows` rows out of `capacity` slots of `room` rows into a cache of its own (`slot_cache`).
-def precompile_slot_read(c: KvDecoder.Core[Qwen3.Qwen3], rows: Int, capacity: Int, room: Int) -> Result[Void]
+def precompile_slot_read[M](c: KvDecoder.Core[M], rows: Int, capacity: Int, room: Int) -> Result[Void]
   s = c.stepper
   held = kv_specs(s, [capacity, s.kv_shape[0], room, s.kv_shape[1]])
   _ = try slot_read_plan(c, rows, room, capacity, held + [fed_spec(s, [1], Tensor.Dtype.I32)])
@@ -117,7 +116,7 @@ end
 ## The decode step of `width` caches of prompts of `length` tokens, in a batch of `width` (alone for one), with the
 ## growth of its cache and the lane steps that follow it. With `top` above 0 it is the step of one cache that asks for
 ## the `top` largest logits (`step_top`), which has no lane.
-def precompile_decode(c: KvDecoder.Core[Qwen3.Qwen3], width: Int, length: Int, top: Int = 0) -> Result[Void]
+def precompile_decode[M](c: KvDecoder.Core[M], width: Int, length: Int, top: Int = 0) -> Result[Void]
   s = c.stepper
   room = Padded.capacity(length + 1, s.limit)
   try precompile_growth(c, length, room)
@@ -183,8 +182,8 @@ end
 
 ## `count` prompts of `tokens` prefilled together into slots of `capacity` slots of at least `reserve` rows
 ## (`prefill_slots`), into slots that hold caches, as serving runs them (`ServingPlain.prefilled_together`).
-def precompile_slot_prefill(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def precompile_slot_prefill[M](
+  c: KvDecoder.Core[M],
   count: Int,
   tokens: Int,
   capacity: Int,

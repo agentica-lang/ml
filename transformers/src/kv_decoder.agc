@@ -74,6 +74,9 @@ export KvAttend.Layer
 export KvAttend.Reading
 export KvAttend.Attended
 export KvAttend.Stepper
+export KvAttend.Batched
+export KvAttend.Slab
+export KvAttend.batched_of
 export KvAttend.Core
 export KvAttend.Switches
 export KvAttend.answered

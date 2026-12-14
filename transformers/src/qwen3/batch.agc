@@ -1,10 +1,10 @@
-## The forwards of Qwen3 over many rows at once, as graphs of tensors with no cache, plan or sequence of their own:
-## `batched` (the rows of a batch step, each at its own position over its own cache) with `batch_of_rows`, which makes
-## the rows one batch, `batch_in_place` (the rows write their caches in place), `paged_batch_over` (the rows read and
-## write a pool), `slot_batch` and `slot_lane_batch` (the rows are slots), and `batch_head`, the picks of a last
-## hidden. `generate/batch.agc`, `generate/slots.agc` and `generate/slot_lane.agc` trace them and run them. The pieces
-## they compose (`batch_start`, `batch_layer`, `batch_heads`, `batch_rest`, `batch_pick_vector` and the rest) are
-## private.
+## The forwards of Qwen3 over many rows at once, as graphs of tensors with no cache, plan or sequence of their own, which
+## `generate.agc` hands to the decoder as its `KvDecoder.Batched`: `batch_rows` (the rows of a batch step, each at its own
+## position over its own cache), `batch_in_place` (the rows write their caches in place), `paged_batch_over` (the rows
+## read and write a pool), `slot_batch` and `slot_lane_batch` (the rows are slots) and `prompt_batch` (many prompts
+## into slots). `generate/batch.agc`, `generate/slots.agc` and `generate/slot_lane.agc` trace them and run them. The
+## pieces they compose (`batched`, `batch_of_rows`, `batch_head`, `batch_start`, `batch_layer`, `batch_heads`,
+## `batch_rest`, `batch_pick_vector` and the rest) are private.
 
 import Padded from "pkg/nn/kv"
 import Nn from "pkg/nn/nn"
@@ -108,29 +108,6 @@ def batch_in_place(
   ok(out)
 end
 
-## The rows of a batch step as one batch: the ids `[n]`, the positions `[n]` (in row order) and the picks `[n, 1]`,
-## then per layer the keys and the values of the batch's cache `[n, kv_heads, room, head_dim]`, each row zero-padded to
-## the `room` of the batch (the larger room of the rows) and stacked.
-def batch_of_rows(xs: List[Tensor.Tensor], layers: Int, room: Int) -> Result[List[Tensor.Tensor]]
-  stride = 3 + 2 * layers
-  n = xs.size / stride
-  ids: List[Tensor.Tensor] = []
-  positions: List[Tensor.Tensor] = []
-  picks: List[Tensor.Tensor] = []
-  parts: List[List[Tensor.Tensor]] = []
-  for r in 0...n
-    base = r * stride
-    ids = ids.push(xs[base])
-    positions = positions.push(xs[base + 1])
-    picks = picks.push(xs[base + 2])
-    parts = parts.push(xs.drop(base + 3).take(2 * layers))
-  end
-
-  fed = [try Tensor.concat(ids, 0), try Tensor.concat(positions, 0), try Tensor.concat(picks, 0)]
-  caches = try batch_caches(parts, room)
-  ok(fed + caches)
-end
-
 ## One forward of a paged batch. `xs` are each row's ids, position and pick (`Stepping.inputs` of one id), the keys and
 ## the values of the pool per layer, the slot each row writes `[n]` and the rows each reads `[n * room]`. Each layer
 ## writes the rows' new keys and values into the pool (`set_rows`), reads each row's rows from what it wrote, widened to
@@ -191,35 +168,60 @@ def paged_batch_over(
   ok(out + keys_out + values_out)
 end
 
-## One forward over the batch. `xs` are the ids `[n]`, their positions `[n]` and the picks `[n, 1]`, then per layer
-## the keys and the values of the batch's cache `[n, kv_heads, room, head_dim]` (each row its own tokens: the rows past
-## its length are zero, and a row never reads the keys of another). The outputs are the picks `[1]` in row order, then
-## per layer the keys and the values of the batch's cache.
-def batched(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], usable: Int) -> Result[List[Tensor.Tensor]]
-  layers = m.config.num_hidden_layers
-  positions = xs[1]
-  room = Tensor.shape(xs[3])[2]
-  keys_in = xs.drop(3).take(layers)
-  values_in = xs.drop(3 + layers).take(layers)
-  start = try batch_start(m, xs[0], positions, room)
-  h = start.hidden
-  keys_out: List[Tensor.Tensor] = []
-  values_out: List[Tensor.Tensor] = []
-  for i in 0...layers
-    r = try batch_layer(m.stack.blocks[i], h, keys_in[i], values_in[i], start.spread, start.mask, positions)
-    h = r.hidden
-    keys_out = keys_out.push(r.key)
-    values_out = values_out.push(r.value)
-  end
-
-  heads = try batch_head(m, h, xs[2], usable)
-  ok(heads + keys_out + values_out)
+## One batch step over `xs`, the rows one after the other (each row's fed, keys and values): the rows' ids, positions
+## and picks become one batch and the caches one (`batch_of_rows`) of `room` rows, and one forward runs over the batch
+## (`batched`). The outputs are the picks `[1]` in row order, then per layer the keys and the values of the batch's cache.
+def batch_rows(
+  m: Qwen3.Qwen3,
+  xs: List[Tensor.Tensor],
+  layers: Int,
+  room: Int,
+  usable: Int,
+) -> Result[List[Tensor.Tensor]]
+  batched(m, try batch_of_rows(xs, layers, room), usable)
 end
 
-## The picks `[1]` of the rows in row order: the token each `pick` `[n, tokens]` names of the last hidden `h`
-## `[n, tokens, d]`, normed, through the head.
-def batch_head(m: Qwen3.Qwen3, h: Tensor.Tensor, pick: Tensor.Tensor, usable: Int) -> Result[List[Tensor.Tensor]]
-  split_rows(try batch_head_vector(m, h, pick, usable))
+## The traced step of `prefill_slots` over `xs` (`prompt_inputs`, then the slots' keys and values per layer, none when
+## `slab.fresh`): one forward over the prompts `[n, span]`, each layer writing every token's key and value into its
+## slot (`Tensor.slot_rows`) and attending causally over the prompt's own keys. The outputs are the pick `[1]` of each
+## prompt, then the written keys and values.
+def prompt_batch(
+  m: Qwen3.Qwen3,
+  xs: List[Tensor.Tensor],
+  layers: Int,
+  usable: Int,
+  slab: KvDecoder.Slab,
+) -> Result[List[Tensor.Tensor]]
+  shape = Tensor.shape(xs[0])
+  n = shape[0]
+  span = shape[1]
+  pairs = xs[2]
+  flat = try Tensor.reshape(xs[0], [n * span])
+  h = try Tensor.reshape(try Nn.embedding(m.tokens, flat), [n, span, m.config.hidden_size])
+  keys: List[Tensor.Tensor] = []
+  values: List[Tensor.Tensor] = []
+  for i in 0...layers
+    b = m.stack.blocks[i]
+    x = try Nn.layer_norm(b.norm1, h)
+    heads = try Nn.project(b.attention, x, x)
+    old_key = try slab_of(xs, 3 + i, heads.key, slab)
+    old_value = try slab_of(xs, 3 + layers + i, heads.value, slab)
+    key = try Tensor.slot_rows(old_key, try KvDecoder.kept(try token_rows(heads.key), slab.split), pairs)
+    value = try Tensor.slot_rows(old_value, try KvDecoder.kept(try token_rows(heads.value), slab.split), pairs)
+    if slab.fresh
+      key = try KvDecoder.kept(key, slab.split)
+      value = try KvDecoder.kept(value, slab.split)
+    end
+
+    keys = keys.push(key)
+    values = values.push(value)
+    seen = try Nn.attend(b.attention, heads.query, heads.key, heads.value, causal: true)
+    mid = try Tensor.add(h, seen)
+    h = try Tensor.add(mid, try Feed.feed(b.feed, try Nn.layer_norm(b.norm2, mid)))
+  end
+
+  heads = try batch_head(m, h, xs[1], usable)
+  ok(heads + keys + values)
 end
 
 private
@@ -245,6 +247,75 @@ struct SlotForward
   picks: Tensor.Tensor
   keys: List[Tensor.Tensor]
   values: List[Tensor.Tensor]
+end
+
+# The rows of a batch step as one batch: the ids `[n]`, the positions `[n]` (in row order) and the picks `[n, 1]`,
+# then per layer the keys and the values of the batch's cache `[n, kv_heads, room, head_dim]`, each row zero-padded to
+# the `room` of the batch (the larger room of the rows) and stacked.
+def batch_of_rows(xs: List[Tensor.Tensor], layers: Int, room: Int) -> Result[List[Tensor.Tensor]]
+  stride = 3 + 2 * layers
+  n = xs.size / stride
+  ids: List[Tensor.Tensor] = []
+  positions: List[Tensor.Tensor] = []
+  picks: List[Tensor.Tensor] = []
+  parts: List[List[Tensor.Tensor]] = []
+  for r in 0...n
+    base = r * stride
+    ids = ids.push(xs[base])
+    positions = positions.push(xs[base + 1])
+    picks = picks.push(xs[base + 2])
+    parts = parts.push(xs.drop(base + 3).take(2 * layers))
+  end
+
+  fed = [try Tensor.concat(ids, 0), try Tensor.concat(positions, 0), try Tensor.concat(picks, 0)]
+  caches = try batch_caches(parts, room)
+  ok(fed + caches)
+end
+
+# One forward over the batch. `xs` are the ids `[n]`, their positions `[n]` and the picks `[n, 1]`, then per layer
+# the keys and the values of the batch's cache `[n, kv_heads, room, head_dim]` (each row its own tokens: the rows past
+# its length are zero, and a row never reads the keys of another). The outputs are the picks `[1]` in row order, then
+# per layer the keys and the values of the batch's cache.
+def batched(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], usable: Int) -> Result[List[Tensor.Tensor]]
+  layers = m.config.num_hidden_layers
+  positions = xs[1]
+  room = Tensor.shape(xs[3])[2]
+  keys_in = xs.drop(3).take(layers)
+  values_in = xs.drop(3 + layers).take(layers)
+  start = try batch_start(m, xs[0], positions, room)
+  h = start.hidden
+  keys_out: List[Tensor.Tensor] = []
+  values_out: List[Tensor.Tensor] = []
+  for i in 0...layers
+    r = try batch_layer(m.stack.blocks[i], h, keys_in[i], values_in[i], start.spread, start.mask, positions)
+    h = r.hidden
+    keys_out = keys_out.push(r.key)
+    values_out = values_out.push(r.value)
+  end
+
+  heads = try batch_head(m, h, xs[2], usable)
+  ok(heads + keys_out + values_out)
+end
+
+# The picks `[1]` of the rows in row order: the token each `pick` `[n, tokens]` names of the last hidden `h`
+# `[n, tokens, d]`, normed, through the head.
+def batch_head(m: Qwen3.Qwen3, h: Tensor.Tensor, pick: Tensor.Tensor, usable: Int) -> Result[List[Tensor.Tensor]]
+  split_rows(try batch_head_vector(m, h, pick, usable))
+end
+
+## The slot tensor `xs[at]`, or zeros for every slot when the slab is fresh (`like` gives the heads and head width).
+def slab_of(xs: List[Tensor.Tensor], at: Int, like: Tensor.Tensor, slab: KvDecoder.Slab) -> Result[Tensor.Tensor]
+  return ok(xs[at]) if !slab.fresh
+  shape = Tensor.shape(like)
+  zeros = try Tensor.zeros([slab.capacity, shape[1], slab.room, shape[3]], slab.dtype, Tensor.backend(like))
+  KvDecoder.kept(zeros, slab.split)
+end
+
+## The heads `[n, kv_heads, span, head_dim]` as one row per token, `[n * span, kv_heads, 1, head_dim]`, in the order of
+## the pairs of `prompt_inputs`.
+def token_rows(t: Tensor.Tensor) -> Result[Tensor.Tensor]
+  shape = Tensor.shape(t)
+  Tensor.reshape(try Tensor.permute(t, [0, 2, 1, 3]), [shape[0] * shape[2], shape[1], 1, shape[3]])
 end
 
 ## The forward of `slot_batch`, the picks together.
