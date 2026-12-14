@@ -15,6 +15,7 @@ import NGram from "pkg/nn/ngram"
 import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Generate from "../src/generate/qwen4_exp"
+import Placement from "../src/placement"
 import Qwen4Exp from "../src/qwen4_exp"
 import Qwen4Gguf from "../src/qwen4/gguf"
 import S from "support"
@@ -133,6 +134,25 @@ def test_qwen4_q4km_keeps_quantized_weights_and_lazy_q5_0_table() -> Result[Void
     Qwen4Exp.close_model(m)
   end
 
+  ok()
+end
+
+## With `experts: Mapped` the `*_exps` stacks are the file's own bytes, mapped, not read: the model gives the logits of
+## the loaded one to the bit, on all positions and on the last one, and the mapping ends with `close_model`.
+def test_qwen4_q4km_mapped_experts_give_the_logits_of_loaded_ones() -> Result[Void]
+  g = try golden()
+  loaded = try Qwen4Gguf.open(Q4KM_PATH, S.GGML, Tensor.Dtype.Q4_K, some(Placement.Residency.Loaded))
+  mapped = try Qwen4Gguf.open(Q4KM_PATH, S.GGML, Tensor.Dtype.Q4_K, some(Placement.Residency.Mapped))
+  want = try run_pair(loaded, g.rows)
+  got = try run_pair(mapped, g.rows)
+  try Test.eq(got.full, want.full)
+  try Test.eq(got.last, want.last)
+  watched = File.read_text("/proc/self/maps").ok?
+  try Test.assert(!watched or mapped_in_maps?(), "the experts are not mapped")
+  Qwen4Exp.close_model(loaded)
+  Qwen4Exp.close_model(mapped)
+  _ = try Tensor.zeros([1], Tensor.Dtype.F32, S.GGML)
+  try Test.assert(!mapped_in_maps?(), "the experts stay mapped after close_model")
   ok()
 end
 
@@ -348,6 +368,13 @@ def grow_ple_rows(e: Shards.Entry, rows: Int) -> Shards.Entry
   end
 
   e
+end
+
+def mapped_in_maps?() -> Bool
+  case File.read_text("/proc/self/maps")
+    ok(text) -> text.include?("qwen4_gguf_q4km.gguf")
+    error(_) -> false
+  end
 end
 
 def run_floats(m: Qwen4Exp.Qwen4Exp, rows: List[List[Int]]) -> Result[List[Float]]

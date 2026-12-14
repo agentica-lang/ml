@@ -2,6 +2,12 @@
 
 All packages are released together at one version, each on its own tag, `<package>-X.Y.Z`. Release 0.2.0 is the first one and covers everything shipped so far (milestones 0.1.0 and 0.2.0).
 
+## [Unreleased]
+
+### transformers
+
+- `Qwen4Gguf.open` and `Qwen4Gguf.load` take `experts: Optional[Placement.Residency]`, as `Qwen3.open` does: the `*_exps` stacks of a `qwen4exp` GGUF file are mapped (`Tensor.map_file`, ggml CPU) instead of read when `Mapped` is asked, or by default when only the shared weights fit above the memory floor, so Qwen4-35B-A3B Q4_K_M starts on a machine with less memory than the file. `Placement.Names` gains `experts`, the part of a tensor name that marks a routed expert (`.experts.` by default, `_exps.` for a GGUF file's own names) (ml#576).
+
 ## [0.10.0-beta.1] - 2026-12-10
 
 ### tensor
