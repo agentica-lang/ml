@@ -1,7 +1,8 @@
 ## Generates 8 greedy ids of a prompt on XLA with the lane and prints them, for the depth that `AGENTICA_ML_LANE_DEPTH`
 ## says (`generate_test.agc`); with a second argument, `serve`, it starts a server over the model instead and prints
-## `served` or the error, and with `half_kv` it opens the BF16 model `half_bf16` and prints `half_kv true` or `half_kv
-## false` (the cache dtype the stepper has under `AGENTICA_ML_KV_F32`). Run from `transformers/`, with the fixture folder of `qwen_peer.py` as its argument.
+## `served` or the error, and with `half_kv` it opens the BF16 model `half_bf16` and prints `half_kv true` or
+## `half_kv false` (the cache dtype the stepper has under `AGENTICA_ML_KV_F32`). Run from `transformers/`, with the fixture folder of `qwen_peer.py` as its
+## argument.
 
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"

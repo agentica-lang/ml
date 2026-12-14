@@ -2038,7 +2038,8 @@ end
 def test_the_switches_default_and_kv_f32_sets_the_cache_dtype() -> Result[Void]
   try Test.eq(KvDecoder.switches(), KvDecoder.Switches())
   with_peer do |dir|
-    try Test.eq(try probe_run([dir, "half_kv"], {}), "half_kv true")
+    return ok() if (try S.xla_backends()).empty?
+    try Test.eq(try probe_run([dir, "half_kv"], {"AGENTICA_ML_KV_F32": ""}), "half_kv true")
     try Test.eq(try probe_run([dir, "half_kv"], {"AGENTICA_ML_KV_F32": "1"}), "half_kv false")
     ok()
   end
