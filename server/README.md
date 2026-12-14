@@ -11,7 +11,7 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `src/server.agc` — the composition root: `start` validates, reads the family of the checkpoint (`Family.family_of`,
   the one `case` that picks an engine), opens the tokenizer, boots the replicas, then wires the inference adapter and
   starts the HTTP server; `stop` ends the server, then each scheduler, then its generator and
-  model. Also the command line (613 lines). It no longer re-exports the names of the three modules below; import them.
+  model. Also the command line. It no longer re-exports the names of the three modules below; import them.
 - `src/replica/engine.agc` and `src/replica/qwen3.agc` — the `Engine[M]` of a model family (the families it opens, its
   tokenizer, open and close of the model with its decoder) and the one of `Qwen3.Qwen3`; the replica layer below is
   generic in `M`.

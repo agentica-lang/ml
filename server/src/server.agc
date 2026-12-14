@@ -646,12 +646,24 @@ def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Running[M]]
   end
 end
 
-# A draft model runs on the engine of the model, so its family must be one that engine opens.
+# A draft model runs on the engine of the model, so its family must be one that engine opens (`families` of the engine
+# and the arms of the `case` in `start` name the same families).
 def check_draft_family[M](engine: Engine.Engine[M], draft: Optional[ReplicaRuntime.DraftModel]) -> Result[Void]
   return ok() if draft.none?
   dir = draft.unwrap!.dir
-  identity = try Identity.identity(dir)
-  family = try Family.family_of(identity.model_type, identity.architecture)
+  family = try draft_family(dir)
   return ok() if Engine.opens?(engine, family)
   error("--draft-model: #{dir} is of the #{family} family, which the model's engine does not open")
+end
+
+def draft_family(dir: String) -> Result[Family.Family]
+  case Identity.identity(dir)
+    ok(identity) ->
+      case Family.family_of(identity.model_type, identity.architecture)
+        ok(family) -> ok(family)
+        error(e) -> error("--draft-model: #{e.message}")
+      end
+
+    error(e) -> error("--draft-model: #{e.message}")
+  end
 end

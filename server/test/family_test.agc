@@ -84,6 +84,14 @@ def test_a_draft_of_another_family_is_refused_and_a_qwen3_folder_serves() -> Res
       error(e) -> try Test.assert(e.message.start_with?("--draft-model: ") and e.message.include?("Qwen4"), e.message)
     end
 
+    missing = ReplicaRuntime.DraftModel(dir: "/none-such-draft", policy: policy)
+    case Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, draft: some(missing))
+      ok(running) ->
+        _ = Server.stop(running)
+        return error("a draft folder that does not exist started")
+      error(e) -> try Test.assert(e.message.start_with?("--draft-model: "), e.message)
+    end
+
     running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
     answered = Replicas.answer(Server.local_port(running))
     try Server.stop(running)
