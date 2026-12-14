@@ -85,7 +85,7 @@ end
 
 ## One step of every active sequence, in order: each prompt first (together over slots, `prefilled_together`, else
 ## alone through `Generate.step`), then one decode step
-## per batch: where the backend batches (`Generate.pairs`), every decode-ready row shares a graph through
+## per batch: where the model batches on its backend (`Generate.pairs`), every decode-ready row shares a graph through
 ## `Generate.step_batch`, up to `Args.batch_width` rows in each batch (the one step of a batch of two or more is counted
 ## in `Stats.pair_runs`; a lone row and an inevitable remainder of one take `Generate.step`, as before). The batches start at
 ## `State.cursor` and wrap, so a run whose active rows are wider than the width moves every row through every position

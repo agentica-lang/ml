@@ -38,7 +38,9 @@ The slot cache on XLA (`Slots`, `open_slots`, `fill_slot`, `step_slots`, `slot_c
 `prefill_slots` are `generate/slots.agc`, and the slot lane (`slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`,
 `slot_lane_close`) is `generate/slot_lane.agc`; `generate.agc` re-exports or wraps them.
 The batch step and the paged batch step (`step_batch`, `step_pair`, `step_batch_paged`, `batch_width`, `pairable`) are
-`generate/batch.agc`, which `generate.agc` re-exports or wraps.
+`generate/batch.agc`, which `generate.agc` re-exports or wraps. `batch_limit` is 1 (and `pairs` false) for
+a model with recurrent states or host inputs (`Stepper.states`, `Stepper.inputs`): the batched forward carries keys and
+values only, so `step_batch` and `step_batch_paged` refuse it and `Serving` refuses a `max_batch` over 1 for it.
 The warm-up (`precompile_*`, `shape_plans?`, `fed_spec`, `kv_specs`, `headed`, `splits_of`) is `generate/warm.agc`, likewise. What is left in
 `generate.agc` is the `Generator` of Qwen3 and its `open`, `close` and `core` (the identity), one-line wrappers of `KvDecoder` (`step`,
 `step_logits`, `step_top`, `step_sampled`, `lane_*`, `step_paged*`, `rollback`, `generate`, `generate_speculative`,

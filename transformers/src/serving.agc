@@ -125,7 +125,7 @@ end
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
 ## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` and `check_width` are the
 ## first things it runs;
-## with `kv_blocks` the pool is opened next (on a backend that batches, `Generate.pairs`), and the scheduler closes it
+## with `kv_blocks` the pool is opened next (for a model that batches on its backend, `Generate.pairs`), and the scheduler closes it
 ## when it ends. `prepare` (a warm-up) runs in the scheduler's task before it serves, so the plans it compiles live as
 ## long as the scheduler: a plan compiled in a task that ends is closed with it. `ready` waits for it; when it fails the
 ## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix: the clock, and the
@@ -144,7 +144,9 @@ def start(
   pool: Optional[Generate.Pool] = none
   if limits.kv_blocks > 0
     # A pool is stepped in batches (`step_paged` alone for one row): the rounds without batches keep caches.
-    return error("serving: kv_blocks needs a backend that batches, not #{g.stepper.backend}") if not Generate.pairs(g)
+    if not Generate.pairs(g)
+      return error("serving: kv_blocks needs a model and a backend that batch, not #{g.stepper.backend} with this model")
+    end
 
     # After a `prepare`, which may open a pool of its own for its warm-up, the task opens it.
     if prepare.none?
@@ -370,13 +372,19 @@ def stats(s: Server) -> Result[ServingStats.Stats]
   end
 end
 
-## An error when `limits.max_batch` is wider than the batches of `g` (`Generate.batch_limit`), or when a batch wider
+## An error when `limits.max_batch` is wider than the batches of `g` (`Generate.batch_limit`: 1 for a model with
+## recurrent states or host inputs, which steps alone), or when a batch wider
 ## than `Generate.MAX_HOST_BATCH` would not run over a slot cache (`slotted?`): only the slots of XLA take up to
 ## `Generate.MAX_BATCH` rows, where a batch of caches would hold every row's cache apart (ml#558).
 def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
   most = Generate.batch_limit(g)
   if most > 0 and limits.max_batch > most
-    return error("serving: max_batch is #{limits.max_batch}, at most #{most} on #{g.stepper.backend}")
+    why = case most
+      1 -> ": a model with recurrent states or host inputs steps alone"
+      _ -> ""
+    end
+
+    return error("serving: max_batch is #{limits.max_batch}, at most #{most} on #{g.stepper.backend}#{why}")
   end
 
   if batch_width(g, limits) > Generate.MAX_HOST_BATCH and !slotted?(g, limits)
