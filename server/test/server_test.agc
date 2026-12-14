@@ -734,8 +734,8 @@ def test_queue_wait_expiration_returns_503_and_frees_slot() -> Result[Void]
   with_paced(limits, some(C.held(gate, some(clock)))) do |live, _serving|
     C.guarded(gate) do
       # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it: B's request
-      # is in the inbox when the gate has counted its command, the deadline passes, and the one round let through
-      # reads B and expires it.
+      # is in the inbox when the gate has counted its command, the deadline passes, and the round let through
+      # reads B, which expires at the start of the next one.
       streaming = Task.spawn do open_stream(live, "hi", 7) end
       _ = try C.at(gate)
       posted = Task.spawn do post(live, request_body("hi", 2)) end

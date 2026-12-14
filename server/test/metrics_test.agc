@@ -75,8 +75,8 @@ def test_metrics_endpoint_tracks_queue_expiration_and_cleans_pending() -> Result
     port = Server.local_port(running)
     ran = C.guarded(gate) do
       # The gate holds the scheduler once it has admitted A, so that A is active while B waits behind it: B's request
-      # is in the inbox when the gate has counted its command, the deadline passes, and the one round let through
-      # reads B and expires it.
+      # is in the inbox when the gate has counted its command, the deadline passes, and the round let through
+      # reads B, which expires at the start of the next one.
       streaming = Task.spawn do open_stream(port, "hi", 5) end
       _ = try C.at(gate)
       posted = Task.spawn do
