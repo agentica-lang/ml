@@ -37,7 +37,7 @@ end
 ## Where the reply to `prompt` (the text of the template) starts, for a family that `thinks` or not.
 def think_of(thinks: Bool, prompt: String) -> Think
   return Think.Never if not thinks
-  return Think.Open if prompt.slice(0, prompt.length - blank_end(prompt)).end_with?(OPEN)
+  return Think.Open if prompt.slice(0, prompt.length - CompletionStream.trailing_blank(prompt)).end_with?(OPEN)
   Think.Tagged
 end
 
@@ -48,7 +48,7 @@ def split(text: String, think: Think, final: Bool) -> Split
     Think.Never -> Split(reasoning: "", answer: text)
     Think.Open -> inside(text, final)
     Think.Tagged ->
-      lead = text.slice(blank_start(text), text.length - blank_start(text))
+      lead = text.slice(CompletionStream.leading_blank(text), text.length - CompletionStream.leading_blank(text))
       return inside(lead.slice(OPEN.length, lead.length - OPEN.length), final) if lead.start_with?(OPEN)
       return Split(reasoning: "", answer: "") if not final and OPEN.start_with?(lead)
       Split(reasoning: "", answer: text)
@@ -62,7 +62,10 @@ def inside(body: String, final: Bool) -> Split
   case body.index_of(CLOSE)
     some(at) ->
       rest = body.slice(at + CLOSE.length, body.length - at - CLOSE.length)
-      Split(reasoning: body.slice(0, at).strip, answer: rest.slice(blank_start(rest), rest.length - blank_start(rest)))
+      Split(
+        reasoning: body.slice(0, at).strip,
+        answer: rest.slice(CompletionStream.leading_blank(rest), rest.length - CompletionStream.leading_blank(rest)),
+      )
     none ->
       held = 0
       if not final
@@ -71,24 +74,4 @@ def inside(body: String, final: Bool) -> Split
 
       Split(reasoning: body.slice(0, body.length - held).strip, answer: "")
   end
-end
-
-# How many leading characters of `text` are whitespace.
-def blank_start(text: String) -> Int
-  n = 0
-  while n < text.length and text.slice(n, 1).strip.empty?
-    n += 1
-  end
-
-  n
-end
-
-# How many trailing characters of `text` are whitespace.
-def blank_end(text: String) -> Int
-  n = 0
-  while n < text.length and text.slice(text.length - 1 - n, 1).strip.empty?
-    n += 1
-  end
-
-  n
 end

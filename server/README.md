@@ -476,7 +476,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   (`content` of `reasoning_text`, and `response.reasoning_text.delta` events, the message's text deltas then at
   `output_index` 1). A reply without reasoning has none of them. Tool calls are read in the answer only. A stream holds
   back what may still become a marker, as it does a stop string. The chat route's `chat_template_kwargs.enable_thinking`
-  (true or false, as vLLM reads it, and a 400 for a family that does not reason) is passed to the template, which closes
+  (true or false, as vLLM reads it; a family that does not reason ignores false and refuses true) is passed to the template, which closes
   the block in the prompt when false; the Anthropic `thinking` field and the Responses `reasoning` field stay 400s, so
   those routes always reason on Qwen4 (at the template's high effort). Stop strings match the whole decoded reply,
   reasoning included (as vLLM's do): a stop that occurs in the reasoning ends the answer there, often with no content. The reasoning that a client sends back

@@ -240,10 +240,15 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   tools = try named(ChatRequestWire.tools(parsed))
   options = try generation(body.temperature, body.top_p, body.top_k, body.seed, try stop_list(parsed))
   thinking = try thinking_of(parsed)
-  if thinking.some? and not api.inference.thinks
-    return Bond.bad_request(
-      "chat_template_kwargs.enable_thinking is an option of a model that reasons, not of #{api.inference.template}",
-    )
+  if not api.inference.thinks
+    # a model that never reasons honours `false` as it is; only asking it to reason is refused
+    if thinking == some(true)
+      return Bond.bad_request(
+        "chat_template_kwargs.enable_thinking is true, but the #{api.inference.template} template does not reason",
+      )
+    end
+
+    thinking = none
   end
 
   policy = policy_of(api)

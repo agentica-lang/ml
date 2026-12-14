@@ -479,7 +479,7 @@ enable_thinking)` is the ChatML text of `apply_chat_template` for the three
 families, with the system turn of Qwen2.5 by default, the empty think block of
 Qwen3 (`enable_thinking: false`, and before an assistant message that ends the
 conversation), the `</think>` split of an assistant message (Qwen3) and, for
-Qwen3 only, tools, the calls of an assistant message and `tool` messages (a
+Qwen3 (and Qwen4 MoE, below), tools, the calls of an assistant message and `tool` messages (a
 `tool` role is an error for the other two). The golden is Hugging Face's own
 output (`test/chat_golden.py`; the tools are `test/chat_tools_golden.py`). `lfm3` is the template of
 `LiquidAI/LFM3-1.7B` with tools (`test/chat_lfm3_golden.py`, 49 conversations of the
@@ -503,7 +503,11 @@ true), and Qwen2.5 refuses only `some(false)`. `qwen4_moe` follows the `tokenize
 system turn `"Reasoning effort is set to <effort>."`, keeps `system` and `user` contents verbatim, strips every
 `assistant` message with `<think></think>` before it (refusing `<think>` or `</think>` in assistant `content`, so
 reasoning history must be removed by the caller), and ends with `<|im_start|>assistant\n<think>` (or `<think></think>`
-when effort is `"off"`); token ids can differ from the official Qwen4 encoder (`allow_special=false`) when content
+when effort is `"off"`). With tools it adds a `# Tools` section to that system turn, writes the calls of an assistant
+message after its content as `<tool_call>` blocks of `<function=NAME>` and `<parameter=KEY>` elements (a text value as
+it is, any other as `tojson`) and a `tool` message as a `<|im_start|>tool` turn; the template reorders the answers by
+the ids of the calls, which a `ToolCall` has none of, so `Chat.apply` keeps their order (`test/chat_qwen4_tools_golden.py`,
+`fixtures/chat_qwen4_tools_golden.json`, rendered by Jinja2 from the template of the Qwen4-35B-A3B GGUF file). Token ids can differ from the official Qwen4 encoder (`allow_special=false`) when content
 contains special-token text. The `tokenizer.json` of Qwen2.5 writes a merge as `"a b"`, where Qwen3's writes
 `["a", "b"]`; `src/tokenizer/bpe.agc` reads both, and `Bpe.from_gguf` reads `pre` `"qwen2"` and `"qwen4"`.
 

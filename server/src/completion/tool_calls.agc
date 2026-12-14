@@ -135,7 +135,7 @@ def advance(walk: Walk, visible: String, final: Bool) -> Advance
             text = rest.slice(0, rest.length - held)
             kept = 0
             if not final
-              kept = held_blank(text)
+              kept = CompletionStream.trailing_blank(text)
             end
 
             text = text.slice(0, text.length - kept)
@@ -157,7 +157,7 @@ def advance(walk: Walk, visible: String, final: Bool) -> Advance
 
       Mode.Inside(at) ->
         # the whitespace before the tag was held back, and goes with the block when it is text after all
-        from = at - held_blank(visible.slice(0, at))
+        from = at - CompletionStream.trailing_blank(visible.slice(0, at))
         inner = visible.slice(at + OPEN.length, visible.length - at - OPEN.length)
         case inner.index_of(CLOSE)
           some(j) ->
@@ -224,7 +224,7 @@ def parse_function(body: String, texts: Map[String, List[String]]) -> Optional[T
   arguments: Map[String, JSON.Value] = {}
   rest = head.slice(closing.unwrap! + 1, head.length - closing.unwrap! - 1)
   while not rest.strip.empty?
-    rest = rest.slice(held_lead(rest), rest.length - held_lead(rest))
+    rest = rest.slice(CompletionStream.leading_blank(rest), rest.length - CompletionStream.leading_blank(rest))
     return none if not rest.start_with?(PARAMETER)
     named = rest.index_of(">")
     ending = rest.index_of(PARAMETER_END)
@@ -263,7 +263,8 @@ def named_texts(function: JSON.Value) -> Result[NamedTexts]
   end
 end
 
-# True when `schema` types a text: `"string"`, a list of types that holds it, or an `anyOf` / `oneOf` branch that does.
+# True when `schema` types a text: `"string"`, a list of types that holds it, an `enum` of texts, a `const` text, or an
+# `anyOf` / `oneOf` branch that does.
 def text_type?(schema: JSON.Value) -> Bool
   for union in ["anyOf", "oneOf"]
     branches = schema.get(union)
@@ -272,6 +273,10 @@ def text_type?(schema: JSON.Value) -> Bool
     end
   end
 
+  return true if every_text?(schema, "enum")
+  const = schema.get("const")
+  return true if const.ok? and const.unwrap!.kind == "string"
+
   kind = schema.get("type")
   return false if not kind.ok?
   case JSON.node(kind.unwrap!)
@@ -279,6 +284,14 @@ def text_type?(schema: JSON.Value) -> Bool
     JSON.Node.Array(items) -> items.any? { |i| i.kind == "string" and i.string.unwrap! == "string" }
     _ -> false
   end
+end
+
+# True when the list of `schema` at `key` holds only texts (and one at least).
+def every_text?(schema: JSON.Value, key: String) -> Bool
+  found = schema.get(key)
+  return false if not found.ok? or found.unwrap!.kind != "array"
+  values = found.unwrap!.list.unwrap!
+  not values.empty? and values.all? { |v| v.kind == "string" }
 end
 
 # The value of a parameter between the line breaks that the template writes around it.
@@ -303,25 +316,4 @@ def parameter_value(value: String, text: Bool) -> JSON.Value
   end
 end
 
-# How many leading characters of `text` are whitespace.
-def held_lead(text: String) -> Int
-  n = 0
-  while n < text.length and text.slice(n, 1).strip.empty?
-    n += 1
-  end
-
-  n
-end
-
-# How many trailing characters of `text` are whitespace.
-def held_blank(text: String) -> Int
-  n = 0
-  for i in 0...text.length
-    break if text.slice(text.length - 1 - i, 1).strip != ""
-    n += 1
-  end
-
-  n
-end
-
-def trim_end(text: String) -> String = text.slice(0, text.length - held_blank(text))
+def trim_end(text: String) -> String = text.slice(0, text.length - CompletionStream.trailing_blank(text))

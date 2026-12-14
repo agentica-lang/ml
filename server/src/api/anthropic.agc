@@ -25,9 +25,6 @@ import Bond from "pkg/bond/bond"
 ## The fields this server cannot honour, each a 400 that names it (a field that is `null` counts as absent).
 REFUSED = ["thinking", "mcp_servers", "output_config"]
 
-## The blocks of reasoning that an assistant turn sent back may hold, dropped.
-THINKING = ["thinking", "redacted_thinking"]
-
 ## What the request names, as the routes use it.
 struct Request
   model: String
@@ -252,6 +249,9 @@ def error_type(status: Int) -> String
 end
 
 private
+
+# The blocks of reasoning that an assistant turn sent back may hold, dropped.
+THINKING = ["thinking", "redacted_thinking"]
 
 # A piece of a block of the kind `kind`, opened as `block` unless it is the open one (which closes any other).
 def delta_in(

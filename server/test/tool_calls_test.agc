@@ -123,7 +123,8 @@ def test_a_function_block_is_a_call_in_the_format_of_qwen4() -> Result[Void]
       "type": JSON.from("function"),
       "function": try JSON.parse(
         "{\"name\":\"get_weather\",\"parameters\":{\"type\":\"object\",\"properties\":" +
-        "{\"city\":{\"type\":\"string\"},\"zip\":{\"type\":[\"string\",\"null\"]},\"days\":{\"type\":\"integer\"}}}}",
+        "{\"city\":{\"type\":\"string\"},\"zip\":{\"type\":[\"string\",\"null\"]},\"days\":{\"type\":\"integer\"}," +
+        "\"level\":{\"enum\":[\"1\",\"2\"]}}}}",
       ),
     },
   ]
@@ -131,11 +132,14 @@ def test_a_function_block_is_a_call_in_the_format_of_qwen4() -> Result[Void]
   walk = ToolCalls.start(ToolCalls.Format.Functions, tools)
   call = (
     "<tool_call>\n<function=get_weather>\n<parameter=city>\n42\n</parameter>\n<parameter=zip>\n08001\n</parameter>\n" +
-    "<parameter=days>\n2\n</parameter>\n<parameter=units>\n{\"c\": true}\n</parameter>\n<parameter=note>\nnot json\n" +
+    "<parameter=days>\n2\n</parameter>\n<parameter=level>\n1\n</parameter>\n<parameter=units>\n{\"c\": true}\n</parameter>\n<parameter=note>\nnot json\n" +
     "</parameter>\n</function>\n</tool_call>"
   )
 
-  weather = "C:get_weather {\"city\":\"42\",\"zip\":\"08001\",\"days\":2,\"units\":{\"c\":true},\"note\":\"not json\"}"
+  weather = (
+    "C:get_weather {\"city\":\"42\",\"zip\":\"08001\",\"days\":2,\"level\":\"1\",\"units\":{\"c\":true},\"note\":\"not json\"}"
+  )
+
   now = "<tool_call>\n<function=now>\n</function>\n</tool_call>"
   broken = "<tool_call>\n<function=f>\nstray <parameter=a>\n1\n</parameter>\n</function>\n</tool_call>"
   open = "<tool_call>\n<function=f>\n<parameter=a>\n1\n</function>\n</tool_call>"
