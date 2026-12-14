@@ -38,7 +38,9 @@ enum Residency
 end
 
 ## The tensor names a load reads, for counting what it holds: the blocks are the tensors under `layers`, `blocks` of them,
-## then the `table`, the `head` (the table when `tied_head` says so, else when there is none) and the final `norm`.
+## then the `table`, the `head` (the table when `tied_head` says so, else when there is none) and the final `norm`. A
+## block tensor whose name holds `experts` is a routed expert: `.experts.` under Hugging Face's names, `_exps.` under a
+## GGUF file's own (`blk.N.ffn_gate_exps.weight`).
 struct Names
   layers: String
   blocks: Int
@@ -46,6 +48,7 @@ struct Names
   head: String
   norm: String
   tied_head: Optional[Bool]
+  experts: String = ".experts."
 end
 
 ## What a model puts on the card, in bytes: each block (with its KV cache, if the caller counts it), the embedding table,
@@ -166,11 +169,11 @@ def resident(footprint: Footprint) -> Int
   total + footprint.head
 end
 
-## The bytes of the routed-expert tensors (`.experts.` in their names) among the blocks of `names`, under `weights`.
+## The bytes of the routed-expert tensors (`names.experts` in their names) among the blocks of `names`, under `weights`.
 def expert_bytes(c: Hub.Checkpoint, names: Names, weights: Tensor.Dtype) -> Result[Int]
   total = 0
   for name in Hub.names(c)
-    if name.start_with?(names.layers) and name.include?(".experts.")
+    if name.start_with?(names.layers) and name.include?(names.experts)
       total = total + try Load.held_bytes(c, name, weights)
     end
   end
@@ -181,7 +184,7 @@ end
 ## Whether every routed-expert tensor of `names` can be mapped on `backend` under `weights` (`Load.mappable?`), and there is
 ## one: the checkpoint is a GGUF file.
 def mappable?(c: Hub.Checkpoint, backend: Tensor.Backend, weights: Tensor.Dtype, names: Names) -> Bool
-  experts = Hub.names(c).select { |n| n.start_with?(names.layers) and n.include?(".experts.") }
+  experts = Hub.names(c).select { |n| n.start_with?(names.layers) and n.include?(names.experts) }
   return false if experts.empty? or c.gguf.none?
   experts.all? { |n: String| Load.mappable?(c, n, backend, weights) }
 end

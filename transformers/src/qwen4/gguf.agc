@@ -23,14 +23,22 @@ import ShapeRules from "pkg/tensor/shape_rules"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
 import Lift from "../lift"
+import Placement from "../placement"
 import Qwen4Exp from "../qwen4_exp"
 import Qwen4Load from "load"
 
 ## The `Qwen4Exp.Qwen4Exp` model in the GGUF file at `path`, loaded on `backend` (`weights: F32`, `Q8_0`, or `Q4_K` on
-## ggml; quantized rank-2/rank-3 weights stay as blocks on ggml and the PLE n-gram table stays file-backed).
-def open(path: String, backend: Tensor.Backend, weights: Tensor.Dtype = Tensor.Dtype.F32) -> Result[Qwen4Exp.Qwen4Exp]
+## ggml; quantized rank-2/rank-3 weights stay as blocks on ggml and the PLE n-gram table stays file-backed). `experts` is
+## where the routed experts live, as for `Qwen3.open` (`Placement.residency`): `Mapped` leaves them in the file for the
+## page cache (ggml CPU, with `weights` that keep the file's dtype), and `none` maps them only when they do not fit.
+def open(
+  path: String,
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
+  experts: Optional[Placement.Residency] = none,
+) -> Result[Qwen4Exp.Qwen4Exp]
   h = try Gguf.open(path)
-  load(Hub.gguf_checkpoint(h), backend, weights)
+  load(Hub.gguf_checkpoint(h), backend, weights, experts)
 end
 
 ## The `Qwen4Exp.Text` config parsed from `qwen4exp.*` metadata and tensor shapes in `h`.
@@ -157,17 +165,16 @@ def read_config(h: Gguf.Header) -> Result[Qwen4Exp.Text]
 end
 
 ## The `Qwen4Exp.Qwen4Exp` model loaded from an open GGUF checkpoint `c` on `backend` (`weights: F32`, `Q8_0`, or
-## `Q4_K` on ggml).
+## `Q4_K` on ggml), its routed experts where `experts` says (`open`).
 def load(
   c: Hub.Checkpoint,
   backend: Tensor.Backend,
   weights: Tensor.Dtype = Tensor.Dtype.F32,
+  experts: Optional[Placement.Residency] = none,
 ) -> Result[Qwen4Exp.Qwen4Exp]
   Native.arena do
     h = try c.gguf.to_result("the checkpoint is not a GGUF file")
     config = try read_config(h)
-    tokens = try Load.embedding(c, "token_embd.weight", backend, weights)
-    try Qwen4Load.build_expect_shape("token_embd.weight", tokens.table, [config.vocab_size, config.hidden_size])
     ples = config.ple_layer_ids.unwrap_or([]).uniq.sort
     return error("#{h.path}: GGUF holds at most 1 PLE layer, got #{ples.size}") if ples.size > 1
 
@@ -176,12 +183,18 @@ def load(
       ple_data = some(try load_ple_shared(h, config))
     end
 
+    tied = config.tie_word_embeddings.unwrap_or(not Hub.has?(c, "output.weight"))
+    residency = try Placement.residency(c, backend, weights, names_of(config, tied), experts)
+    tokens = try Load.embedding(c, "token_embd.weight", backend, weights)
+    try Qwen4Load.build_expect_shape("token_embd.weight", tokens.table, [config.vocab_size, config.hidden_size])
+
     layers: List[Qwen4Exp.Layer] = []
     for i in 0...config.num_hidden_layers
-      layers = layers.push(try load_layer(c, "blk.#{i}.", i, ples.include?(i + 1), ple_data, config, backend, weights))
+      layers = layers.push(
+        try load_layer(c, "blk.#{i}.", i, ples.include?(i + 1), ple_data, config, backend, weights, residency),
+      )
     end
 
-    tied = config.tie_word_embeddings.unwrap_or(not Hub.has?(c, "output.weight"))
     ok(
       Qwen4Exp.Qwen4Exp(
         config: config,
@@ -729,18 +742,33 @@ def load_indexer_qk(
   ok(Nn.Dense(w: (try iqk_res)[0], b: none, out_in: true))
 end
 
+# The tensors a load of the GGUF file reads, for `Placement`: the blocks `blk.N.`, whose routed experts are the
+# `*_exps` stacks, the table, the head (the table when `tied`) and the final norm of the output mixer.
+def names_of(config: Qwen4Exp.Text, tied: Bool) -> Placement.Names
+  Placement.Names(
+    layers: "blk.",
+    blocks: config.num_hidden_layers,
+    table: "token_embd.weight",
+    head: "output.weight",
+    norm: "output_hc_norm.weight",
+    tied_head: some(tied),
+    experts: "_exps.",
+  )
+end
+
 def load_experts(
   c: Hub.Checkpoint,
   p: String,
   config: Qwen4Exp.Text,
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  residency: Placement.Residency,
 ) -> Result[Qwen4Exp.Experts]
   width = config.hidden_size
   count = config.num_experts
   inner = config.moe_intermediate_size
   load_shared = ->(b: Tensor.Backend) { load_shared_gate(c, "#{p}ffn_gate_inp_shexp.weight", width, b) }
-  load_exps = ->(b: Tensor.Backend) { load_expert_weights(c, p, count, inner, width, b, weights) }
+  load_exps = ->(b: Tensor.Backend) { load_expert_weights(c, p, count, inner, width, b, weights, residency) }
   Qwen4Load.build_experts(c, p, GGUF_EXPERTS, load_shared, load_exps, config, backend, weights)
 end
 
@@ -752,18 +780,35 @@ def load_expert_weights(
   width: Int,
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  residency: Placement.Residency,
 ) -> Result[List[Tensor.Tensor]]
-  fused_name = "#{p}ffn_gate_up_exps.weight"
-  if Hub.has?(c, fused_name)
-    gate_up = try Qwen4Load.build_weight(c, fused_name, [count, 2 * inner, width], backend, weights)
-    down = try Qwen4Load.build_weight(c, "#{p}ffn_down_exps.weight", [count, width, inner], backend, weights)
-    return ok([gate_up, down])
+  read = ->(name: String, shape: List[Int]) { expert_weight(c, "#{p}#{name}", shape, backend, weights, residency) }
+  if Hub.has?(c, "#{p}ffn_gate_up_exps.weight")
+    gate_up = try read.call("ffn_gate_up_exps.weight", [count, 2 * inner, width])
+    return ok([gate_up, try read.call("ffn_down_exps.weight", [count, width, inner])])
   end
 
-  ge = try Qwen4Load.build_weight(c, "#{p}ffn_gate_exps.weight", [count, inner, width], backend, weights)
-  ue = try Qwen4Load.build_weight(c, "#{p}ffn_up_exps.weight", [count, inner, width], backend, weights)
-  down = try Qwen4Load.build_weight(c, "#{p}ffn_down_exps.weight", [count, width, inner], backend, weights)
-  ok([ge, ue, down])
+  ge = try read.call("ffn_gate_exps.weight", [count, inner, width])
+  ue = try read.call("ffn_up_exps.weight", [count, inner, width])
+  ok([ge, ue, try read.call("ffn_down_exps.weight", [count, width, inner])])
+end
+
+# The stacked experts `name` of `shape`: read into the process (`Loaded`) or the file's own bytes, mapped (`Mapped`).
+def expert_weight(
+  c: Hub.Checkpoint,
+  name: String,
+  shape: List[Int],
+  backend: Tensor.Backend,
+  weights: Tensor.Dtype,
+  residency: Placement.Residency,
+) -> Result[Tensor.Tensor]
+  case residency
+    Placement.Residency.Loaded -> Qwen4Load.build_weight(c, name, shape, backend, weights)
+    Placement.Residency.Mapped ->
+      t = try Load.mapped_weight(c, name, shape.size, backend, weights)
+      try Qwen4Load.build_expect_shape(name, t, shape)
+      ok(t)
+  end
 end
 
 def load_shared_gate(c: Hub.Checkpoint, name: String, width: Int, backend: Tensor.Backend) -> Result[Nn.Dense]
@@ -789,6 +834,7 @@ def load_layer(
   config: Qwen4Exp.Text,
   backend: Tensor.Backend,
   weights: Tensor.Dtype,
+  residency: Placement.Residency,
 ) -> Result[Qwen4Exp.Layer]
   ple: Optional[Qwen4Exp.PleLayer] = none
   if is_ple
@@ -822,7 +868,7 @@ def load_layer(
       attention_hyper: try load_hyper(c, p, "hc_attn_", config, true, backend),
       mixer: mixer,
       mlp_hyper: try load_hyper(c, p, "hc_ffn_", config, true, backend),
-      experts: try load_experts(c, p, config, backend, weights),
+      experts: try load_experts(c, p, config, backend, weights, residency),
     ),
   )
 end
