@@ -10,7 +10,9 @@ The canonical request is built as S3 builds it: from the decoded path, encoded a
 encoded name then value; the signed headers must be sorted and hold every `x-amz-*` header sent. With TOKEN, every
 request must carry it as a signed `x-amz-security-token`.
 
-Usage: python3 s3_peer.py BUCKET KEY_ID SECRET REGION [TOKEN]
+With `deny-put` after the token, every signed PUT is a 403 `AccessDenied`.
+
+Usage: python3 s3_peer.py BUCKET KEY_ID SECRET REGION [TOKEN [deny-put]]
 """
 
 import hashlib
@@ -24,6 +26,7 @@ from xml.sax.saxutils import escape
 
 BUCKET, KEY_ID, SECRET, REGION = sys.argv[1:5]
 TOKEN = sys.argv[5] if len(sys.argv) > 5 else ""
+DENY_PUT = "deny-put" in sys.argv[6:]
 PAGE = 2
 OBJECTS = {}
 PUTS = []
@@ -151,6 +154,9 @@ class Handler(BaseHTTPRequestHandler):
         bucket, key = self.key_of()
         if bucket is None or key == "":
             self.error_xml(400, "InvalidRequest")
+            return
+        if DENY_PUT:
+            self.error_xml(403, "AccessDenied")
             return
         with LOCK:
             OBJECTS[key] = body

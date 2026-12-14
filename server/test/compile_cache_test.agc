@@ -3,6 +3,10 @@
 
 import Server from "../src/server"
 import CompileCache from "../src/compile_cache"
+import WarmupCoord from "../src/replica/warmup_coord"
+import WarmupSteps from "../src/replica/warmup_steps"
+import Generate from "pkg/transformers/generate"
+import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import Replicas from "replicas_support"
@@ -175,6 +179,56 @@ def test_programs_compiled_in_the_warm_up_are_named() -> Result[Void]
       !added.message.include?("MODULE_3"),
       added.message,
     )
+  end
+end
+
+## `--require-precompiled` on a NeuronCore with nothing in the cache fails before any model opens, and names the way out.
+def test_an_empty_cache_fails_a_required_start_before_it_opens_anything() -> Result[Void]
+  with_folders do |_, local|
+    Replicas.with_chat do |dir|
+      started = Server.start(
+        "#{dir}/chat",
+        "chat-test",
+        "127.0.0.1",
+        0,
+        Serving.Limits(max_active: 1, max_batch: 1),
+        Server.Auth(),
+        [Tensor.Backend.Xla(Tensor.Device.Neuron(0))],
+        warm: 64,
+        compile_cache: CompileCache.Store.Folder(local),
+        cache_root: local,
+        require_precompiled: true,
+      )
+
+      Test.assert(!started.ok? and started.message.include?("holds no program"), started.message)
+    end
+  end
+end
+
+## The warm-up of a required start ends between its jobs once a compile has started that the local cache lacked (also
+## one the compiler has not finished), naming it, before it runs the job; one that was there is not a compile.
+def test_a_started_compile_ends_the_warm_up_between_its_jobs() -> Result[Void]
+  with_folders do |_, local|
+    try entry(local, "MODULE_1+aa", false)
+    seen = try CompileCache.modules(local)
+    try Test.eq(seen, ["#{VERSION}/MODULE_1+aa"])
+    try CompileCache.none_started(local, seen)
+    Replicas.with_chat do |dir|
+      backend = Tensor.Backend.Reference
+      model = try Qwen3.open("#{dir}/chat", backend)
+      g = try Generate.open(model)
+      guard = -> { CompileCache.none_started(local, seen) }
+      o = WarmupCoord.Opened(model: model, generator: g, backend: backend, guard: some(guard))
+      jobs = [WarmupSteps.WarmJob.Prefill(1)]
+      try entry(local, "MODULE_2+aa", false)
+      warmed = WarmupCoord.warm_jobs(o, "reference", jobs, 1)
+      Generate.close(g)
+      Qwen3.close_model(model)
+      Test.assert(
+        !warmed.ok? and warmed.message.include?("MODULE_2+aa") and !warmed.message.include?("MODULE_1+aa"),
+        warmed.message,
+      )
+    end
   end
 end
 

@@ -99,6 +99,14 @@ def boot[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Booted[M]]
   end
 
   cached = try CompileCache.entries(root)
+  if cfg.require_precompiled and cached.empty? and cfg.backends.any? { |b| neuron?(b) }
+    return error(
+      "--require-precompiled: the compile cache #{root} holds no program, so the warm-up would compile them all: " +
+      "fill the store with --prepare",
+    )
+  end
+
+  guard = try precompiled_guard(cfg, root)
   opened: List[Opened[M]] = []
   drafts: List[Drafted[M]] = []
   for backend in cfg.backends
@@ -153,9 +161,18 @@ def boot[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Booted[M]]
   for i in 0...opened.size
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
-    warm_draft = warm_draft_of(cfg.draft, drafts, i, cfg.pace)
+    warm_draft = warm_draft_of(cfg.draft, drafts, i, cfg.pace, guard)
     prepare = ->(g: KvDecoder.Core[M]) {
-      warmed_into(o.with(generator: g, pace: cfg.pace), run_limits, cfg.warm, i, meeting, out, at_once, warm_draft)
+      warmed_into(
+        o.with(generator: g, pace: cfg.pace, guard: guard),
+        run_limits,
+        cfg.warm,
+        i,
+        meeting,
+        out,
+        at_once,
+        warm_draft,
+      )
     }
 
     case Serving.start(
@@ -344,9 +361,17 @@ def warm_draft_of[M](
   drafts: List[Drafted[M]],
   i: Int,
   pace: Optional[Serving.Pace],
+  guard: Optional[Fn[Result[Void]]] = none,
 ) -> Optional[WarmDraft[M]]
   return none if dm.none? or i >= drafts.size
-  opened = Opened(model: drafts[i].model, generator: drafts[i].generator, backend: drafts[i].backend, pace: pace)
+  opened = Opened(
+    model: drafts[i].model,
+    generator: drafts[i].generator,
+    backend: drafts[i].backend,
+    pace: pace,
+    guard: guard,
+  )
+
   some(WarmDraft(opened: opened, policy: dm.unwrap!.policy))
 end
 
@@ -433,6 +458,20 @@ def close_replicas[M](engine: Engine.Engine[M], replicas: List[Replica[M]]) -> R
 end
 
 private
+
+# With `--require-precompiled`, the check that the warm-up runs between its jobs: it ends when a program that the local
+# cache did not have starts to compile, instead of after every program has.
+def precompiled_guard(cfg: Startup, root: String) -> Result[Optional[Fn[Result[Void]]]]
+  return ok(none) if !cfg.require_precompiled
+  seen = try CompileCache.modules(root)
+  ok(some(-> { none_started(root, seen) }))
+end
+
+def none_started(root: String, seen: List[String]) -> Result[Void]
+  started = CompileCache.none_started(root, seen)
+  return ok() if started.ok?
+  error("--require-precompiled: #{started.message}")
+end
 
 def ggml?(b: Tensor.Backend) -> Bool
   case b

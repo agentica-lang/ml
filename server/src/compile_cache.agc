@@ -66,6 +66,14 @@ def none_added(root: String, before: List[String]) -> Result[Void]
   error("#{added.size} programs were compiled, not found in the compile cache: #{added.join(", ")}")
 end
 
+## The programs of `root`, complete or not, that a compile has started since `seen` was read (`modules`): an error
+## naming them, none when the warm-up so far loaded every program from the cache.
+def none_started(root: String, seen: List[String]) -> Result[Void]
+  started = (try modules(root)).select { |m| !seen.include?(m) }
+  return ok() if started.empty?
+  error("#{started.size} programs are being compiled, not found in the compile cache: #{started.join(", ")}")
+end
+
 ## The folder of Neuron's local compile cache: `NEURON_COMPILE_CACHE_URL`, or `DEFAULT_ROOT`.
 def local_root() -> Result[String]
   given = System.env("NEURON_COMPILE_CACHE_URL").unwrap_or("")
@@ -84,19 +92,10 @@ def family() -> String
 end
 
 ## The complete entries under `root`, `neuronxcc-VERSION/MODULE_...`, sorted; none when `root` does not exist.
-def entries(root: String) -> Result[List[String]]
-  return ok([]) if !File.stat(root, 1000).ok?
-  out: List[String] = []
-  for version in try Dir.list(root)
-    next if !version.start_with?("neuronxcc-")
-    for m in try Dir.list(try Path.join([root, version]))
-      next if !m.start_with?("MODULE_") or !File.stat(try Path.join([root, version, m, DONE]), 1000).ok?
-      out = out.push("#{version}/#{m}")
-    end
-  end
+def entries(root: String) -> Result[List[String]] = listed(root, true)
 
-  ok(out)
-end
+## The entries under `root` that a compiler started, complete or not (`entries` holds the complete ones).
+def modules(root: String) -> Result[List[String]] = listed(root, false)
 
 ## Copies into `root` the entries of `store` that `root` lacks; the answer is those entries.
 def fetch(store: Store, root: String) -> Result[List[String]]
@@ -118,6 +117,21 @@ def put(store: Store, root: String, before: List[String]) -> Result[List[String]
 end
 
 private
+
+def listed(root: String, complete_only: Bool) -> Result[List[String]]
+  return ok([]) if !File.stat(root, 1000).ok?
+  out: List[String] = []
+  for version in try Dir.list(root)
+    next if !version.start_with?("neuronxcc-")
+    for m in try Dir.list(try Path.join([root, version]))
+      next if !m.start_with?("MODULE_")
+      next if complete_only and !File.stat(try Path.join([root, version, m, DONE]), 1000).ok?
+      out = out.push("#{version}/#{m}")
+    end
+  end
+
+  ok(out)
+end
 
 ## Copies the entries of `from` that `to` lacks and `skip` does not name, each whole (`copied_entry`).
 def copied(from: String, to: String, skip: List[String] = []) -> Result[List[String]]
