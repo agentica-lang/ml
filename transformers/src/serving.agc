@@ -145,7 +145,9 @@ def start(
   if limits.kv_blocks > 0
     # A pool is stepped in batches (`step_paged` alone for one row): the rounds without batches keep caches.
     if not Generate.pairs(g)
-      return error("serving: kv_blocks needs a model and a backend that batch, not #{g.stepper.backend} with this model")
+      return error(
+        "serving: kv_blocks needs a model and a backend that batch, not #{g.stepper.backend} with this model",
+      )
     end
 
     # After a `prepare`, which may open a pool of its own for its warm-up, the task opens it.
