@@ -1,11 +1,13 @@
 ## The replica lifecycle of the `server` package (Phase 4c): opening the model and generator of each backend,
 ## warming them up in their scheduler's task, and tearing them down again, for any model type `M` that an `Engine`
 ## opens and closes. `server` keeps the validation order, the family choice, the tokenizer, the inference adapter and
-## the HTTP listener; this module owns only the non-HTTP resources, from the
-## compile-cache fetch to the sealed replicas, in one `boot` call, so a failed step undoes what it opened without
-## leaking intermediate ownership across the boundary. The compile cache stays an adapter (`CompileCache`): `boot`
-## coordinates its fetch before the warm-up and its put after, keeping the exact fetch→open→scheduler
-## warm-up/readiness→require_precompiled→put→audits→seal order and the warning-vs-error paths `server` had.
+## the HTTP listener; this module owns only the non-HTTP resources, from the compile-cache fetch to the sealed
+## replicas, in two calls: `begin` opens the replicas and starts their schedulers, whose warm-ups run, and `finish`
+## waits for them (ml#500), so that `server` binds its listener between the two. A failed step undoes what it opened
+## without leaking intermediate ownership across the boundary. The compile cache stays an adapter (`CompileCache`):
+## `begin` fetches before the warm-up and `finish` puts after, keeping the exact
+## fetch→open→scheduler warm-up/readiness→require_precompiled→put→audits→seal order and the warning-vs-error paths
+## `server` had.
 ## Re-exported as `Server.*` so existing callers keep working.
 
 import CompileCache from "../compile_cache"
@@ -47,7 +49,8 @@ struct Drafted[M]
   backend: Tensor.Backend
 end
 
-## What `boot` borrows to open, warm and seal: one replica per backend of `backends`, warmed up to `warm` tokens.
+## What `begin` and `finish` borrow to open, warm and seal: one replica per backend of `backends`, warmed up to `warm`
+## tokens.
 ## `compile_on_demand` (`none`: seal on a NeuronCore with `warm`, as `server` documents), `require_precompiled` and
 ## `put_all` (`prepare`) are the compile-cache policy; `cache_root` is Neuron's local cache folder when set.
 struct Startup
@@ -69,7 +72,7 @@ struct Startup
   draft: Optional[DraftModel] = none
 end
 
-## What `boot` hands back: the warmed, sealed replicas, the programs it put into the compile-cache store, and the
+## What `finish` hands back: the warmed, sealed replicas, the programs it put into the compile-cache store, and the
 ## warmed token room the routes serve within.
 struct Booted[M]
   replicas: List[Replica[M]]
@@ -77,13 +80,24 @@ struct Booted[M]
   warmed_tokens: Int = 0
 end
 
-## Opens, warms and seals one replica per backend of `cfg` (at least one): the compile-cache fetch, then per backend the model and
-## the generator in that order (undoing what it opened when the next step fails), then each scheduler whose task warms
-## its replica up (all at once), then the readiness check, `require_precompiled`, the compile-cache put, the audits
-## and the seal, in that order. A store that cannot take the new programs is a warning, unless `put_all` (`prepare`),
-## which fails the boot; a failed warm-up ends its scheduler, stops the others, closes every generator and model, and
-## names the device in its error. `limits` holds for each replica.
-def boot[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Booted[M]]
+## The replicas of `begin`, their schedulers started and their warm-ups running: what `finish` waits for.
+struct Starting[M]
+  opened: List[Opened[M]]
+  drafts: List[Drafted[M]]
+  started: List[Serving.Server]
+  outs: List[Channel[Warmup]]
+  meeting: Optional[Meeting]
+  ## Neuron's local compile cache folder, and the programs it held before the warm-up.
+  root: String
+  cached: List[String]
+  sealed: Bool
+end
+
+## Opens one replica per backend of `cfg` (at least one) and starts each scheduler, whose task warms its replica up
+## (all at once): the compile-cache fetch, then per backend the model and the generator in that order (undoing what it
+## opened when the next step fails), then the schedulers. It returns once they run, before any warm-up has ended: the
+## caller binds its listener now, then `finish` waits.
+def begin[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Starting[M]]
   return error("backends: at least one backend") if cfg.backends.empty?
   sealed = not cfg.compile_on_demand.unwrap_or(not (cfg.warm > 0 and cfg.backends.any? { |b| neuron?(b) }))
   try check_draft(cfg, sealed)
@@ -193,7 +207,33 @@ def boot[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Booted[M]]
     end
   end
 
-  watch_ready(started, meeting)
+  ok(
+    Starting(
+      opened: opened,
+      drafts: drafts,
+      started: started,
+      outs: outs,
+      meeting: meeting,
+      root: root,
+      cached: cached,
+      sealed: sealed,
+    ),
+  )
+end
+
+## Waits until every warm-up of `starting` ended, then the readiness check, `require_precompiled`, the compile-cache
+## put, the audits and the seal, in that order. A store that cannot take the new programs is a warning, unless `put_all`
+## (`prepare`), which fails it; a failed warm-up ends its scheduler, stops the others, closes every generator and
+## model, and names the device in its error.
+def finish[M](engine: Engine.Engine[M], cfg: Startup, starting: Starting[M]) -> Result[Booted[M]]
+  opened = starting.opened
+  drafts = starting.drafts
+  started = starting.started
+  outs = starting.outs
+  root = starting.root
+  cached = starting.cached
+  sealed = starting.sealed
+  watch_ready(started, starting.meeting)
   failure = ""
   for i in 0...started.size
     r = Serving.ready(started[i])

@@ -19,9 +19,9 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `src/replica/engine.agc`, `src/replica/qwen3.agc` and `src/replica/qwen4.agc` — the `Engine[M]` of a model family
   (the families it opens, its tokenizer, open and close of the model with its decoder), the one of `Qwen3.Qwen3` and
   the one of `Qwen4Exp.Qwen4Exp` (GGUF files only); the replica layer below is generic in `M`.
-- `src/replica/runtime.agc` — the replica lifecycle: `boot` opens per replica the model and the generator in that
-  order, lends each generator to its scheduler, whose task warms it up first (all replicas at once), then the
-  readiness check, the compile-cache fetch/put timing and the sealed plans; `close_replicas`, `open_replica` and the
+- `src/replica/runtime.agc` — the replica lifecycle: `begin` opens per replica the model and the generator in that
+  order and lends each generator to its scheduler, whose task warms it up first (all replicas at once); `finish`
+  waits for them, then the readiness check, the compile-cache fetch/put timing and the sealed plans; `close_replicas`, `open_replica` and the
   rollback helpers.
 - `src/replica/warmup_coord.agc` — the startup warm-up coordination: the per-replica entry (`warmed_into`), the grouped
   `--warm-context` plans (`warm_grouped`, `warm_jobs`, `precompiled`), the ordering and planning helpers (the KV
@@ -327,6 +327,7 @@ command, is printed and exits 1.
 ```sh
 curl -s http://127.0.0.1:8080/health
 # {"status":"ok"}
+# 503 {"status":"warming"} while the replicas warm up (the port is bound before the warm-up, ml#500)
 
 curl -s http://127.0.0.1:8080/metrics
 # {"pair_runs":0,"pending_requests":0,"active_requests":0,"admitted_requests":1,"completed_requests":1,...,"tokens_per_second":...}
@@ -489,7 +490,13 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client
   can push the others' responses out of the store by making new ones.
-- `GET /metrics` returns JSON from `Serving.stats`, summed over the replicas, with each replica's own under
+- The listener is bound before the replicas warm up, which takes minutes with `--warm-context` on Neuron. Until every
+  replica is ready and its plans are sealed, `GET /health` is a 503 `{"status":"warming"}`, `/v1/chat/completions`,
+  `/v1/responses` and `/v1/messages` are a 503 (`count_tokens` reads no replica and answers), and `GET /metrics` is
+  `{"ready":false,"replicas_ready":[true,false]}`. A start that fails, or a port that cannot be bound, ends with
+  its error as before (a port is found taken only once the warm-up ended). With `--api-key-env` the key is needed on
+  `/health` too, so a probe without it gets a 401, warming or not.
+- `GET /metrics` returns JSON from `Serving.stats`, summed over the replicas, with `ready` and `replicas_ready` (whose warm-up ended, in order), with each replica's own under
   `replicas` (so `tokens_per_second` is the sum of their rates, and `rejected_requests` counts each replica's
   refusals, one request refused by two counting twice): `pending_requests`, `active_requests`, `admitted_requests`,
   `completed_requests`, `failed_requests`, `cancelled_requests`, `disconnected_requests`, `expired_requests`,

@@ -82,6 +82,7 @@ def from_servers(
       submit(servers, placed, ends, prompt, max_tokens, sampling, reply)
     },
     snapshots: -> { snapshots(servers) },
+    replicas_ready: some(-> { servers.map { |s| !s.prepared.empty? } }),
   )
 end
 

@@ -58,6 +58,18 @@ def held(g: Gate, f: Optional[Fake] = none) -> Serving.Pace
   end
 end
 
+## A door that holds the warm-up of a run at its first read of the clock until the test opens it (`unlock`): the pace of
+## `held_door` reads the real clock, through it. Rounds are not held.
+def door() -> Channel[Bool] = Channel.new(1)
+
+## The pace that holds a run at `d` (`door`).
+def held_door(d: Channel[Bool]) -> Serving.Pace = Serving.Pace(clock: some(-> { through(d) }))
+
+## Opens `d`, for the read that waits and every one after it.
+def unlock(d: Channel[Bool]) -> Void
+  _ = d.send(true, WAIT_MS)
+end
+
 ## Runs `body`, then lets every round through, so that a case that fails leaves no run held, and fails when the run's task
 ## recorded a failure.
 def guarded(g: Gate, body: Fn[Result[Void]]) -> Result[Void]
@@ -251,4 +263,14 @@ def read(f: Fake, g: Optional[Gate]) -> Int
 
       -1
   end
+end
+
+private
+
+# The real time, once `d` is open; a read that waits longer than `WAIT_MS` fails the warm-up, so a test that never
+# opens the door ends.
+def through(d: Channel[Bool]) -> Int
+  _ = d.recv(WAIT_MS)
+  _ = d.send(true, 0)
+  Time.monotonic_ms()
 end
