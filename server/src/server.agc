@@ -86,8 +86,9 @@ end
 ## `compile_on_demand: some(false)`), there is no bound at the head: a request past the basic warm-up fails then.
 ## With a `compile_cache` store, the programs it has are fetched into Neuron's local cache (`cache_root`, by default
 ## `CompileCache.local_root()`) before the warm-up, and those the warm-up added are stored after it (ml#524); a store
-## that cannot take them is a warning. With `require_precompiled` a warm-up that added a program to the local cache
-## (it compiled one that neither cache had) fails the start, naming those programs. With `put_all` (`prepare`) every
+## that cannot take them is a warning. With `require_precompiled` a warm-up that compiles a program that neither cache had
+## fails the start, naming the programs: before any model opens on a NeuronCore when the local cache holds none, else
+## between the warm-up's jobs once a compile has begun, and after the warm-up. With `put_all` (`prepare`) every
 ## program of the local cache that the store lacks is put, and a store that cannot take them fails the start.
 ## With `draft` (`--draft-model`, ml#603) each replica opens a draft model beside it too, and its scheduler drafts
 ## while few streams decode (`Serving.Draft`); the draft runs on one device, the first of a `--split` group, with plans
@@ -567,32 +568,49 @@ end
 ## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--warm-jobs N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
 ## [--log-level info|debug] [--api-key-env NAME] [--no-auth] [--draft-model DIR] [--draft-weights f32|bf16|f16|fp8|q8_0|q4_k]
-## [--draft-compute fp8] [--draft-max-streams N]`.
+## [--draft-compute fp8] [--draft-max-streams N]`. A failure (a store that refuses, a model that does not open) is
+## printed and exits 1.
 def main() -> Void
-  parsed = OP.parse(parser(), System.args())
-  options = OP.run!(parsed)
-  weights = weights_from(OP.string(options, "weights")).unwrap!
-  compute = compute_from(OP.optional_string(options, "compute"), weights).unwrap!
-  draft = draft_from(
+  args = OP.parse(parser(), System.args())
+  ran = run(OP.run!(args))
+  if not ran.ok?
+    IO.warn(ran.message)
+    System.exit(1)
+  end
+end
+
+## The command of `options` (`parser`), over the compile-cache store its `--compile-cache` names.
+def run(options: OP.Parsed) -> Result[Void]
+  store = try CompileCache.store_of(OP.string(options, "compile-cache"))
+  command(options, store)
+end
+
+## `run` over `store` and Neuron's local cache folder `cache_root` (when set): `--prepare` fills the store and returns,
+## else the server serves until its listener ends.
+def command(options: OP.Parsed, store: CompileCache.Store, cache_root: String = "") -> Result[Void]
+  weights = try weights_from(OP.string(options, "weights"))
+  compute = try compute_from(OP.optional_string(options, "compute"), weights)
+  draft = try draft_from(
     OP.optional_string(options, "draft-model"),
     OP.optional_string(options, "draft-weights"),
     OP.optional_string(options, "draft-compute"),
     OP.int(options, "draft-max-streams"),
     weights,
-  ).unwrap!
+  )
 
   limits = Serving.Limits(
     max_active: OP.int(options, "max-active"),
-    max_batch: batch_from(OP.string(options, "model"), OP.optional_int(options, "max-batch")).unwrap!,
+    max_batch: try batch_from(OP.string(options, "model"), OP.optional_int(options, "max-batch")),
     max_pending: OP.int(options, "max-pending"),
     max_queue_wait_ms: OP.int(options, "max-queue-wait-ms"),
     kv_blocks: OP.int(options, "kv-blocks"),
     kv_block_size: OP.int(options, "kv-block-size"),
     reuse_prefixes: OP.flag(options, "reuse-prefixes"),
-    debug: debug_from(OP.string(options, "log-level")).unwrap!,
+    debug: try debug_from(OP.string(options, "log-level")),
   )
 
-  store = CompileCache.store_of(OP.string(options, "compile-cache")).unwrap!
+  backends = try backends_from(OP.string(options, "backend"), OP.int(options, "split"))
+  warm = try context_from(OP.int(options, "warm-context"))
   if OP.flag(options, "prepare")
     if OP.flag(options, "require-precompiled")
       IO.warn("--prepare compiles what the store lacks: drop --require-precompiled")
@@ -603,38 +621,40 @@ def main() -> Void
       IO.warn("--prepare warms the model alone: the plans of --draft-model compile when it serves")
     end
 
-    stored = prepare(
+    stored = try prepare(
       OP.string(options, "model"),
       limits,
-      backends_from(OP.string(options, "backend"), OP.int(options, "split")).unwrap!,
-      context_from(OP.int(options, "warm-context")).unwrap!,
+      backends,
+      warm,
       store,
+      cache_root,
       weights: weights,
       warm_jobs: OP.int(options, "warm-jobs"),
       compute: compute,
-    ).unwrap!
+    )
 
     puts("prepared: #{stored.size} programs stored")
-    return
+    return ok()
   end
 
-  running = start(
+  running = try start(
     OP.string(options, "model"),
     OP.string(options, "name"),
     OP.string(options, "host"),
     OP.int(options, "port"),
     limits,
-    auth_from(OP.optional_string(options, "api-key-env").unwrap_or(""), OP.flag(options, "no-auth")).unwrap!,
-    backends_from(OP.string(options, "backend"), OP.int(options, "split")).unwrap!,
-    warm: context_from(OP.int(options, "warm-context")).unwrap!,
+    try auth_from(OP.optional_string(options, "api-key-env").unwrap_or(""), OP.flag(options, "no-auth")),
+    backends,
+    warm: warm,
     compile_on_demand: on_demand_from(OP.flag(options, "compile-on-demand")),
     compile_cache: store,
+    cache_root: cache_root,
     require_precompiled: OP.flag(options, "require-precompiled"),
     weights: weights,
     warm_jobs: OP.int(options, "warm-jobs"),
     compute: compute,
     draft: draft,
-  ).unwrap!
+  )
 
   model_dir = OP.string(options, "model")
   host = OP.string(options, "host")
@@ -644,10 +664,8 @@ def main() -> Void
   # The server, the scheduler, the generator and the model close either way; a failed wait is what the caller hears
   # (a failed stop would hide it).
   stopped = stop(running)
-  return stopped.unwrap! if served.ok?
-
-  _ = stopped
-  served.unwrap!
+  return stopped if served.ok?
+  served
 end
 
 private

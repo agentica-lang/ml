@@ -2,6 +2,7 @@
 ## every request's AWS Signature Version 4 itself. Run from `server/`.
 
 import Server from "../src/server"
+import OP from "std/option_parser"
 import CompileCache from "../src/compile_cache"
 import S3 from "../src/compile_cache/s3"
 import Serving from "pkg/transformers/serving"
@@ -98,6 +99,38 @@ def test_a_wrong_secret_fails_the_start_without_showing_it() -> Result[Void]
   end
 end
 
+## A bucket that refuses a `PUT` (403 `AccessDenied`) ends `--prepare` with the error of the store and no program stored,
+## where it ended in an unwrap crash (ml#545); the command line of `main` is `Server.command`.
+def test_a_bucket_that_refuses_a_put_fails_prepare_with_its_error() -> Result[Void]
+  with_modes(["deny-put"]) do |endpoint|
+    with_folders do |_, local|
+      try entry(local, "MODULE_1+aa", true)
+      Replicas.with_chat do |dir|
+        options = try OP.parse(
+          Server.parser(),
+          [
+            "--model",
+            "#{dir}/chat",
+            "--max-active",
+            "1",
+            "--max-batch",
+            "1",
+            "--prepare",
+            "--compile-cache",
+            "s3://cache/team/neuron",
+          ],
+        )
+
+        ran = Server.command(options, CompileCache.Store.S3(try bucket(endpoint, SECRET)), local)
+        try Test.assert(!ran.ok?, "the refused put did not fail the command")
+        try Test.assert(ran.message.include?("AccessDenied"), ran.message)
+        try Test.assert(ran.message.include?("not stored"), ran.message)
+        Test.eq(try peer_lines(endpoint, "_puts"), [""])
+      end
+    end
+  end
+end
+
 ## `s3://BUCKET/PREFIX` with the environment: the region (`us-east-1` without one, an empty variable as unset), the
 ## endpoint (`http(s)://HOST[:PORT]` only), the session token; missing credentials are an error that names the
 ## variables, never their values, and the bucket prints without the secret or the token.
@@ -164,8 +197,11 @@ def peer_lines(endpoint: String, list: String) -> Result[List[String]]
 end
 
 ## Runs `body` with the endpoint of a fresh peer, then ends the peer.
-def with_peer(body: Fn[String, Result[Void]]) -> Result[Void]
-  peer = try Process.spawn("python3", ["-I", "test/s3_peer.py", "cache", KEY_ID, SECRET, "us-test-1", TOKEN])
+def with_peer(body: Fn[String, Result[Void]]) -> Result[Void] = with_modes([], body)
+
+# `with_peer` with the extra arguments `modes` of the peer (`deny-put`).
+def with_modes(modes: List[String], body: Fn[String, Result[Void]]) -> Result[Void]
+  peer = try Process.spawn("python3", ["-I", "test/s3_peer.py", "cache", KEY_ID, SECRET, "us-test-1", TOKEN] + modes)
   line = Process.read_line(peer, 30_000).unwrap_or("")
   result: Result[Void] = error("s3_peer.py did not start: #{line}")
   if line.start_with?("port ")

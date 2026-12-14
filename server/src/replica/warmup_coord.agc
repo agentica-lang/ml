@@ -56,6 +56,8 @@ struct Opened[M]
   backend: Tensor.Backend
   ## The clock of the warm-up (`Serving.clock`).
   pace: Optional[Serving.Pace] = none
+  ## Run between the jobs of the warm-up; an error ends it (`--require-precompiled`, `CompileCache.none_started`).
+  guard: Optional[Fn[Result[Void]]] = none
 end
 
 ## A draft model to warm beside its target (ml#603): its model and generator, and its policy, which says what a draft
@@ -108,6 +110,7 @@ def warmed_into[M](
         end
 
         precompiled(o, "#{o.backend}", basic, at_once)
+        try guarded(o)
       end
 
       try warmup(o.generator, limits, i % 2 == 1)
@@ -203,6 +206,7 @@ def warm_grouped[M](
   try together
   # the steps of `warmup` are the decode steps at room 8, which `decodes` holds (`warm_rooms` starts there)
   precompiled(o, device, decodes, at_once)
+  try guarded(o)
   w = try warmup(g, limits, i % 2 == 1)
   try warm_jobs(o, device, decodes, 1)
   # the decode steps of a sampled sequence (`KvDecoder.step_sampled`), which no other job runs: a sealed run serves
@@ -236,11 +240,21 @@ end
 ## device holds one at a time.
 def warm_jobs[M](o: Opened[M], device: String, jobs: List[WarmJob], at_once: Int) -> Result[Void]
   precompiled(o, device, jobs, at_once)
+  try guarded(o)
   for job in jobs
     try warmed_by(o.generator, device, label(job)) do run_job(o.generator, job) end
+    try guarded(o)
   end
 
   ok()
+end
+
+## The check of `o` between the jobs of its warm-up: ok without one.
+def guarded[M](o: Opened[M]) -> Result[Void]
+  case o.guard
+    some(check) -> check.call()
+    none -> ok()
+  end
 end
 
 ## `jobs` compiled at once in up to `at_once` tasks, each on a generator of its own over the model of `o` (ml#547), so
