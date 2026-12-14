@@ -4,6 +4,7 @@
 ## (`transformers/test/serving_draft_test.agc`); `xla_serve_test.agc` serves a draft on XLA. Run from `server/`.
 
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import WarmupCoord from "../src/replica/warmup_coord"
 import WarmupSteps from "../src/replica/warmup_steps"
@@ -121,7 +122,8 @@ def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
   return ok() if !try Replicas.xla_present(device)
   Replicas.with_chat do |dir|
     chat = "#{dir}/chat"
-    running = try Server.start(
+    hosted = try Server.start_with(
+      Qwen3Engine.engine(),
       chat,
       "chat-test",
       "127.0.0.1",
@@ -134,9 +136,9 @@ def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
       draft: some(draft("#{dir}/draft")),
     )
 
-    port = Server.local_port(running)
+    port = Server.local_port(hosted.running)
     before = Xla.compiles()
-    plans_before = Replicas.plan_compiles(running)
+    plans_before = Replicas.plan_compiles(hosted)
     asked = [["hi", "6"], ["hello there, how are you", "9"], ["tell me a story", "13"]]
     answered: Result[String] = ok("")
     for a in asked
@@ -146,9 +148,9 @@ def test_a_warmed_replica_drafts_without_compiling_on_xla() -> Result[Void]
     end
 
     compiled = Xla.compiles() - before
-    plans_after = Replicas.plan_compiles(running)
+    plans_after = Replicas.plan_compiles(hosted)
     seen = Replicas.summed(port, asked.size)
-    try Server.stop(running)
+    try Server.stop(hosted.running)
     _ = try answered
     m = try seen
     try Test.assert(m.spec_target_steps >= asked.size, "#{m.spec_target_steps} draft rounds")
@@ -221,7 +223,7 @@ def start(
   on_demand: Optional[Bool],
   drafting: Bool = true,
   kv_blocks: Int = 0,
-) -> Result[Server.Running[Qwen3.Qwen3]]
+) -> Result[Server.Running]
   chosen: Optional[ReplicaRuntime.DraftModel] = none
   if drafting
     chosen = some(d)

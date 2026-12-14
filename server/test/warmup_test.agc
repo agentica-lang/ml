@@ -19,27 +19,48 @@ import Xla from "pkg/tensor/xla"
 ## `max_active: 1, max_batch: 4` warms `[1]`, and `max_active: 4, max_batch: 3` warms `[1, 2, 3]`.
 def test_warmup_covers_configurable_widths() -> Result[Void]
   with_chat do |dir|
-    one = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 1, max_batch: 4))
+    one = try Server.start_with(
+      Qwen3Engine.engine(),
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      Serving.Limits(max_active: 1, max_batch: 4),
+    )
 
     try Test.eq(one.replicas[0].warmup.widths, [1])
     try Test.eq(one.replicas[0].warmup.compiles, Generate.compiles(one.replicas[0].generator))
-    health1 = try HTTP.get_response("http://127.0.0.1:#{Server.local_port(one)}/health")
+    health1 = try HTTP.get_response("http://127.0.0.1:#{Server.local_port(one.running)}/health")
     try Test.eq(health1.status, 200)
-    try Server.stop(one)
+    try Server.stop(one.running)
 
-    three = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 4, max_batch: 3))
+    three = try Server.start_with(
+      Qwen3Engine.engine(),
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      Serving.Limits(max_active: 4, max_batch: 3),
+    )
 
     try Test.eq(three.replicas[0].warmup.widths, [1, 2, 3])
     try Test.eq(three.replicas[0].warmup.compiles, Generate.compiles(three.replicas[0].generator))
-    health3 = try HTTP.get_response("http://127.0.0.1:#{Server.local_port(three)}/health")
+    health3 = try HTTP.get_response("http://127.0.0.1:#{Server.local_port(three.running)}/health")
     try Test.eq(health3.status, 200)
-    try Server.stop(three)
+    try Server.stop(three.running)
 
-    five = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, Serving.Limits(max_active: 5, max_batch: 5))
+    five = try Server.start_with(
+      Qwen3Engine.engine(),
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      Serving.Limits(max_active: 5, max_batch: 5),
+    )
 
     try Test.eq(five.replicas[0].warmup.widths, [1, 2, 4, 5])
     try Test.eq(five.replicas[0].warmup.compiles, Generate.compiles(five.replicas[0].generator))
-    Server.stop(five)
+    Server.stop(five.running)
   end
 end
 
@@ -64,17 +85,28 @@ def test_warm_context_leaves_nothing_to_compile_for_a_sampled_request() -> Resul
   with_chat do |dir|
     limits = Serving.Limits(max_active: 3, max_batch: 4, max_pending: 4)
     backends = ReplicaRuntime.xla_backends().take(1)
-    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends, warm: 64)
-    warmed = running.replicas.map { |r| Generate.compiles(r.generator) }
-    port = Server.local_port(running)
+    hosted = try Server.start_with(
+      Qwen3Engine.engine(),
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      limits,
+      Server.Auth(),
+      backends,
+      warm: 64,
+    )
+
+    warmed = hosted.replicas.map { |r| Generate.compiles(r.generator) }
+    port = Server.local_port(hosted.running)
     drawn = "\"temperature\":0.8,\"top_k\":40,\"seed\":3"
     prompts = ["a", "count to five", "name a colour, then a fruit"]
     tasks = prompts.map { |p| Task.spawn do sampled_answer(port, p, drawn) end }
     greedy = Task.spawn do Replicas.answer_to(port, "say yes", 12) end
     answers: List[Result[String]] = tasks.map { |t| Task.await(t) }
     plain = Task.await(greedy)
-    after = running.replicas.map { |r| Generate.compiles(r.generator) }
-    try Server.stop(running)
+    after = hosted.replicas.map { |r| Generate.compiles(r.generator) }
+    try Server.stop(hosted.running)
     for a in answers
       try Test.assert((try a).size > 0, "a sampled answer is empty")
     end
@@ -106,20 +138,30 @@ end
 ## A server on `backends` warmed for 64 tokens under `limits` answers 12 tokens to each of `prompts` at once with no compile
 ## after the warm-up; the answer is how many of its steps ran padded (`Serving.Stats.padded_runs`).
 def warm_run(dir: String, limits: Serving.Limits, backends: List[Tensor.Backend], prompts: List[String]) -> Result[Int]
-  running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends, warm: 64)
+  hosted = try Server.start_with(
+    Qwen3Engine.engine(),
+    "#{dir}/chat",
+    "chat-test",
+    "127.0.0.1",
+    0,
+    limits,
+    Server.Auth(),
+    backends,
+    warm: 64,
+  )
 
-  warmed = running.replicas.map { |r| Generate.compiles(r.generator) }
-  port = Server.local_port(running)
+  warmed = hosted.replicas.map { |r| Generate.compiles(r.generator) }
+  port = Server.local_port(hosted.running)
   tasks = prompts.map { |p| Task.spawn do Replicas.answer_to(port, p, 12) end }
   answers: List[Result[String]] = tasks.map { |t| Task.await(t) }
-  after = running.replicas.map { |r| Generate.compiles(r.generator) }
-  context = running.replicas.map { |r| r.warmup.context_compiles }
+  after = hosted.replicas.map { |r| Generate.compiles(r.generator) }
+  context = hosted.replicas.map { |r| r.warmup.context_compiles }
   padded = 0
-  for r in running.replicas
+  for r in hosted.replicas
     padded += (try Serving.stats(r.serving)).padded_runs
   end
 
-  try Server.stop(running)
+  try Server.stop(hosted.running)
   for a in answers
     try a
   end
@@ -135,7 +177,8 @@ def test_the_warm_up_compiles_the_slot_lane_of_every_width() -> Result[Void]
   return ok() if !try xla_present()
   with_chat do |dir|
     limits = Serving.Limits(max_active: 4, max_batch: 4, max_pending: 4)
-    running = try Server.start(
+    hosted = try Server.start_with(
+      Qwen3Engine.engine(),
       "#{dir}/chat",
       "chat-test",
       "127.0.0.1",
@@ -146,14 +189,14 @@ def test_the_warm_up_compiles_the_slot_lane_of_every_width() -> Result[Void]
       warm: 64,
     )
 
-    r = running.replicas[0]
+    r = hosted.replicas[0]
     room = WarmupCoord.warm_rooms(64, r.model.config.max_position_embeddings).last
     keys = (try Generate.plan_texts(r.generator)).keys
     widths = r.warmup.widths
     expected_widths = Serving.widths(r.generator, limits)
     wanted = widths.map { |w| Generate.slot_lane_key(w, room, 4) }
     missing = wanted.select { |k| !keys.include?(k) }
-    stop = Server.stop(running)
+    stop = Server.stop(hosted.running)
     try Test.eq(widths, expected_widths)
     try Test.assert(missing.empty?, "no slot lane step for #{missing} in #{keys}")
     stop

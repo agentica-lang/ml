@@ -3,6 +3,7 @@
 ## `draft_test.agc`. Run from `server/`.
 
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
@@ -59,7 +60,8 @@ private
 ## the model then of its draft model (none without one).
 def warmed_plans(device: Tensor.Device, dir: String, max_streams: Int, warm: Int) -> Result[List[List[String]]]
   policy = SpecPolicy.config().with(max_streams: max_streams, resume_streams: [1, max_streams].min.unwrap!)
-  running = try Server.start(
+  running = try Server.start_with(
+    Qwen3Engine.engine(),
     "#{dir}/chat",
     "chat-test",
     "127.0.0.1",
@@ -75,7 +77,7 @@ def warmed_plans(device: Tensor.Device, dir: String, max_streams: Int, warm: Int
   replica = running.replicas[0]
   target = Generate.plan_texts(replica.generator)
   drafted = Generate.plan_texts(replica.draft.unwrap!.generator)
-  try Server.stop(running)
+  try Server.stop(running.running)
   ok([(try target).keys.sort, (try drafted).keys.sort])
 end
 

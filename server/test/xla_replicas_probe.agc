@@ -2,6 +2,7 @@
 ## replicas and what each answered (`replicas_test.agc`). Run from `server/`, with the plugin's environment.
 
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Qwen3 from "pkg/transformers/qwen3"
@@ -17,17 +18,27 @@ end
 
 def probe(dir: String) -> Result[List[String]]
   limits = Serving.Limits(max_active: 1, max_batch: 1)
-  running = try Server.start(dir, "chat-test", "127.0.0.1", 0, limits, Server.Auth(), ReplicaRuntime.xla_backends())
+  running = try Server.start_with(
+    Qwen3Engine.engine(),
+    dir,
+    "chat-test",
+    "127.0.0.1",
+    0,
+    limits,
+    Server.Auth(),
+    ReplicaRuntime.xla_backends(),
+  )
+
   lines = served(running)
-  stop = Server.stop(running)
+  stop = Server.stop(running.running)
   out = try lines
   try stop
   ok(out)
 end
 
 ## Two concurrent answers, then what each replica runs on and completed.
-def served(running: Server.Running[Qwen3.Qwen3]) -> Result[List[String]]
-  port = Server.local_port(running)
+def served(running: Server.Hosted[Qwen3.Qwen3]) -> Result[List[String]]
+  port = Server.local_port(running.running)
   tasks = [Task.spawn(&Replicas.answer, port), Task.spawn(&Replicas.answer, port)]
   texts: List[String] = []
   for t in tasks

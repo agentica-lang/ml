@@ -6,6 +6,7 @@ import ReplicaRuntime from "../src/replica/runtime"
 import Server from "../src/server"
 import Replicas from "replicas_support"
 import Chat from "pkg/transformers/chat"
+import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/decode/spec_policy"
 
 ## Every name of Qwen3 and of Qwen4 (the `model_type` of a GGUF config, of a Hugging Face config and of its text
@@ -49,16 +50,24 @@ def test_a_family_decides_the_stops_and_the_turn_end() -> Result[Void]
   try Test.eq(Family.profile(Family.Family.Qwen3).template, "qwen3")
   try Test.eq(Family.profile(Family.Family.Qwen4).template, "qwen4_moe")
   try Test.eq(Family.profile(Family.Family.Llama).turn_end, "")
+  try Test.eq(
+    [Family.Family.Qwen2, Family.Family.Qwen3, Family.Family.Qwen4, Family.Family.Llama].select { |f|
+      Family.profile(f).steps_alone
+    },
+    [Family.Family.Qwen4],
+  )
+
   ok()
 end
 
 ## `Server.start` reads the family of a checkpoint before it opens a tokenizer or a model: a folder with only a
 ## `config.json` has neither, so an error that names the family (not a missing file) is the proof that nothing loaded.
-## A name that is no family, and a family no engine opens yet (Qwen4), are both refused.
+## A name that is no family is refused, and so is a Qwen4 folder, which the engine of the family does not serve (it
+## opens GGUF files).
 def test_start_refuses_a_family_before_it_loads_anything() -> Result[Void]
   try Test.eq(try refusal("bert"), "no model family for model_type \"bert\" and architecture \"\"")
-  qwen4 = try refusal("qwen4_moe")
-  try Test.assert(qwen4.include?("Qwen4") and qwen4.include?("not served yet"), qwen4)
+  qwen4 = try refusal("qwen4_moe", Serving.Limits(max_batch: 1))
+  try Test.assert(qwen4.include?("Qwen4 model is served from a .gguf file"), qwen4)
   ok()
 end
 
@@ -103,9 +112,9 @@ end
 private
 
 # The message `Server.start` fails with over a folder that holds only a `config.json` of `model_type`.
-def refusal(model_type: String) -> Result[String]
+def refusal(model_type: String, limits: Serving.Limits = Serving.Limits()) -> Result[String]
   dir = try config_folder(model_type)
-  started = Server.start(dir, "chat-test", "127.0.0.1", 0)
+  started = Server.start(dir, "chat-test", "127.0.0.1", 0, limits)
   _ = Path.remove(dir)
   case started
     ok(running) ->

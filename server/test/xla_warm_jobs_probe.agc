@@ -4,6 +4,7 @@
 ## replica is open, and whether it answers. Run from `server/`, with the plugin's environment.
 
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
@@ -26,7 +27,8 @@ def probe(dir: String, jobs: Int, warm: Int) -> Result[List[String]]
   limits = Serving.Limits(max_active: 2, max_batch: 2)
   _ = Xla.compile_peak()
   misses = Xla.compiles()
-  running = try Server.start(
+  running = try Server.start_with(
+    Qwen3Engine.engine(),
     dir,
     "chat-test",
     "127.0.0.1",
@@ -42,13 +44,13 @@ def probe(dir: String, jobs: Int, warm: Int) -> Result[List[String]]
   misses = Xla.compiles() - misses
   plans = Generate.compiles(running.replicas[0].generator)
   lines = served(running, peak, misses, plans)
-  stop = Server.stop(running)
+  stop = Server.stop(running.running)
   out = try lines
   try stop
   ok(out)
 end
 
-def served(running: Server.Running[Qwen3.Qwen3], peak: Int, misses: Int, count: Int) -> Result[List[String]]
+def served(running: Server.Hosted[Qwen3.Qwen3], peak: Int, misses: Int, count: Int) -> Result[List[String]]
   r = running.replicas[0]
   plans = try r.generator.plans.recv(1000)
   try r.generator.plans.send(plans, 0)
@@ -57,6 +59,6 @@ def served(running: Server.Running[Qwen3.Qwen3], peak: Int, misses: Int, count: 
     plans.graphs.keys.all? { |k| !Native.closed?(Trace.xla_program(plans.graphs[k]).unwrap!.program) }
   )
 
-  answer = try Replicas.answer(Server.local_port(running))
+  answer = try Replicas.answer(Server.local_port(running.running))
   ok(["peak #{peak}", "compiled #{misses} for #{count} plans", "plans open #{open}", "answered #{!answer.empty?}"])
 end

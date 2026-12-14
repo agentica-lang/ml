@@ -6,6 +6,7 @@
 ## flags and the counts; `draft_plans_test.agc` the plans that the warm-up holds. Run from `server/`.
 
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Qwen3 from "pkg/transformers/qwen3"
@@ -49,7 +50,7 @@ end
 def compiles_nothing(dir: String, backend: Tensor.Backend) -> Result[Void]
   plain = try serve_on(backend, "#{dir}/chat", none, 0)
   want = try one_stream(plain.replicas[0].serving)
-  try Server.stop(plain)
+  try Server.stop(plain.running)
   for streams in [1, 0]
     policy = SpecPolicy.config().with(max_streams: streams, resume_streams: [1, streams].min.unwrap!)
     running = try serve_on(
@@ -72,8 +73,8 @@ def compiles_nothing(dir: String, backend: Tensor.Backend) -> Result[Void]
 
     compiled = Xla.compiles() - before
     plans_after = Replicas.plan_compiles(running)
-    seen = Replicas.summed(Server.local_port(running), done)
-    try Server.stop(running)
+    seen = Replicas.summed(Server.local_port(running.running), done)
+    try Server.stop(running.running)
     try overlap
     try Test.eq(try got, want)
     m = try seen
@@ -99,8 +100,9 @@ def serve_on(
   dir: String,
   d: Optional[ReplicaRuntime.DraftModel],
   warm: Int,
-) -> Result[Server.Running[Qwen3.Qwen3]]
-  Server.start(
+) -> Result[Server.Hosted[Qwen3.Qwen3]]
+  Server.start_with(
+    Qwen3Engine.engine(),
     dir,
     "chat-test",
     "127.0.0.1",

@@ -1,5 +1,5 @@
-## The chat decisions of each model family the server can name, in one home: the template `Chat.apply` renders, the
-## stop words of an answer, and the text that closes an assistant turn. `family_of` is the only place that reads the
+## The decisions of each model family the server can name, in one home: the template `Chat.apply` renders, the stop
+## words of an answer, the text that closes an assistant turn, and whether its sequences step alone. `family_of` is the only place that reads the
 ## names a checkpoint gives itself (`model_type` of a config, `general.architecture` of a GGUF file). `qwen4_exp`
 ## (Qwen3.8) has no chat template in `Chat.apply`, so it has no family.
 
@@ -23,7 +23,7 @@ ARCHITECTURES = {
   "llama": Family.Llama,
 }
 
-## The families of the table. `Qwen4` is named here before the server opens it.
+## The families of the table.
 enum Family
   Qwen2
   Qwen3
@@ -33,10 +33,13 @@ end
 
 ## What a family decides for a chat: the `model_type` `Chat.apply` takes, the added tokens that end an answer, and the
 ## text that closes the assistant turn of a stored response (empty when the template cannot continue a stored answer).
+## `steps_alone` is set for a family whose model has recurrent states and no batched forward, so that its sequences step
+## one at a time: no batch of rows, no pool of KV blocks and no draft model.
 struct Profile
   template: String
   stops: List[String]
   turn_end: String
+  steps_alone: Bool = false
 end
 
 ## The family named by `model_type`, else by `architecture` (`""` when there is none); an error for any other name.
@@ -58,7 +61,7 @@ def profile(family: Family) -> Profile
   case family
     Family.Qwen2 -> Profile(template: "qwen2", stops: CHATML_STOPS, turn_end: "")
     Family.Qwen3 -> Profile(template: "qwen3", stops: CHATML_STOPS, turn_end: CHATML_TURN_END)
-    Family.Qwen4 -> Profile(template: "qwen4_moe", stops: CHATML_STOPS, turn_end: CHATML_TURN_END)
+    Family.Qwen4 -> Profile(template: "qwen4_moe", stops: CHATML_STOPS, turn_end: CHATML_TURN_END, steps_alone: true)
     Family.Llama -> Profile(template: "llama", stops: CHATML_STOPS, turn_end: "")
   end
 end
