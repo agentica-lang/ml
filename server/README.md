@@ -55,6 +55,27 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `test/chat_peer.py` — a tiny random Qwen3 (the builder and config of `transformers/test/qwen_peer.py`) with a
   vocabulary of every byte, so the chat template encodes; standard library only.
 
+## Scope
+
+The server is an inference engine for one model. A feature belongs here when it depends on the model's memory or
+device; a feature that needs a disk of its own or the identity of a user does not.
+
+In scope:
+- the standard inference APIs: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and its `count_tokens`,
+  with streaming and tool calls;
+- what is tied to where the model runs: the scheduler, batching and admission (a 503 when full), the KV cache, prefix
+  reuse and paging, the warm-up and compiled plans, the replicas per device and the split over XLA/Neuron devices, and
+  speculative drafts;
+- `previous_response_id` as performance state only: kept in memory, per client, and allowed to be lost;
+- one family per model: its chat template, stop words, tokenizer and tool-call format;
+- operation: `/health`, `/metrics`, an optional API key, and a loopback address by default.
+
+Out of scope:
+- OpenAI Conversations and any persistent state: no database, no stored history, no `GET` or `DELETE` of a response;
+- users, tenants, quotas and billing;
+- routing between different models (a server serves one model);
+- retrieval, tools that the server runs itself, product prompts and other business logic.
+
 ## Run it
 
 ```sh
