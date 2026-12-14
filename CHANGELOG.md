@@ -2,6 +2,12 @@
 
 All packages are released together at one version, each on its own tag, `<package>-X.Y.Z`. Release 0.2.0 is the first one and covers everything shipped so far (milestones 0.1.0 and 0.2.0).
 
+## [Unreleased]
+
+### transformers
+
+- **Behavior:** `Generate.batch_limit` is 1 and `Generate.pairs` is false for a model with recurrent states or host inputs (`Stepper.states > 0` or `Stepper.inputs`, such as Qwen4), whatever its backend; `step_batch` and `step_batch_paged` refuse it, as the batched forward carries keys and values only, and `Serving` refuses a `max_batch` over 1 for it. `pairs` is now `batch_limit > 1`: Qwen3 is unchanged (ml#741).
+
 ## [0.10.0-beta.1] - 2026-12-10
 
 ### tensor

@@ -91,11 +91,17 @@ def batch_width(backend: Tensor.Backend) -> Int
   end
 end
 
-## Whether the steps of `c` may be batched: `batch_limit` is at least one (every real execution backend).
-def pairs(c: KvDecoder.Core[Qwen3.Qwen3]) -> Bool = batch_limit(c) > 0
+## Whether the steps of `c` may be batched: `batch_limit` is more than one (every real execution backend, for a model
+## whose rows the batched forward carries).
+def pairs(c: KvDecoder.Core[Qwen3.Qwen3]) -> Bool = batch_limit(c) > 1
 
-## The widest batch the steps of `c` take: `batch_width` of its backend.
-def batch_limit(c: KvDecoder.Core[Qwen3.Qwen3]) -> Int = batch_width(c.stepper.backend)
+## The widest batch the steps of `c` take: `batch_width` of its backend, or 1 for a model with recurrent states or host
+## inputs (`Stepper.states`, `Stepper.inputs`): the batched forward carries the keys and values of each row only, so
+## those rows step alone.
+def batch_limit(c: KvDecoder.Core[Qwen3.Qwen3]) -> Int
+  return [batch_width(c.stepper.backend), 1].min.unwrap! if alone?(c.stepper)
+  batch_width(c.stepper.backend)
+end
 
 ## One greedy decode step for the decode-ready `rows` in one graph, on the backends `pairable` names. Every cache holds
 ## a prompt already: a prompt runs alone, with `step`. The step is one forward over the batch: the projections, the
@@ -130,6 +136,10 @@ def step_batch(
   s = c.stepper
   # The capability of the generator first, before any cache is checked, prepared or finished: no work is done for a
   # backend that cannot run the step, and a caller that handed over live caches still owns all of them.
+  if alone?(s)
+    return error("step_batch carries keys and values only: a model with recurrent states or host inputs steps alone")
+  end
+
   limit = batch_limit(c)
   if limit < 1
     return error("step_batch batches on a real execution backend only: this #{s.backend} steps its rows alone")
@@ -309,6 +319,12 @@ end
 ## the step runs the pool given is dead, even when it fails: use the one the step gives.
 def step_batch_paged(c: KvDecoder.Core[Qwen3.Qwen3], pool: Pool, rows: List[PagedRow]) -> Result[PagedBatch]
   s = c.stepper
+  if alone?(s)
+    return error(
+      "step_batch_paged carries keys and values only: a model with recurrent states or host inputs steps alone",
+    )
+  end
+
   width = batch_limit(c)
   if width < 1
     return error("step_batch_paged batches on a real execution backend only: this #{s.backend} steps its rows alone")
@@ -592,3 +608,6 @@ def eager_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[
 
   ran
 end
+
+# A model whose rows the batched forward cannot carry: its cache holds recurrent states, or its step takes host inputs.
+def alone?(s: KvDecoder.Stepper[Qwen3.Qwen3]) -> Bool = s.states > 0 or s.inputs.some?
