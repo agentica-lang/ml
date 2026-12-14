@@ -2,7 +2,8 @@
 ## device, ml#477), each behind its own `Serving` scheduler, served by the `Api` routes on Bond. An answer is greedy
 ## unless the request names a draw, and is streamed or one JSON body; loopback by default, an API key optional (ml#457).
 ##
-## The owner chain, which the shape of the code keeps: `start` opens the tokenizer, then `replica_runtime` opens per
+## The owner chain, which the shape of the code keeps: `start` reads the family of the checkpoint and picks its engine
+## (the one `case` of the package), `serve` opens the tokenizer, then `replica_runtime` opens per
 ## replica the model and the generator (in that order, undoing what it opened when the next step fails) and lends
 ## the generator to its scheduler, then `start` serves the app; `stop` ends the HTTP server, then each scheduler
 ## (ownership of the generator returns to the caller), then its generator and model. A model lives as long as any
@@ -17,12 +18,15 @@ import {Opt, Kind} from "std/option_parser"
 import Api from "api"
 import Family from "inference/family"
 import Qwen3Inference from "inference/qwen3"
-import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
 import CompileCache from "compile_cache"
+import Engine from "replica/engine"
+import Qwen3Engine from "replica/qwen3"
 import ReplicaRuntime from "replica/runtime"
 import {jobs_for} from "replica/warmup_coord"
 import Generate from "pkg/transformers/generate"
+import Identity from "pkg/transformers/checkpoint/identity"
+import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
@@ -39,10 +43,12 @@ struct Auth
   no_auth: Bool = false
 end
 
-## What the server borrows while it runs: everything `stop` undoes, in reverse.
-struct Running
+## What the server borrows while it runs: everything `stop` undoes, in reverse. `M` is the model type of the family
+## the server opened (`Engine`), which `stop` closes them with.
+struct Running[M]
   server: HTTP.Server
-  replicas: List[ReplicaRuntime.Replica]
+  replicas: List[ReplicaRuntime.Replica[M]]
+  engine: Engine.Engine[M]
   ## The programs this start put into its compile-cache store.
   stored: List[String] = []
 end
@@ -91,7 +97,7 @@ def start(
   compute: Tensor.Dtype = Tensor.Dtype.BF16,
   draft: Optional[ReplicaRuntime.DraftModel] = none,
   pace: Optional[Serving.Pace] = none,
-) -> Result[Running]
+) -> Result[Running[Qwen3.Qwen3]]
   try check_auth(host, auth)
 
   try Serving.check_limits(limits)
@@ -109,11 +115,11 @@ def start(
 
   return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
   try jobs_for(warm_jobs, [], -> { 1 })
-  tok = try open_tokenizer(dir)
-
-  # the replicas, from the compile-cache fetch to the seal, with the scheduler warm-up in between
-  booted = try ReplicaRuntime.boot(
-    ReplicaRuntime.Startup(
+  identity = try Identity.identity(dir)
+  family = try Family.family_of(identity.model_type, identity.architecture)
+  launch = Launch(
+    family: family,
+    startup: ReplicaRuntime.Startup(
       dir: dir,
       backends: on,
       limits: limits,
@@ -129,51 +135,31 @@ def start(
       put_all: put_all,
       draft: draft,
     ),
+    model_name: model_name,
+    host: host,
+    port: port,
+    auth: auth,
   )
 
-  replicas = booted.replicas
-  stored = booted.stored
-  warmed_tokens = booted.warmed_tokens
-  model = replicas[0].model
-  answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
-  family = try family_or_close(replicas, model.config.model_type)
-  inference = Qwen3Inference.from_servers(
-    replicas.map { |r| r.serving },
-    tok,
-    model_name,
-    family,
-    model.config.max_position_embeddings,
-    Api.DEFAULT_MAX_TOKENS,
-    Api.MAX_MAX_TOKENS,
-  )
-
-  api = Api.Api(
-    inference: inference,
-    counters: ATS.new(),
-    answer_timeout_ms: answer_timeout_ms,
-    responses: some(Cache.memory(Api.RESPONSES_BYTES)),
-    api_key: auth.api_key,
-    warmed_tokens: warmed_tokens,
-  )
-
-  case Bond.start(Api.app(api), host, port)
-    ok(server) -> ok(Running(server: server, replicas: replicas, stored: stored))
-    error(e) ->
-      _ = ReplicaRuntime.close_replicas(replicas)
-      error(e.message)
+  # The one place that maps a family to its engine: `Qwen3.Qwen3` opens the Qwen2, Qwen3 and Llama checkpoints.
+  case family
+    Family.Family.Qwen2 -> serve(Qwen3Engine.engine(), launch)
+    Family.Family.Qwen3 -> serve(Qwen3Engine.engine(), launch)
+    Family.Family.Llama -> serve(Qwen3Engine.engine(), launch)
+    Family.Family.Qwen4 -> error("the #{family} family is not served yet: #{dir}")
   end
 end
 
 ## The port the server listens on (for port 0, the one the system picked).
-def local_port(running: Running) -> Int = Bond.local_port(running.server)
+def local_port[M](running: Running[M]) -> Int = Bond.local_port(running.server)
 
 ## Ends the server: the HTTP listener first (no new requests, and its handlers and their stream tasks ended), then each
 ## scheduler (draining what is live), then its generator and model. The generators belong to the caller again only
 ## when this returns `ok()`; after an error the replicas that stopped are closed, and a call again stops the rest.
-def stop(running: Running) -> Result[Void]
+def stop[M](running: Running[M]) -> Result[Void]
   Bond.stop(running.server)
   _ = Bond.wait(running.server)
-  ReplicaRuntime.close_replicas(running.replicas)
+  ReplicaRuntime.close_replicas(running.engine, running.replicas)
 end
 
 ## `--prepare`: the start of a server of this configuration on a free loopback port, which fetches, warms up and puts
@@ -612,17 +598,60 @@ end
 
 private
 
-# The family of `model_type`; the replicas are closed when it has none.
-def family_or_close(replicas: List[ReplicaRuntime.Replica], model_type: String) -> Result[Family.Family]
-  case Family.family_of(model_type, "")
-    ok(family) -> ok(family)
+# What `start` hands to `serve` once the checkpoint's family is known.
+struct Launch
+  family: Family.Family
+  startup: ReplicaRuntime.Startup
+  model_name: String
+  host: String
+  port: Int
+  auth: Auth
+end
+
+# Opens the tokenizer and the replicas of `launch` with `engine`, then serves them: the same steps for every family.
+def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Running[M]]
+  startup = launch.startup
+  try check_draft_family(engine, startup.draft)
+  tok = try engine.tokenizer.call(startup.dir)
+
+  # the replicas, from the compile-cache fetch to the seal, with the scheduler warm-up in between
+  booted = try ReplicaRuntime.boot(engine, startup)
+  replicas = booted.replicas
+  limits = startup.limits
+  answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
+  inference = Qwen3Inference.from_servers(
+    replicas.map { |r| r.serving },
+    tok,
+    launch.model_name,
+    launch.family,
+    replicas[0].generator.stepper.limit,
+    Api.DEFAULT_MAX_TOKENS,
+    Api.MAX_MAX_TOKENS,
+  )
+
+  api = Api.Api(
+    inference: inference,
+    counters: ATS.new(),
+    answer_timeout_ms: answer_timeout_ms,
+    responses: some(Cache.memory(Api.RESPONSES_BYTES)),
+    api_key: launch.auth.api_key,
+    warmed_tokens: booted.warmed_tokens,
+  )
+
+  case Bond.start(Api.app(api), launch.host, launch.port)
+    ok(server) -> ok(Running(server: server, replicas: replicas, engine: engine, stored: booted.stored))
     error(e) ->
-      _ = ReplicaRuntime.close_replicas(replicas)
+      _ = ReplicaRuntime.close_replicas(engine, replicas)
       error(e.message)
   end
 end
 
-def open_tokenizer(dir: String) -> Result[Bpe.ByteLevelBpe]
-  return Bpe.open_gguf(dir) if dir.end_with?(".gguf")
-  Bpe.open("#{dir}/tokenizer.json")
+# A draft model runs on the engine of the model, so its family must be one that engine opens.
+def check_draft_family[M](engine: Engine.Engine[M], draft: Optional[ReplicaRuntime.DraftModel]) -> Result[Void]
+  return ok() if draft.none?
+  dir = draft.unwrap!.dir
+  identity = try Identity.identity(dir)
+  family = try Family.family_of(identity.model_type, identity.architecture)
+  return ok() if Engine.opens?(engine, family)
+  error("--draft-model: #{dir} is of the #{family} family, which the model's engine does not open")
 end

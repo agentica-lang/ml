@@ -97,7 +97,7 @@ end
 private
 
 ## A server over the chat fixture with two reference replicas, stopped after `body` whatever it answers.
-def with_two(body: Fn[Server.Running, Result[Void]]) -> Result[Void]
+def with_two(body: Fn[Server.Running[Qwen3.Qwen3], Result[Void]]) -> Result[Void]
   Replicas.with_chat do |dir|
     limits = Serving.Limits(max_active: 1, max_batch: 1)
     backends = [Tensor.Backend.Reference, Tensor.Backend.Reference]
@@ -110,7 +110,7 @@ def with_two(body: Fn[Server.Running, Result[Void]]) -> Result[Void]
 end
 
 ## `r` stopped by hand, with its generator and model closed, as `stop` would.
-def stopped(r: ReplicaRuntime.Replica) -> Result[Void]
+def stopped(r: ReplicaRuntime.Replica[Qwen3.Qwen3]) -> Result[Void]
   try Serving.stop(r.serving)
   Generate.close(r.generator)
   Qwen3.close_model(r.model)

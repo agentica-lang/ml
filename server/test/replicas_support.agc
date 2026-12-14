@@ -3,6 +3,7 @@
 
 import Server from "../src/server"
 import Generate from "pkg/transformers/generate"
+import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
@@ -100,7 +101,7 @@ def summed(port: Int, n: Int = 1) -> Result[Serving.Stats]
 end
 
 ## The plans compiled so far by the generator of the first replica and by the one of its draft.
-def plan_compiles(running: Server.Running) -> List[Int]
+def plan_compiles(running: Server.Running[Qwen3.Qwen3]) -> List[Int]
   replica = running.replicas[0]
   [Generate.counters(replica.generator).compiles, Generate.counters(replica.draft.unwrap!.generator).compiles]
 end

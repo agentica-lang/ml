@@ -15,6 +15,7 @@ import CompileCache from "../src/compile_cache"
 import CompletionStream from "../src/completion/stream"
 import C from "clock_support"
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import WarmupCoord from "../src/replica/warmup_coord"
 import Bond from "pkg/bond/bond"
@@ -221,7 +222,13 @@ def test_half_weights_are_refused_on_the_reference_backend() -> Result[Void]
   with_chat do |dir|
     refused = Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, weights: Tensor.Dtype.BF16)
     try Test.assert(!refused.ok? and refused.message.include?("needs --backend xla"), refused.message)
-    loaded = ReplicaRuntime.open_replica("#{dir}/chat", Tensor.Backend.Reference, Tensor.Dtype.BF16)
+    loaded = ReplicaRuntime.open_replica(
+      Qwen3Engine.engine(),
+      "#{dir}/chat",
+      Tensor.Backend.Reference,
+      Tensor.Dtype.BF16,
+    )
+
     Test.assert(!loaded.ok? and loaded.message.include?("BF16"), loaded.message)
   end
 end

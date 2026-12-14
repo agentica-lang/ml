@@ -8,6 +8,7 @@
 import Server from "../src/server"
 import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
+import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
@@ -98,7 +99,7 @@ def serve_on(
   dir: String,
   d: Optional[ReplicaRuntime.DraftModel],
   warm: Int,
-) -> Result[Server.Running]
+) -> Result[Server.Running[Qwen3.Qwen3]]
   Server.start(
     dir,
     "chat-test",
