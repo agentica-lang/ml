@@ -7,6 +7,7 @@
 ## The cases below run Vulkan and libtorch when this machine has them, and say so when they do not; XLA has its own
 ## wide case in `generate_test.agc`. Run from `transformers/`.
 
+import C from "clock_support"
 import Generate from "../src/generate"
 import GenerateBatch from "../src/generate/batch"
 import KvDecoder from "../src/kv_decoder"
@@ -214,9 +215,18 @@ end
 ## standalone one and the replacement shares the decode rounds of the rows that remain.
 def cancelled_reuse(dir: String, backend: Tensor.Backend) -> Result[Void]
   want = try standalone(dir, 3)
+  want_new = try standalone_one(dir, [7, 2, 5, 1], 2, backend)
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
-  server = try Serving.start(g, Serving.Limits(max_active: 10, max_pending: 10, max_batch: 10))
+  queued: Channel[Int] = Channel.new(1)
+  gate = C.gate()
+  server = try Serving.start(
+    g,
+    Serving.Limits(max_active: 10, max_pending: 10, max_batch: 10),
+    prepare: some(->(_g: Generate.Generator) { S.gated(queued, TIMEOUT_MS) }),
+    pace: some(C.held(gate)),
+  )
+
   chans: List[Channel[Serving.Event]] = []
   for r in 0...10
     ch: Channel[Serving.Event] = Channel.new(32)
@@ -224,25 +234,29 @@ def cancelled_reuse(dir: String, backend: Tensor.Backend) -> Result[Void]
     try Serving.submit(server, PROMPTS[r], 3, [], ch)
   end
 
-  first: List[Int] = []
-  for ch in chans
-    first = first.push(try expect_token(ch))
+  replacement: Channel[Serving.Event] = Channel.new(32)
+  try queued.send(1, TIMEOUT_MS)
+  ran = C.guarded(gate) do
+    # Held before the first round, with the ten rows active and none stepped: the cancel and the replacement are in
+    # the inbox when the round lets go, so the second round reads them after the ten prefills. The row cancelled has
+    # its first token, and the replacement prefills while the nine others still decode.
+    _ = try C.at(gate)
+    try Serving.cancel(server, chans[9])
+    try Serving.submit(server, [7, 2, 5, 1], 2, [], replacement)
+    try C.sent(gate, 12)
+    ok()
   end
 
-  try Serving.cancel(server, chans[9])
+  try ran
   try expect_failed(chans[9], "cancelled")
-  replacement: Channel[Serving.Event] = Channel.new(32)
-  try Serving.submit(server, [7, 2, 5, 1], 2, [], replacement)
-  want_new = try standalone_one(dir, [7, 2, 5, 1], 2, backend)
   for r in 0...9
-    got = [first[r]] + try collect(chans[r])
-    try Test.eq(got, want[r])
+    try Test.eq(try collect(chans[r]), want[r])
   end
 
   try Test.eq(try collect(replacement), want_new)
   try Serving.stop(server)
   runs = (try Serving.stats(server)).pair_runs
-  try Test.assert(runs > 0, "the reused run shared no decode graph")
+  try Test.eq(runs, 2)
   Generate.close(g)
   Qwen3.close_model(m)
   ok()
@@ -532,20 +546,6 @@ def standalone_one(dir: String, prompt: List[Int], n: Int, backend: Tensor.Backe
   Generate.close(g)
   Qwen3.close_model(m)
   ok(out)
-end
-
-## The next token on `reply`, within `TIMEOUT_MS`.
-def expect_token(reply: Channel[Serving.Event]) -> Result[Int]
-  case reply.recv(TIMEOUT_MS)
-    ok(ev) ->
-      case ev
-        Serving.Event.Token(id) -> ok(id)
-        Serving.Event.Done -> error("the sequence ended before its next token")
-        Serving.Event.Failed(_, e) -> error("the sequence failed: #{e}")
-      end
-
-    error(e) -> error("no event in #{TIMEOUT_MS}ms: #{e.message}")
-  end
 end
 
 ## The `Failed` on `reply` within `TIMEOUT_MS`, after any tokens already buffered.
