@@ -2,7 +2,11 @@
 ## each family decides for a chat.
 
 import Family from "../src/inference/family"
+import ReplicaRuntime from "../src/replica/runtime"
+import Server from "../src/server"
+import Replicas from "replicas_support"
 import Chat from "pkg/transformers/chat"
+import SpecPolicy from "pkg/transformers/decode/spec_policy"
 
 ## Every name of Qwen3 and of Qwen4 (the `model_type` of a GGUF config, of a Hugging Face config and of its text
 ## config, and the GGUF architecture) chooses the family, and the template of each is one `Chat.apply` renders.
@@ -46,4 +50,74 @@ def test_a_family_decides_the_stops_and_the_turn_end() -> Result[Void]
   try Test.eq(Family.profile(Family.Family.Qwen4).template, "qwen4_moe")
   try Test.eq(Family.profile(Family.Family.Llama).turn_end, "")
   ok()
+end
+
+## `Server.start` reads the family of a checkpoint before it opens a tokenizer or a model: a folder with only a
+## `config.json` has neither, so an error that names the family (not a missing file) is the proof that nothing loaded.
+## A name that is no family, and a family no engine opens yet (Qwen4), are both refused.
+def test_start_refuses_a_family_before_it_loads_anything() -> Result[Void]
+  try Test.eq(try refusal("bert"), "no model family for model_type \"bert\" and architecture \"\"")
+  qwen4 = try refusal("qwen4_moe")
+  try Test.assert(qwen4.include?("Qwen4") and qwen4.include?("not served yet"), qwen4)
+  ok()
+end
+
+## A draft model runs on the engine of the model: a draft of a family that engine does not open is refused before any
+## model loads, and a Qwen3 folder still serves.
+def test_a_draft_of_another_family_is_refused_and_a_qwen3_folder_serves() -> Result[Void]
+  Replicas.with_chat do |dir|
+    other = try config_folder("qwen4_moe")
+    policy = SpecPolicy.config()
+    started = Server.start(
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      draft: some(ReplicaRuntime.DraftModel(dir: other, policy: policy)),
+    )
+
+    _ = Path.remove(other)
+    case started
+      ok(running) ->
+        _ = Server.stop(running)
+        return error("a draft of the Qwen4 family started")
+      error(e) -> try Test.assert(e.message.start_with?("--draft-model: ") and e.message.include?("Qwen4"), e.message)
+    end
+
+    missing = ReplicaRuntime.DraftModel(dir: "/none-such-draft", policy: policy)
+    case Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, draft: some(missing))
+      ok(running) ->
+        _ = Server.stop(running)
+        return error("a draft folder that does not exist started")
+      error(e) -> try Test.assert(e.message.start_with?("--draft-model: "), e.message)
+    end
+
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0)
+    answered = Replicas.answer(Server.local_port(running))
+    try Server.stop(running)
+    try Test.assert(try answered != "", "the Qwen3 folder answered nothing")
+    ok()
+  end
+end
+
+private
+
+# The message `Server.start` fails with over a folder that holds only a `config.json` of `model_type`.
+def refusal(model_type: String) -> Result[String]
+  dir = try config_folder(model_type)
+  started = Server.start(dir, "chat-test", "127.0.0.1", 0)
+  _ = Path.remove(dir)
+  case started
+    ok(running) ->
+      _ = Server.stop(running)
+      error("a server started over #{model_type}")
+    error(e) -> ok(e.message)
+  end
+end
+
+def config_folder(model_type: String) -> Result[String]
+  dir = "/tmp/agentica-family-#{System.pid}-#{Random.int(0, 999_999_999)}"
+  try Dir.mkdir_private(dir)
+  try File.write_text("#{dir}/config.json", JSON.encode(JSON.object({"model_type": JSON.from(model_type)})))
+  ok(dir)
 end

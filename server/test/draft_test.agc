@@ -221,7 +221,7 @@ def start(
   on_demand: Optional[Bool],
   drafting: Bool = true,
   kv_blocks: Int = 0,
-) -> Result[Server.Running]
+) -> Result[Server.Running[Qwen3.Qwen3]]
   chosen: Optional[ReplicaRuntime.DraftModel] = none
   if drafting
     chosen = some(d)

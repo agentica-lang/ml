@@ -7,6 +7,7 @@ import Server from "../src/server"
 import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
 import Generate from "pkg/transformers/generate"
+import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Trace from "pkg/tensor/trace"
 import Xla from "pkg/tensor/xla"
@@ -47,7 +48,7 @@ def probe(dir: String, jobs: Int, warm: Int) -> Result[List[String]]
   ok(out)
 end
 
-def served(running: Server.Running, peak: Int, misses: Int, count: Int) -> Result[List[String]]
+def served(running: Server.Running[Qwen3.Qwen3], peak: Int, misses: Int, count: Int) -> Result[List[String]]
   r = running.replicas[0]
   plans = try r.generator.plans.recv(1000)
   try r.generator.plans.send(plans, 0)

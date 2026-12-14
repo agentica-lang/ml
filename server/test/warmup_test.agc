@@ -2,6 +2,7 @@
 ## warm-up failure. Run from `server/`.
 
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import WarmupCoord from "../src/replica/warmup_coord"
 import WarmupSteps from "../src/replica/warmup_steps"
@@ -263,7 +264,7 @@ end
 ## which meets nobody but itself; on the reference backend nothing compiles.
 def test_the_grouped_warm_up_runs_every_group() -> Result[Void]
   with_chat do |dir|
-    o = try ReplicaRuntime.open_replica("#{dir}/chat", Tensor.Backend.Reference)
+    o = try ReplicaRuntime.open_replica(Qwen3Engine.engine(), "#{dir}/chat", Tensor.Backend.Reference)
     w = WarmupCoord.warm_grouped(o, Serving.Limits(max_active: 2, max_batch: 2), 16, 0, WarmupCoord.meeting_of(1))
     Generate.close(o.generator)
     Qwen3.close_model(o.model)

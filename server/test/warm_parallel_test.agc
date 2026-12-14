@@ -7,6 +7,7 @@ import Server from "../src/server"
 import ReplicaRuntime from "../src/replica/runtime"
 import C from "clock_support"
 import Replicas from "replicas_support"
+import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Tensor from "pkg/tensor/tensor"
 import Trace from "pkg/tensor/trace"
@@ -151,7 +152,7 @@ def with_server(
   on_demand: Optional[Bool],
   warm: Int = WARM,
   pace: Optional[Serving.Pace] = none,
-  body: Fn[Server.Running, Result[Void]],
+  body: Fn[Server.Running[Qwen3.Qwen3], Result[Void]],
 ) -> Result[Void]
   limits = Serving.Limits(max_active: 4, max_batch: 2, max_pending: 4)
   running = try Server.start(

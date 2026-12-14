@@ -1,6 +1,7 @@
 ## The replica lifecycle of the `server` package (Phase 4c): opening the model and generator of each backend,
-## warming them up in their scheduler's task, and tearing them down again. `server` keeps the validation order, the
-## tokenizer, the inference adapter and the HTTP listener; this module owns only the non-HTTP resources, from the
+## warming them up in their scheduler's task, and tearing them down again, for any model type `M` that an `Engine`
+## opens and closes. `server` keeps the validation order, the family choice, the tokenizer, the inference adapter and
+## the HTTP listener; this module owns only the non-HTTP resources, from the
 ## compile-cache fetch to the sealed replicas, in one `boot` call, so a failed step undoes what it opened without
 ## leaking intermediate ownership across the boundary. The compile cache stays an adapter (`CompileCache`): `boot`
 ## coordinates its fetch before the warm-up and its put after, keeping the exact fetch→open→scheduler
@@ -8,24 +9,25 @@
 ## Re-exported as `Server.*` so existing callers keep working.
 
 import CompileCache from "../compile_cache"
+import Engine from "engine"
 import {Warmup} from "warmup_steps"
 import {
   Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, warm_rooms,
   log_audits, neuron?, WarmDraft,
 } from "warmup_coord"
-import Generate from "pkg/transformers/generate"
-import Qwen3 from "pkg/transformers/qwen3"
+import KvDecoder from "pkg/transformers/kv_decoder"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/decode/spec_policy"
+import Stepping from "pkg/transformers/decode/stepping"
 import Tensor from "pkg/tensor/tensor"
 
 ## One copy of the model on one backend, its generator and its scheduler, what its warm-up ran, and its draft model.
-struct Replica
+struct Replica[M]
   serving: Serving.Server
-  generator: Generate.Generator
-  model: Qwen3.Qwen3
+  generator: KvDecoder.Core[M]
+  model: M
   warmup: Warmup
-  draft: Optional[Drafted] = none
+  draft: Optional[Drafted[M]] = none
 end
 
 ## The draft model of every replica (`--draft-model`, ml#603): its folder (the same token ids as the target), the type of
@@ -39,9 +41,9 @@ end
 
 ## A draft model opened beside one replica (on `draft_backend` of its backend), and its generator, which its scheduler
 ## borrows.
-struct Drafted
-  model: Qwen3.Qwen3
-  generator: Generate.Generator
+struct Drafted[M]
+  model: M
+  generator: KvDecoder.Core[M]
   backend: Tensor.Backend
 end
 
@@ -69,8 +71,8 @@ end
 
 ## What `boot` hands back: the warmed, sealed replicas, the programs it put into the compile-cache store, and the
 ## warmed token room the routes serve within.
-struct Booted
-  replicas: List[Replica]
+struct Booted[M]
+  replicas: List[Replica[M]]
   stored: List[String] = []
   warmed_tokens: Int = 0
 end
@@ -81,7 +83,7 @@ end
 ## and the seal, in that order. A store that cannot take the new programs is a warning, unless `put_all` (`prepare`),
 ## which fails the boot; a failed warm-up ends its scheduler, stops the others, closes every generator and model, and
 ## names the device in its error. `limits` holds for each replica.
-def boot(cfg: Startup) -> Result[Booted]
+def boot[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Booted[M]]
   return error("backends: at least one backend") if cfg.backends.empty?
   sealed = not cfg.compile_on_demand.unwrap_or(not (cfg.warm > 0 and cfg.backends.any? { |b| neuron?(b) }))
   try check_draft(cfg, sealed)
@@ -97,22 +99,22 @@ def boot(cfg: Startup) -> Result[Booted]
   end
 
   cached = try CompileCache.entries(root)
-  opened: List[Opened] = []
-  drafts: List[Drafted] = []
+  opened: List[Opened[M]] = []
+  drafts: List[Drafted[M]] = []
   for backend in cfg.backends
-    case open_replica(cfg.dir, backend, cfg.weights, cfg.compute)
+    case open_replica(engine, cfg.dir, backend, cfg.weights, cfg.compute)
       ok(o) -> opened = opened.push(o)
       error(e) ->
-        close_opened(opened, drafts)
+        close_opened(engine, opened, drafts)
         return error(e.message)
     end
 
     case cfg.draft
       some(dm) ->
-        case open_draft(dm, backend)
+        case open_draft(engine, dm, backend)
           ok(d) -> drafts = drafts.push(d)
           error(e) ->
-            close_opened(opened, drafts)
+            close_opened(engine, opened, drafts)
             return error("--draft-model: #{e.message}")
         end
 
@@ -128,7 +130,7 @@ def boot(cfg: Startup) -> Result[Booted]
   outs: List[Channel[Warmup]] = []
   # with `--warm-context` the warm-ups meet after each group of plans of one flags (ml#521)
   meeting: Optional[Meeting] = none
-  if cfg.warm > 0 and Generate.buckets?(opened[0].generator)
+  if cfg.warm > 0 and KvDecoder.buckets?(opened[0].generator.stepper.backend)
     meeting = some(meeting_of(opened.size))
   end
 
@@ -143,7 +145,7 @@ def boot(cfg: Startup) -> Result[Booted]
     case kv_fits(o, run_limits)
       ok(_) -> nil
       error(e) ->
-        close_opened(opened, drafts)
+        close_opened(engine, opened, drafts)
         return error(e.message)
     end
   end
@@ -152,7 +154,7 @@ def boot(cfg: Startup) -> Result[Booted]
     o = opened[i]
     out: Channel[Warmup] = Channel.new(1)
     warm_draft = warm_draft_of(cfg.draft, drafts, i, cfg.pace)
-    prepare = ->(g: Generate.Generator) {
+    prepare = ->(g: KvDecoder.Core[M]) {
       warmed_into(o.with(generator: g, pace: cfg.pace), run_limits, cfg.warm, i, meeting, out, at_once, warm_draft)
     }
 
@@ -168,8 +170,8 @@ def boot(cfg: Startup) -> Result[Booted]
         outs = outs.push(out)
       error(e) ->
         abandon_any(meeting)
-        _ = undo_started(opened, started, drafts)
-        close_opened(opened.drop(i), drafts.drop(i))
+        _ = undo_started(engine, opened, started, drafts)
+        close_opened(engine, opened.drop(i), drafts.drop(i))
         return error(e.message)
     end
   end
@@ -184,14 +186,14 @@ def boot(cfg: Startup) -> Result[Booted]
   end
 
   if failure != ""
-    _ = undo_started(opened, started, drafts)
+    _ = undo_started(engine, opened, started, drafts)
     return error(failure)
   end
 
   if cfg.require_precompiled
     checked = CompileCache.none_added(root, cached)
     if not checked.ok?
-      _ = undo_started(opened, started, drafts)
+      _ = undo_started(engine, opened, started, drafts)
       return error("--require-precompiled: #{checked.message}")
     end
   end
@@ -204,7 +206,7 @@ def boot(cfg: Startup) -> Result[Booted]
   # a store that cannot take the new programs costs the next start their compiles, not this one its serving
   put = CompileCache.put(cfg.compile_cache, root, before)
   if not put.ok? and cfg.put_all
-    _ = undo_started(opened, started, drafts)
+    _ = undo_started(engine, opened, started, drafts)
     return error("compile cache: the programs were not stored: #{put.message}")
   end
 
@@ -217,11 +219,11 @@ def boot(cfg: Startup) -> Result[Booted]
     IO.flush()
   end
 
-  replicas: List[Replica] = []
+  replicas: List[Replica[M]] = []
   for i in 0...opened.size
     o = opened[i]
     w = outs[i].recv(0)
-    draft: Optional[Drafted] = none
+    draft: Optional[Drafted[M]] = none
     if i < drafts.size
       draft = some(drafts[i])
     end
@@ -240,15 +242,15 @@ def boot(cfg: Startup) -> Result[Booted]
   warmed_tokens = 0
   if sealed
     for o in opened
-      case Generate.seal(o.generator)
+      case Stepping.seal(o.generator.plans)
         ok(_) -> nil
         error(e) ->
-          _ = undo_started(opened, started, drafts)
+          _ = undo_started(engine, opened, started, drafts)
           return error("#{o.backend}: #{e.message}")
       end
     end
 
-    if cfg.warm > 0 and Generate.buckets?(opened[0].generator)
+    if cfg.warm > 0 and KvDecoder.buckets?(opened[0].generator.stepper.backend)
       warmed_tokens = warm_rooms(cfg.warm, opened[0].generator.stepper.limit).last
     end
   end
@@ -256,21 +258,27 @@ def boot(cfg: Startup) -> Result[Booted]
   ok(Booted(replicas: replicas, stored: stored, warmed_tokens: warmed_tokens))
 end
 
-def open_replica(
+## The model in `dir` and its generator on `backend`, opened by `engine`.
+def open_replica[M](
+  engine: Engine.Engine[M],
   dir: String,
   backend: Tensor.Backend,
   weights: Tensor.Dtype = Tensor.Dtype.F32,
   compute: Tensor.Dtype = Tensor.Dtype.BF16,
-) -> Result[Opened]
-  model = try Qwen3.open(dir, backend, weights, compute: compute)
-  generator = try undone(model, Generate.open(model))
-  ok(Opened(model: model, generator: generator, backend: backend))
+) -> Result[Opened[M]]
+  generator = try engine.open.call(dir, backend, weights, compute)
+  ok(Opened(model: generator.model, generator: generator, backend: backend))
 end
 
 ## Undoes the schedulers `started` of `opened` after a failed start: each one whose warm-up went well is stopped (after
 ## it ended), the others ended already; then each generator and model is closed, the draft model's (`drafts`, one per
 ## replica when there is one) too.
-def undo_started(opened: List[Opened], started: List[Serving.Server], drafts: List[Drafted] = []) -> Result[Void]
+def undo_started[M](
+  engine: Engine.Engine[M],
+  opened: List[Opened[M]],
+  started: List[Serving.Server],
+  drafts: List[Drafted[M]] = [],
+) -> Result[Void]
   failed: Result[Void] = ok()
   for i in 0...started.size
     if Serving.ready(started[i]).ok?
@@ -281,28 +289,25 @@ def undo_started(opened: List[Opened], started: List[Serving.Server], drafts: Li
       end
     end
 
-    Generate.close(opened[i].generator)
-    Qwen3.close_model(opened[i].model)
-    close_drafts(drafts.drop(i).take(1))
+    engine.close.call(opened[i].generator)
+    close_drafts(engine, drafts.drop(i).take(1))
   end
 
   failed
 end
 
 ## Closes each generator and model of `opened` and of `drafts`.
-def close_opened(opened: List[Opened], drafts: List[Drafted] = []) -> Void
+def close_opened[M](engine: Engine.Engine[M], opened: List[Opened[M]], drafts: List[Drafted[M]] = []) -> Void
   for o in opened
-    Generate.close(o.generator)
-    Qwen3.close_model(o.model)
+    engine.close.call(o.generator)
   end
 
-  close_drafts(drafts)
+  close_drafts(engine, drafts)
 end
 
-def close_drafts(drafts: List[Drafted]) -> Void
+def close_drafts[M](engine: Engine.Engine[M], drafts: List[Drafted[M]]) -> Void
   for d in drafts
-    Generate.close(d.generator)
-    Qwen3.close_model(d.model)
+    engine.close.call(d.generator)
   end
 end
 
@@ -321,26 +326,25 @@ def draft_backend(backend: Tensor.Backend) -> Tensor.Backend
 end
 
 ## The draft model of `dm` opened beside a replica on `backend`, with its generator.
-def open_draft(dm: DraftModel, backend: Tensor.Backend) -> Result[Drafted]
+def open_draft[M](engine: Engine.Engine[M], dm: DraftModel, backend: Tensor.Backend) -> Result[Drafted[M]]
   where = draft_backend(backend)
-  model = try Qwen3.open(dm.dir, where, dm.weights, compute: dm.compute)
-  generator = try undone(model, Generate.open(model))
-  ok(Drafted(model: model, generator: generator, backend: where))
+  generator = try engine.open.call(dm.dir, where, dm.weights, dm.compute)
+  ok(Drafted(model: generator.model, generator: generator, backend: where))
 end
 
 ## The draft of the scheduler of replica `i`: its draft model's generator and the policy of `dm`, none without one.
-def serving_draft(dm: Optional[DraftModel], drafts: List[Drafted], i: Int) -> Optional[Serving.Draft[Qwen3.Qwen3]]
+def serving_draft[M](dm: Optional[DraftModel], drafts: List[Drafted[M]], i: Int) -> Optional[Serving.Draft[M]]
   return none if dm.none? or i >= drafts.size
   some(Serving.Draft(generator: drafts[i].generator, policy: dm.unwrap!.policy))
 end
 
 ## The draft model of replica `i` to warm with its target, none without one.
-def warm_draft_of(
+def warm_draft_of[M](
   dm: Optional[DraftModel],
-  drafts: List[Drafted],
+  drafts: List[Drafted[M]],
   i: Int,
   pace: Optional[Serving.Pace],
-) -> Optional[WarmDraft]
+) -> Optional[WarmDraft[M]]
   return none if dm.none? or i >= drafts.size
   opened = Opened(model: drafts[i].model, generator: drafts[i].generator, backend: drafts[i].backend, pace: pace)
   some(WarmDraft(opened: opened, policy: dm.unwrap!.policy))
@@ -406,16 +410,15 @@ def xla_backends() -> List[Tensor.Backend] = Tensor.xla_devices().map { |d| Tens
 ## Stops each scheduler, then closes its generator and model; a replica whose scheduler does not stop keeps them, and
 ## the first such error is the answer. A replica stopped already (its inbox closed, by an earlier call) is skipped, so
 ## a `stop` that a busy scheduler refused may be called again for the rest.
-def close_replicas(replicas: List[Replica]) -> Result[Void]
+def close_replicas[M](engine: Engine.Engine[M], replicas: List[Replica[M]]) -> Result[Void]
   failed: Result[Void] = ok()
   for r in replicas
     next if r.serving.inbox.closed?
     case Serving.stop(r.serving)
       ok(_) ->
-        Generate.close(r.generator)
-        Qwen3.close_model(r.model)
+        engine.close.call(r.generator)
         case r.draft
-          some(d) -> close_drafts([d])
+          some(d) -> close_drafts(engine, [d])
           none -> nil
         end
 
@@ -427,16 +430,6 @@ def close_replicas(replicas: List[Replica]) -> Result[Void]
   end
 
   failed
-end
-
-# `Generate.open` failed after the model was opened: closes the model and reports the reason.
-def undone[T](model: Qwen3.Qwen3, result: Result[T]) -> Result[T]
-  case result
-    ok(v) -> ok(v)
-    error(e) ->
-      Qwen3.close_model(model)
-      error(e.message)
-  end
 end
 
 private

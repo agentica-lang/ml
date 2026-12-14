@@ -4,6 +4,7 @@
 import Server from "../src/server"
 import ReplicaRuntime from "../src/replica/runtime"
 import Replicas from "replicas_support"
+import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import Types from "pkg/tensor/types"
 
@@ -25,7 +26,7 @@ def probe(dir: String) -> Result[List[String]]
 end
 
 ## Two concurrent answers, then what each replica runs on and completed.
-def served(running: Server.Running) -> Result[List[String]]
+def served(running: Server.Running[Qwen3.Qwen3]) -> Result[List[String]]
   port = Server.local_port(running)
   tasks = [Task.spawn(&Replicas.answer, port), Task.spawn(&Replicas.answer, port)]
   texts: List[String] = []

@@ -22,10 +22,12 @@ import {
   verify_widths,
   draft_widths,
 } from "warmup_steps"
-import Generate from "pkg/transformers/generate"
-import Qwen3 from "pkg/transformers/qwen3"
+import GenerateWarm from "pkg/transformers/generate/warm"
+import GenerateSlots from "pkg/transformers/generate/slots"
+import KvDecoder from "pkg/transformers/kv_decoder"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/decode/spec_policy"
+import Stepping from "pkg/transformers/decode/stepping"
 import StablehloAudit from "pkg/tensor/stablehlo/audit"
 import Tensor from "pkg/tensor/tensor"
 import Xla from "pkg/tensor/xla"
@@ -48,9 +50,9 @@ struct Meeting
 end
 
 ## A model and its generator on one backend, before its warm-up and its scheduler.
-struct Opened
-  model: Qwen3.Qwen3
-  generator: Generate.Generator
+struct Opened[M]
+  model: M
+  generator: KvDecoder.Core[M]
   backend: Tensor.Backend
   ## The clock of the warm-up (`Serving.clock`).
   pace: Optional[Serving.Pace] = none
@@ -58,8 +60,8 @@ end
 
 ## A draft model to warm beside its target (ml#603): its model and generator, and its policy, which says what a draft
 ## round can serve.
-struct WarmDraft
-  opened: Opened
+struct WarmDraft[M]
+  opened: Opened[M]
   policy: SpecPolicy.Config
 end
 
@@ -74,24 +76,24 @@ end
 ## The warm-up of replica `i` (`warmup`, or `warm_grouped` with `warm` when the replicas meet, in the reverse order
 ## for the odd ones, with the plans of `draft`), sent to `out`, and one summary line: the plans it compiled, their ms
 ## and the time it took.
-def warmed_into(
-  o: Opened,
+def warmed_into[M](
+  o: Opened[M],
   limits: Serving.Limits,
   warm: Int,
   i: Int,
   meeting: Optional[Meeting],
   out: Channel[Warmup],
   at_once: Int = 1,
-  draft: Optional[WarmDraft] = none,
+  draft: Optional[WarmDraft[M]] = none,
 ) -> Result[Void]
   now = Serving.clock(o.pace)
   began = now.call()
-  before = Generate.counters(o.generator)
+  before = KvDecoder.counters(o.generator)
   w = case meeting
     some(m) -> try warm_grouped(o, limits, warm, i, m, at_once, draft)
     none ->
       # the paged steps of `--kv-blocks` are other plans than these
-      if limits.kv_blocks == 0 and at_once > 1 and Generate.buckets?(o.generator)
+      if limits.kv_blocks == 0 and at_once > 1 and KvDecoder.buckets?(o.generator.stepper.backend)
         try warmed_by(o.generator, "#{o.backend}", label(WarmJob.Prefill(1))) do
           run_job(o.generator, WarmJob.Prefill(1))
         end
@@ -112,7 +114,7 @@ def warmed_into(
   end
 
   ended = now.call()
-  after = Generate.counters(o.generator)
+  after = KvDecoder.counters(o.generator)
   puts(
     "warmed #{o.backend}: plans=#{after.compiles - before.compiles} compile_ms=#{after.compile_ms - before.compile_ms} wall_ms=#{ended - began}",
   )
@@ -142,18 +144,18 @@ end
 ## plan that compiles is logged with its ms, as `warming DEVICE: ...`; the caches are finished. With `draft` the plans
 ## of the draft rounds come last (`warm_draft`). The prompts of the sampled steps (`drawn_prompts`) are in the prompts
 ## group, and their decode steps (`drawn_decodes`) come after the decode group.
-def warm_grouped(
-  o: Opened,
+def warm_grouped[M](
+  o: Opened[M],
   limits: Serving.Limits,
   warm: Int,
   i: Int,
   meeting: Meeting,
   at_once: Int = 1,
-  draft: Optional[WarmDraft] = none,
+  draft: Optional[WarmDraft[M]] = none,
 ) -> Result[Warmup]
   g = o.generator
   device = "#{o.backend}"
-  start = Generate.compiles(g)
+  start = KvDecoder.compiles(g)
   rooms = warm_rooms(warm, g.stepper.limit)
   widths = Serving.widths(g, limits)
   if i % 2 == 1
@@ -203,7 +205,7 @@ def warm_grouped(
   precompiled(o, device, decodes, at_once)
   w = try warmup(g, limits, i % 2 == 1)
   try warm_jobs(o, device, decodes, 1)
-  # the decode steps of a sampled sequence (`Generate.step_sampled`), which no other job runs: a sealed run serves
+  # the decode steps of a sampled sequence (`KvDecoder.step_sampled`), which no other job runs: a sealed run serves
   # a draw
   try warm_jobs(o, device, drawn_decodes(rooms), at_once)
   case draft
@@ -211,7 +213,7 @@ def warm_grouped(
     none -> nil
   end
 
-  ok(w.with(context_compiles: Generate.compiles(g) - start - w.compiles))
+  ok(w.with(context_compiles: KvDecoder.compiles(g) - start - w.compiles))
 end
 
 ## The plans of the draft rounds of a run up to `warm` tokens (ml#603), so that a draft round compiles nothing, and no
@@ -219,7 +221,7 @@ end
 ## (`drafted_jobs`), on the target the verify steps of each draft length of the policy of `d` and, over slots, the read
 ## of a sequence out of them when drafting goes on (`read_jobs`), and on the draft model its prompts and the steps of its
 ## widths, each room with its growth and its rollback. A policy that never drafts warms none.
-def warm_draft(o: Opened, d: WarmDraft, limits: Serving.Limits, warm: Int, at_once: Int) -> Result[Void]
+def warm_draft[M](o: Opened[M], d: WarmDraft[M], limits: Serving.Limits, warm: Int, at_once: Int) -> Result[Void]
   return ok() if !drafts?(d.policy)
   rooms = warm_rooms(warm, o.generator.stepper.limit)
   jobs = drafted_jobs(rooms, verify_widths(d.policy)) + read_jobs(o.generator, limits, rooms)
@@ -232,7 +234,7 @@ end
 ## `jobs` on the generator of `o`, in order, each logged when it compiled; first compiled in up to `at_once` tasks. A
 ## slot job opens an empty slot cache of its own and closes it as it ends, as serving starts from empty slots, so the
 ## device holds one at a time.
-def warm_jobs(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> Result[Void]
+def warm_jobs[M](o: Opened[M], device: String, jobs: List[WarmJob], at_once: Int) -> Result[Void]
   precompiled(o, device, jobs, at_once)
   for job in jobs
     try warmed_by(o.generator, device, label(job)) do run_job(o.generator, job) end
@@ -245,18 +247,18 @@ end
 ## that the compiled programs are cached (xla.c's own cache of the last programs, and Neuron's compile cache on disk) and
 ## the warm-up after, in its scheduler's task, only loads them. A plan belongs to the task that compiled it, so the
 ## tasks' plans close with them and none goes into the plans of `o`. The tasks compile from shapes alone and hold no
-## device memory; a model whose plans cannot (`Generate.shape_plans?` false: one with states) compiles in the warm-up
+## device memory; a model whose plans cannot (`GenerateWarm.shape_plans?` false: one with states) compiles in the warm-up
 ## after, one job at a time, as a task that ran its job would hold caches of its own. A job that fails is logged and
 ## left to the warm-up after, which runs every job and gives the error. Nothing runs with `at_once` 1 or fewer than two
 ## jobs. The compiles are logged in one line, not counted.
-def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) -> Void
-  return if at_once < 2 or jobs.size < 2 or !Generate.shape_plans?(o.generator)
+def precompiled[M](o: Opened[M], device: String, jobs: List[WarmJob], at_once: Int) -> Void
+  return if at_once < 2 or jobs.size < 2 or !GenerateWarm.shape_plans?(o.generator)
   now = Serving.clock(o.pace)
   began = now.call()
   done = Task.map(jobs, at_once, MEET_MS) do |job|
-    g = try Generate.open(o.model, o.generator.usable, o.generator.stepper.kv)
+    g = try KvDecoder.open(o.model, o.generator.stepper, o.generator.usable, some(o.generator.switches))
     ran = precompile_job(g, job)
-    Generate.close(g)
+    KvDecoder.close(g)
     ran
   end
 
@@ -270,41 +272,42 @@ def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) ->
   IO.flush()
 end
 
-## The plans of `job` compiled on `g` from shapes alone (`Generate.shape_plans?`).
-def precompile_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
+## The plans of `job` compiled on `g` from shapes alone (`GenerateWarm.shape_plans?`).
+def precompile_job[M](g: KvDecoder.Core[M], job: WarmJob) -> Result[Void]
   case job
-    WarmJob.Prefill(tokens) -> Generate.precompile_prompt(g, tokens)
-    WarmJob.Grow(from, room) -> Generate.precompile_growth(g, from, room)
-    WarmJob.Decode(width, length, _) -> Generate.precompile_decode(g, width, length)
-    WarmJob.SlotFill(tokens, slots, room) -> Generate.precompile_slot_fill(g, tokens, slots, room)
-    WarmJob.SlotPrefill(count, tokens, slots, room) -> Generate.precompile_slot_prefill(g, count, tokens, slots, room)
+    WarmJob.Prefill(tokens) -> GenerateWarm.precompile_prompt(g, tokens)
+    WarmJob.Grow(from, room) -> GenerateWarm.precompile_growth(g, from, room)
+    WarmJob.Decode(width, length, _) -> GenerateWarm.precompile_decode(g, width, length)
+    WarmJob.SlotFill(tokens, slots, room) -> GenerateWarm.precompile_slot_fill(g, tokens, slots, room)
+    WarmJob.SlotPrefill(count, tokens, slots, room) ->
+      GenerateWarm.precompile_slot_prefill(g, count, tokens, slots, room)
     WarmJob.SlotDecode(width, slots, room) ->
       # the 1-token prompts of the slots have the cache of the smallest room (`slot_decoded`)
       smallest = [8, g.stepper.limit].min.unwrap!
-      Generate.precompile_slot_decode(g, width, slots, [room, smallest].max.unwrap!)
+      GenerateWarm.precompile_slot_decode(g, width, slots, [room, smallest].max.unwrap!)
     WarmJob.Verify(width, room) ->
-      try Generate.precompile_prompt(g, room - width)
-      try Generate.precompile_verify(g, width, room)
+      try GenerateWarm.precompile_prompt(g, room - width)
+      try GenerateWarm.precompile_verify(g, width, room)
       return ok() if width == 1
-      Generate.precompile_rollback(g, room)
+      GenerateWarm.precompile_rollback(g, room)
     WarmJob.SlotRead(rows, slots, room) ->
       tokens = read_prompt(rows)
-      try Generate.precompile_prompt(g, tokens)
-      try Generate.precompile_slot_fill(g, tokens, slots, room)
-      Generate.precompile_slot_read(g, rows, slots, room)
-    WarmJob.DrawnPrompt(tokens) -> Generate.precompile_prompt(g, tokens, Generate.sampled_window(g))
+      try GenerateWarm.precompile_prompt(g, tokens)
+      try GenerateWarm.precompile_slot_fill(g, tokens, slots, room)
+      GenerateWarm.precompile_slot_read(g, rows, slots, room)
+    WarmJob.DrawnPrompt(tokens) -> GenerateWarm.precompile_prompt(g, tokens, KvDecoder.sampled_window(g))
     WarmJob.DrawnDecode(length) ->
-      top = Generate.sampled_window(g)
-      try Generate.precompile_prompt(g, length, top)
-      Generate.precompile_decode(g, 1, length, top)
+      top = KvDecoder.sampled_window(g)
+      try GenerateWarm.precompile_prompt(g, length, top)
+      GenerateWarm.precompile_decode(g, 1, length, top)
   end
 end
 
-## At `--log-level debug`, one line per warmed plan on XLA: what it does with the weights (`Generate.audits`, ml#555).
-def log_audits(o: Opened) -> Void
+## At `--log-level debug`, one line per warmed plan on XLA: what it does with the weights (`Stepping.audits`, ml#555).
+def log_audits[M](o: Opened[M]) -> Void
   case o.backend
     Tensor.Backend.Xla(_) ->
-      case Generate.audits(o.generator)
+      case Stepping.audits(o.generator.plans)
         ok(found) ->
           for key in found.keys.sort
             puts("plan audit #{o.backend} [#{key}]: #{StablehloAudit.summary(found[key])}")
@@ -447,7 +450,7 @@ end
 ## fits in the free memory of its XLA device with `KV_HEADROOM_PERCENT` to spare, before anything warms (ml#558): the
 ## warm-up holds one at a time. Its size, headroom included, is logged as `kv slots DEVICE: ...`. A run without slots
 ## of a fixed room, or on a device whose plugin does not tell its memory (our CPU plugin), is not checked.
-def kv_fits(o: Opened, limits: Serving.Limits) -> Result[Void]
+def kv_fits[M](o: Opened[M], limits: Serving.Limits) -> Result[Void]
   return ok() if !Serving.slotted?(o.generator, limits)
   need = with_headroom(slot_need(o.generator, limits, o.backend))
   slot_fit("#{o.backend}", need, try free_of(o.backend, need.room))
@@ -457,10 +460,10 @@ end
 def with_headroom(need: SlotNeed) -> SlotNeed = need.with(bytes: need.bytes + (need.bytes * KV_HEADROOM_PERCENT) / 100)
 
 ## The slot cache of a run of `g` on `backend` under `limits`: `Serving.batch_width` slots of `Limits.slot_room` rows.
-def slot_need(g: Generate.Generator, limits: Serving.Limits, backend: Tensor.Backend) -> SlotNeed
+def slot_need[M](g: KvDecoder.Core[M], limits: Serving.Limits, backend: Tensor.Backend) -> SlotNeed
   slots = Serving.batch_width(g, limits)
   room = [limits.slot_room, 0].max.unwrap!
-  SlotNeed(slots: slots, room: room, bytes: Generate.slot_bytes(g, slots, room), parts: parts_of(backend))
+  SlotNeed(slots: slots, room: room, bytes: GenerateSlots.slot_bytes(g, slots, room), parts: parts_of(backend))
 end
 
 ## The devices a cache on `backend` is split over: those of a group of XLA devices, else 1.

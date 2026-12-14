@@ -12,7 +12,7 @@ BOUND_GROUPED = 30_000
 
 ## Runs `warm` on a replica of the chat model on XLA, which must leave the buffers it began with and hold at most
 ## `bound` bytes above them at its peak: the warm-up holds one slot cache at a time.
-def warmed_within(bound: Int, warm: Fn[WarmupCoord.Opened, Result[Void]]) -> Result[Void]
+def warmed_within(bound: Int, warm: Fn[WarmupCoord.Opened[Qwen3.Qwen3], Result[Void]]) -> Result[Void]
   device = Tensor.xla_device()
   return ok() if !try Replicas.xla_present(device)
   Replicas.with_chat do |dir|
