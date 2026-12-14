@@ -22,10 +22,10 @@ The model files share `src/forward.agc`: `run` and `logits` of Qwen3, Llama, Gra
 own forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: the model files (`generate.agc`,
 `generate/granite_moe.agc`, `generate/lfm3.agc`, `generate/qwen35.agc`, `src/generate/llama.agc`) give it a `Stepper`
 (the sizes of the model, its token table, `traced` and the `stepped` graph of one step) and keep their `stepped` and
-`layer`. The `Generator` of every model but Qwen3 is the `KvDecoder.Core` of its model (`type Generator =
+`layer`. The `Generator` of every model is the `KvDecoder.Core` of its model (`type Generator =
 KvDecoder.Core[Model]`), and the files re-export `step`, `step_logits`, `step_top`, `generate` and the rest
-from `KvDecoder` (only Llama's has `step_picks` and `rollback`); Qwen3's `Generator` stays its own struct in
-`generate.agc`, the facade of what is below. The cache of one sequence (`Cache`), the rules over it
+from `KvDecoder` (only Llama's has `step_picks` and `rollback`); `generate.agc`, the one of Qwen3, is also the
+facade of what is below, and `Generate.open` builds its `Stepper` once. The cache of one sequence (`Cache`), the rules over it
 and its growth and rollback are `decode/kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls
 (`attend_cached`) are `decode/kv_attend.agc`; the step over a contiguous cache (`advance`, the compiled or eager graph of one
 step) and the `step*` functions are `decode/kv_step.agc`; the decode lanes are `decode/kv_lane.agc`; the paged pool and its steps are
@@ -36,11 +36,11 @@ The batched forwards of Qwen3 (`batched`, `batch_head`, `batch_in_place`, `paged
 `generate/slot_lane.agc` call.
 The slot cache on XLA (`Slots`, `open_slots`, `fill_slot`, `step_slots`, `slot_cache`, `close_slots`) and
 `prefill_slots` are `generate/slots.agc`, and the slot lane (`slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`,
-`slot_lane_close`) is `generate/slot_lane.agc`; `generate.agc` re-exports or wraps them with `core`.
+`slot_lane_close`) is `generate/slot_lane.agc`; `generate.agc` re-exports or wraps them.
 The batch step and the paged batch step (`step_batch`, `step_pair`, `step_batch_paged`, `batch_width`, `pairable`) are
-`generate/batch.agc`, which `generate.agc` re-exports or wraps with `core`.
+`generate/batch.agc`, which `generate.agc` re-exports or wraps.
 The warm-up (`precompile_*`, `shape_plans?`, `fed_spec`, `kv_specs`, `headed`, `splits_of`) is `generate/warm.agc`, likewise. What is left in
-`generate.agc` is the `Generator` of Qwen3 and its `open`, `close` and `core`, one-line wrappers of `KvDecoder` (`step`,
+`generate.agc` is the `Generator` of Qwen3 and its `open`, `close` and `core` (the identity), one-line wrappers of `KvDecoder` (`step`,
 `step_logits`, `step_top`, `step_sampled`, `lane_*`, `step_paged*`, `rollback`, `generate`, `generate_speculative`,
 `generate_drafted`) and of the modules above, and `stepper`, `stepped` and `layer`, the graph of one step.
 `Request.half` tells `stepped` the dtype a traced step keeps its cache in (`KvDecoder.cache_dtype`): `F16` on ggml,

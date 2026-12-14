@@ -154,7 +154,7 @@ def warm_grouped(
   g = o.generator
   device = "#{o.backend}"
   start = Generate.compiles(g)
-  rooms = warm_rooms(warm, g.model.config.max_position_embeddings)
+  rooms = warm_rooms(warm, g.stepper.limit)
   widths = Serving.widths(g, limits)
   if i % 2 == 1
     rooms = rooms.reverse
@@ -221,10 +221,10 @@ end
 ## widths, each room with its growth and its rollback. A policy that never drafts warms none.
 def warm_draft(o: Opened, d: WarmDraft, limits: Serving.Limits, warm: Int, at_once: Int) -> Result[Void]
   return ok() if !drafts?(d.policy)
-  rooms = warm_rooms(warm, o.model.config.max_position_embeddings)
+  rooms = warm_rooms(warm, o.generator.stepper.limit)
   jobs = drafted_jobs(rooms, verify_widths(d.policy)) + read_jobs(o.generator, limits, rooms)
   try warm_jobs(o, "#{o.backend}", jobs, at_once)
-  drafts = warm_rooms(warm, d.opened.model.config.max_position_embeddings)
+  drafts = warm_rooms(warm, d.opened.generator.stepper.limit)
   prompts = ([1] + drafts).map { |n| WarmJob.Prefill(n) }
   warm_jobs(d.opened, "#{d.opened.backend} draft", prompts + drafted_jobs(drafts, draft_widths(d.policy)), at_once)
 end
@@ -254,7 +254,7 @@ def precompiled(o: Opened, device: String, jobs: List[WarmJob], at_once: Int) ->
   now = Serving.clock(o.pace)
   began = now.call()
   done = Task.map(jobs, at_once, MEET_MS) do |job|
-    g = try Generate.open(o.model, o.generator.usable, o.generator.kv)
+    g = try Generate.open(o.model, o.generator.usable, o.generator.stepper.kv)
     ran = precompile_job(g, job)
     Generate.close(g)
     ran
@@ -280,7 +280,7 @@ def precompile_job(g: Generate.Generator, job: WarmJob) -> Result[Void]
     WarmJob.SlotPrefill(count, tokens, slots, room) -> Generate.precompile_slot_prefill(g, count, tokens, slots, room)
     WarmJob.SlotDecode(width, slots, room) ->
       # the 1-token prompts of the slots have the cache of the smallest room (`slot_decoded`)
-      smallest = [8, g.model.config.max_position_embeddings].min.unwrap!
+      smallest = [8, g.stepper.limit].min.unwrap!
       Generate.precompile_slot_decode(g, width, slots, [room, smallest].max.unwrap!)
     WarmJob.Verify(width, room) ->
       try Generate.precompile_prompt(g, room - width)

@@ -135,7 +135,7 @@ def boot(cfg: Startup) -> Result[Booted]
   # over a slot cache the slots hold the room of the `warm` tokens from the start, so that they never grow (ml#557)
   run_limits = cfg.limits
   if meeting.some?
-    run_limits = cfg.limits.with(slot_room: warm_rooms(cfg.warm, opened[0].model.config.max_position_embeddings).last)
+    run_limits = cfg.limits.with(slot_room: warm_rooms(cfg.warm, opened[0].generator.stepper.limit).last)
   end
 
   # the warm-up holds one slot cache at a time: it must fit the device (ml#558)
@@ -249,7 +249,7 @@ def boot(cfg: Startup) -> Result[Booted]
     end
 
     if cfg.warm > 0 and Generate.buckets?(opened[0].generator)
-      warmed_tokens = warm_rooms(cfg.warm, opened[0].model.config.max_position_embeddings).last
+      warmed_tokens = warm_rooms(cfg.warm, opened[0].generator.stepper.limit).last
     end
   end
 
