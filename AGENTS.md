@@ -30,7 +30,7 @@
 
 - One concern per module, with a header that names what it holds; one home per rule. A package that has a `DESIGN.md` keeps it current when modules move or split.
 - Mark `private` every name no other module, test included, uses. A split keeps the public surface: the old module re-exports (`export Mod.name`) only what was public before.
-- Generation: `generate.agc` is the `Generator` facade of Qwen3. The slot, lane, batch and warm-up code under `generate/` takes a `KvDecoder.Core[Qwen3.Qwen3]`; `generate.agc` re-exports their types and wraps the functions that take a `Generator`, passing `core(g)` (or `g.plans`).
+- Generation: `generate.agc` is the `Generator` facade of Qwen3. The slot, lane, batch and warm-up code under `generate/` takes a `KvDecoder.Core[Qwen3.Qwen3]`; `type Generator = KvDecoder.Core[Qwen3.Qwen3]`, built once by `Generate.open` with its `Stepper`; `generate.agc` re-exports their types and wraps the functions that take a `Generator`, passing `g` (or `g.plans`).
 - Scheduler tests never depend on time or speed. `Serving.Pace` (clock, `before_round` gate, `enqueued` signal) is the seam; tests drive it with the `Gate` and fake clock in `test/clock_support.agc` and wait only on events (a held round, an enqueued command, published stats).
 
 ## Repository layout

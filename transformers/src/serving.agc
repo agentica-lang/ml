@@ -145,7 +145,9 @@ def start(
   if limits.kv_blocks > 0
     # A pool is stepped in batches (`step_paged` alone for one row): the rounds without batches keep caches.
     if not Generate.pairs(g)
-      return error("serving: kv_blocks needs a model and a backend that batch, not #{g.model.device} with this model")
+      return error(
+        "serving: kv_blocks needs a model and a backend that batch, not #{g.stepper.backend} with this model",
+      )
     end
 
     # After a `prepare`, which may open a pool of its own for its warm-up, the task opens it.
@@ -384,7 +386,7 @@ def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
       _ -> ""
     end
 
-    return error("serving: max_batch is #{limits.max_batch}, at most #{most} on #{g.model.device}#{why}")
+    return error("serving: max_batch is #{limits.max_batch}, at most #{most} on #{g.stepper.backend}#{why}")
   end
 
   if batch_width(g, limits) > Generate.MAX_HOST_BATCH and !slotted?(g, limits)
@@ -404,8 +406,8 @@ def check_draft(g: Generate.Generator, limits: Limits, draft: Optional[Draft]) -
   d = draft.unwrap!
   try SpecPolicy.check(d.policy)
   return error("serving: a draft model keeps a cache per sequence, not kv_blocks") if limits.kv_blocks > 0
-  target = Generate.core(g).stepper
-  drafter = Generate.core(d.generator).stepper
+  target = g.stepper
+  drafter = d.generator.stepper
   if KvDecoder.grouped?(drafter.backend)
     return error("serving: a draft model runs over one device, not a group of them")
   end

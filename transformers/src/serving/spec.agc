@@ -110,9 +110,7 @@ def room_of(d: Draft, r: Live) -> Int
 end
 
 ## Whether the draft model `d` holds every position `r` may reach.
-def holds?(d: Draft, r: Live) -> Bool
-  r.want.prompt.size + r.want.max_new - 1 <= d.generator.model.config.max_position_embeddings
-end
+def holds?(d: Draft, r: Live) -> Bool = r.want.prompt.size + r.want.max_new - 1 <= d.generator.stepper.limit
 
 ## `st` where every sequence stopped drafting: its draft cache is finished (the next draft catches up in one step), its
 ## policy's state is kept, and in a slotted run its cache goes into a free slot (`Generate.fill_slot`), as a prompt's
@@ -265,14 +263,7 @@ def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: ServingSta
 
   before = counted_before(a)
   t0 = a.now.call()
-  stepped = Speculative.drafting_step(
-    Generate.core(a.g),
-    Generate.core(d.generator),
-    run,
-    r.want.stop,
-    d.policy,
-    r.want.max_new,
-  )
+  stepped = Speculative.drafting_step(a.g, d.generator, run, r.want.stop, d.policy, r.want.max_new)
 
   if not stepped.ok?
     return Settled(

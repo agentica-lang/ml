@@ -268,7 +268,7 @@ def noted(a: Args, took: Int, made: Fn[ServingStats.StepNote], before: Stepping.
   end
 
   if a.limits.debug
-    puts(ServingStats.step_line(number, "#{a.g.model.device}", made.call(), before, Generate.counters(a.g)))
+    puts(ServingStats.step_line(number, "#{a.g.stepper.backend}", made.call(), before, Generate.counters(a.g)))
     IO.flush()
   end
 end

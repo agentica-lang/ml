@@ -2033,22 +2033,14 @@ def test_a_generator_obeys_the_switches_it_holds() -> Result[Void]
   end
 end
 
-## With none of the variables set, `KvDecoder.switches()` has the defaults, and `kv_f32` turns off the `BF16` cache of a
-## model of half weights in the stepper that `core` makes (ml#491).
+## With none of the variables set, `KvDecoder.switches()` has the defaults, and `AGENTICA_ML_KV_F32=1` turns off the
+## `BF16` cache of a model of half weights in the stepper that `Generate.open` builds (ml#491).
 def test_the_switches_default_and_kv_f32_sets_the_cache_dtype() -> Result[Void]
   try Test.eq(KvDecoder.switches(), KvDecoder.Switches())
   with_peer do |dir|
-    for backend in try S.xla_backends()
-      m = try Qwen3.open("#{dir}/half_bf16", backend, Tensor.Dtype.BF16)
-      g = try Generate.open(m)
-      half = g.with(switches: g.switches.with(kv_f32: false))
-      full = g.with(switches: g.switches.with(kv_f32: true))
-      try Test.eq(Generate.core(half).stepper.half_kv, true)
-      try Test.eq(Generate.core(full).stepper.half_kv, false)
-      Generate.close(g)
-      Qwen3.close_model(m)
-    end
-
+    return ok() if (try S.xla_backends()).empty?
+    try Test.eq(try probe_run([dir, "half_kv"], {"AGENTICA_ML_KV_F32": ""}), "half_kv true")
+    try Test.eq(try probe_run([dir, "half_kv"], {"AGENTICA_ML_KV_F32": "1"}), "half_kv false")
     ok()
   end
 end
@@ -2060,10 +2052,14 @@ def probed(dir: String, depth: String, serve: Bool = false) -> Result[String]
     words = [dir, "serve"]
   end
 
+  probe_run(words, {"AGENTICA_ML_LANE_DEPTH": depth})
+end
+
+def probe_run(words: List[String], env: Map[String, String]) -> Result[String]
   p = try Process.spawn_captured(
     "agentica",
     ["--max-steps", "200000000", "test/lane_depth_probe.agc"] + words,
-    Process.Options(timeout_ms: 300_000, env: {"AGENTICA_ML_LANE_DEPTH": depth}),
+    Process.Options(timeout_ms: 300_000, env: env),
   )
 
   out = try Process.output(p, 300_000)
