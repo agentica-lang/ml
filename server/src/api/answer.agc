@@ -1,7 +1,8 @@
 ## What an answer is, apart from the route that asks for it and the stream that carries it: the constants the readers of
 ## an answer share (`PIECE_WAIT_MS`, `REPLACEMENT`, `STALLED`), its name (`Ident`, `Turn`, `Wire`), the events of a whole
 ## answer read into text, ids and a reason (`collect`, `Collected`, `Collection`, `failure_status`), the JSON body of a
-## whole answer in each wire (`whole_completion`, `whole_response`, `whole_message`), and the response and the turn the
+## whole answer in each wire (`whole_completion`, `whole_response`, `whole_message`, each with the reasoning of the
+## reply apart from its answer: `Reasoning`), and the response and the turn the
 ## store keeps (`response`, `completed_response`, `kept`, `stored`, `Stored`). The builders (`response`, `item_id`,
 ## `completed_response`) are shared with the stream relay. It names neither the routes nor `Api`, so `api.agc` imports
 ## it and not the other way round.
@@ -9,6 +10,7 @@
 import Anthropic from "anthropic"
 import CompletionStream from "../completion/stream"
 import Inference from "../inference"
+import Reasoning from "../completion/reasoning"
 import ToolCalls from "../completion/tool_calls"
 import Cache from "std/cache"
 
@@ -75,6 +77,8 @@ struct Ident
   wire: Wire = Wire.Chat
   ## Where the reading of tool calls starts when the request offered tools, none when it did not.
   walk: Optional[ToolCalls.Walk] = none
+  ## Where the reply starts, in or out of a block of reasoning.
+  think: Reasoning.Think = Reasoning.Think.Never
 end
 
 # What a whole answer holds: the text (cut before the first stop string), its ids, and why it ended.
@@ -160,8 +164,15 @@ def response_status(reason: String) -> String
   "completed"
 end
 
-# The response object of an answer that ended: its only message with the whole text, and the usage.
-def completed_response(ident: Ident, text: String, completion_tokens: Int, status: String) -> JSON.Value
+# The response object of an answer that ended: its `reasoning` item when it has reasoning, its message with the whole
+# text, and the usage.
+def completed_response(
+  ident: Ident,
+  text: String,
+  reasoning: String,
+  completion_tokens: Int,
+  status: String,
+) -> JSON.Value
   usage = {
     "input_tokens": JSON.from(ident.prompt_tokens),
     "output_tokens": JSON.from(completion_tokens),
@@ -176,7 +187,19 @@ def completed_response(ident: Ident, text: String, completion_tokens: Int, statu
     "content": JSON.from([{"type": JSON.from("output_text"), "text": JSON.from(text), "annotations": JSON.array([])}]),
   }
 
-  response(ident, status, [JSON.object(message)], some(JSON.object(usage)))
+  output = [JSON.object(message)]
+  if not reasoning.empty?
+    thought = {
+      "type": JSON.from("reasoning"),
+      "id": JSON.from(reasoning_id(ident)),
+      "summary": JSON.array([]),
+      "content": JSON.from([{"type": JSON.from("reasoning_text"), "text": JSON.from(reasoning)}]),
+    }
+
+    output = [JSON.object(thought)] + output
+  end
+
+  response(ident, status, output, some(JSON.object(usage)))
 end
 
 # The response object of the events: its id, its status, its output and, at the end, its usage.
@@ -215,14 +238,19 @@ end
 
 def item_id(ident: Ident) -> String = "msg_#{ident.id.slice(5, ident.id.length - 5)}"
 
+# The id of the `reasoning` item of a response.
+def reasoning_id(ident: Ident) -> String = "rs_#{ident.id.slice(5, ident.id.length - 5)}"
+
 # The `response` of a whole Responses answer.
 def whole_response(ident: Ident, done: Collected) -> JSON.Value
-  completed_response(ident, done.text, done.generated.size, response_status(done.reason))
+  split = Reasoning.split(done.text, ident.think, true)
+  completed_response(ident, split.answer, split.reasoning, done.generated.size, response_status(done.reason))
 end
 
-# The `chat.completion` of a whole chat answer: its text and calls, why it ended, and the usage.
+# The `chat.completion` of a whole chat answer: its reasoning, its text and calls, why it ended, and the usage.
 def whole_completion(ident: Ident, done: Collected) -> JSON.Value
-  found = reading(ident, done)
+  split = Reasoning.split(done.text, ident.think, true)
+  found = reading(ident, split.answer)
   text = ""
   calls: List[CallOut] = []
   for part in found
@@ -241,6 +269,10 @@ def whole_completion(ident: Ident, done: Collected) -> JSON.Value
   end
 
   message = Message(role: "assistant", content: JSON.Field.Value(text))
+  if not split.reasoning.empty?
+    message = message.with(reasoning_content: JSON.Field.Value(split.reasoning))
+  end
+
   finish = done.reason
   if not calls.empty?
     message = message.with(tool_calls: JSON.Field.Value(calls))
@@ -271,10 +303,12 @@ end
 
 # The `message` of a whole Anthropic answer.
 def whole_message(ident: Ident, done: Collected) -> JSON.Value
+  split = Reasoning.split(done.text, ident.think, true)
   Anthropic.message(
     ident.id,
     ident.model,
-    reading(ident, done),
+    split.reasoning,
+    reading(ident, split.answer),
     done.reason,
     done.matched,
     ident.prompt_tokens,
@@ -324,6 +358,7 @@ private
 struct Message
   role: String
   content: JSON.Field[String]
+  reasoning_content: JSON.Field[String] = JSON.Field.Absent
   tool_calls: JSON.Field[List[CallOut]] = JSON.Field.Absent
 end
 
@@ -342,9 +377,12 @@ struct Completed
   usage: Usage
 end
 
-# The parts of a whole answer: its text, or, when the request offered tools, what `ToolCalls` reads in it.
-def reading(ident: Ident, done: Collected) -> List[ToolCalls.Part]
-  return ToolCalls.parts(done.text) if ident.walk.some?
-  return [] if done.text.empty?
-  [ToolCalls.Part.Text(done.text)]
+# The parts of the whole answer `text`: the text, or, when the request offered tools, what `ToolCalls` reads in it.
+def reading(ident: Ident, text: String) -> List[ToolCalls.Part]
+  case ident.walk
+    some(walk) -> ToolCalls.advance(walk, text, true).parts
+    none ->
+      return [] if text.empty?
+      [ToolCalls.Part.Text(text)]
+  end
 end

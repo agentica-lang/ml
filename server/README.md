@@ -39,13 +39,14 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `src/api/metrics.agc` — what `/metrics` reports: the status of every replica made into one (the counts added, the slowest
   replica's step percentile, the draft rates made again from the sums); `src/api/auth.agc` — the check of the API key
   (`Authorization: Bearer` or `x-api-key`) in constant time, and the 401 in each wire's shape.
-- `src/completion.agc`, `src/completion/stream.agc`, `src/api/chat_request.agc` and `src/completion/tool_calls.agc` — the pure policy
-  of the routes with no HTTP: the budget and admission, the incremental decoding of a stream with its stop strings, the
-  turns of a chat request, and the `<tool_call>` blocks of a reply read as calls.
+- `src/completion.agc`, `src/completion/stream.agc`, `src/api/chat_request.agc`, `src/completion/tool_calls.agc` and
+  `src/completion/reasoning.agc` — the pure policy of the routes with no HTTP: the budget and admission, the incremental
+  decoding of a stream with its stop strings, the turns of a chat request, the `<tool_call>` blocks of a reply read as
+  calls in the format of the family, and the `<think>` block of a reply split from its answer.
 - `src/inference.agc` — the narrow outbound inference boundary the routes run through (turns, events, the reply
   handle and the strategy), and `src/inference/qwen3.agc` — that boundary over the chat template, the byte-level
-  BPE tokenizer and the transformers scheduler replicas, and `src/inference/family.agc`, the chat template, stop words
-  and turn end of each model family, chosen by `family_of`.
+  BPE tokenizer and the transformers scheduler replicas, and `src/inference/family.agc`, the chat template, stop words,
+  turn end, reasoning and tool-call format of each model family, chosen by `family_of`.
 - `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc`, `test/replicas_test.agc` and
   `test/warm_parallel_test.agc` — the tests,
   against the fixture `test/chat_peer.py` writes.
@@ -127,10 +128,15 @@ shared weights do (`Placement.residency`, the floor of `AGENTICA_ML_MEMORY_FLOOR
 no batched forward, so its sequences step one at a time over a KV cache of their own: `--max-batch` is 1 when it is
 absent (the default of any other family is 2) and a larger value, `--kv-blocks` and `--draft-model` are refused before
 the model loads, naming the family. `--max-active` above 1 steps the sequences in turn. The chat template is `qwen4_moe`
-(thinking at the high effort, `<|im_end|>` and `<|endoftext|>` end an answer). A request with `tools` is a 400, as the
-template renders none. A Qwen4 folder of safetensors is refused: only the GGUF file is served. `previous_response_id`
+(thinking at the high effort, `<|im_end|>` and `<|endoftext|>` end an answer). The template opens the reply's `<think>`
+block in the prompt, so the reply is reasoning up to `</think>`; `<think>`, `</think>`, `<tool_call>` and `</tool_call>`
+are control tokens of the GGUF tokenizer, which the server decodes as their text so that the reasoning and the calls
+are read apart (see Reasoning below). Tools go to the prompt through the template (a `# Tools` section in the system
+turn), and the reply's calls are `<tool_call>` blocks of `<function=NAME>` and `<parameter=KEY>` elements, read into
+the same wire shapes as Qwen3's JSON calls. A Qwen4 folder of safetensors is refused: only the GGUF file is served. `previous_response_id`
 works through the family's turn end as for Qwen3 but is not tested for Qwen4. Tested on ggml CPU with the tiny fixture
-(`test/qwen4_test.agc`); the 35B model has not run through the server in these tests.
+(`test/qwen4_test.agc`), and the reasoning and the calls with a scripted scheduler (`test/reasoning_routes_test.agc`);
+the 35B model has not run through the server in these tests.
 
 `--draft-model DIR` (off by default, ml#603) opens a small model of the same token ids (Qwen3-0.6B for Qwen3-8B)
 beside each replica, on its device, with a KV cache of its own per sequence. While at most `--draft-max-streams`
@@ -388,7 +394,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 - A message whose content holds the text of an added token of the tokenizer (`<|im_start|>`, `<|im_end|>`, ...) is a
   400 in both routes, so the special ids of a prompt come only from the template.
 - `POST /v1/responses` reads `input` (a text, or a list of turns with a `role` of `system`, `user` or `assistant` and
-  a `content` that is a text or a list of `input_text` and `output_text` parts), `model` (when given, the served
+  a `content` that is a text or a list of `input_text` and `output_text` parts, and `reasoning` items, dropped),
+  `model` (when given, the served
   name), `max_output_tokens` (as `max_tokens`), `stream`, `store` (true when absent) and `previous_response_id`.
   Any other part type or role is a 400, and so is each field the server cannot honour: `tools`, `tool_choice`,
   `parallel_tool_calls`, `n`, `text`, `reasoning`, `truncation`, `metadata`, `top_logprobs`, `instructions` and
@@ -416,7 +423,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   it streams `message_start`, `content_block_start`, one `content_block_delta` per piece, `content_block_stop`,
   `message_delta` (the stop reason and the output tokens) and `message_stop`; there are no `ping` events, and a
   failure after the head is an `error` event. `thinking`, `mcp_servers`, `output_config`, `tool_choice` `any` or
-  `tool`, images, documents, every block that is not text or a tool block, a `system` role inside `messages` and a
+  `tool`, images, documents, every block that is not text, a tool block or a thinking block of an assistant turn, a `system` role inside `messages` and a
   final assistant turn (prefill) are 400s that name them.
   `POST /v1/messages/count_tokens` reads the same body (no `max_tokens`, draw,
   stops or `stream`) and answers `{"input_tokens": N}`: the prompt that the same template makes, with the header of
@@ -437,7 +444,9 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   template of the model (`Chat.apply`, Qwen's `<tools>` block), never through a template of this server. In an assistant
   turn the text blocks are joined and the calls come after them, as the template writes them; a `tool_use` block in a
   user turn, or a `tool_result` in an assistant turn, is a 400 that says so. A reply that holds `<tool_call>{"name":
-  ..., "arguments": {...}}</tool_call>` blocks comes back as `tool_calls` with `finish_reason` `tool_calls` (chat) or as
+  ..., "arguments": {...}}</tool_call>` blocks (Qwen3), or `<tool_call>` blocks of a `<function=NAME>` element with a
+  `<parameter=KEY>` element per argument (Qwen4: a value is a text when the tool's schema types the parameter as
+  `string`, else the JSON it holds, else a text) comes back as `tool_calls` with `finish_reason` `tool_calls` (chat) or as
   `tool_use` blocks with `stop_reason` `tool_use` (Anthropic); the text before a call stays content, and whitespace
   between text and calls is dropped. There is no guarantee: the model may not call, or may write a call that does not
   parse, and nothing in the sampler holds it to the schema of a tool. What is not a call stays text: a block whose JSON
@@ -454,8 +463,25 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   limit of the prompt, which a large set of tools can pass (a 400 that names the limit); there is no separate bound for
   them. `/v1/responses` still refuses `tools`. The wire shapes follow the public OpenAI and Anthropic references; the
   ids of the calls (`call_...`, `toolu_...`) are made here. The text of a control token (one marked special, or written
-  `<|...|>`) is refused in every message of every route; the tags `<tool_call>`, `<tool_response>` and `<think>` are not
-  control tokens, so on `/v1/responses` too a client may write them in its own text, which changes only its own prompt.
+  `<|...|>`) is refused in every message of every route; Qwen3's tags `<tool_call>`, `<tool_response>` and `<think>` are
+  not control tokens, so on `/v1/responses` too a client may write them in its own text, which changes only its own
+  prompt (Qwen4's GGUF marks them control tokens, so there they are refused, except `<think>`, `</think>`, `<tool_call>`
+  and `</tool_call>` in an assistant turn, which may send back a reply that holds a block that is not a call).
+- Reasoning (ml#751): for Qwen3 and Qwen4, the `<think>` block of a reply is its reasoning, kept out of the answer: the
+  text up to `</think>` when the template opened the block in the prompt (Qwen4), or a block that the reply opens at
+  its start (Qwen3; a reply that does not open one is all answer). The reasoning is trimmed, and so is the start of the
+  answer after it; a block that the budget cut is all reasoning. The chat route returns it as `message.reasoning_content`
+  (`delta.reasoning_content` chunks when streaming), the Anthropic route as a `thinking` block before the others (with
+  an empty `signature`; `thinking_delta` when streaming), and `/v1/responses` as a `reasoning` item before the message
+  (`content` of `reasoning_text`, and `response.reasoning_text.delta` events, the message's text deltas then at
+  `output_index` 1). A reply without reasoning has none of them. Tool calls are read in the answer only. A stream holds
+  back what may still become a marker, as it does a stop string. The chat route's `chat_template_kwargs.enable_thinking`
+  (true or false, as vLLM reads it; a family that does not reason ignores false and refuses true) is passed to the template, which closes
+  the block in the prompt when false; the Anthropic `thinking` field and the Responses `reasoning` field stay 400s, so
+  those routes always reason on Qwen4 (at the template's high effort). Stop strings match the whole decoded reply,
+  reasoning included (as vLLM's do): a stop that occurs in the reasoning ends the answer there, often with no content. The reasoning that a client sends back
+  (`thinking` and `redacted_thinking` blocks of an assistant turn, `reasoning` items of a Responses `input`) is dropped,
+  as the templates drop the reasoning of past turns.
 - Auth is the key of `--api-key-env`, or none (see above). The scope of a response is not authentication either: it
   only keeps clients with different `Authorization` headers apart. Every client without the header shares the empty
   scope. An entry too big for the store (over half of it) is not stored, so continuing it is a 404, and any client

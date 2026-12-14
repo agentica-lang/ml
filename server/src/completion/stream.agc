@@ -217,5 +217,25 @@ def stop_prefix(text: String, stops: List[String]) -> Int
   most
 end
 
+## How many leading characters of `text` are whitespace.
+def leading_blank(text: String) -> Int
+  n = 0
+  while n < text.length and text.slice(n, 1).strip.empty?
+    n += 1
+  end
+
+  n
+end
+
+## How many trailing characters of `text` are whitespace.
+def trailing_blank(text: String) -> Int
+  n = 0
+  while n < text.length and text.slice(text.length - 1 - n, 1).strip.empty?
+    n += 1
+  end
+
+  n
+end
+
 ## `stream` after `owed` went out: the sent text advances, the ids stand. The only way the sent text grows.
 def advanced(stream: Stream, owed: Owed) -> Stream = stream.with(sent: owed.sent)

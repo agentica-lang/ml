@@ -1,6 +1,6 @@
 ## The chat template of the Qwen2.5, Qwen3, Qwen3.5 and Qwen4 MoE instruct models and of LFM3 (ChatML), as text:
-## what Hugging Face's `apply_chat_template` makes of the same messages (`test/chat_golden.py`; with tools for Qwen3
-## and LFM3 only). The text goes through the tokenizer, which knows `<|im_start|>` and `<|im_end|>`.
+## what Hugging Face's `apply_chat_template` makes of the same messages (`test/chat_golden.py`; with tools for Qwen3,
+## Qwen4 MoE and LFM3 only). The text goes through the tokenizer, which knows `<|im_start|>` and `<|im_end|>`.
 
 import Unicode from "tokenizer/unicode"
 import Pyjson from "chat/pyjson"
@@ -15,13 +15,14 @@ IMAGE = "<|vision_start|><|image_pad|><|vision_end|>"
 ## tokenizer makes one id of it (`<image>`), and `SmolVlmPrompt.expand` gives the tokens of the image's tiles.
 SMOLVLM_IMAGE = "<image>"
 
-## One turn: `role` is `system`, `user` or `assistant` (and `tool` for Qwen3 and LFM3; LFM3 also reads the `thinking`).
+## One turn: `role` is `system`, `user` or `assistant` (and `tool` for Qwen3, Qwen4 MoE and LFM3; LFM3 also reads the
+## `thinking`).
 struct Message
   role: String
   content: String
   ## The reasoning of an assistant message, as the template's `thinking` (LFM3).
   thinking: Optional[String] = none
-  ## The calls of an assistant message (Qwen3 and LFM3).
+  ## The calls of an assistant message (Qwen3, Qwen4 MoE and LFM3).
   tool_calls: List[ToolCall] = []
   ## The id of the call a `tool` message answers: consecutive answers with one id are one `<tool_response>` (LFM3;
   ## Qwen3 does not read it).
@@ -77,8 +78,14 @@ end
 ## every `assistant` message with `strip` and writes `<think></think>` before its content, and ends with
 ## `<|im_start|>assistant\n<think>` (or `<think></think>` when effort is `"off"`) when `add_generation_prompt` is
 ## true. Assistant `content` containing `<think>` or `</think>` is refused (reasoning history must be removed by the
-## caller). Tokenizing the rendered string matches `tokenizer-compat`, and its token ids can differ from the official
-## Qwen4 encoder (`allow_special=false`) when message content contains special-token text.
+## caller). With `tools` the system turn goes on with a `# Tools` section (each tool as `tojson` writes it, wrapped in
+## `{"type": "function", "function": ...}` unless it is so already) and how to call; the calls of an assistant message
+## follow its trimmed content as `<tool_call>\n<function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n</function>\n
+## </tool_call>` blocks (a text value as it is, any other as `tojson`), and a `tool` message is a turn of the role `tool`
+## whose content ends with a line break. The answers keep their order: the template only reorders them by the ids of
+## the calls, which a `ToolCall` has none of. Tokenizing the rendered string matches `tokenizer-compat`, and its token
+## ids can differ from the official Qwen4 encoder (`allow_special=false`) when message content contains special-token
+## text.
 ##
 ## `lfm3` (`LiquidAI/LFM3-1.7B`) starts with `<|startoftext|>`, takes `tools` (each a function as the template reads it:
 ## `{"name": ..., "description": ..., "parameters": ...}`, or that under a `function` key) into the system turn, writes
@@ -100,9 +107,10 @@ end
 ##
 ## Formats plain text matching Hugging Face `apply_chat_template` without stripping control tokens from `content`.
 ##
-## Errors: no messages, a role other than the three, a `tool` role (except for `qwen3` and `lfm3`), `enable_thinking:
-## some(false)` for `qwen2`, `idefics3` and `llama`, `reasoning_effort` for a template other than `qwen4_moe` or with
-## an unknown or conflicting value, tools, calls or a `tool_call_id` for a template other than `qwen3`'s and `lfm3`'s,
+## Errors: no messages, a role other than the three, a `tool` role (except for `qwen3`, `qwen4_moe` and `lfm3`),
+## `enable_thinking: some(false)` for `qwen2`, `idefics3` and `llama`, `reasoning_effort` for a template other than
+## `qwen4_moe` or with an unknown or conflicting value, tools, calls or a `tool_call_id` for a template other than
+## `qwen3`'s, `qwen4_moe`'s and `lfm3`'s,
 ## and `preserve_thinking` or reasoning for a template other than `lfm3`'s.
 def apply(
   model_type: String,
@@ -133,10 +141,11 @@ def apply(
     return lfm3(messages, tools, add_generation_prompt, enable_thinking.unwrap_or(true), preserve_thinking)
   end
 
-  tooled = model_type == "qwen3"
+  tooled = model_type == "qwen3" or model_type == "qwen4_moe"
   if (not tools.empty? and not tooled) or preserve_thinking or messages.any? { |m| lfm3_only?(m, tooled) }
     return error(
-      "tools, tool calls, reasoning fields and preserve_thinking are options of lfm3 (tools and calls also of qwen3)",
+      "tools, tool calls, reasoning fields and preserve_thinking are options of lfm3 " +
+      "(tools and calls also of qwen3 and qwen4_moe)",
     )
   end
 
@@ -155,7 +164,10 @@ def apply(
   end
 
   return qwen35(messages, add_generation_prompt, thinking) if model_type == "qwen3_5"
-  return qwen4_moe(messages, add_generation_prompt, enable_thinking, reasoning_effort) if model_type == "qwen4_moe"
+  if model_type == "qwen4_moe"
+    return qwen4_moe(messages, tools, add_generation_prompt, enable_thinking, reasoning_effort)
+  end
+
   return idefics3(messages, add_generation_prompt) if model_type == "idefics3"
   return llama(messages, add_generation_prompt) if model_type == "llama"
 
@@ -213,6 +225,16 @@ TOOLS_TAIL = (
   "\n</tools>\n\nFor each function call, return a json object with function name and arguments within " +
   "<tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n" +
   "</tool_call>"
+)
+
+QWEN4_TOOLS_HEAD = (
+  "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with " +
+  "function signatures within <tools></tools> XML tags:\n<tools>\n"
+)
+
+QWEN4_TOOLS_TAIL = (
+  "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n" +
+  "<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>"
 )
 
 def lfm3_only?(m: Message, tooled: Bool) -> Bool
@@ -341,12 +363,18 @@ end
 
 def qwen4_moe(
   messages: List[Message],
+  tools: List[Map[String, JSON.Value]],
   add_generation_prompt: Bool,
   enable_thinking: Optional[Bool],
   reasoning_effort: Optional[String],
 ) -> Result[String]
   effort = try qwen4_effort(enable_thinking, reasoning_effort)
-  text = turn("system", "Reasoning effort is set to #{effort}.")
+  system = "Reasoning effort is set to #{effort}."
+  if not tools.empty?
+    system = system + "\n\n" + qwen4_tools(tools)
+  end
+
+  text = turn("system", system)
   for m in messages
     if m.role == "assistant"
       if m.content.include?("<think>") or m.content.include?("</think>")
@@ -355,7 +383,9 @@ def qwen4_moe(
         )
       end
 
-      text = text + "<|im_start|>assistant\n<think></think>#{strip(m.content)}<|im_end|>\n"
+      text = text + "<|im_start|>assistant\n<think></think>#{strip(m.content)}#{qwen4_calls(m.tool_calls)}<|im_end|>\n"
+    elsif m.role == "tool"
+      text = text + "<|im_start|>tool\n#{m.content}\n<|im_end|>\n"
     else
       text = text + turn(m.role, m.content)
     end
@@ -369,6 +399,45 @@ def qwen4_moe(
   end
 
   ok(text)
+end
+
+# The `# Tools` section of the system turn of qwen4_moe: each tool as a function, then how to call one.
+def qwen4_tools(tools: List[Map[String, JSON.Value]]) -> String
+  lines = tools.map { |t| Pyjson.dumps(JSON.object(qwen4_function(t))) + "\n" }.join("")
+  QWEN4_TOOLS_HEAD + lines + QWEN4_TOOLS_TAIL
+end
+
+# A tool as qwen4_moe writes it: as it is when it is `{"type": "function", "function": ...}`, else its
+# function wrapped.
+def qwen4_function(tool: Map[String, JSON.Value]) -> Map[String, JSON.Value]
+  function = tool.get("function")
+  case function
+    some(f) ->
+      return tool if tool.get("type") == some(JSON.from("function"))
+      {"type": JSON.from("function"), "function": f}
+    none -> {"type": JSON.from("function"), "function": JSON.object(tool)}
+  end
+end
+
+# The `<tool_call>` blocks of the calls of an assistant message of qwen4_moe, with nothing between them.
+def qwen4_calls(calls: List[ToolCall]) -> String
+  blocks = calls.map do |call|
+    parameters = call.arguments.keys.map do |key|
+      "<parameter=#{key}>\n#{qwen4_value(call.arguments[key])}\n</parameter>\n"
+    end
+
+    "<tool_call>\n<function=#{call.name}>\n#{parameters.join("")}</function>\n</tool_call>"
+  end
+
+  blocks.join("")
+end
+
+# A value of a call as qwen4_moe writes it: a text as it is, any other as `tojson`.
+def qwen4_value(value: JSON.Value) -> String
+  case JSON.node(value)
+    JSON.Node.String(s) -> s
+    _ -> Pyjson.dumps(value)
+  end
 end
 
 def qwen4_effort(enable_thinking: Optional[Bool], reasoning_effort: Optional[String]) -> Result[String]

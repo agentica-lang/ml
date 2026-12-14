@@ -6,8 +6,10 @@ of the server's own code. It posts one body and prints one line of JSON that the
 `PATH` is `/v1/messages`, `/v1/messages/count_tokens` or `/v1/chat/completions`, and each `Name:Value` is a request
 header. The line holds `status`, `content_type`, `www_authenticate` (empty when absent), and then `json` (the parsed
 body) for a JSON answer, or `events` (a list of `{"event": name, "data": parsed}` in the order they arrived, the data of
-chat's `[DONE]` as that text) and `text` (the `text_delta` pieces of Anthropic's stream, or the `content` deltas of
-chat's, joined) for an event stream. A body that is neither is `raw`. Standard library only.
+chat's `[DONE]` as that text), `text` (the `text_delta` pieces of Anthropic's stream, the `content` deltas of chat's,
+or the `response.output_text.delta` ones of a response, joined) and `reasoning` (the same of the reasoning:
+`thinking_delta`, `reasoning_content`, `response.reasoning_text.delta`) for an event stream. A body that is neither is
+`raw`. Standard library only.
 """
 
 import http.client
@@ -31,17 +33,21 @@ def events_of(raw):
     return out
 
 
-def pieces(events):
-    """The text of the stream: `text_delta` of Anthropic's events, the `content` of the deltas of chat's chunks."""
+def pieces(events, kind="text"):
+    """The text of the stream, or its reasoning (`kind`): Anthropic's deltas, chat's chunks, a response's deltas."""
+    delta, field, response = ("text_delta", "content", "output_text") if kind == "text" else (
+        "thinking_delta", "reasoning_content", "reasoning_text")
     for e in events:
         data = e["data"]
         if data == "[DONE]":
             continue
-        if e["event"] == "content_block_delta" and data["delta"]["type"] == "text_delta":
-            yield data["delta"]["text"]
+        if e["event"] == "content_block_delta" and data["delta"]["type"] == delta:
+            yield data["delta"][delta.removesuffix("_delta")]
+        elif e["event"] == f"response.{response}.delta":
+            yield data["delta"]
         elif e["event"] is None:
             for choice in data["choices"]:
-                yield choice["delta"].get("content") or ""
+                yield choice["delta"].get(field) or ""
 
 
 def main():
@@ -61,6 +67,7 @@ def main():
         events = events_of(raw)
         out["events"] = events
         out["text"] = "".join(pieces(events))
+        out["reasoning"] = "".join(pieces(events, "reasoning"))
     elif "json" in kind:
         out["json"] = json.loads(raw)
     else:

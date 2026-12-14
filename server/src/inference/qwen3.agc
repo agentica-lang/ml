@@ -6,15 +6,22 @@
 ## the stream's error event, never a retry). Status comes back as JSON snapshots in replica order, for the metrics sum.
 ##
 ## The stop words of a chat answer are the added tokens of the tokenizer that the family names (`Family.profile`).
-## Absent tokens are absent stops.
+## Absent tokens are absent stops. The tags that delimit the reasoning and the tool calls of a reply (`REPLY_TAGS`) are
+## decoded as their text even where the tokenizer marks them special (the Qwen4 GGUF does), so that the routes can read
+## them; every other special token is skipped, as before.
 
 import Family from "family"
 import Inference from "../inference"
+import Reasoning from "../completion/reasoning"
+import ToolCalls from "../completion/tool_calls"
 import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 import Stepping from "pkg/transformers/decode/stepping"
 import Chat from "pkg/transformers/chat"
 import Bpe from "pkg/transformers/tokenizer/bpe"
+
+## The tags of a reply that its decoding keeps as text.
+REPLY_TAGS = [Reasoning.OPEN, Reasoning.CLOSE, ToolCalls.OPEN, ToolCalls.CLOSE]
 
 ## The stop ids of `tok`: the added tokens whose content is a stop word of `family`.
 def stop_ids(tok: Bpe.ByteLevelBpe, family: Family.Family) -> List[Int]
@@ -46,6 +53,7 @@ def from_servers(
   ends = stop.unwrap_or(stop_ids(tok, family))
   not_warmed = Stepping.NOT_WARMED
   placed: ATS[String, Int] = ATS.new()
+  tags = special_tags(tok)
   Inference.Inference(
     model_name: model_name,
     template: decisions.template,
@@ -54,7 +62,9 @@ def from_servers(
     max_max_tokens: max_max_tokens,
     not_warmed: not_warmed,
     turn_end: decisions.turn_end,
-    apply: ->(turns: List[Inference.Turn], tools: List[Inference.Tool]) {
+    thinks: decisions.thinks,
+    calls: decisions.calls,
+    apply: ->(turns: List[Inference.Turn], tools: List[Inference.Tool], thinking: Optional[Bool]) {
       messages = turns.map do |t|
         Chat.Message(
           role: t.role,
@@ -63,10 +73,10 @@ def from_servers(
         )
       end
 
-      Chat.apply(decisions.template, messages, true, none, tools)
+      Chat.apply(decisions.template, messages, true, thinking, tools)
     },
     encode: ->(text: String) { Bpe.encode(tok, text) },
-    decode: ->(ids: List[Int]) { Bpe.decode(tok, ids) },
+    decode: ->(ids: List[Int]) { decode_reply(tok, tags, ids) },
     special_text: ->(turns: List[Inference.Turn], tools: List[Inference.Tool]) { special_text(tok, turns, tools) },
     submit: ->(prompt: List[Int], max_tokens: Int, sampling: Optional[Sample.Sampling], reply: Inference.Reply) {
       submit(servers, placed, ends, prompt, max_tokens, sampling, reply)
@@ -77,18 +87,55 @@ end
 
 private
 
+# The text of the ids of a reply: `Bpe.decode`, with the special tokens of `tags` (by id) written as their text.
+def decode_reply(tok: Bpe.ByteLevelBpe, tags: Map[Int, String], ids: List[Int]) -> Result[String]
+  return Bpe.decode(tok, ids) if tags.empty?
+  pieces: List[String] = []
+  run: List[Int] = []
+  for id in ids
+    case tags.get(id)
+      some(tag) ->
+        pieces = pieces.push(try Bpe.decode(tok, run)).push(tag)
+        run = []
+      none -> run = run.push(id)
+    end
+  end
+
+  ok(pieces.push(try Bpe.decode(tok, run)).join(""))
+end
+
+# The special tokens of `tok` that are reply tags, by id: the ones `Bpe.decode` would skip.
+def special_tags(tok: Bpe.ByteLevelBpe) -> Map[Int, String]
+  tags: Map[Int, String] = {}
+  for a in tok.added
+    if a.special and REPLY_TAGS.include?(a.content)
+      tags = tags.put(a.id, a.content)
+    end
+  end
+
+  tags
+end
+
 ## Why `turns` and `tools` cannot be encoded as they are: a text that holds the text of a control token of the
 ## tokenizer (`<|im_start|>`) would become its id, so a client could write the template's markers. A control token is
 ## one marked special or written `<|...|>` (`control?` of `qwen3_gguf`: a converter may mark a marker as user defined).
 ## The texts are the contents, the names and arguments of the calls, and the tools. Empty when none does. The tags that
 ## Qwen3 lists as added tokens that are not special (`<tool_call>`, `<tool_response>`, `<think>`) are allowed: a reply
 ## that is text holding one (a block that is not a call) comes back to the server in the next request, and a client
-## says the same with the roles and calls it controls. The policy is the one of every route.
+## says the same with the roles and calls it controls. The policy is the one of every route. Where the tokenizer marks
+## the reply tags (`REPLY_TAGS`) special (Qwen4), the content of an assistant turn may still hold them: the server
+## decodes them as their text, so a reply that holds one (a block that is not a call) comes back as it was made, and
+## encoding it gives the ids the model wrote.
 def special_text(tok: Bpe.ByteLevelBpe, turns: List[Inference.Turn], tools: List[Inference.Tool]) -> String
   control = tok.added.select { |a| a.special or (a.content.start_with?("<|") and a.content.end_with?("|>")) }
   for m in turns
     texts = [m.content] + m.calls.map do |c| c.name + JSON.encode(JSON.object(c.arguments)) end
-    for a in control
+    guarded = control
+    if m.role == "assistant"
+      guarded = control.select { |a| not REPLY_TAGS.include?(a.content) }
+    end
+
+    for a in guarded
       for t in texts
         return "a message holds #{a.content}, the text of a special token" if t.include?(a.content)
       end

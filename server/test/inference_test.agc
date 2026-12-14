@@ -35,7 +35,7 @@ def test_adapter_matches_the_concrete_pieces() -> Result[Void]
     inference = Qwen3Inference.from_servers([], tok, "chat-test", Family.Family.Qwen3, 64, 128, 512)
     turns = [Inference.Turn(role: "user", content: "hi")]
     want_text = try Chat.apply("qwen3", [Chat.Message(role: "user", content: "hi")])
-    try Test.eq(try inference.apply.call(turns, []), want_text)
+    try Test.eq(try inference.apply.call(turns, [], none), want_text)
     ids = try inference.encode.call(want_text)
     try Test.eq(ids, try Bpe.encode(tok, want_text))
     # The decode drops the template's markers, as `Bpe.decode` does when it skips specials: downstream of the same

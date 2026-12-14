@@ -7,8 +7,11 @@
 ## never a wait. `POST /v1/messages` and `POST /v1/messages/count_tokens` (ml#636) are a second adapter over the same
 ## engine events, in the Anthropic wire (`Anthropic`); `Wire` (in `api/answer.agc`) names the spelling of an answer.
 ## The chat and Anthropic routes take `tools` and read the `<tool_call>` blocks of a reply as calls (`ToolCalls`,
-## parse-only, no guarantee): the hold-back of the tag is that of a stop string (`ToolCalls.advance` over what the
-## stream core owes).
+## parse-only, no guarantee, in the format of the family): the hold-back of the tag is that of a stop string
+## (`ToolCalls.advance` over what the stream core owes). For a family that reasons (`Inference.thinks`), the `<think>`
+## block of a reply is its reasoning (`Reasoning`, ml#751), never its answer: `reasoning_content` on the chat route, a
+## `thinking` block on the Anthropic one, a `reasoning` item on the Responses one; the chat route's
+## `chat_template_kwargs.enable_thinking` turns it on or off for one request, as the template does.
 ##
 ## The shape of the code keeps the contract:
 ##
@@ -61,6 +64,7 @@ import Inference from "inference"
 import Metrics from "api/metrics"
 import {Pump, pump_after, pump_events} from "api/relay"
 import Relay from "api/relay"
+import Reasoning from "completion/reasoning"
 import ToolCalls from "completion/tool_calls"
 import Bond from "pkg/bond/bond"
 import Cache from "std/cache"
@@ -143,10 +147,17 @@ struct StreamOptions
   include_usage: Optional[Bool] = none
 end
 
+# The tokens of a prompt, and where the reply to it starts, in or out of a block of reasoning.
+struct Prompt
+  ids: List[Int]
+  think: Reasoning.Think
+end
+
 # What the route reads beside the messages and the tools (`ChatRequestWire`): the budget, the streaming switch and how
 # to draw (`Completion.options`; `top_k` is not OpenAI's, a llama.cpp and vLLM extension). `n` is read only to be
-# refused: this server answers once. `stop`, a text or a list, is read from the parsed body (`stop_list`). Every other
-# JSON field is ignored, `model` included (the server has one model), so a stock OpenAI client's body decodes.
+# refused: this server answers once. `stop`, a text or a list, is read from the parsed body (`stop_list`), and so is
+# the `enable_thinking` of `chat_template_kwargs` (`thinking_of`, a vLLM extension). Every other JSON field is ignored,
+# `model` included (the server has one model), so a stock OpenAI client's body decodes.
 struct ChatRequest
   max_tokens: Optional[Int] = none
   stream: Optional[Bool] = none
@@ -228,6 +239,17 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   turns = try named(ChatRequestWire.turns(parsed))
   tools = try named(ChatRequestWire.tools(parsed))
   options = try generation(body.temperature, body.top_p, body.top_k, body.seed, try stop_list(parsed))
+  thinking = try thinking_of(parsed)
+  if not api.inference.thinks
+    # a model that never reasons honours `false` as it is; only asking it to reason is refused
+    if thinking == some(true)
+      return Bond.bad_request(
+        "chat_template_kwargs.enable_thinking is true, but the #{api.inference.template} template does not reason",
+      )
+    end
+
+    thinking = none
+  end
 
   policy = policy_of(api)
   max_tokens = api.inference.default_max_tokens
@@ -237,9 +259,9 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 
   try named(within_chars(turns, "the messages hold", tools))
-  prompt = try named(prompt_for(api, turns, "the messages do not fit the chat template", "", tools))
+  prompt = try named(prompt_for(api, turns, "the messages do not fit the chat template", "", tools, thinking))
   reply = Inference.open_reply(max_tokens)
-  case admitted(api, policy, body.max_tokens, prompt, max_tokens, options.sampling, reply)
+  case admitted(api, policy, body.max_tokens, prompt.ids, max_tokens, options.sampling, reply)
     Admitted.Taken(n) -> max_tokens = n
     Admitted.Refused(status, message) -> return refusal(conn, status, message)
   end
@@ -248,8 +270,9 @@ def chat(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     id: "",
     created: Time.now_ms() / 1000,
     model: api.inference.model_name,
-    prompt_tokens: prompt.size,
-    walk: reading_from(tools),
+    prompt_tokens: prompt.ids.size,
+    walk: reading_from(api, tools),
+    think: prompt.think,
   )
 
   if body.stream == some(true)
@@ -311,7 +334,8 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     none -> nil
   end
 
-  prompt = history + try named(prompt_for(api, turns, "the input does not fit the chat template", closing))
+  made = try named(prompt_for(api, turns, "the input does not fit the chat template", closing))
+  prompt = history + made.ids
   reply = Inference.open_reply(max_tokens)
   case admitted(api, policy, body.max_output_tokens, prompt, max_tokens, options.sampling, reply)
     Admitted.Taken(n) -> max_tokens = n
@@ -326,6 +350,7 @@ def responses(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     prompt_tokens: prompt.size,
     turn: some(turn),
     wire: Wire.Responses,
+    think: made.think,
   )
 
   return stream_answer(api, conn, reply, ident, max_tokens, false, []) if body.stream == some(true)
@@ -357,23 +382,25 @@ def within_chars(turns: List[Inference.Turn], holds: String, tools: List[Inferen
   ok()
 end
 
-# The tokens of the prompt that the chat template makes of `turns`, after `closing` (the text that ends a stored turn):
-# the boundary's own refusal of a special token, of a turn the template cannot take (`fits` names it) or of a text it
-# cannot encode, as the bad input it is. The error is plain: each route gives it its own shape.
+# The prompt that the chat template makes of `turns` (with the reasoning turned on or off by `thinking`, none for the
+# template's default), after `closing` (the text that ends a stored turn): the boundary's own refusal of a special
+# token, of a turn the template cannot take (`fits` names it) or of a text it cannot encode, as the bad input it is.
+# The error is plain: each route gives it its own shape.
 def prompt_for(
   api: Api,
   turns: List[Inference.Turn],
   fits: String,
   closing: String = "",
   tools: List[Inference.Tool] = [],
-) -> Result[List[Int]]
+  thinking: Optional[Bool] = none,
+) -> Result[Prompt]
   special = api.inference.special_text.call(turns, tools)
   return error(special) if special != ""
 
-  text = try tagged(fits, api.inference.apply.call(turns, tools))
+  text = try tagged(fits, api.inference.apply.call(turns, tools, thinking))
   prompt = try tagged("the prompt is not encodable", api.inference.encode.call(closing + text))
   return error("the prompt encodes to no token") if prompt.empty?
-  ok(prompt)
+  ok(Prompt(ids: prompt, think: Reasoning.think_of(api.inference.thinks, text)))
 end
 
 # The admission of `prompt` under `policy` (`Completion.admit`), then its submission with `reply` to the scheduler.
@@ -401,10 +428,11 @@ def admitted(
   end
 end
 
-# The reading of tool calls in the answer to a request that offers `tools`, none when it offers none.
-def reading_from(tools: List[Inference.Tool]) -> Optional[ToolCalls.Walk]
+# The reading of tool calls, in the format of the family, in the answer to a request that offers `tools`, none when it
+# offers none.
+def reading_from(api: Api, tools: List[Inference.Tool]) -> Optional[ToolCalls.Walk]
   return none if tools.empty?
-  some(ToolCalls.start())
+  some(ToolCalls.start(api.inference.calls, tools))
 end
 
 # The answer of a refused request: a 400 is Bond's `bad_request`, any other status a halted plain text.
@@ -439,7 +467,7 @@ def begun(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   prompt = try anthropic_prompt(api, request)
   reply = Inference.open_reply(max_tokens)
   # `max_tokens` is mandatory here, so it is never an explicit ask: past the warmed room it is cut, as an absent one is
-  case admitted(api, policy, none, prompt, max_tokens, options.sampling, reply)
+  case admitted(api, policy, none, prompt.ids, max_tokens, options.sampling, reply)
     Admitted.Taken(n) -> max_tokens = n
     Admitted.Refused(400, message) -> return error(message)
     Admitted.Refused(status, message) -> return ok(anthropic_refusal(conn, status, message))
@@ -449,9 +477,10 @@ def begun(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     id: "msg_#{OpenSSL.Random.hex(12)}",
     created: Time.now_ms() / 1000,
     model: api.inference.model_name,
-    prompt_tokens: prompt.size,
+    prompt_tokens: prompt.ids.size,
     wire: Wire.Anthropic,
-    walk: reading_from(request.tools),
+    walk: reading_from(api, request.tools),
+    think: prompt.think,
   )
 
   ok(answered(api, conn, reply, ident, max_tokens, options.stop, request.stream))
@@ -491,7 +520,7 @@ def count_tokens(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   end
 
   case prompt
-    ok(tokens) -> ok(Bond.json(conn, 200, JSON.from({"input_tokens": tokens.size})))
+    ok(made) -> ok(Bond.json(conn, 200, JSON.from({"input_tokens": made.ids.size})))
     error(e) -> ok(anthropic_refusal(conn, 400, e.message))
   end
 end
@@ -508,7 +537,7 @@ def anthropic_request(conn: Bond.Conn, counting: Bool) -> Result[Anthropic.Reque
 end
 
 # The prompt of an Anthropic request, within the characters and the template the chat route has.
-def anthropic_prompt(api: Api, request: Anthropic.Request) -> Result[List[Int]]
+def anthropic_prompt(api: Api, request: Anthropic.Request) -> Result[Prompt]
   try within_chars(request.turns, "the messages hold", request.tools)
   prompt_for(api, request.turns, "the messages do not fit the chat template", "", request.tools)
 end
@@ -563,7 +592,21 @@ def stop_list(body: JSON.Value) -> Result[List[String]]
   ok(texts)
 end
 
-# The turns of the `input` of `body`: a text is one user turn; a list holds turns with a role and a text content.
+# `chat_template_kwargs.enable_thinking` of the parsed body: true or false, none when it or the object is absent
+# or null.
+def thinking_of(body: JSON.Value) -> Result[Optional[Bool]]
+  kwargs = body.get("chat_template_kwargs")
+  return ok(none) if not kwargs.ok? or kwargs.unwrap!.kind == "null"
+  return Bond.bad_request("chat_template_kwargs is an object") if kwargs.unwrap!.kind != "object"
+
+  found = kwargs.unwrap!.get("enable_thinking")
+  return ok(none) if not found.ok? or found.unwrap!.kind == "null"
+  return Bond.bad_request("chat_template_kwargs.enable_thinking is true or false") if found.unwrap!.kind != "bool"
+  ok(some(try found.unwrap!.bool))
+end
+
+# The turns of the `input` of `body`: a text is one user turn; a list holds turns with a role and a text content, and
+# the `reasoning` items of an earlier output, which are dropped (the templates drop the reasoning of past turns).
 def input_turns(body: JSON.Value) -> Result[List[Inference.Turn]]
   input = try bad_request("input is missing", body.get("input"))
   return ok([Inference.Turn(role: "user", content: try input.string)]) if input.kind == "string"
@@ -572,11 +615,17 @@ def input_turns(body: JSON.Value) -> Result[List[Inference.Turn]]
 
   turns: List[Inference.Turn] = []
   for item in try input.list
+    next if reasoning_item?(item)
     turns = turns.push(try bad_request("a turn of input", item_turn(item)))
   end
 
   return Bond.bad_request("input holds no turn") if turns.empty?
   ok(turns)
+end
+
+def reasoning_item?(item: JSON.Value) -> Bool
+  kind = item.get("type")
+  kind.ok? and kind.unwrap!.kind == "string" and kind.unwrap!.string.unwrap! == "reasoning"
 end
 
 # A turn of `input`: a role of the template, and a text content or a list of `input_text` or `output_text` parts,

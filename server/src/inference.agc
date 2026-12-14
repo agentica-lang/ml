@@ -5,7 +5,7 @@
 ## The shape of the boundary keeps the contract:
 ##
 ## - Strategy only for the useful seams. `Inference` is a struct of functions for what differs per model side: the
-##   template (`apply`), the tokenizer (`encode`, `decode`, `special_text`), the replica submission with its
+##   template (`apply`, which takes the request's switch of the reasoning), the tokenizer (`encode`, `decode`, `special_text`), the replica submission with its
 ##   round-robin fallback (`submit`, which carries how to draw the ids: none is greedy), and the per-replica status
 ##   snapshots (`snapshots`). Everything else (validation
 ##   order and messages, the SSE shapes, the relay, the metrics sum) stays direct in `api`, so the boundary adds no
@@ -21,6 +21,7 @@
 ## - Plain data travels, handles stay. `Turn` is the role, content and tool calls the template reads; the store, the
 ##   counters and the warmed bound stay with the route.
 
+import ToolCalls from "completion/tool_calls"
 import Sample from "pkg/transformers/sample"
 import Serving from "pkg/transformers/serving"
 
@@ -80,7 +81,12 @@ struct Inference
   ## The text that closes an assistant turn before the turns of a continuation (the stop id never becomes a token, so a
   ## stored answer has no end of its own); empty for a model whose template cannot continue a stored answer.
   turn_end: String
-  apply: Fn[List[Turn], List[Tool], Result[String]]
+  ## The reply may reason in a `<think>` block before its answer (`Reasoning`), and writes a call in `calls`.
+  thinks: Bool = false
+  calls: ToolCalls.Format = ToolCalls.Format.Json
+  ## The template of the turns and the tools; the last argument turns the reasoning on or off (none: the template's
+  ## default).
+  apply: Fn[List[Turn], List[Tool], Optional[Bool], Result[String]]
   encode: Fn[String, Result[List[Int]]]
   decode: Fn[List[Int], Result[String]]
   special_text: Fn[List[Turn], List[Tool], String]
