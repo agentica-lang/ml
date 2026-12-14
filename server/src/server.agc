@@ -136,16 +136,7 @@ def start(
   warmed_tokens = booted.warmed_tokens
   model = replicas[0].model
   answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
-  chosen = Family.family_of(model.config.model_type, "")
-  case chosen
-    ok(_) -> nil
-    error(e) ->
-      _ = ReplicaRuntime.close_replicas(replicas)
-      return error(e.message)
-  end
-
-  family = try chosen
-
+  family = try family_or_close(replicas, model.config.model_type)
   inference = Qwen3Inference.from_servers(
     replicas.map { |r| r.serving },
     tok,
@@ -620,6 +611,16 @@ def main() -> Void
 end
 
 private
+
+# The family of `model_type`; the replicas are closed when it has none.
+def family_or_close(replicas: List[ReplicaRuntime.Replica], model_type: String) -> Result[Family.Family]
+  case Family.family_of(model_type, "")
+    ok(family) -> ok(family)
+    error(e) ->
+      _ = ReplicaRuntime.close_replicas(replicas)
+      error(e.message)
+  end
+end
 
 def open_tokenizer(dir: String) -> Result[Bpe.ByteLevelBpe]
   return Bpe.open_gguf(dir) if dir.end_with?(".gguf")

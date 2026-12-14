@@ -5,8 +5,8 @@
 ## request answering on its reply, and only an immediate refusal falling over to the next (a `Failed` after a take is
 ## the stream's error event, never a retry). Status comes back as JSON snapshots in replica order, for the metrics sum.
 ##
-## The stop words of a chat answer are the added tokens of the tokenizer that the family names (`Family.profile`). Absent
-## tokens are absent stops.
+## The stop words of a chat answer are the added tokens of the tokenizer that the family names (`Family.profile`).
+## Absent tokens are absent stops.
 
 import Family from "family"
 import Inference from "../inference"

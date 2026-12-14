@@ -4,8 +4,8 @@
 import Family from "../src/inference/family"
 import Chat from "pkg/transformers/chat"
 
-## Every name of Qwen3 and of Qwen4 (the `model_type` of a GGUF config, of a Hugging Face config and of its text config,
-## and the GGUF architecture) chooses the family, and the template of each is one `Chat.apply` renders.
+## Every name of Qwen3 and of Qwen4 (the `model_type` of a GGUF config, of a Hugging Face config and of its text
+## config, and the GGUF architecture) chooses the family, and the template of each is one `Chat.apply` renders.
 def test_the_names_of_a_checkpoint_choose_its_family() -> Result[Void]
   try Test.eq(try Family.family_of("qwen3", ""), Family.Family.Qwen3)
   try Test.eq(try Family.family_of("qwen3_moe", "qwen3moe"), Family.Family.Qwen3)
@@ -26,7 +26,7 @@ end
 def test_an_unknown_model_type_is_an_error() -> Result[Void]
   case Family.family_of("bert", "")
     ok(family) -> return error("a family for bert: #{family}")
-    error(e) -> try Test.eq(e.message, "no model family for model_type bert and architecture ")
+    error(e) -> try Test.eq(e.message, "no model family for model_type \"bert\" and architecture \"\"")
   end
 
   try Test.error?(Family.family_of("", ""))

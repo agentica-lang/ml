@@ -1,9 +1,10 @@
-## The chat decisions of each model family the server can name, in one home: the template `Chat.apply` renders, the stop
-## words of an answer, and the text that closes an assistant turn. `family_of` is the only place that reads the names
-## a checkpoint gives itself (`model_type` of a config, `general.architecture` of a GGUF file).
+## The chat decisions of each model family the server can name, in one home: the template `Chat.apply` renders, the
+## stop words of an answer, and the text that closes an assistant turn. `family_of` is the only place that reads the
+## names a checkpoint gives itself (`model_type` of a config, `general.architecture` of a GGUF file). `qwen4_exp`
+## (Qwen3.8) has no chat template in `Chat.apply`, so it has no family.
 
 ## The `model_type` of a config by family: `Qwen3.open` reads `qwen3_moe` for a `qwen3moe` GGUF, `Qwen4Gguf.open` reads
-## `qwen4_moe_text` for a `qwen4exp` one, and a Hugging Face Qwen4 folder says `qwen4_moe` with `qwen4_moe_text` inside.
+## `qwen4_moe_text` for a `qwen4exp` one, and a Hugging Face Qwen4 folder says `qwen4_moe` with `qwen4_moe_text` in it.
 MODEL_TYPES = {
   "qwen2": Family.Qwen2,
   "qwen3": Family.Qwen3,
@@ -47,7 +48,7 @@ def family_of(model_type: String, architecture: String) -> Result[Family]
 
   case ARCHITECTURES.get(architecture)
     some(family) -> ok(family)
-    none -> error("no model family for model_type #{model_type} and architecture #{architecture}")
+    none -> error("no model family for model_type \"#{model_type}\" and architecture \"#{architecture}\"")
   end
 end
 
