@@ -121,7 +121,7 @@ A Qwen4 model (`general.architecture` `qwen4exp`, such as `Qwen4-35B-A3B`) is se
 agentica src/server.agc --model /path/to/Qwen4-35B-A3B-Q4_K_M.gguf --backend ggml --weights q4_k --name qwen4
 ```
 
-`--weights q4_k` (or `q8_0`) keeps the quantized blocks; the default `f32` would dequantize every expert. The routed
+`--weights q4_k` (or `q8_0`) keeps the quantized blocks; the default `f32` would dequantize every expert. `--compute` has no effect: the GGUF weights keep the type `--weights` names. The routed
 experts are read like those of `qwen3_moe`: loaded when the model fits the host, and mapped from the file when only the
 shared weights do (`Placement.residency`, the floor of `AGENTICA_ML_MEMORY_FLOOR`). The model has recurrent states and
 no batched forward, so its sequences step one at a time over a KV cache of their own: `--max-batch` is 1 when it is

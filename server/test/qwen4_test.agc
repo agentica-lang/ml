@@ -76,7 +76,7 @@ def test_a_request_with_tools_is_refused() -> Result[Void]
     )
 
     stop = Server.stop(hosted.running)
-    try Test.assert((try res).status >= 400, "a request with tools got status #{(try res).status}")
+    try Test.eq((try res).status, 400)
     stop
   end
 end
