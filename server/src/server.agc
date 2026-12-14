@@ -664,12 +664,6 @@ end
 
 private
 
-# The command of `options` (`parser`), over the compile-cache store its `--compile-cache` names.
-def run(options: OP.Parsed) -> Result[Void]
-  store = try CompileCache.store_of(OP.string(options, "compile-cache"))
-  command(options, store)
-end
-
 # What `start` hands to `serve` once the checkpoint's family is known.
 struct Launch
   family: Family.Family
@@ -678,6 +672,12 @@ struct Launch
   host: String
   port: Int
   auth: Auth
+end
+
+# The command of `options` (`parser`), over the compile-cache store its `--compile-cache` names.
+def run(options: OP.Parsed) -> Result[Void]
+  store = try CompileCache.store_of(OP.string(options, "compile-cache"))
+  command(options, store)
 end
 
 # Checks the options before anything loads, then reads the family of `dir`: the validation of every start.
