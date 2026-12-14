@@ -320,7 +320,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(try Server.weights_from(OP.string(parsed, "weights")), Tensor.Dtype.BF16)
   defaults = try OP.parse(Server.parser(), [])
   try Test.eq(OP.int(defaults, "max-active"), 2)
-  try Test.eq(OP.int(defaults, "max-batch"), 2)
+  try Test.eq(OP.optional_int(defaults, "max-batch"), none)
   try Test.eq(OP.int(defaults, "max-pending"), 4)
   try Test.eq(OP.int(defaults, "max-queue-wait-ms"), 30_000)
   try Test.eq(OP.int(defaults, "kv-blocks"), 0)
