@@ -176,13 +176,18 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   a reused block counts for every sequence that holds it, and idle named blocks
   are free for admission, as the pool evicts them when it needs a block. A
   naming that fails is logged and the table is released unnamed.
-- `serving.agc` runs one generator for many sequences: up to `Limits.max_active` step, `Limits.max_pending` more wait,
+- `serving.agc` runs one `KvDecoder.Core[M]` for many sequences, of any model (`Serving.start[M]`, `Args[M]`,
+  `Draft[M]`; Qwen3 is `Generate.Generator`, a `Core[Qwen3.Qwen3]`): it calls the generic `KvDecoder` and `generate/`
+  functions, never the `Generate` wrappers, which pin `M`. A model that steps alone (no `Stepper.batched`, recurrent states
+  or host inputs, such as Qwen4) is served with `max_batch: 1` and no `kv_blocks`: `check_width` and `start` refuse the
+  rest, which keeps the slots, the slot lanes and the paged pool out of its reach. Up to `Limits.max_active` step,
+  `Limits.max_pending` more wait,
   and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
   `Serving.check_width` refuses a `max_batch` over `Generate.batch_width` of the backend (64 on XLA; 10 on the other
   real execution backends: reference, ggml CPU/Vulkan), and over 10 when the run is not over slots; the
   width used is clamped to the active rows, so `max_batch` over `max_active` still starts and
   `max_batch: 1` is the explicit singleton. A cursor turns the batches so active rows wider than the width all
-  advance; a lone row and an inevitable remainder of one take `Generate.step`. On XLA, when every active row has a
+  advance; a lone row and an inevitable remainder of one take `KvDecoder.step`. On XLA, when every active row has a
   slot (`Serving.slotted?`: `max_active` at most the width, no pool), the decode steps run over a slot cache instead
   (`Generate.step_slots`, ml#557): a prompt is written into the lowest free slot, every decode-ready row steps in
   one graph, a sequence that ends frees its slot (`reclaim`), and a step that fails loses the slots as a pool is lost.
@@ -1107,7 +1112,8 @@ it is a function over plain data beside `DecodeCore`, which a Lean model can tra
 the glue that runs a round against two `KvDecoder.Core`s (`step`, `step_picks`, `rollback`), as `decode/lane.agc` runs
 `DecodeCore`; `generate_drafted` and the scheduler both loop over it.
 
-**In the scheduler.** `Serving.start(..., draft: some(Serving.Draft(...)))` lends the scheduler a second generator (the
+**In the scheduler.** `Serving.start(..., draft: some(Serving.Draft(...)))` lends the scheduler a second generator, a `Core` of the type of
+the target's (`Draft[M]`; the target and the draft of the server are both Qwen3) (the
 server's `--draft-model`, opened on each replica's device: about 0.6 GB per core for Qwen3-0.6B FP8). Each live
 sequence keeps a `Spec`: the draft's cache, its own `SpecPolicy.State` (which outlives a pause) and its history after
 the last draft round. A round (`spec_round`) decides for every sequence at once:

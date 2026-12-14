@@ -1,31 +1,33 @@
-## One long-lived task serving greedy Qwen3 decodes over `generate.agc`: the first scheduler of ml#90, and only its
-## first step. Many sequences share one model and one `Generate.Generator`; the scheduler owns every live cache and
-## steps the active sequences round-robin: a prompt (prefill) runs alone through `Generate.step`, and the decode-ready
-## rows share one decode graph per batch through `Generate.step_batch`, up to the effective width: `Limits.max_batch`
+## One long-lived task serving decodes of any model over a `KvDecoder.Core[M]` (`kv_decoder.agc`; Qwen3 is the
+## `Generate.Generator` of `generate.agc`): the first scheduler of ml#90, and only its first step. A model that cannot
+## batch (`Stepper.batched` none, recurrent states or host inputs) steps its rows alone: `max_batch: 1`, no `kv_blocks`
+## (`check_width`). Many sequences share one model and one `KvDecoder.Core[M]`; the scheduler owns every live cache and
+## steps the active sequences round-robin: a prompt (prefill) runs alone through `KvDecoder.step`, and the decode-ready
+## rows share one decode graph per batch through `GenerateBatch.step_batch`, up to the effective width: `Limits.max_batch`
 ## (2 by default, 10 at most, clamped to the active count). `max_batch: 1` is the explicit singleton: every row steps
 ## alone like the first scheduler. What a round picks — which rows, how long each is, where each one is — stays the
-## scheduler's; the storage is the dense per-row cache it hands over; and `Generate.step_batch` runs one forward over
+## scheduler's; the storage is the dense per-row cache it hands over; and `GenerateBatch.step_batch` runs one forward over
 ## the batch and demultiplexes it by row: the model's projections, attention and MLP see the rows as one batch, each
 ## row with its own positions, mask and slice of the cache, so batching changes no token. New requests join at round
 ## boundaries and each sequence hears its tokens on its own reply channel. With `Limits.kv_blocks` the sequences live in
-## one paged pool instead (ml#92): a prompt runs through `Generate.step_paged`, a batch through
-## `Generate.step_batch_paged`, which give the ids of `step` and `step_batch`, and a request is admitted when its blocks
+## one paged pool instead (ml#92): a prompt runs through `KvDecoder.step_paged`, a batch through
+## `GenerateBatch.step_batch_paged`, which give the ids of `step` and `step_batch`, and a request is admitted when its blocks
 ## are free. No HTTP: a prompt runs as one step; there is no chunked prefill and no token budget. A request may name a
 ## `Sample.Sampling`: such a sequence never shares a graph, in any run. It keeps a cache of its own (beside the pool,
-## the slots or the lanes of the others, which it does not take) and each step is `Generate.step_sampled` alone, drawing
+## the slots or the lanes of the others, which it does not take) and each step is `KvDecoder.step_sampled` alone, drawing
 ## from its own generator state (`Sample.start` of its seed), so the same request gives the same ids alone or beside
-## any other rows (`sampled_round`); they are those of `Generate.generate` where it draws on the host, and on XLA,
+## any other rows (`sampled_round`); they are those of `KvDecoder.generate` where it draws on the host, and on XLA,
 ## where `generate` draws in the graph, those of the request alone through serving. With a `Draft` (ml#603) each sequence drafts with a second model while few are
 ## live, and steps as without one above that (`round`; `transformers/DESIGN.md`, "Draft-model speculation").
 ##
 ## The contract, which the shape of the code keeps:
 ##
-## - One task touches the generator. `start` lends `g` to the scheduler task, which alone calls `Generate.step` and
-##   `Generate.finish` until `stop`. Ownership returns to the caller only when `stop` returns `ok()`: any error leaves
+## - One task touches the generator. `start` lends `g` to the scheduler task, which alone calls `KvDecoder.step` and
+##   `KvDecoder.finish` until `stop`. Ownership returns to the caller only when `stop` returns `ok()`: any error leaves
 ##   the server running and the generator with the scheduler (retry the stop).
 ## - One cache per live sequence, owned by the scheduler and finished exactly once: when the sequence completes, is
 ##   cancelled, loses its consumer, or the server stops. A failing step has already consumed the cache it was given
-##   (`Generate.step`), so the scheduler drops that sequence without finishing anything. Over a pool, a sequence that
+##   (`KvDecoder.step`), so the scheduler drops that sequence without finishing anything. Over a pool, a sequence that
 ##   ends gives its blocks back at the end of the round; a request whose ids cannot run fails alone (they are checked
 ##   before the step), and a step that fails after it ran has lost the pool: every active sequence fails and a new
 ##   pool takes its place.
@@ -43,7 +45,8 @@
 ##   unanswered. `stop` awaits the task and closes the inbox; its control send waits boundedly and a full queue refuses
 ##   with a retriable `busy` error that leaves the server running.
 
-import Generate from "generate"
+import GenerateBatch from "generate/batch"
+import GenerateSlots from "generate/slots"
 import KvDecoder from "kv_decoder"
 import Sample from "sample"
 import SpecPolicy from "decode/spec_policy"
@@ -125,26 +128,26 @@ end
 ## Starts the scheduler over `g`, which belongs to the scheduler until a `stop` that returns `ok()`. `limits` bounds
 ## the run: `max_active` sequences step at once and `max_pending` more wait. `check_limits` and `check_width` are the
 ## first things it runs;
-## with `kv_blocks` the pool is opened next (for a model that batches on its backend, `Generate.pairs`), and the scheduler closes it
+## with `kv_blocks` the pool is opened next (for a model that batches on its backend, `GenerateBatch.pairs`), and the scheduler closes it
 ## when it ends. `prepare` (a warm-up) runs in the scheduler's task before it serves, so the plans it compiles live as
 ## long as the scheduler: a plan compiled in a task that ends is closed with it. `ready` waits for it; when it fails the
 ## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix: the clock, and the
 ## rounds (`before_round` holds each until the test lets it go; `enqueued` hears each command put in the inbox).
-def start(
-  g: Generate.Generator,
+def start[M](
+  g: KvDecoder.Core[M],
   limits: Limits,
-  prepare: Optional[Fn[Generate.Generator, Result[Void]]] = none,
-  draft: Optional[Draft] = none,
+  prepare: Optional[Fn[KvDecoder.Core[M], Result[Void]]] = none,
+  draft: Optional[Draft[M]] = none,
   pace: Optional[Pace] = none,
 ) -> Result[Server]
   try check_limits(limits)
   try check_width(g, limits)
   try check_draft(g, limits, draft)
 
-  pool: Optional[Generate.Pool] = none
+  pool: Optional[KvDecoder.Pool] = none
   if limits.kv_blocks > 0
     # A pool is stepped in batches (`step_paged` alone for one row): the rounds without batches keep caches.
-    if not Generate.pairs(g)
+    if not GenerateBatch.pairs(g)
       return error(
         "serving: kv_blocks needs a model and a backend that batch, not #{g.stepper.backend} with this model",
       )
@@ -152,7 +155,7 @@ def start(
 
     # After a `prepare`, which may open a pool of its own for its warm-up, the task opens it.
     if prepare.none?
-      pool = some(try Generate.open_pool(g, limits.kv_blocks, limits.kv_block_size))
+      pool = some(try KvDecoder.open_pool(g, limits.kv_blocks, limits.kv_block_size))
     end
   end
 
@@ -163,7 +166,7 @@ def start(
 
   # a bad `AGENTICA_ML_LANE_DEPTH`, as the generator read it when it opened, fails the start, as it fails `generate`
   depth = limits.lane_depth
-  if depth == 0 and Generate.lanes?(g)
+  if depth == 0 and KvDecoder.lanes?(g)
     depth = try Stepping.lane_depth(g.switches.lane_depth.to_result("unset"))
   end
 
@@ -176,11 +179,12 @@ def start(
   try inbox_rejected.send(0, COMMAND_WAIT_MS)
   steps: Channel[List[Int]] = Channel.new(1)
   try steps.send([], COMMAND_WAIT_MS)
+  run: Fn[Args[M], Result[Void]] = &serve
   ok(
     Server(
       inbox: inbox,
       task: Task.spawn(
-        &serve,
+        run,
         Args(
           g: g,
           limits: limits,
@@ -249,7 +253,7 @@ def ready(s: Server) -> Result[Void]
 end
 
 ## Whether a run can take `limits`: `max_active` is 1 or more, `max_pending` is 0 to `MAX_PENDING` (the inbox is
-## `max_pending + 1` commands) and `max_batch` is 1 to `Generate.MAX_BATCH`. `start` calls it before it builds
+## `max_pending + 1` commands) and `max_batch` is 1 to `GenerateSlots.MAX_BATCH`. `start` calls it before it builds
 ## anything, so a caller that opens resources first can refuse an impossible run without undoing them.
 def check_limits(limits: Limits) -> Result[Void]
   return error("serving: max_active is #{limits.max_active}, needs 1 or more") if limits.max_active < 1
@@ -262,8 +266,8 @@ def check_limits(limits: Limits) -> Result[Void]
 
   return error("serving: max_batch is #{limits.max_batch}, needs 1 or more") if limits.max_batch < 1
 
-  if limits.max_batch > Generate.MAX_BATCH
-    return error("serving: max_batch is #{limits.max_batch}, at most #{Generate.MAX_BATCH}")
+  if limits.max_batch > GenerateSlots.MAX_BATCH
+    return error("serving: max_batch is #{limits.max_batch}, at most #{GenerateSlots.MAX_BATCH}")
   end
 
   if limits.max_queue_wait_ms < 1
@@ -374,12 +378,12 @@ def stats(s: Server) -> Result[ServingStats.Stats]
   end
 end
 
-## An error when `limits.max_batch` is wider than the batches of `g` (`Generate.batch_limit`: 1 for a model with
+## An error when `limits.max_batch` is wider than the batches of `g` (`GenerateBatch.batch_limit`: 1 for a model with
 ## recurrent states, host inputs or no batched forward, which steps alone), or when a batch wider
-## than `Generate.MAX_HOST_BATCH` would not run over a slot cache (`slotted?`): only the slots of XLA take up to
-## `Generate.MAX_BATCH` rows, where a batch of caches would hold every row's cache apart (ml#558).
-def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
-  most = Generate.batch_limit(g)
+## than `GenerateBatch.MAX_HOST_BATCH` would not run over a slot cache (`slotted?`): only the slots of XLA take up to
+## `GenerateSlots.MAX_BATCH` rows, where a batch of caches would hold every row's cache apart (ml#558).
+def check_width[M](g: KvDecoder.Core[M], limits: Limits) -> Result[Void]
+  most = GenerateBatch.batch_limit(g)
   if most > 0 and limits.max_batch > most
     why = case most
       1 -> ": a model with recurrent states, host inputs or no batched forward steps alone"
@@ -389,9 +393,9 @@ def check_width(g: Generate.Generator, limits: Limits) -> Result[Void]
     return error("serving: max_batch is #{limits.max_batch}, at most #{most} on #{g.stepper.backend}#{why}")
   end
 
-  if batch_width(g, limits) > Generate.MAX_HOST_BATCH and !slotted?(g, limits)
+  if batch_width(g, limits) > GenerateBatch.MAX_HOST_BATCH and !slotted?(g, limits)
     return error(
-      "serving: max_batch is #{limits.max_batch}: a batch over #{Generate.MAX_HOST_BATCH} rows needs the slots of XLA, with max_active at most max_batch and no kv_blocks",
+      "serving: max_batch is #{limits.max_batch}: a batch over #{GenerateBatch.MAX_HOST_BATCH} rows needs the slots of XLA, with max_active at most max_batch and no kv_blocks",
     )
   end
 
@@ -401,7 +405,7 @@ end
 ## An error unless the run of `g` under `limits` can take `draft`: a usable policy (`SpecPolicy.check`), no pool, a
 ## draft on one device (the target may be a group, `--split`: it stays split, and its ids reach the draft as host
 ## values), no recurrent states, and no more token ids in the draft than in `g`.
-def check_draft(g: Generate.Generator, limits: Limits, draft: Optional[Draft]) -> Result[Void]
+def check_draft[M](g: KvDecoder.Core[M], limits: Limits, draft: Optional[Draft[M]]) -> Result[Void]
   return ok() if draft.none?
   d = draft.unwrap!
   try SpecPolicy.check(d.policy)
@@ -441,13 +445,13 @@ def gate(pace: Optional[Pace]) -> Optional[Fn[Int, Void]]
   pace.unwrap!.before_round
 end
 
-def serve(a: Args) -> Result[Void]
+def serve[M](a: Args[M]) -> Result[Void]
   pool = a.pool
   case a.prepare
     some(f) ->
       made = f.call(a.g)
       if made.ok? and a.limits.kv_blocks > 0
-        opened = Generate.open_pool(a.g, a.limits.kv_blocks, a.limits.kv_block_size)
+        opened = KvDecoder.open_pool(a.g, a.limits.kv_blocks, a.limits.kv_block_size)
         if opened.ok?
           pool = some(opened.unwrap!)
         else
@@ -480,8 +484,8 @@ def serve(a: Args) -> Result[Void]
   )
 
   a = a.with(
-    lanes: Generate.lanes?(a.g) and a.limits.kv_blocks == 0 and !a.slotted,
-    slot_lane: Generate.lanes?(a.g) and a.slotted,
+    lanes: KvDecoder.lanes?(a.g) and a.limits.kv_blocks == 0 and !a.slotted,
+    slot_lane: KvDecoder.lanes?(a.g) and a.slotted,
   )
 
   rounds = 0
@@ -513,7 +517,7 @@ def serve(a: Args) -> Result[Void]
       end
 
       case st.slots
-        some(q) -> Generate.close_slots(q)
+        some(q) -> GenerateSlots.close_slots(q)
         none -> nil
       end
 
@@ -550,7 +554,7 @@ end
 
 ## Takes every waiting command without blocking: requests run now, wait, or fail saturated; cancels end their sequence;
 ## the stop fails everything and ends admission. A closed inbox ends admission the same way.
-def drain(a: Args, st: State) -> State
+def drain[M](a: Args[M], st: State) -> State
   active = st.active
   pending = st.pending
   stopped = st.stopped
@@ -585,7 +589,7 @@ end
 ## One round: the sequences that draw (`sampled?`) step apart first (`sampled_round`), and the others take a round of a
 ## run with the draft model (`spec_round`, `serving/spec`) or of one without it (`undrafted_round`, `serving/slots`:
 ## the lanes, the slot lane and `plain_round`) as if the drawing ones were not live.
-def round(a: Args, st: State) -> State
+def round[M](a: Args[M], st: State) -> State
   drawing = st.active.select { |r| sampled?(r) }
   return drafted_or_undrafted(a, st) if drawing.empty?
   stepped = sampled_round(a, st.with(active: drawing))
@@ -596,7 +600,7 @@ def round(a: Args, st: State) -> State
 end
 
 ## A round of the greedy sequences of `st`: with a draft model `spec_round`, else `undrafted_round`.
-def drafted_or_undrafted(a: Args, st: State) -> State
+def drafted_or_undrafted[M](a: Args[M], st: State) -> State
   case a.draft
     some(d) -> spec_round(a, d, st)
     none -> undrafted_round(a, st)
@@ -604,10 +608,10 @@ def drafted_or_undrafted(a: Args, st: State) -> State
 end
 
 ## One step of each sequence of `st.active`, all of them sampled (`sampled?`): its prompt when it has not run, else its
-## last id, each alone over its own cache through `Generate.step_sampled`. A sampled sequence never shares a graph, so
+## last id, each alone over its own cache through `KvDecoder.step_sampled`. A sampled sequence never shares a graph, so
 ## its logits, and with its seeded generator its ids, are the same whatever else is live. A failing step consumed the
 ## cache of its sequence, which alone ends.
-def sampled_round(a: Args, st: State) -> State
+def sampled_round[M](a: Args[M], st: State) -> State
   active = st.active
   stats = st.stats
   ended = st.ended
@@ -621,7 +625,7 @@ def sampled_round(a: Args, st: State) -> State
 
     before = counted_before(a)
     t0 = a.now.call()
-    case Generate.step_sampled(a.g, r.cache, ids, r.want.sampling.unwrap!, r.draw)
+    case KvDecoder.step_sampled(a.g, r.cache, ids, r.want.sampling.unwrap!, r.draw)
       ok(p) ->
         t1 = a.now.call()
         spent = [t1 - t0, 0].max.unwrap!
@@ -668,8 +672,8 @@ def sync_counts(st: State) -> State
 end
 
 ## Publishes `stats` into `Args.metrics`, replacing the previous snapshot.
-def publish_stats(a: Args, stats: ServingStats.Stats) -> Void
-  c = Generate.counters(a.g)
+def publish_stats[M](a: Args[M], stats: ServingStats.Stats) -> Void
+  c = KvDecoder.counters(a.g)
   sorted = read_steps(a).sort
   synced = ServingStats.snapshot(stats, c, sorted)
 
@@ -679,7 +683,7 @@ def publish_stats(a: Args, stats: ServingStats.Stats) -> Void
   end
 end
 
-def read_steps(a: Args) -> List[Int]
+def read_steps[M](a: Args[M]) -> List[Int]
   case a.steps.recv(COMMAND_WAIT_MS)
     ok(v) ->
       _ = a.steps.send(v, COMMAND_WAIT_MS)
@@ -705,7 +709,7 @@ def read_counter(ch: Channel[Int]) -> Int
 end
 
 ## Nothing to step: waits for the next command, which wakes the wait at once.
-def idle(a: Args, st: State) -> State
+def idle[M](a: Args[M], st: State) -> State
   case a.inbox.recv(IDLE_WAIT_MS)
     ok(cmd) ->
       r = ingest(a, cmd, st.active, st.pending, st.stopped, st.stats)

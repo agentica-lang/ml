@@ -3,7 +3,8 @@
 ## target verifies, on caches of their own) or runs as without a draft (`undrafted_round`), and moves the sequences
 ## between the two places when the choice changes (`spec_started`, `spec_stopped`).
 
-import Generate from "../generate"
+import GenerateSlots from "../generate/slots"
+import KvDecoder from "../kv_decoder"
 import ServingStats from "stats"
 import SpecPolicy from "../decode/spec_policy"
 import Speculative from "../decode/speculative"
@@ -19,7 +20,7 @@ import {undrafted_round, lane_pass, lanes_suspended, slot_unlane} from "slots"
 ## counts a plain step. With no pick that counts the round stays where it is, or goes back to drafting when no prompt
 ## ran yet. The sequences move between the two places only when the choice changes (`spec_started`, `spec_stopped`,
 ## counted in `Stats.spec_handovers` when one moved).
-def spec_round(a: Args, d: Draft, st: State) -> State
+def spec_round[M](a: Args[M], d: Draft[M], st: State) -> State
   st = picked(d, spec_mode(d, st))
   # with no prompt run and no slot lane parked, nothing is in the slots or a lane: new sequences start in the drafting
   # place, with no move
@@ -62,7 +63,7 @@ private
 ## Whether the pick of `r` says where the round runs: its prompt ran, and the draft model cannot hold it (a pick of 0
 ## for good) or its room fits a draft, so a pick of 0 is the policy's. A new sequence, or one a step from its end, runs
 ## wherever the others do.
-def choosing?(d: Draft, r: Live) -> Bool
+def choosing?[M](d: Draft[M], r: Live) -> Bool
   room = room_of(d, r)
   r.fed and (!holds?(d, r) or d.policy.widths.any? { |w| w > 0 and w <= room })
 end
@@ -76,7 +77,7 @@ end
 ## `st` with the pause of drafting its live count asks of the draft model `d` (`SpecPolicy.paused?`, with its
 ## hysteresis): above `max_streams` it pauses, at `resume_streams` or fewer it goes on. Counted in `Stats.spec_pauses`
 ## and `spec_resumes`.
-def spec_mode(d: Draft, st: State) -> State
+def spec_mode[M](d: Draft[M], st: State) -> State
   paused = SpecPolicy.paused?(d.policy, st.spec_paused, st.active.size)
   return st if paused == st.spec_paused
   return st.with(spec_paused: true, stats: st.stats.with(spec_pauses: st.stats.spec_pauses + 1)) if paused
@@ -86,7 +87,7 @@ end
 
 ## `st` where each sequence whose prompt ran holds the pick of its policy (`SpecPolicy.choose` over the live count and
 ## the ids it has left, less one; 0 when the draft model cannot hold the sequence), unless the drafting paused.
-def picked(d: Draft, st: State) -> State
+def picked[M](d: Draft[M], st: State) -> State
   return st if st.spec_paused
   streams = st.active.size
   active = st.active.map { |r| picked_row(d, r, streams) }
@@ -95,7 +96,7 @@ def picked(d: Draft, st: State) -> State
 end
 
 ## `r` with the pick of its policy among `streams` live, once its prompt ran.
-def picked_row(d: Draft, r: Live, streams: Int) -> Live
+def picked_row[M](d: Draft[M], r: Live, streams: Int) -> Live
   return r if !r.fed
   sp = r.spec.unwrap!
   chosen = SpecPolicy.choose(d.policy, sp.policy.with(paused: false), streams, room_of(d, r))
@@ -104,23 +105,23 @@ end
 
 ## The draft ids `r` may take in a round: the ids it has left, less one (so that the round ends within `max_new`), 0
 ## when the draft model cannot hold the sequence.
-def room_of(d: Draft, r: Live) -> Int
+def room_of[M](d: Draft[M], r: Live) -> Int
   return 0 if !holds?(d, r)
   r.want.max_new - r.ids.size - 1
 end
 
 ## Whether the draft model `d` holds every position `r` may reach.
-def holds?(d: Draft, r: Live) -> Bool = r.want.prompt.size + r.want.max_new - 1 <= d.generator.stepper.limit
+def holds?[M](d: Draft[M], r: Live) -> Bool = r.want.prompt.size + r.want.max_new - 1 <= d.generator.stepper.limit
 
 ## `st` where every sequence stopped drafting: its draft cache is finished (the next draft catches up in one step), its
-## policy's state is kept, and in a slotted run its cache goes into a free slot (`Generate.fill_slot`), as a prompt's
+## policy's state is kept, and in a slotted run its cache goes into a free slot (`GenerateSlots.fill_slot`), as a prompt's
 ## does, so the steps after are those of the slots. A sequence with no position left for its next id fails alone, as
 ## its next step would; a write that fails lost the slots.
-def spec_stopped(a: Args, st: State) -> State
+def spec_stopped[M](a: Args[M], st: State) -> State
   active = st.active.map do |r|
     draft_ended(r)
     case r.spec
-      some(sp) -> r.with(spec: some(sp.with(draft: Generate.start())))
+      some(sp) -> r.with(spec: some(sp.with(draft: KvDecoder.start())))
       none -> r
     end
   end
@@ -136,27 +137,27 @@ def spec_stopped(a: Args, st: State) -> State
       next
     end
 
-    if !Generate.check_ids(a.g, r.cache.length, [r.last]).ok?
-      Generate.finish(r.cache)
+    if !KvDecoder.check_ids(a.g, r.cache.length, [r.last]).ok?
+      KvDecoder.finish(r.cache)
       active = fail_row(r, "serving: the sequence has no position left for its next id", i, active)
       stats = stats.with(failed_requests: stats.failed_requests + 1)
       next
     end
 
-    slot = Generate.free_slot(q)
+    slot = GenerateSlots.free_slot(q)
     if slot < 0
       why = "serving: no free slot for a sequence that stops drafting (a bug of the bookkeeping)"
       return lost(a, st.with(active: active, slots: some(q), stats: stats), why)
     end
 
-    case Generate.fill_slot(a.g, q, slot, r.cache)
+    case GenerateSlots.fill_slot(a.g, q, slot, r.cache)
       ok(filled) ->
         q = filled
-        active = active.set(i, r.with(cache: Generate.start(), slot: slot))
+        active = active.set(i, r.with(cache: KvDecoder.start(), slot: slot))
       error(e) ->
-        Generate.finish(r.cache)
-        Generate.close_slots(q)
-        kept = st.with(active: active.set(i, r.with(cache: Generate.start())), slots: none, stats: stats)
+        KvDecoder.finish(r.cache)
+        GenerateSlots.close_slots(q)
+        kept = st.with(active: active.set(i, r.with(cache: KvDecoder.start())), slots: none, stats: stats)
         return lost(a, kept, "serving: the slots are lost: #{e.message}")
     end
 
@@ -168,8 +169,8 @@ end
 
 ## `st` where every sequence may draft again: a lane gives its sequence back where it can (`lanes_suspended`), the slot
 ## lane gives the slots back (`slot_unlane`), and each sequence in a slot is read back into a cache of its own
-## (`Generate.slot_cache`) and frees the slot. A read that fails lost the slots.
-def spec_started(a: Args, st: State) -> State
+## (`GenerateSlots.slot_cache`) and frees the slot. A read that fails lost the slots.
+def spec_started[M](a: Args[M], st: State) -> State
   st = lanes_suspended(a, st)
   if st.slot_lane.some?
     st = reclaim(a, slot_unlane(a, st))
@@ -182,9 +183,9 @@ def spec_started(a: Args, st: State) -> State
   for i in 0...active.size
     r = active[i]
     next if r.slot < 0
-    case Generate.slot_cache(a.g, q, r.slot)
+    case GenerateSlots.slot_cache(a.g, q, r.slot)
       ok(c) ->
-        q = Generate.release_slot(q, r.slot)
+        q = GenerateSlots.release_slot(q, r.slot)
         active = active.set(i, r.with(cache: c, slot: -1))
       error(e) -> return lost(a, st.with(active: active, slots: some(q)), "serving: the slots are lost: #{e.message}")
     end
@@ -197,7 +198,7 @@ end
 ## sequence whose prompt ran (`drafted_row`), a lane that could not give its sequence back taking its next id
 ## (`lane_pass`), then the new prompts each on a cache of its own (`prompts_run`), so that a new sequence first drafts
 ## at the pick of the next round.
-def drafted_round(a: Args, d: Draft, st: State) -> State
+def drafted_round[M](a: Args[M], d: Draft[M], st: State) -> State
   fresh = st.active.select { |r| !r.fed }
   laned = st.active.select { |r| r.fed and r.lane.some? }
   plain = st.active.select { |r| r.fed and r.lane.none? }
@@ -233,7 +234,7 @@ end
 ## picked (`picked`, kept within what is left), and each id the round gives goes to the consumer in turn
 ## (`settle_row`), then the end when a stop id ended it. The room of the pick (the ids left, less one) keeps every id
 ## within `max_new`. A step that fails consumed both caches: the sequence fails.
-def drafted_row(a: Args, d: Draft, i: Int, active: List[Live], stats: ServingStats.Stats) -> Settled
+def drafted_row[M](a: Args[M], d: Draft[M], i: Int, active: List[Live], stats: ServingStats.Stats) -> Settled
   r = active[i]
   sp = r.spec.unwrap!
   # a pick made before a lane gave back the ids it ran ahead may no longer fit what is left

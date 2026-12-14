@@ -88,6 +88,7 @@ export KvStep.Scored
 export KvStep.Sampled
 export KvStep.plain_sight
 export KvStep.step
+export KvStep.check_ids
 export KvStep.step_picks
 export KvStep.step_logits
 export KvStep.step_top

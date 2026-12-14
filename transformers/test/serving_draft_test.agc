@@ -406,7 +406,7 @@ end
 
 ## A draft that drafts from the first round, at two streams or fewer: every width at the cost of a plain step, and
 ## every draft taken at first.
-def drafting(d: Generate.Generator) -> Serving.Draft
+def drafting(d: Generate.Generator) -> Serving.Draft[Qwen3.Qwen3]
   policy = SpecPolicy.config().with(
     verify_cost: [1.0, 1.0, 1.0],
     draft_cost: 0.0,

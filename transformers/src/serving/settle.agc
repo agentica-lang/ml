@@ -2,7 +2,8 @@
 ## step gave (`settle_row`) or failed (`fail_row`, `lost`, which also closes the lanes), and the note of the step for the
 ## debug line and the step times (`note`, `noted`). The base the rounds of `serving` share.
 
-import Generate from "../generate"
+import GenerateSlotLane from "../generate/slot_lane"
+import GenerateSlots from "../generate/slots"
 import KvDecoder from "../kv_decoder"
 import {given_back} from "admission"
 import ServingStats from "stats"
@@ -19,13 +20,13 @@ STEP_WINDOW = 256
 ## released from the pool; with `Limits.reuse_prefixes` the full blocks of their computed tokens are named first, so
 ## they stay in the pool, idle, for a prompt that starts with them. A release that fails is a bug of the bookkeeping:
 ## the pool is lost.
-def reclaim(a: Args, st: State) -> State
+def reclaim[M](a: Args[M], st: State) -> State
   case st.slots
     some(q) ->
       freed = q
       for e in st.ended
         if e.slot >= 0
-          freed = Generate.release_slot(freed, e.slot)
+          freed = GenerateSlots.release_slot(freed, e.slot)
         end
       end
 
@@ -52,7 +53,7 @@ end
 def slot_lane_closed(st: State) -> State
   case st.slot_lane
     some(l) ->
-      Generate.slot_lane_close(l)
+      GenerateSlotLane.slot_lane_close(l)
       st.with(slot_lane: none)
     none -> st
   end
@@ -62,7 +63,7 @@ end
 ## sequence of it. Every active sequence that used it fails with `why` (a sampled one has a cache of its own and goes
 ## on), the pool is closed and a new one takes its place (new empty slots for the slots); when one cannot be opened the
 ## run ends (`State.broken`).
-def lost(a: Args, st: State, why: String) -> State
+def lost[M](a: Args[M], st: State, why: String) -> State
   st = slot_lane_closed(st)
   kept = st.active.select { |r| sampled?(r) }
   dead = st.active.select { |r| !sampled?(r) }
@@ -73,7 +74,7 @@ def lost(a: Args, st: State, why: String) -> State
 
   if a.slotted
     case st.slots
-      some(q) -> Generate.close_slots(q)
+      some(q) -> GenerateSlots.close_slots(q)
       none -> nil
     end
 
@@ -85,12 +86,12 @@ def lost(a: Args, st: State, why: String) -> State
   end
 
   case st.pool
-    some(p) -> Generate.close_pool(p)
+    some(p) -> KvDecoder.close_pool(p)
     none -> nil
   end
 
   stats = st.stats.with(failed_requests: st.stats.failed_requests + dead.size)
-  case Generate.open_pool(a.g, a.limits.kv_blocks, a.limits.kv_block_size)
+  case KvDecoder.open_pool(a.g, a.limits.kv_blocks, a.limits.kv_block_size)
     ok(p) -> st.with(active: kept, stats: stats, pool: some(p), ended: [])
     error(e) ->
       st.with(
@@ -129,7 +130,7 @@ def settle_row(
   end
 
   if r.want.stop.include?(id)
-    Generate.finish(cache)
+    KvDecoder.finish(cache)
     draft_ended(r)
     sent = r.want.reply.send(Event.Done, 0)
     next_stats = stats
@@ -149,7 +150,7 @@ def settle_row(
   end
 
   if ids.size >= r.want.max_new
-    Generate.finish(cache)
+    KvDecoder.finish(cache)
     draft_ended(r)
     kept = r.want.reply.send(Event.Token(id), 0)
     next_stats = stats
@@ -197,7 +198,7 @@ def settle_row(
     )
   end
 
-  Generate.finish(cache)
+  KvDecoder.finish(cache)
   draft_ended(r)
   Settled(
     active: active.take(i) + active.drop(i + 1),
@@ -216,8 +217,8 @@ end
 
 ## The `StepNote` of a step of `kind` over `rows` that moved them as `m`. Over a pool the KV room of a row is the
 ## tokens its blocks hold.
-def note(
-  a: Args,
+def note[M](
+  a: Args[M],
   kind: String,
   rows: List[Live],
   m: Moved,
@@ -228,7 +229,7 @@ def note(
   room = m.caches.map { |c| KvDecoder.cache_rows(c) }
   width = step_width(a, m, rows.size)
   case m.slots
-    some(q) -> room = rows.map { |_r| Generate.slot_room(q) }
+    some(q) -> room = rows.map { |_r| GenerateSlots.slot_room(q) }
     none -> nil
   end
 
@@ -251,15 +252,15 @@ def note(
 end
 
 ## The counters of the generator before a step, read only for the debug line of `Limits.debug`.
-def counted_before(a: Args) -> Stepping.Counters
+def counted_before[M](a: Args[M]) -> Stepping.Counters
   return Stepping.Counters() if not a.limits.debug
-  Generate.counters(a.g)
+  KvDecoder.counters(a.g)
 end
 
 ## Keeps the time a step `took` (`STEP_WINDOW` of them) and, with `Limits.debug`, prints its line from the note that
 ## `made` gives; `before` are the counters of the generator when it started, `number` the steps so far, this one
 ## included.
-def noted(a: Args, took: Int, made: Fn[ServingStats.StepNote], before: Stepping.Counters, number: Int) -> Void
+def noted[M](a: Args[M], took: Int, made: Fn[ServingStats.StepNote], before: Stepping.Counters, number: Int) -> Void
   case a.steps.recv(COMMAND_WAIT_MS)
     ok(v) ->
       kept = v.push(took)
@@ -268,7 +269,7 @@ def noted(a: Args, took: Int, made: Fn[ServingStats.StepNote], before: Stepping.
   end
 
   if a.limits.debug
-    puts(ServingStats.step_line(number, "#{a.g.stepper.backend}", made.call(), before, Generate.counters(a.g)))
+    puts(ServingStats.step_line(number, "#{a.g.stepper.backend}", made.call(), before, KvDecoder.counters(a.g)))
     IO.flush()
   end
 end

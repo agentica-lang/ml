@@ -328,6 +328,13 @@ def plain_sight(features: Tensor.Tensor, image_token: Int, ids: List[Int]) -> Si
   Sight(features: features, image_token: image_token, layout: Mrope.indexed(ids, image_token))
 end
 
+## An error unless `ids` may follow `length` tokens in a step of `g`: the check `step` and `step_paged` make before they
+## run, which a caller of a paged step makes first to tell a bad request from a step that failed.
+def check_ids[M](g: Core[M], length: Int, ids: List[Int]) -> Result[Void]
+  s = g.stepper
+  Stepping.check_ids(s.limit, s.vocab, length, ids)
+end
+
 ## Feeds `ids` after the tokens of `cache`: a prompt of any length when the cache is empty (the images of a prompt come
 ## from `start(sight)`), one id after that. The cache
 ## that `step` takes is dead afterwards, even when the step fails: on ggml a step of the same capacity writes the new

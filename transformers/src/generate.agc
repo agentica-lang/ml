@@ -346,10 +346,7 @@ end
 
 ## An error unless `ids` may follow `length` tokens in a step of `g`: the check `step` and `step_paged` make before
 ## they run, which a caller of a paged step makes first to tell a bad request from a step that failed.
-def check_ids(g: Generator, length: Int, ids: List[Int]) -> Result[Void]
-  s = g.stepper
-  Stepping.check_ids(s.limit, s.vocab, length, ids)
-end
+def check_ids(g: Generator, length: Int, ids: List[Int]) -> Result[Void] = KvDecoder.check_ids(g, length, ids)
 
 ## The most blocks of `size` tokens a sequence of a `prompt`-token prompt and `max_new` new ids holds in a pool of `g`
 ## (`GenerateBatch.paged_blocks`).
