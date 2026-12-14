@@ -8,7 +8,8 @@ header. The line holds `status`, `content_type`, `www_authenticate` (empty when 
 body) for a JSON answer, or `events` (a list of `{"event": name, "data": parsed}` in the order they arrived, the data of
 chat's `[DONE]` as that text), `text` (the `text_delta` pieces of Anthropic's stream, the `content` deltas of chat's,
 or the `response.output_text.delta` ones of a response, joined) and `reasoning` (the same of the reasoning:
-`thinking_delta`, `reasoning_content`, `response.reasoning_text.delta`) for an event stream. A body that is neither is `raw`. Standard library only.
+`thinking_delta`, `reasoning_content`, `response.reasoning_text.delta`) for an event stream. A body that is neither is
+`raw`. Standard library only.
 """
 
 import http.client

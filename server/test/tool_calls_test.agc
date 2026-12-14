@@ -132,12 +132,14 @@ def test_a_function_block_is_a_call_in_the_format_of_qwen4() -> Result[Void]
   walk = ToolCalls.start(ToolCalls.Format.Functions, tools)
   call = (
     "<tool_call>\n<function=get_weather>\n<parameter=city>\n42\n</parameter>\n<parameter=zip>\n08001\n</parameter>\n" +
-    "<parameter=days>\n2\n</parameter>\n<parameter=level>\n1\n</parameter>\n<parameter=units>\n{\"c\": true}\n</parameter>\n<parameter=note>\nnot json\n" +
+    "<parameter=days>\n2\n</parameter>\n<parameter=level>\n1\n</parameter>\n" +
+    "<parameter=units>\n{\"c\": true}\n</parameter>\n<parameter=note>\nnot json\n" +
     "</parameter>\n</function>\n</tool_call>"
   )
 
   weather = (
-    "C:get_weather {\"city\":\"42\",\"zip\":\"08001\",\"days\":2,\"level\":\"1\",\"units\":{\"c\":true},\"note\":\"not json\"}"
+    "C:get_weather {\"city\":\"42\",\"zip\":\"08001\",\"days\":2,\"level\":\"1\"," +
+    "\"units\":{\"c\":true},\"note\":\"not json\"}"
   )
 
   now = "<tool_call>\n<function=now>\n</function>\n</tool_call>"

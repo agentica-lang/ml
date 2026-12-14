@@ -57,7 +57,11 @@ CASES = [
     {
         "messages": [
             {"role": "user", "content": "Weather?"},
-            {"role": "assistant", "content": "", "tool_calls": [{"name": "get_weather", "arguments": {"city": "東京"}}]},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"name": "get_weather", "arguments": {"city": "東京"}}],
+            },
             {"role": "tool", "content": "rain"},
         ],
         "tools": [WEATHER],

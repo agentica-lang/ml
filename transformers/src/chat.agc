@@ -83,8 +83,9 @@ end
 ## follow its trimmed content as `<tool_call>\n<function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n</function>\n
 ## </tool_call>` blocks (a text value as it is, any other as `tojson`), and a `tool` message is a turn of the role `tool`
 ## whose content ends with a line break. The answers keep their order: the template only reorders them by the ids of
-## the calls, which a `ToolCall` has none of. Tokenizing the rendered string matches `tokenizer-compat`, and its token ids can differ from the official
-## Qwen4 encoder (`allow_special=false`) when message content contains special-token text.
+## the calls, which a `ToolCall` has none of. Tokenizing the rendered string matches `tokenizer-compat`, and its token
+## ids can differ from the official Qwen4 encoder (`allow_special=false`) when message content contains special-token
+## text.
 ##
 ## `lfm3` (`LiquidAI/LFM3-1.7B`) starts with `<|startoftext|>`, takes `tools` (each a function as the template reads it:
 ## `{"name": ..., "description": ..., "parameters": ...}`, or that under a `function` key) into the system turn, writes
