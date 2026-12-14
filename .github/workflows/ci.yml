@@ -204,18 +204,18 @@ jobs:
         # TENSOR_REQUIRE_GGML: tensor/, nn/, train/, asr/, transformers/, hub/, vision/ and server/ build ggml in the
         # engine step, so a ggml module that did not build fails their tests
         # instead of passing them through the absent path.
-        # --jobs 4: one test file per vCPU of the runner (the default runs one at a time); server/ keeps one, as its
-        # queue-wait cases race a 10 ms deadline under load (ml#550). TENSOR_THREADS=1: ggml's CPU threads busy-wait, so
-        # four files with a thread per core each oversubscribe the runner and stall. server/ sets it as well, covering
-        # its ggml CPU tests without oversubscribing. These jobs no longer split a ggml
-        # graph over several threads; tensor/test/threads_test.agc still checks TENSOR_THREADS itself.
+        # --jobs 4: one test file per vCPU of the runner (the default runs one at a time); the queue-wait cases of
+        # server/ run on a fake clock and a held scheduler (ml#550), so they no longer race a deadline under load.
+        # TENSOR_THREADS=1: ggml's CPU threads busy-wait, so four files with a thread per core each oversubscribe the
+        # runner and stall. These jobs no longer split a ggml graph over several threads;
+        # tensor/test/threads_test.agc still checks TENSOR_THREADS itself.
         # --test-timeout-ms: transformers gets 2 minutes instead of the default 30 s per test, a speed assumption that
         # four files on one runner can pass (ml#571);
         # the waits inside a test keep their own bound, so a stuck one fails by name and not as a timeout of the test.
         env:
           TENSOR_REQUIRE_GGML: ${{ contains(fromJSON('["tensor", "nn", "train", "asr", "transformers", "hub", "vision", "server"]'), matrix.package) && '1' || '' }}
           TENSOR_THREADS: '1'
-        run: agentica test --coverage --jobs ${{ matrix.package == 'server' && '1' || '4' }} --max-steps 10000000 --test-timeout-ms ${{ matrix.package == 'transformers' && '120000' || '30000' }}
+        run: agentica test --coverage --jobs 4 --max-steps 10000000 --test-timeout-ms ${{ matrix.package == 'transformers' && '120000' || '30000' }}
 
       - name: The guide shows its program
         if: matrix.package == 'transformers'
