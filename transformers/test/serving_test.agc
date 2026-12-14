@@ -1183,7 +1183,7 @@ def interleaved(dir: String) -> Result[Void]
   server = try Serving.start(
     g,
     Serving.Limits(max_active: 2, max_pending: 4),
-    prepare: some(->(_g: Generate.Generator) { gated(gate) }),
+    prepare: some(->(_g: Generate.Generator) { S.gated(gate, TIMEOUT_MS) }),
   )
 
   a_ch: Channel[Serving.Event] = Channel.new(32)
@@ -1201,12 +1201,6 @@ def interleaved(dir: String) -> Result[Void]
   try Test.assert(stats.pair_runs > 0, "A and B never stepped in one batch")
   try Test.eq(got_a, want_a)
   Test.eq(got_b, want_b)
-end
-
-## Holds the scheduler's preparation until `gate` hears, so that requests queue before its first round.
-def gated(gate: Channel[Int]) -> Result[Void]
-  _ = try gate.recv(TIMEOUT_MS)
-  ok()
 end
 
 def cancelled(dir: String) -> Result[Void]
