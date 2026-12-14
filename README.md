@@ -12,7 +12,7 @@ gradients), `nn/` (layers, forward only), `train/` (losses, SGD and Adam, a
 training loop, a data loader, LoRA with PEFT's files), `hub/` (safetensors and
 GGUF checkpoints), `asr/` (Whisper on the reference and ggml
 backends, with Hugging Face's token ids on the test clips), `transformers/`
-(BERT, DistilBERT, Qwen3, Qwen2.5, Qwen3.5 with images, LFM3, IBM Granite MoE,
+(BERT, DistilBERT, Qwen3 (dense and MoE), Qwen2.5, Qwen3.5 with images, Qwen4, LFM3, IBM Granite MoE,
 SmolVLM, ResNet, ViT and CLIP), `vision/` (images to tensors, on libvips) and `whisper/` (a binding over whisper.cpp).
 
 Works, but slow: `asr/` on ggml. Its tokens match, but on the test clips it
