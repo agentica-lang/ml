@@ -1498,6 +1498,7 @@ def conv1d(input: Types.Tensor, weight: Types.Tensor, stride: Int = 1, padding: 
   _ = try check_window(stride, padding, "conv1d")
   channels = input.shape[rank - 2]
   return error("conv1d needs #{channels} input channels, got #{weight.shape[1]}") if weight.shape[1] != channels
+  return error("conv1d needs kernel >= 1, got #{weight.shape[2]}") if weight.shape[2] < 1
   _ = try check_window_fits(input.shape[rank - 1], weight.shape[2], padding, "conv1d")
   case input.backend
     Types.Backend.Reference -> Reference.conv1d(input, weight, stride, padding)
@@ -2351,6 +2352,10 @@ end
 ## have no position.
 def check_window_fits(length: Int, kernel: Int, padding: Int, op: String) -> Result[Bool]
   return error("#{op} needs a nonempty input, got #{length} positions") if length < 1
+  if padding > (9223372036854775807 - length) / 2
+    return error("#{op} needs #{length} positions padded by #{padding} on each side to fit in an Int")
+  end
+
   if length + 2 * padding < kernel
     return error("#{op} needs a window of #{kernel} positions in #{length} padded to #{length + 2 * padding}")
   end

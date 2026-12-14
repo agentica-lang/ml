@@ -75,6 +75,15 @@ def test_conv1d_rejects_a_bad_window() -> Result[Void]
   Test.error?(Tensor.conv1d(try Support.f32([], [1, 1, 0]), weight, 1, 0))
 end
 
+def test_conv1d_rejects_a_zero_size_kernel_and_an_overflowing_padding() -> Result[Void]
+  input = try Support.f32([1.0], [1, 1, 1])
+  weight = try Support.f32([1.0], [1, 1, 1])
+  empty = try Support.f32([], [1, 1, 0])
+  try Test.error?(Tensor.conv1d(input, empty))
+  try Test.error?(Tensor.conv1d(input, empty, 1, 4611686018427387903))
+  Test.error?(Tensor.conv1d(input, weight, 1, 4611686018427387904))
+end
+
 def test_conv1d_rejects_a_weight_that_is_not_rank_three() -> Result[Void]
   input = try Support.f32([1.0, 2.0], [1, 1, 2])
   weight = try Support.f32([1.0], [1])

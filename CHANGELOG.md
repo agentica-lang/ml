@@ -4,6 +4,10 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ## [Unreleased]
 
+### tensor
+
+- Fix: `Tensor.conv1d` refuses a kernel of size 0, and the 1D and 2D window ops refuse a `padding` so large that the padded length overflows an `Int`, instead of halting (ml#755).
+
 ### server
 
 - Qwen4 chat adapter (ml#751): a Qwen4 reply's reasoning (the template opens `<think>` in the prompt; `</think>` and the call tags are control tokens of its GGUF tokenizer, now decoded as their text) is kept out of the answer: `message.reasoning_content` / `delta.reasoning_content` on `/v1/chat/completions`, a `thinking` block (`thinking_delta`) before the others on `/v1/messages`, a `reasoning` item (`response.reasoning_text.delta`) before the message on `/v1/responses`, with a marker split across tokens held back as a stop string is. Tools are served for Qwen4: its `<tool_call>` blocks of `<function=NAME>` and `<parameter=KEY>` elements are read into the same wire shapes as Qwen3's JSON calls (a value is a text when the tool's schema says `string`, else JSON); the 400 for `tools` is gone. The chat route reads `chat_template_kwargs.enable_thinking`; `thinking` blocks of an assistant turn and `reasoning` items of a Responses `input` are accepted and dropped.
