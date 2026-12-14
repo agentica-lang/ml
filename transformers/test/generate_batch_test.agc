@@ -249,14 +249,21 @@ def cancelled_reuse(dir: String, backend: Tensor.Backend) -> Result[Void]
 end
 
 ## Twelve requests, `max_batch` ten: every round is two batches and every row advances; the actual ggml executions
-## are twelve prefills and four batches (three ids: the prefill and two decode rounds).
+## are twelve prefills and four batches (three ids: the prefill and two decode rounds). The scheduler waits for all
+## twelve to be queued (`S.gated`), so the rounds, and with them the count, do not depend on when each one arrives.
 def over_cap(dir: String, backend: Tensor.Backend) -> Result[Void]
   all_prompts = PROMPTS + EXTRA
   want = try standalone_prompts(dir, all_prompts, 3)
   before = graph_runs()
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
-  server = try Serving.start(g, Serving.Limits(max_active: 12, max_pending: 12, max_batch: 10))
+  gate: Channel[Int] = Channel.new(1)
+  server = try Serving.start(
+    g,
+    Serving.Limits(max_active: 12, max_pending: 12, max_batch: 10),
+    prepare: some(->(_g: Generate.Generator) { S.gated(gate, TIMEOUT_MS) }),
+  )
+
   chans: List[Channel[Serving.Event]] = []
   for r in 0...10
     ch: Channel[Serving.Event] = Channel.new(32)
@@ -270,6 +277,7 @@ def over_cap(dir: String, backend: Tensor.Backend) -> Result[Void]
     try Serving.submit(server, p, 3, [], ch)
   end
 
+  try gate.send(1, TIMEOUT_MS)
   for r in 0...chans.size
     try Test.eq(try collect(chans[r]), want[r])
   end
@@ -485,7 +493,13 @@ def wide_engine(dir: String, backend: Tensor.Backend, eager: Bool) -> Result[Voi
     Generate.finish(rows[r].cache)
   end
 
-  server = try Serving.start(g, Serving.Limits(max_active: 4, max_pending: 4, max_batch: 4))
+  gate: Channel[Int] = Channel.new(1)
+  server = try Serving.start(
+    g,
+    Serving.Limits(max_active: 4, max_pending: 4, max_batch: 4),
+    prepare: some(->(_g: Generate.Generator) { S.gated(gate, TIMEOUT_MS) }),
+  )
+
   chans: List[Channel[Serving.Event]] = []
   for p in prompts
     ch: Channel[Serving.Event] = Channel.new(32)
@@ -493,6 +507,7 @@ def wide_engine(dir: String, backend: Tensor.Backend, eager: Bool) -> Result[Voi
     try Serving.submit(server, p, 3, [], ch)
   end
 
+  try gate.send(1, TIMEOUT_MS)
   got: List[List[Int]] = []
   for ch in chans
     got = got.push(try collect(ch))
