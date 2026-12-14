@@ -88,7 +88,7 @@ end
 ## `CompileCache.local_root()`) before the warm-up, and those the warm-up added are stored after it (ml#524); a store
 ## that cannot take them is a warning. With `require_precompiled` a warm-up that compiles a program that neither cache had
 ## fails the start, naming the programs: before any model opens on a NeuronCore when the local cache holds none, else
-## between the warm-up's jobs once a compile has begun, and after the warm-up. With `put_all` (`prepare`) every
+## between the warm-up's jobs (after each group of plans when `warm_jobs` is above 1) once a compile has begun, and after the warm-up. With `put_all` (`prepare`) every
 ## program of the local cache that the store lacks is put, and a store that cannot take them fails the start.
 ## With `draft` (`--draft-model`, ml#603) each replica opens a draft model beside it too, and its scheduler drafts
 ## while few streams decode (`Serving.Draft`); the draft runs on one device, the first of a `--split` group, with plans
@@ -579,12 +579,6 @@ def main() -> Void
   end
 end
 
-## The command of `options` (`parser`), over the compile-cache store its `--compile-cache` names.
-def run(options: OP.Parsed) -> Result[Void]
-  store = try CompileCache.store_of(OP.string(options, "compile-cache"))
-  command(options, store)
-end
-
 ## `run` over `store` and Neuron's local cache folder `cache_root` (when set): `--prepare` fills the store and returns,
 ## else the server serves until its listener ends.
 def command(options: OP.Parsed, store: CompileCache.Store, cache_root: String = "") -> Result[Void]
@@ -669,6 +663,12 @@ def command(options: OP.Parsed, store: CompileCache.Store, cache_root: String = 
 end
 
 private
+
+# The command of `options` (`parser`), over the compile-cache store its `--compile-cache` names.
+def run(options: OP.Parsed) -> Result[Void]
+  store = try CompileCache.store_of(OP.string(options, "compile-cache"))
+  command(options, store)
+end
 
 # What `start` hands to `serve` once the checkpoint's family is known.
 struct Launch

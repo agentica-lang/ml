@@ -10,7 +10,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### server
 
-- Fix: `--require-precompiled` fails before the warm-up has compiled everything: at once on a NeuronCore when the local cache holds no program, else between the warm-up's jobs, naming the programs that began to compile (ml#545). A store that refuses (an S3 `PUT` of 403 `AccessDenied`) or any other failure of `--prepare` or of the start is printed and exits 1, not a `RUNTIME-UNWRAP-ERROR`; the command is `Server.run` (`Server.command` over a given store).
+- Fix: `--require-precompiled` fails before the warm-up has compiled everything: at once on a NeuronCore when the local cache holds no program, else between the warm-up's jobs, naming the programs that began to compile (ml#545). A store that refuses (an S3 `PUT` of 403 `AccessDenied`) or any other failure of `--prepare` or of the start is printed and exits 1, not a `RUNTIME-UNWRAP-ERROR`; the command is `Server.command` over a given store.
 
 ## [0.10.0] - 2026-12-14
 

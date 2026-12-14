@@ -318,8 +318,8 @@ local cache that the store lacks (not only those its warm-up compiled), stops it
 store before the servers start. Give it a local cache of its own so that only this configuration's programs go up. A
 store that cannot take them fails it. Whether it runs with no NeuronCore (`neuronx-cc` compiles on the CPU) is not
 checked yet. `--require-precompiled` fails the start when the warm-up compiles a program that neither cache held: at
-once, before a model opens, on a NeuronCore when the local cache holds no program; else between the warm-up's jobs,
-at the first program whose compile began, and again after it, naming the programs. The programs a start needs are known
+once, before a model opens, on a NeuronCore when the local cache holds no program (of any compiler version); else between the warm-up's jobs (after each group of plans with `--warm-jobs` above 1; only
+with `--warm-context`), at the first program whose compile began, and again after it, naming the programs. The programs a start needs are known
 only to the Neuron plugin, as it compiles, so the programs the warm-up had not reached are not named. Another process
 that compiles into the same local cache meanwhile trips it too. A store that refuses, or any other failure of the
 command, is printed and exits 1.
