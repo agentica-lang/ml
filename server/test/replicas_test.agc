@@ -4,6 +4,7 @@
 ## serves two NeuronCores. Run from `server/`.
 
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import Generate from "pkg/transformers/generate"
 import Qwen3 from "pkg/transformers/qwen3"
@@ -15,7 +16,7 @@ import Xla from "pkg/tensor/xla"
 ## Two requests in a row go to the two replicas, one each, and `/metrics` sums them.
 def test_two_replicas_take_a_request_each() -> Result[Void]
   with_two do |running|
-    port = Server.local_port(running)
+    port = Server.local_port(running.running)
     first = try Replicas.answer(port)
     second = try Replicas.answer(port)
     seen = try Replicas.settled(port, 2)
@@ -31,7 +32,7 @@ end
 ## the last refusal; `stop` then skips the replicas stopped already.
 def test_a_refused_request_goes_to_the_next_replica() -> Result[Void]
   with_two do |running|
-    port = Server.local_port(running)
+    port = Server.local_port(running.running)
     try stopped(running.replicas[0])
     try Replicas.answer(port)
     try Replicas.answer(port)
@@ -97,13 +98,23 @@ end
 private
 
 ## A server over the chat fixture with two reference replicas, stopped after `body` whatever it answers.
-def with_two(body: Fn[Server.Running[Qwen3.Qwen3], Result[Void]]) -> Result[Void]
+def with_two(body: Fn[Server.Hosted[Qwen3.Qwen3], Result[Void]]) -> Result[Void]
   Replicas.with_chat do |dir|
     limits = Serving.Limits(max_active: 1, max_batch: 1)
     backends = [Tensor.Backend.Reference, Tensor.Backend.Reference]
-    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, Server.Auth(), backends)
+    running = try Server.start_with(
+      Qwen3Engine.engine(),
+      "#{dir}/chat",
+      "chat-test",
+      "127.0.0.1",
+      0,
+      limits,
+      Server.Auth(),
+      backends,
+    )
+
     result = body.call(running)
-    stop = Server.stop(running)
+    stop = Server.stop(running.running)
     try result
     stop
   end

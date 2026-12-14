@@ -12,9 +12,13 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
   the one `case` that picks an engine), opens the tokenizer, boots the replicas, then wires the inference adapter and
   starts the HTTP server; `stop` ends the server, then each scheduler, then its generator and
   model. Also the command line. It no longer re-exports the names of the three modules below; import them.
-- `src/replica/engine.agc` and `src/replica/qwen3.agc` — the `Engine[M]` of a model family (the families it opens, its
-  tokenizer, open and close of the model with its decoder) and the one of `Qwen3.Qwen3`; the replica layer below is
-  generic in `M`.
+  `start` returns a `Running`, which holds no model type (the port, the schedulers and warm-ups of the replicas as
+  `Served`, and the `close` of the replicas that `stop` calls), so one `start` serves every family. A test that reads
+  the generator or the model of a replica calls `start_with(engine, ...)`, which returns `Hosted[M]`: that `running`
+  and the typed `Replica[M]`s.
+- `src/replica/engine.agc`, `src/replica/qwen3.agc` and `src/replica/qwen4.agc` — the `Engine[M]` of a model family
+  (the families it opens, its tokenizer, open and close of the model with its decoder), the one of `Qwen3.Qwen3` and
+  the one of `Qwen4Exp.Qwen4Exp` (GGUF files only); the replica layer below is generic in `M`.
 - `src/replica/runtime.agc` — the replica lifecycle: `boot` opens per replica the model and the generator in that
   order, lends each generator to its scheduler, whose task warms it up first (all replicas at once), then the
   readiness check, the compile-cache fetch/put timing and the sealed plans; `close_replicas`, `open_replica` and the
@@ -45,6 +49,9 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc`, `test/replicas_test.agc` and
   `test/warm_parallel_test.agc` — the tests,
   against the fixture `test/chat_peer.py` writes.
+- `test/qwen4_peer.py` and `test/qwen4_test.agc` — the chat tokenizer over the 32 ids of the tiny Qwen4 GGUF fixture
+  of `transformers/test/fixtures/` (its own tokenizer has no letter of the chat template) and the tests that serve
+  that file on ggml CPU.
 - `test/chat_peer.py` — a tiny random Qwen3 (the builder and config of `transformers/test/qwen_peer.py`) with a
   vocabulary of every byte, so the chat template encodes; standard library only.
 
@@ -108,6 +115,23 @@ FP8 for both matmul operands. It is experimental: it compiles for Neuron but is 
 `--weights` and `--compute` options for `--prepare` and `--require-precompiled`. For `qwen3_moe`, `--split` and
 `--weights fp8` / `--compute fp8` are refused until XLA/Neuron expert splitting lands.
 
+A Qwen4 model (`general.architecture` `qwen4exp`, such as `Qwen4-35B-A3B`) is served from its `.gguf` file on ggml:
+
+```sh
+agentica src/server.agc --model /path/to/Qwen4-35B-A3B-Q4_K_M.gguf --backend ggml --weights q4_k --name qwen4
+```
+
+`--weights q4_k` (or `q8_0`) keeps the quantized blocks; the default `f32` would dequantize every expert. `--compute` has no effect: the GGUF weights keep the type `--weights` names. The routed
+experts are read like those of `qwen3_moe`: loaded when the model fits the host, and mapped from the file when only the
+shared weights do (`Placement.residency`, the floor of `AGENTICA_ML_MEMORY_FLOOR`). The model has recurrent states and
+no batched forward, so its sequences step one at a time over a KV cache of their own: `--max-batch` is 1 when it is
+absent (the default of any other family is 2) and a larger value, `--kv-blocks` and `--draft-model` are refused before
+the model loads, naming the family. `--max-active` above 1 steps the sequences in turn. The chat template is `qwen4_moe`
+(thinking at the high effort, `<|im_end|>` and `<|endoftext|>` end an answer). A request with `tools` is a 400, as the
+template renders none. A Qwen4 folder of safetensors is refused: only the GGUF file is served. `previous_response_id`
+works through the family's turn end as for Qwen3 but is not tested for Qwen4. Tested on ggml CPU with the tiny fixture
+(`test/qwen4_test.agc`); the 35B model has not run through the server in these tests.
+
 `--draft-model DIR` (off by default, ml#603) opens a small model of the same token ids (Qwen3-0.6B for Qwen3-8B)
 beside each replica, on its device, with a KV cache of its own per sequence. While at most `--draft-max-streams`
 sequences decode, each one may draft: the small model proposes 0, 2 or 4 ids (`SpecPolicy` picks from how many were
@@ -167,7 +191,7 @@ Auth is off by default, for a server behind a proxy or an app that does it. Ther
 graph (1 to 10, or up to 64 over the slot cache of XLA: `--max-active` at most `--max-batch`, no `--kv-blocks`),
 `--max-pending` how many requests wait behind them (0 to 1,048,575, the inbox channel's capacity minus its one command),
 and `--max-queue-wait-ms` how many milliseconds a pending request may wait in the queue before admission (1 to
-86,400,000, i.e. 24 h); the defaults are 2, 2, 4 and 30000 (30 s). A width is clamped to the live rows, so
+86,400,000, i.e. 24 h); the defaults are 2, 2 (1 for a family that steps alone: Qwen4), 4 and 30000 (30 s). A width is clamped to the live rows, so
 `--max-active` may be larger than `--max-batch`. The bounds are read once per process and checked before the model
 loads, except the width of the backend (`--max-batch` over 10 off the slots of XLA), which is refused once it has
 loaded; they are not per-request knobs. With `--warm-context` on a slot cache, the KV cache of `--max-batch` slots of
@@ -377,7 +401,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   new turns. The history is the tokens the model computed, not the text rendered again, so its blocks match in the
   pool. An id of another scope, an unknown one, one stored with `store: false` or one the store dropped is a 404 that
   says nothing of it; the id is a lookup key, not proof. Whether the pool still holds the blocks changes what is
-  computed, never the answer. Only a family whose table gives a turn end (Qwen3) continues; other models are a 400.
+  computed, never the answer. Only a family whose table gives a turn end (Qwen3, Qwen4) continues; other models are a 400.
 - `POST /v1/messages` is the Anthropic Messages API over the same engine and the same budget, draw, stop and failure
   rules (ml#636). It reads `model` (required; a name that is not the served one is accepted, and the answer carries
   the served name), `max_tokens` (required, a whole number of 1 or more; unlike the chat route, a value above 512 is

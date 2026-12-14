@@ -74,7 +74,7 @@ BANDS = {
         "completion/stream": 0, "completion": 0, "completion/tool_calls": 0, "api/metrics": 0, "inference/family": 0,
         "inference": 1, "api/chat_request": 1,
         "api/anthropic": 2, "api/auth": 2, "api": 2, "api/answer": 2, "api/relay": 2,
-        "inference/qwen3": 3, "compile_cache/s3": 3, "replica/engine": 3, "replica/qwen3": 3,
+        "inference/qwen3": 3, "compile_cache/s3": 3, "replica/engine": 3, "replica/qwen3": 3, "replica/qwen4": 3,
         "compile_cache": 4, "replica/warmup_steps": 4, "replica/warmup_coord": 4, "replica/runtime": 4,
         "server": 5,
     },

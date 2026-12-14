@@ -22,11 +22,12 @@ import Cache from "std/cache"
 import CompileCache from "compile_cache"
 import Engine from "replica/engine"
 import Qwen3Engine from "replica/qwen3"
+import Qwen4Engine from "replica/qwen4"
 import ReplicaRuntime from "replica/runtime"
 import {jobs_for} from "replica/warmup_coord"
+import {Warmup} from "replica/warmup_steps"
 import Generate from "pkg/transformers/generate"
 import Identity from "pkg/transformers/checkpoint/identity"
-import Qwen3 from "pkg/transformers/qwen3"
 import Serving from "pkg/transformers/serving"
 import SpecPolicy from "pkg/transformers/decode/spec_policy"
 import Tensor from "pkg/tensor/tensor"
@@ -43,14 +44,27 @@ struct Auth
   no_auth: Bool = false
 end
 
-## What the server borrows while it runs: everything `stop` undoes, in reverse. `M` is the model type of the family
-## the server opened (`Engine`), which `stop` closes them with.
-struct Running[M]
+## One replica as the callers of `start` see it: its scheduler and what its warm-up ran.
+struct Served
+  serving: Serving.Server
+  warmup: Warmup
+end
+
+## What the server borrows while it runs: everything `stop` undoes, in reverse. It holds no model type, so one `start`
+## serves every family; `close` is what ends the replicas, closing their generators and models with the engine of
+## the family that opened them.
+struct Running
   server: HTTP.Server
-  replicas: List[ReplicaRuntime.Replica[M]]
-  engine: Engine.Engine[M]
+  replicas: List[Served]
   ## The programs this start put into its compile-cache store.
   stored: List[String] = []
+  close: Fn[Result[Void]]
+end
+
+## A `Running` with the replicas as they are typed, for a caller that reads a generator or a model (`start_with`).
+struct Hosted[M]
+  running: Running
+  replicas: List[ReplicaRuntime.Replica[M]]
 end
 
 ## Starts the server over the model in `dir` (a folder with `config.json`, `model.safetensors` and `tokenizer.json`,
@@ -62,7 +76,8 @@ end
 ## before the model loads. Decode batch sizes `1..min(max_active, max_batch, batch_limit)` are warmed up at a
 ## representative initial cache shape before reporting ready; a warm-up failure ends its scheduler, stops the others,
 ## closes every generator and model, and names the device in its error; no HTTP listener starts. `limits` holds for
-## each replica.
+## each replica. A family that steps its sequences alone (`Profile.steps_alone`, Qwen4, served from a `.gguf` file) is
+## refused a `max_batch` above 1, `kv_blocks` and a `draft` before anything loads.
 ## The models open one after the other, then the replicas warm up at once, each in its scheduler's task (which keeps
 ## the plans it compiles), and the odd ones take the plans in the opposite order, so that a shared compile cache fills
 ## from both ends (ml#509). Then, unless `compile_on_demand` (by default: on a NeuronCore with `warm`), the plans are
@@ -97,69 +112,99 @@ def start(
   compute: Tensor.Dtype = Tensor.Dtype.BF16,
   draft: Optional[ReplicaRuntime.DraftModel] = none,
   pace: Optional[Serving.Pace] = none,
-) -> Result[Running[Qwen3.Qwen3]]
-  try check_auth(host, auth)
-
-  try Serving.check_limits(limits)
-  on = backends
-  if on.empty?
-    on = [Tensor.Backend.Reference]
-  end
-
-  try ReplicaRuntime.check_weights(dir, on, weights, compute)
-  case draft
-    some(dm) ->
-      try ReplicaRuntime.check_weights(dm.dir, on, dm.weights, dm.compute, "--draft-weights", "--draft-compute")
-    none -> nil
-  end
-
-  return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
-  try jobs_for(warm_jobs, [], -> { 1 })
-  identity = try Identity.identity(dir)
-  family = try Family.family_of(identity.model_type, identity.architecture)
-  launch = Launch(
-    family: family,
-    startup: ReplicaRuntime.Startup(
-      dir: dir,
-      backends: on,
-      limits: limits,
-      pace: pace,
-      warm: warm,
-      warm_jobs: warm_jobs,
-      weights: weights,
-      compute: compute,
-      compile_on_demand: compile_on_demand,
-      compile_cache: compile_cache,
-      cache_root: cache_root,
-      require_precompiled: require_precompiled,
-      put_all: put_all,
-      draft: draft,
-    ),
-    model_name: model_name,
-    host: host,
-    port: port,
-    auth: auth,
+) -> Result[Running]
+  launch = try launch_of(
+    dir,
+    model_name,
+    host,
+    port,
+    limits,
+    auth,
+    backends,
+    warm,
+    compile_on_demand,
+    compile_cache,
+    cache_root,
+    require_precompiled,
+    put_all,
+    weights,
+    warm_jobs,
+    compute,
+    draft,
+    pace,
   )
 
-  # The one place that maps a family to its engine: `Qwen3.Qwen3` opens the Qwen2, Qwen3 and Llama checkpoints.
-  case family
-    Family.Family.Qwen2 -> serve(Qwen3Engine.engine(), launch)
-    Family.Family.Qwen3 -> serve(Qwen3Engine.engine(), launch)
-    Family.Family.Llama -> serve(Qwen3Engine.engine(), launch)
-    Family.Family.Qwen4 -> error("the #{family} family is not served yet: #{dir}")
+  # The one place that maps a family to its engine: `Qwen3.Qwen3` opens the Qwen2, Qwen3 and Llama checkpoints,
+  # `Qwen4Exp.Qwen4Exp` the Qwen4 GGUF files.
+  case launch.family
+    Family.Family.Qwen2 -> started(Qwen3Engine.engine(), launch)
+    Family.Family.Qwen3 -> started(Qwen3Engine.engine(), launch)
+    Family.Family.Llama -> started(Qwen3Engine.engine(), launch)
+    Family.Family.Qwen4 -> started(Qwen4Engine.engine(), launch)
   end
 end
 
+## `start` over `engine`, which must open the family of `dir`, with the replicas as they are typed (`Hosted`): for a
+## caller that reads the generator or the model of a replica. `stop` takes its `running`.
+def start_with[M](
+  engine: Engine.Engine[M],
+  dir: String,
+  model_name: String,
+  host: String,
+  port: Int,
+  limits: Serving.Limits = Serving.Limits(),
+  auth: Auth = Auth(),
+  backends: List[Tensor.Backend] = [],
+  warm: Int = 0,
+  compile_on_demand: Optional[Bool] = none,
+  compile_cache: CompileCache.Store = CompileCache.Store.Local,
+  cache_root: String = "",
+  require_precompiled: Bool = false,
+  put_all: Bool = false,
+  weights: Tensor.Dtype = Tensor.Dtype.F32,
+  warm_jobs: Int = 0,
+  compute: Tensor.Dtype = Tensor.Dtype.BF16,
+  draft: Optional[ReplicaRuntime.DraftModel] = none,
+  pace: Optional[Serving.Pace] = none,
+) -> Result[Hosted[M]]
+  launch = try launch_of(
+    dir,
+    model_name,
+    host,
+    port,
+    limits,
+    auth,
+    backends,
+    warm,
+    compile_on_demand,
+    compile_cache,
+    cache_root,
+    require_precompiled,
+    put_all,
+    weights,
+    warm_jobs,
+    compute,
+    draft,
+    pace,
+  )
+
+  if not Engine.opens?(engine, launch.family)
+    return error("the engine given does not open the #{launch.family} family of #{dir}")
+  end
+
+  serve(engine, launch)
+end
+
 ## The port the server listens on (for port 0, the one the system picked).
-def local_port[M](running: Running[M]) -> Int = Bond.local_port(running.server)
+def local_port(running: Running) -> Int = Bond.local_port(running.server)
 
 ## Ends the server: the HTTP listener first (no new requests, and its handlers and their stream tasks ended), then each
 ## scheduler (draining what is live), then its generator and model. The generators belong to the caller again only
 ## when this returns `ok()`; after an error the replicas that stopped are closed, and a call again stops the rest.
-def stop[M](running: Running[M]) -> Result[Void]
+def stop(running: Running) -> Result[Void]
   Bond.stop(running.server)
   _ = Bond.wait(running.server)
-  ReplicaRuntime.close_replicas(running.engine, running.replicas)
+  running.close.call()
 end
 
 ## `--prepare`: the start of a server of this configuration on a free loopback port, which fetches, warms up and puts
@@ -323,8 +368,9 @@ def parser() -> OP.Parser
       Opt(
         name: "max-batch",
         kind: Kind.Int,
-        default: "#{defaults.max_batch}",
-        help: "decode rows sharing one graph, 1 to #{Generate.MAX_BATCH} on XLA, #{Generate.MAX_HOST_BATCH} elsewhere",
+        help: (
+          "decode rows sharing one graph, 1 to #{Generate.MAX_BATCH} on XLA, #{Generate.MAX_HOST_BATCH} elsewhere; #{defaults.max_batch} by default, 1 for a family that steps alone (Qwen4), which refuses more"
+        ),
       ),
       Opt(
         name: "max-pending",
@@ -439,6 +485,14 @@ def draft_from(
   ok(some(ReplicaRuntime.DraftModel(dir: dir.unwrap!, weights: w, compute: c, policy: policy)))
 end
 
+## The `max_batch` of `--max-batch` `given`, or its default for the checkpoint in `dir`: the scheduler's, or 1 for a
+## family that steps alone (`Profile.steps_alone`), which refuses more.
+def batch_from(dir: String, given: Optional[Int]) -> Result[Int]
+  return ok(given.unwrap!) if given.some?
+  return ok(1) if Family.profile(try family_in(dir)).steps_alone
+  ok(Serving.Limits().max_batch)
+end
+
 ## The tokens `--warm-context` warms: 0 or more.
 def context_from(n: Int) -> Result[Int]
   return error("--warm-context is #{n}: 0 or more tokens") if n < 0
@@ -529,7 +583,7 @@ def main() -> Void
 
   limits = Serving.Limits(
     max_active: OP.int(options, "max-active"),
-    max_batch: OP.int(options, "max-batch"),
+    max_batch: batch_from(OP.string(options, "model"), OP.optional_int(options, "max-batch")).unwrap!,
     max_pending: OP.int(options, "max-pending"),
     max_queue_wait_ms: OP.int(options, "max-queue-wait-ms"),
     kv_blocks: OP.int(options, "kv-blocks"),
@@ -608,8 +662,102 @@ struct Launch
   auth: Auth
 end
 
+# Checks the options before anything loads, then reads the family of `dir`: the validation of every start.
+def launch_of(
+  dir: String,
+  model_name: String,
+  host: String,
+  port: Int,
+  limits: Serving.Limits,
+  auth: Auth,
+  backends: List[Tensor.Backend],
+  warm: Int,
+  compile_on_demand: Optional[Bool],
+  compile_cache: CompileCache.Store,
+  cache_root: String,
+  require_precompiled: Bool,
+  put_all: Bool,
+  weights: Tensor.Dtype,
+  warm_jobs: Int,
+  compute: Tensor.Dtype,
+  draft: Optional[ReplicaRuntime.DraftModel],
+  pace: Optional[Serving.Pace],
+) -> Result[Launch]
+  try check_auth(host, auth)
+
+  try Serving.check_limits(limits)
+  on = backends
+  if on.empty?
+    on = [Tensor.Backend.Reference]
+  end
+
+  try ReplicaRuntime.check_weights(dir, on, weights, compute)
+  case draft
+    some(dm) ->
+      try ReplicaRuntime.check_weights(dm.dir, on, dm.weights, dm.compute, "--draft-weights", "--draft-compute")
+    none -> nil
+  end
+
+  return error("--warm-context warms contiguous caches only, not --kv-blocks") if warm > 0 and limits.kv_blocks > 0
+  try jobs_for(warm_jobs, [], -> { 1 })
+  family = try family_in(dir)
+  try check_steps_alone(family, limits, draft)
+  ok(
+    Launch(
+      family: family,
+      startup: ReplicaRuntime.Startup(
+        dir: dir,
+        backends: on,
+        limits: limits,
+        pace: pace,
+        warm: warm,
+        warm_jobs: warm_jobs,
+        weights: weights,
+        compute: compute,
+        compile_on_demand: compile_on_demand,
+        compile_cache: compile_cache,
+        cache_root: cache_root,
+        require_precompiled: require_precompiled,
+        put_all: put_all,
+        draft: draft,
+      ),
+      model_name: model_name,
+      host: host,
+      port: port,
+      auth: auth,
+    ),
+  )
+end
+
+# A family that steps its sequences alone (`Profile.steps_alone`: recurrent states, no batched forward) has no batch of
+# rows and no pool of blocks to share, and no draft; the scheduler refuses each too, but only once the model is open.
+def check_steps_alone(
+  family: Family.Family,
+  limits: Serving.Limits,
+  draft: Optional[ReplicaRuntime.DraftModel],
+) -> Result[Void]
+  return ok() if not Family.profile(family).steps_alone
+  why = "the #{family.name} family steps one sequence at a time (recurrent states, no batched forward)"
+  return error("--max-batch is #{limits.max_batch}, 1 for a family that steps alone: #{why}") if limits.max_batch > 1
+  return error("--kv-blocks is #{limits.kv_blocks}, 0 for a family that steps alone: #{why}") if limits.kv_blocks > 0
+  return error("--draft-model is refused for a family that steps alone: #{why}") if draft.some?
+  ok()
+end
+
+# The family of the checkpoint in `dir`, from the names it gives itself.
+def family_in(dir: String) -> Result[Family.Family]
+  identity = try Identity.identity(dir)
+  Family.family_of(identity.model_type, identity.architecture)
+end
+
+# The `Running` of the server `serve` starts with `engine`, whatever its model type.
+def started[M](engine: Engine.Engine[M], launch: Launch) -> Result[Running]
+  hosted = try serve(engine, launch)
+  ok(hosted.running)
+end
+
 # Opens the tokenizer and the replicas of `launch` with `engine`, then serves them: the same steps for every family.
-def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Running[M]]
+def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Hosted[M]]
   startup = launch.startup
   try check_draft_family(engine, startup.draft)
   tok = try engine.tokenizer.call(startup.dir)
@@ -639,11 +787,27 @@ def serve[M](engine: Engine.Engine[M], launch: Launch) -> Result[Running[M]]
   )
 
   case Bond.start(Api.app(api), launch.host, launch.port)
-    ok(server) -> ok(Running(server: server, replicas: replicas, engine: engine, stored: booted.stored))
+    ok(server) -> ok(hosted_of(engine, server, replicas, booted.stored))
     error(e) ->
       _ = ReplicaRuntime.close_replicas(engine, replicas)
       error(e.message)
   end
+end
+
+def hosted_of[M](
+  engine: Engine.Engine[M],
+  server: HTTP.Server,
+  replicas: List[ReplicaRuntime.Replica[M]],
+  stored: List[String],
+) -> Hosted[M]
+  running = Running(
+    server: server,
+    replicas: replicas.map { |r| Served(serving: r.serving, warmup: r.warmup) },
+    stored: stored,
+    close: -> { ReplicaRuntime.close_replicas(engine, replicas) },
+  )
+
+  Hosted(running: running, replicas: replicas)
 end
 
 # A draft model runs on the engine of the model, so its family must be one that engine opens (`families` of the engine

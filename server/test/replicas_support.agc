@@ -101,8 +101,8 @@ def summed(port: Int, n: Int = 1) -> Result[Serving.Stats]
 end
 
 ## The plans compiled so far by the generator of the first replica and by the one of its draft.
-def plan_compiles(running: Server.Running[Qwen3.Qwen3]) -> List[Int]
-  replica = running.replicas[0]
+def plan_compiles(hosted: Server.Hosted[Qwen3.Qwen3]) -> List[Int]
+  replica = hosted.replicas[0]
   [Generate.counters(replica.generator).compiles, Generate.counters(replica.draft.unwrap!.generator).compiles]
 end
 

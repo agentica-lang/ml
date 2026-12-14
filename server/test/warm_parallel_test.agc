@@ -4,6 +4,7 @@
 ## (`AGENTICA_ML_XLA_CPU_DEVICES=2`); with fewer XLA devices it checks nothing. Run from `server/`.
 
 import Server from "../src/server"
+import Qwen3Engine from "../src/replica/qwen3"
 import ReplicaRuntime from "../src/replica/runtime"
 import C from "clock_support"
 import Replicas from "replicas_support"
@@ -31,7 +32,7 @@ def test_replicas_warm_at_once_and_serve_without_compiling() -> Result[Void]
 
       try C.clock_ok(ticks)
 
-      port = Server.local_port(running)
+      port = Server.local_port(running.running)
       before = try compiles(port)
       prompts = ["a", "b", "yes", "no"]
       tasks = prompts.map { |p| Task.spawn do Replicas.answer_to(port, p, 4) end }
@@ -73,7 +74,7 @@ def test_a_request_past_the_warmed_tokens_is_refused_unless_compiled_on_demand()
   return ok() if !try two_devices()
   Replicas.with_chat do |dir|
     try with_server("#{dir}/chat", some(false)) do |running|
-      port = Server.local_port(running)
+      port = Server.local_port(running.running)
       before = try compiles(port)
       res = try post(port, 20)
       try Test.eq(res.status, 503)
@@ -84,7 +85,7 @@ def test_a_request_past_the_warmed_tokens_is_refused_unless_compiled_on_demand()
     end
 
     with_server("#{dir}/chat", some(true)) do |running|
-      port = Server.local_port(running)
+      port = Server.local_port(running.running)
       before = try compiles(port)
       try Test.assert(!(try Replicas.answer_to(port, "hi", 20)).empty?, "the answer on demand has no text")
       try Test.assert(try compiles(port) > before, "the request past the warm-up compiled nothing")
@@ -99,7 +100,7 @@ def test_a_step_that_sealed_plans_refuse_is_a_503() -> Result[Void]
   return ok() if !try two_devices()
   Replicas.with_chat do |dir|
     with_server("#{dir}/chat", some(false), 0) do |running|
-      port = Server.local_port(running)
+      port = Server.local_port(running.running)
       res = try post(port, 2)
       try Test.eq(res.status, 503)
       try Test.assert((try HTTP.text(res.body, res.headers)).include?("plan_not_warmed"), "the 503 has no code")
@@ -152,10 +153,11 @@ def with_server(
   on_demand: Optional[Bool],
   warm: Int = WARM,
   pace: Optional[Serving.Pace] = none,
-  body: Fn[Server.Running[Qwen3.Qwen3], Result[Void]],
+  body: Fn[Server.Hosted[Qwen3.Qwen3], Result[Void]],
 ) -> Result[Void]
   limits = Serving.Limits(max_active: 4, max_batch: 2, max_pending: 4)
-  running = try Server.start(
+  running = try Server.start_with(
+    Qwen3Engine.engine(),
     dir,
     "chat-test",
     "127.0.0.1",
@@ -169,7 +171,7 @@ def with_server(
   )
 
   result = body.call(running)
-  stop = Server.stop(running)
+  stop = Server.stop(running.running)
   try result
   stop
 end
