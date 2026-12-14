@@ -6,6 +6,7 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
+- `Generate.batch_limit` is 1 and `Generate.pairs` is false for a model with recurrent states or host inputs (`Stepper.states > 0` or `Stepper.inputs`, such as Qwen4), whatever its backend; `step_batch` and `step_batch_paged` refuse it, as the batched forward carries keys and values only, and `Serving` refuses a `max_batch` over 1 for it (a guard for the models of ml#741 that reach `Serving`: no Qwen3 is affected). `pairs` is now `batch_limit > 1`: Qwen3 is unchanged (ml#741).
 - `Qwen4Gguf.open` and `Qwen4Gguf.load` take `experts: Optional[Placement.Residency]`, as `Qwen3.open` does: the `*_exps` stacks of a `qwen4exp` GGUF file are mapped (`Tensor.map_file`, ggml CPU) instead of read when `Mapped` is asked, or by default when only the shared weights fit above the memory floor, so Qwen4-35B-A3B Q4_K_M starts on a machine with less memory than the file. `Placement.Names` gains `experts`, the part of a tensor name that marks a routed expert (`.experts.` by default, `_exps.` for a GGUF file's own names) (ml#576).
 
 ## [0.10.0-beta.1] - 2026-12-10

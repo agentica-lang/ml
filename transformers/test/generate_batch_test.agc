@@ -8,6 +8,8 @@
 ## wide case in `generate_test.agc`. Run from `transformers/`.
 
 import Generate from "../src/generate"
+import GenerateBatch from "../src/generate/batch"
+import KvDecoder from "../src/kv_decoder"
 import GgmlRaw from "pkg/tensor/ggml/native"
 import Qwen3 from "../src/qwen3"
 import S from "support"
@@ -317,6 +319,20 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
     m = try Qwen3.open("#{dir}/tiny", S.REF)
     g = try Generate.open(m)
     try Test.eq(Generate.batch_limit(g), Generate.MAX_HOST_BATCH)
+    # a model with recurrent states or host inputs steps alone: one row a batch, and `step_batch` refuses it
+    c: KvDecoder.Core[Qwen3.Qwen3] = Generate.core(g)
+    nothing: List[Tensor.Tensor] = []
+    no_inputs = ->(_ids: List[Int], _fed: List[Int], _at: Int, _b: Tensor.Backend) { ok(nothing) }
+    for alone in [c.with(stepper: c.stepper.with(states: 2)), c.with(stepper: c.stepper.with(inputs: some(no_inputs)))]
+      try Test.eq(GenerateBatch.batch_limit(alone), 1)
+      try Test.eq(GenerateBatch.pairs(alone), false)
+      try S.expect_error(GenerateBatch.step_batch(alone, []), "steps alone")
+      pool = try Generate.open_pool(g, 2, 16)
+      refused = GenerateBatch.step_batch_paged(alone, pool, [])
+      KvDecoder.close_pool(pool)
+      try S.expect_error(refused, "steps alone")
+    end
+
     defaults = Serving.Limits()
     try Test.eq([defaults.max_active, defaults.max_pending, defaults.max_batch], [2, 4, 2])
     try Test.eq(Serving.Limits(max_active: 2, max_pending: 4).max_batch, 2)
