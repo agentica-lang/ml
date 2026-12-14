@@ -24,6 +24,7 @@ import GenerateWarm from "generate/warm"
 import KvDecoder from "kv_decoder"
 import Placement from "placement"
 import Qwen3 from "qwen3"
+import Qwen3Batch from "qwen3/batch"
 import Sample from "sample"
 import SpecPolicy from "decode/spec_policy"
 import Speculative from "decode/speculative"
@@ -442,8 +443,33 @@ def stepper(m: Qwen3.Qwen3, kv: Placement.Kv, kv_f32: Bool) -> KvDecoder.Stepper
     kv: kv,
     kv_shape: [m.config.num_key_value_heads, m.config.head_dim],
     half_kv: half_weights?(m) and !kv_f32,
+    batched: some(batched()),
     traced: ->(p: Qwen3.Qwen3) { Qwen3.traced(p) },
     stepped: ->(p: Qwen3.Qwen3, req: KvDecoder.Request) { stepped(p, req) },
+  )
+end
+
+## The batched forwards of Qwen3 (`qwen3/batch.agc`).
+def batched() -> KvDecoder.Batched[Qwen3.Qwen3]
+  KvDecoder.Batched(
+    rows: ->(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], layers: Int, room: Int, usable: Int) {
+      Qwen3Batch.batch_rows(m, xs, layers, room, usable)
+    },
+    in_place: ->(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], rows: Int, layers: Int, usable: Int) {
+      Qwen3Batch.batch_in_place(m, xs, rows, layers, usable)
+    },
+    paged: ->(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], rows: Int, layers: Int, usable: Int, in_place: Bool) {
+      Qwen3Batch.paged_batch_over(m, xs, rows, layers, usable, in_place)
+    },
+    slots: ->(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], layers: Int, usable: Int) {
+      Qwen3Batch.slot_batch(m, xs, layers, usable)
+    },
+    slot_lane: ->(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], layers: Int, usable: Int) {
+      Qwen3Batch.slot_lane_batch(m, xs, layers, usable)
+    },
+    prompts: ->(m: Qwen3.Qwen3, xs: List[Tensor.Tensor], layers: Int, usable: Int, slab: KvDecoder.Slab) {
+      Qwen3Batch.prompt_batch(m, xs, layers, usable, slab)
+    },
   )
 end
 

@@ -26,21 +26,24 @@ own forward) and is the same for Qwen3, Granite MoE, LFM3, Qwen3.5 and Llama: th
 KvDecoder.Core[Model]`), and the files re-export `step`, `step_logits`, `step_top`, `generate` and the rest
 from `KvDecoder` (only Llama's has `step_picks` and `rollback`); `generate.agc`, the one of Qwen3, is also the
 facade of what is below, and `Generate.open` builds its `Stepper` once. The cache of one sequence (`Cache`), the rules over it
-and its growth and rollback are `decode/kv_cache.agc`; the `Stepper`, `Core`, `Request` and the attention a model calls
+and its growth and rollback are `decode/kv_cache.agc`; the `Stepper`, `Batched`, `Core`, `Request` and the attention a model calls
 (`attend_cached`) are `decode/kv_attend.agc`; the step over a contiguous cache (`advance`, the compiled or eager graph of one
 step) and the `step*` functions are `decode/kv_step.agc`; the decode lanes are `decode/kv_lane.agc`; the paged pool and its steps are
 `decode/kv_paged.agc`; `KvDecoder` re-exports them all and keeps its entry points (`open`, `close`, `generate`, `decoder`) and
 the switches and counters.
-The batched forwards of Qwen3 (`batched`, `batch_head`, `batch_in_place`, `paged_batch_over`, `slot_batch`,
-`slot_lane_batch` and `batch_of_rows`) are `qwen3/batch.agc`, which `generate/batch.agc`, `generate/slots.agc` and
-`generate/slot_lane.agc` call.
+The batched forwards of a model are `Stepper.batched` (`KvDecoder.Batched`: `rows`, `in_place`, `paged`, `slots`,
+`slot_lane` and `prompts`, graphs of tensors typed by the model, tensors and ints only, so that `decode/` names no
+`generate/` type); none for a model that steps its rows alone. Qwen3's are `qwen3/batch.agc` (`batch_rows`,
+`batch_in_place`, `paged_batch_over`, `slot_batch`, `slot_lane_batch`, `prompt_batch`), which `generate.agc` puts in its
+`Stepper`; `generate/batch.agc`, `generate/slots.agc` and `generate/slot_lane.agc` are generic in `[M]` and trace them.
 The slot cache on XLA (`Slots`, `open_slots`, `fill_slot`, `step_slots`, `slot_cache`, `close_slots`) and
 `prefill_slots` are `generate/slots.agc`, and the slot lane (`slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`,
 `slot_lane_close`) is `generate/slot_lane.agc`; `generate.agc` re-exports or wraps them.
 The batch step and the paged batch step (`step_batch`, `step_pair`, `step_batch_paged`, `batch_width`, `pairable`) are
 `generate/batch.agc`, which `generate.agc` re-exports or wraps. `batch_limit` is 1 (and `pairs` false) for
-a model with recurrent states or host inputs (`Stepper.states`, `Stepper.inputs`): the batched forward carries keys and
-values only, so `step_batch` and `step_batch_paged` refuse it and `Serving` refuses a `max_batch` over 1 for it.
+a model with no batched forward (`Stepper.batched`), recurrent states or host inputs (`Stepper.states`, `Stepper.inputs`):
+the batched forward carries keys and values only, so `step_batch` and `step_batch_paged` refuse it and `Serving`
+refuses a `max_batch` over 1 for it. `slots?` (and so `slot_lane_ready?`) needs `Stepper.batched` and `Stepper.kv_shape` too.
 The warm-up (`precompile_*`, `shape_plans?`, `fed_spec`, `kv_specs`, `headed`, `splits_of`) is `generate/warm.agc`, likewise. What is left in
 `generate.agc` is the `Generator` of Qwen3 and its `open`, `close` and `core` (the identity), one-line wrappers of `KvDecoder` (`step`,
 `step_logits`, `step_top`, `step_sampled`, `lane_*`, `step_paged*`, `rollback`, `generate`, `generate_speculative`,
@@ -1011,7 +1014,7 @@ A slot cache (`Serving.slotted?`, the default with two rows or more, `--max-batc
 (`Generate.slot_lane_open`, `slot_lane_next`, `slot_lane_suspend`, `slot_lane_close`, ml#604), after the persistent batch of
 vLLM's model runner: the state of every slot stays on the device and a steady round uploads nothing and reads back one small
 vector. The state is one `F32` tensor `[3, width]`, the head of the core: the id last picked, the position and the last
-position (`end`) of each slot, with the keys and values of the slots as the carry. A step (`Qwen3Batch.slot_lane_batch` of `qwen3/batch.agc`, the plan
+position (`end`) of each slot, with the keys and values of the slots as the carry. A step (`Batched.slot_lane`, `slot_lane_batch` of `qwen3/batch.agc` for Qwen3, the plan
 `slots WIDTH ROOM CAPACITY lane`, a decode plan like the lane step of a sequence, compiled with no flag) derives in the graph the
 ids, the positions and the `[slot, position]` pairs of the writes from the state, runs the forward of `step_slots`
 (`slot_forward` of the same file), and answers the next state: a slot whose position is short of its `end` takes its pick and moves one on, any

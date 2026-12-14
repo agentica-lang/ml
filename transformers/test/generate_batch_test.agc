@@ -319,11 +319,16 @@ def test_serving_limits_validate_max_batch() -> Result[Void]
     m = try Qwen3.open("#{dir}/tiny", S.REF)
     g = try Generate.open(m)
     try Test.eq(Generate.batch_limit(g), Generate.MAX_HOST_BATCH)
-    # a model with recurrent states or host inputs steps alone: one row a batch, and `step_batch` refuses it
+    # a model with recurrent states, host inputs or no batched forward steps alone: one row a batch, and `step_batch`
+    # refuses it
     c: KvDecoder.Core[Qwen3.Qwen3] = Generate.core(g)
     nothing: List[Tensor.Tensor] = []
     no_inputs = ->(_ids: List[Int], _fed: List[Int], _at: Int, _b: Tensor.Backend) { ok(nothing) }
-    for alone in [c.with(stepper: c.stepper.with(states: 2)), c.with(stepper: c.stepper.with(inputs: some(no_inputs)))]
+    for alone in [
+      c.with(stepper: c.stepper.with(states: 2)),
+      c.with(stepper: c.stepper.with(inputs: some(no_inputs))),
+      c.with(stepper: c.stepper.with(batched: none)),
+    ]
       try Test.eq(GenerateBatch.batch_limit(alone), 1)
       try Test.eq(GenerateBatch.pairs(alone), false)
       try S.expect_error(GenerateBatch.step_batch(alone, []), "steps alone")

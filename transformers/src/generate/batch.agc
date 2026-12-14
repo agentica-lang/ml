@@ -1,4 +1,4 @@
-## The batch step of the Qwen3 generator (ml#531): `step_batch`, one greedy decode step for many decode-ready rows in
+## The batch step of a generator (ml#531): `step_batch`, one greedy decode step for many decode-ready rows in
 ## one graph (compiled on ggml and XLA, eager in an arena elsewhere), `step_pair`, its two-row form, and
 ## `step_batch_paged`, the same step over the rows of a paged pool (`PagedRow`, `PagedBatch`, `paged_blocks`), with the
 ## widest batch each backend takes (`pairable`, `batch_width`, `batch_limit`, `pairs`). They take the `KvDecoder.Core`
@@ -13,8 +13,6 @@ import {MAX_BATCH} from "slots"
 import KvDecoder from "../kv_decoder"
 import Lift from "../lift"
 import Placement from "../placement"
-import Qwen3 from "../qwen3"
-import Qwen3Batch from "../qwen3/batch"
 import Stepping from "../decode/stepping"
 
 ## The widest batch on the other real execution backends, whose graphs hold every row's cache apart.
@@ -65,7 +63,7 @@ end
 ## on the device its plugin serves (the CPU, a NeuronCore or a Cuda GPU). The device is the one the model was opened on, and a
 ## batch runs on that one: software or card is a property of the device, named in its log, never a path this code takes.
 ## `Trace` does not execute a model, so it is not here and its rows would step alone. On a group of XLA devices (ml#250)
-## a batch writes each row's cache in place (`Qwen3Batch.batch_in_place`: every row grows to the batch's room first),
+## a batch writes each row's cache in place (`Batched.in_place`: every row grows to the batch's room first),
 ## so the caches keep their split by heads. `step_batch` asks this of its backend first, before it reads any cache: a
 ## backend left out is refused with every cache still the caller's, so a direct caller keeps its rows and a scheduler
 ## asks this once per round, as `serving.agc` does.
@@ -95,9 +93,9 @@ end
 ## whose rows the batched forward carries).
 def pairs[M](c: KvDecoder.Core[M]) -> Bool = batch_limit(c) > 1
 
-## The widest batch the steps of `c` take: `batch_width` of its backend, or 1 for a model with recurrent states or host
-## inputs (`Stepper.states`, `Stepper.inputs`): the batched forward carries the keys and values of each row only, so
-## those rows step alone.
+## The widest batch the steps of `c` take: `batch_width` of its backend, or 1 for a model with no batched forward
+## (`Stepper.batched`), recurrent states or host inputs (`Stepper.states`, `Stepper.inputs`): the batched forward
+## carries the keys and values of each row only, so those rows step alone.
 def batch_limit[M](c: KvDecoder.Core[M]) -> Int
   return [batch_width(c.stepper.backend), 1].min.unwrap! if alone?(c.stepper)
   batch_width(c.stepper.backend)
@@ -128,17 +126,11 @@ end
 ## row's cache grows to the room of the batch (the largest of the rows, `KvDecoder.grown`) and `width` (0 for as many as
 ## `rows`) pads the batch with copies of the first row, whose answers are dropped. A padded row never changes the
 ## others: each row reads only its own cache.
-def step_batch(
-  c: KvDecoder.Core[Qwen3.Qwen3],
-  rows: List[BatchRow],
-  width: Int = 0,
-) -> Result[List[Stepping.Picked[Cache]]]
+def step_batch[M](c: KvDecoder.Core[M], rows: List[BatchRow], width: Int = 0) -> Result[List[Stepping.Picked[Cache]]]
   s = c.stepper
   # The capability of the generator first, before any cache is checked, prepared or finished: no work is done for a
   # backend that cannot run the step, and a caller that handed over live caches still owns all of them.
-  if alone?(s)
-    return error("step_batch carries keys and values only: a model with recurrent states or host inputs steps alone")
-  end
+  return error("step_batch carries keys and values only: #{ALONE}") if alone?(s)
 
   limit = batch_limit(c)
   if limit < 1
@@ -304,7 +296,7 @@ end
 
 ## The most blocks of `size` tokens a sequence of a `prompt`-token prompt and `max_new` new ids holds in a pool of `c`:
 ## the padded capacity of its prompt while the prompt runs, then its tokens, within the positions of the model.
-def paged_blocks(c: KvDecoder.Core[Qwen3.Qwen3], prompt: Int, max_new: Int, size: Int) -> Int
+def paged_blocks[M](c: KvDecoder.Core[M], prompt: Int, max_new: Int, size: Int) -> Int
   limit = c.stepper.limit
   tokens = [Padded.capacity(prompt, limit), [prompt + max_new, limit].min.unwrap!].max.unwrap!
   Paged.blocks_for(tokens, size)
@@ -317,13 +309,9 @@ end
 ## of `step_batch`. A last block that is shared or named and not full is copied first (`KvDecoder.batch_pages`). An
 ## error before the step runs (bad ids, an empty table, out of blocks, a batch too wide) leaves `pool` as it was; once
 ## the step runs the pool given is dead, even when it fails: use the one the step gives.
-def step_batch_paged(c: KvDecoder.Core[Qwen3.Qwen3], pool: Pool, rows: List[PagedRow]) -> Result[PagedBatch]
+def step_batch_paged[M](c: KvDecoder.Core[M], pool: Pool, rows: List[PagedRow]) -> Result[PagedBatch]
   s = c.stepper
-  if alone?(s)
-    return error(
-      "step_batch_paged carries keys and values only: a model with recurrent states or host inputs steps alone",
-    )
-  end
+  return error("step_batch_paged carries keys and values only: #{ALONE}") if alone?(s)
 
   width = batch_limit(c)
   if width < 1
@@ -357,15 +345,14 @@ def step_batch_paged(c: KvDecoder.Core[Qwen3.Qwen3], pool: Pool, rows: List[Page
   end
 
   p = paged.unwrap!
+  b = try KvDecoder.batched_of(s)
   n = rows.size
   layers = s.layers
   args = fed + p.pool.keys + p.pool.values + [p.slots, p.rows]
   outs = case s.backend
     Tensor.Backend.Ggml(_) -> compiled_batch_paged(c, args, n, p.room)
     _ ->
-      ran: Result[List[Tensor.Tensor]] = Native.arena do
-        Qwen3Batch.paged_batch_over(c.model, args, n, layers, c.usable, false)
-      end
+      ran: Result[List[Tensor.Tensor]] = Native.arena do b.paged.call(c.model, args, n, layers, c.usable, false) end
 
       ran
   end
@@ -407,16 +394,17 @@ end
 ## One greedy decode step for two sequences in one graph: `step_batch` of the two `BatchRow`s, kept for the callers of
 ## the first paired step. The refusal of a backend that does not execute a model (`Trace`) leaves both caches with the
 ## caller, as it did.
-def step_pair(c: KvDecoder.Core[Qwen3.Qwen3], a: Cache, a_id: Int, b: Cache, b_id: Int) -> Result[Paired]
+def step_pair[M](c: KvDecoder.Core[M], a: Cache, a_id: Int, b: Cache, b_id: Int) -> Result[Paired]
   made = try step_batch(c, [BatchRow(cache: a, id: a_id), BatchRow(cache: b, id: b_id)])
   ok(Paired(a: made[0], b: made[1]))
 end
 
 ## The plan of a batch step over `rows` (only their rooms and rows matter to it), for inputs of `specs` (each row's
 ## inputs, keys and values). On XLA, when every row holds the room already, each row's cache is written in place
-## (`Qwen3Batch.batch_in_place`).
-def batch_plan(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row], specs: List[Trace.Spec]) -> Result[Trace.Compiled]
+## (`Batched.in_place`).
+def batch_plan[M](c: KvDecoder.Core[M], rows: List[Row], specs: List[Trace.Spec]) -> Result[Trace.Compiled]
   s = c.stepper
+  b = try KvDecoder.batched_of(s)
   in_place = case s.backend
     Tensor.Backend.Xla(_) -> rows.all? { |r| r.rows == r.room }
     _ -> false
@@ -429,14 +417,17 @@ def batch_plan(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row], specs: List[Trac
     [],
     specs,
     ->(xs: List[Tensor.Tensor]) {
-      return Qwen3Batch.batch_in_place(s.traced.call(c.model), xs, rows.size, s.layers, c.usable) if in_place
-      batch_over(s, c.model, xs, rows, s.layers, c.usable, KvDecoder.cache_dtype(s))
+      return b.in_place.call(s.traced.call(c.model), xs, rows.size, s.layers, c.usable) if in_place
+      batch_over(s, b, c.model, xs, rows, s.layers, c.usable, KvDecoder.cache_dtype(s))
     },
     Trace.Phase.Decode,
   )
 end
 
 private
+
+# Why a model whose rows the batched forward cannot carry (`alone?`) is refused a batch step.
+ALONE = "a model with recurrent states, host inputs or no batched forward steps alone"
 
 ## The key of the plan of a batch step over `rows` (`step_batch`): the rows and rooms are in it, so the plan is the same
 ## graph every time.
@@ -491,9 +482,9 @@ end
 
 ## One batch step on `Ggml` or `Xla`: one compiled graph over the rows, kept in the plans of `c` under a key of its own
 ## (no single-row key has the `batch` prefix, and the rows' shapes are in the key in order). The graph makes the batch's
-## tensors itself from the rows' own (`Qwen3Batch.batch_of_rows`, or on XLA `Qwen3Batch.batch_in_place`), so a round
+## tensors itself from the rows' own (`Batched.rows`, or on XLA `Batched.in_place`), so a round
 ## binds only the rows' own tensors: one execution of the backend, nothing eager around it.
-def compiled_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[Tensor.Tensor]]
+def compiled_batch[M](c: KvDecoder.Core[M], rows: List[Row]) -> Result[List[Tensor.Tensor]]
   args: List[Tensor.Tensor] = []
   for r in rows
     args = args + r.fed + r.keys + r.values
@@ -504,12 +495,13 @@ def compiled_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[Li
 end
 
 ## One batch step over `xs`, the rows one after the other (each row's fed, keys and values): the rows' ids, positions
-## and picks become one batch and the caches one (`Qwen3Batch.batch_of_rows`), one forward runs over the batch
-## (`Qwen3Batch.batched`), and its outputs are the rows apart (`batch_outputs`). On a device the graph fuses all of it;
+## and picks become one batch and the caches one, one forward runs over the batch (`Batched.rows`), and its outputs are
+## the rows apart (`batch_outputs`). On a device the graph fuses all of it;
 ## elsewhere the same ops run eagerly.
-def batch_over(
-  s: KvDecoder.Stepper[Qwen3.Qwen3],
-  model: Qwen3.Qwen3,
+def batch_over[M](
+  s: KvDecoder.Stepper[M],
+  b: KvDecoder.Batched[M],
+  model: M,
   xs: List[Tensor.Tensor],
   rows: List[Row],
   layers: Int,
@@ -517,20 +509,20 @@ def batch_over(
   half: Optional[Tensor.Dtype],
 ) -> Result[List[Tensor.Tensor]]
   room = rows.map { |r| r.room }.max.unwrap!
-  fed = try Qwen3Batch.batch_of_rows(xs, layers, room)
-  outs = try Qwen3Batch.batched(s.traced.call(model), fed, usable)
+  outs = try b.rows.call(s.traced.call(model), xs, layers, room, usable)
   batch_outputs(outs, layers, half, rows.map { |r| r.room })
 end
 
 ## One paged batch step on ggml: one compiled graph over the rows' inputs, the pool and the pages, kept in the plans of
 ## `c`. The rows' rooms change only the rows read, so the graph is one per batch width, room of the batch and pool.
-def compiled_batch_paged(
-  c: KvDecoder.Core[Qwen3.Qwen3],
+def compiled_batch_paged[M](
+  c: KvDecoder.Core[M],
   args: List[Tensor.Tensor],
   n: Int,
   room: Int,
 ) -> Result[List[Tensor.Tensor]]
   s = c.stepper
+  b = try KvDecoder.batched_of(s)
   pool_rows = Tensor.shape(args[3 * n])[0]
   plan = try Stepping.planned(
     c.plans,
@@ -538,9 +530,7 @@ def compiled_batch_paged(
     [],
     [],
     args.map { |t| Trace.spec_of(t) },
-    ->(xs: List[Tensor.Tensor]) {
-      Qwen3Batch.paged_batch_over(s.traced.call(c.model), xs, n, s.layers, c.usable, true)
-    },
+    ->(xs: List[Tensor.Tensor]) { b.paged.call(s.traced.call(c.model), xs, n, s.layers, c.usable, true) },
     Trace.Phase.Decode,
   )
 
@@ -593,7 +583,8 @@ end
 
 ## One batch step elsewhere: one forward over the batch runs now, in an arena that keeps the batch's tensors alone.
 ## libtorch reaches this path, vectorized over the rows, and no kernel count is promised.
-def eager_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[Tensor.Tensor]]
+def eager_batch[M](c: KvDecoder.Core[M], rows: List[Row]) -> Result[List[Tensor.Tensor]]
+  b = try KvDecoder.batched_of(c.stepper)
   ran: Result[List[Tensor.Tensor]] = Native.arena do
     args: List[Tensor.Tensor] = []
     for r in rows
@@ -601,13 +592,13 @@ def eager_batch(c: KvDecoder.Core[Qwen3.Qwen3], rows: List[Row]) -> Result[List[
     end
 
     room = rows.map { |r| r.room }.max.unwrap!
-    fed = try Qwen3Batch.batch_of_rows(args, c.stepper.layers, room)
-    outs = try Qwen3Batch.batched(c.model, fed, c.usable)
+    outs = try b.rows.call(c.model, args, c.stepper.layers, room, c.usable)
     batch_outputs(outs, c.stepper.layers, none, rows.map { |r| r.room })
   end
 
   ran
 end
 
-# A model whose rows the batched forward cannot carry: its cache holds recurrent states, or its step takes host inputs.
-def alone?[M](s: KvDecoder.Stepper[M]) -> Bool = s.states > 0 or s.inputs.some?
+# A model whose rows the batched forward cannot carry: it has none, its cache holds recurrent states, or its step takes
+# host inputs.
+def alone?[M](s: KvDecoder.Stepper[M]) -> Bool = s.states > 0 or s.inputs.some? or s.batched.none?
