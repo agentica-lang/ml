@@ -153,6 +153,12 @@ def test_qwen4_q4km_mapped_experts_give_the_logits_of_loaded_ones() -> Result[Vo
   Qwen4Exp.close_model(mapped)
   _ = try Tensor.zeros([1], Tensor.Dtype.F32, S.GGML)
   try Test.assert(!mapped_in_maps?(), "the experts stay mapped after close_model")
+  # F32 weights dequantize the Q4_K experts, which a mapping of the file cannot do
+  try S.expect_error(
+    Qwen4Gguf.open(Q4KM_PATH, S.GGML, Tensor.Dtype.F32, some(Placement.Residency.Mapped)),
+    "cannot be mapped",
+  )
+
   ok()
 end
 
