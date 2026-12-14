@@ -1,6 +1,6 @@
 # server
 
-A local OpenAI- and Anthropic-shaped chat server over one Qwen3 model (ml#90), on the transformers scheduler:
+A local OpenAI- and Anthropic-shaped chat server over one local model (ml#90), on the transformers scheduler:
 `GET /health`, `GET /metrics`, `POST /v1/chat/completions`, `POST /v1/responses` and `POST /v1/messages` (an event
 stream with `stream: true`, else one JSON body), and `POST /v1/messages/count_tokens`, served by Bond on a loopback
 address. It is the first step of the serving work: one model, the existing `Serving` scheduler, on the reference CPU
@@ -35,8 +35,9 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
   of the routes with no HTTP: the budget and admission, the incremental decoding of a stream with its stop strings, the
   turns of a chat request, and the `<tool_call>` blocks of a reply read as calls.
 - `src/inference.agc` — the narrow outbound inference boundary the routes run through (turns, events, the reply
-  handle and the strategy), and `src/inference/qwen3.agc` — that boundary over the Qwen3 template, the byte-level
-  BPE tokenizer and the transformers scheduler replicas.
+  handle and the strategy), and `src/inference/qwen3.agc` — that boundary over the chat template, the byte-level
+  BPE tokenizer and the transformers scheduler replicas, and `src/inference/family.agc`, the chat template, stop words
+  and turn end of each model family, chosen by `family_of`.
 - `test/server_test.agc`, `test/warmup_test.agc`, `test/paged_test.agc`, `test/replicas_test.agc` and
   `test/warm_parallel_test.agc` — the tests,
   against the fixture `test/chat_peer.py` writes.
@@ -351,7 +352,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   new turns. The history is the tokens the model computed, not the text rendered again, so its blocks match in the
   pool. An id of another scope, an unknown one, one stored with `store: false` or one the store dropped is a 404 that
   says nothing of it; the id is a lookup key, not proof. Whether the pool still holds the blocks changes what is
-  computed, never the answer. Only the qwen3 and qwen3_moe templates continue; other models are a 400.
+  computed, never the answer. Only a family whose table gives a turn end (Qwen3) continues; other models are a 400.
 - `POST /v1/messages` is the Anthropic Messages API over the same engine and the same budget, draw, stop and failure
   rules (ml#636). It reads `model` (required; a name that is not the served one is accepted, and the answer carries
   the served name), `max_tokens` (required, a whole number of 1 or more; unlike the chat route, a value above 512 is

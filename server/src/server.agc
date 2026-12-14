@@ -1,4 +1,4 @@
-## The loopback chat server of the `server` package (ml#90): one loaded Qwen3 generator per backend (a replica per
+## The loopback chat server of the `server` package (ml#90): one loaded model generator per backend (a replica per
 ## device, ml#477), each behind its own `Serving` scheduler, served by the `Api` routes on Bond. An answer is greedy
 ## unless the request names a draw, and is streamed or one JSON body; loopback by default, an API key optional (ml#457).
 ##
@@ -15,6 +15,7 @@ import HTTP from "std/http"
 import OP from "std/option_parser"
 import {Opt, Kind} from "std/option_parser"
 import Api from "api"
+import Family from "inference/family"
 import Qwen3Inference from "inference/qwen3"
 import Bpe from "pkg/transformers/tokenizer/bpe"
 import Cache from "std/cache"
@@ -135,11 +136,21 @@ def start(
   warmed_tokens = booted.warmed_tokens
   model = replicas[0].model
   answer_timeout_ms = [Api.ANSWER_TIMEOUT_MS, limits.max_queue_wait_ms + Api.PIECE_WAIT_MS].max.unwrap!
+  chosen = Family.family_of(model.config.model_type, "")
+  case chosen
+    ok(_) -> nil
+    error(e) ->
+      _ = ReplicaRuntime.close_replicas(replicas)
+      return error(e.message)
+  end
+
+  family = try chosen
+
   inference = Qwen3Inference.from_servers(
     replicas.map { |r| r.serving },
     tok,
     model_name,
-    model.config.model_type,
+    family,
     model.config.max_position_embeddings,
     Api.DEFAULT_MAX_TOKENS,
     Api.MAX_MAX_TOKENS,
@@ -225,7 +236,7 @@ def parser() -> OP.Parser
   defaults = Serving.Limits()
   OP.new(
     "src/server.agc",
-    "An OpenAI-shaped chat server over a Qwen3 model (chat and Responses routes, streamed or whole, with sampling and stop strings)",
+    "An OpenAI-shaped chat server over a local model (chat and Responses routes, streamed or whole, with sampling and stop strings)",
     [],
     [
       Opt(
