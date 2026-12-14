@@ -111,6 +111,14 @@ def ggml_backends_for_delta(width: Int) -> Result[List[Tensor.Backend]]
   ok(all.take(1))
 end
 
+## The `prepare` of `Serving.start` that holds the scheduler until `gate` hears: the requests sent meanwhile are all
+## queued before its first round, so every round sees the same live sequences whatever the speed of the scheduler or of
+## the sender. Fails when nothing opens the gate within `wait_ms`.
+def gated(gate: Channel[Int], wait_ms: Int) -> Result[Void]
+  _ = try gate.recv(wait_ms)
+  ok()
+end
+
 ## Runs `body` with the folder that `script` (run from `transformers/`)
 ## writes, named `prefix...` (with `args` after the script), and removes the folder after.
 def with_fixtures(

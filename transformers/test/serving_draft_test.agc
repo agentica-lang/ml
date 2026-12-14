@@ -84,7 +84,7 @@ def test_three_clients_pause_the_draft_and_one_resumes_it_on_ggml_or_reference_a
       server = try Serving.start(
         pair.g,
         limits(),
-        prepare: some(->(_g: Generate.Generator) { gated(gate) }),
+        prepare: some(->(_g: Generate.Generator) { S.gated(gate, TIMEOUT_MS) }),
         draft: some(drafting(pair.d)),
       )
 
@@ -455,12 +455,6 @@ def answer(server: Serving.Server, prompt: List[Int], n: Int, stop: List[Int]) -
   reply: Channel[Serving.Event] = Channel.new(n + 2)
   try Serving.submit(server, prompt, n, stop, reply)
   collect(reply)
-end
-
-## Holds the scheduler's preparation until `gate` hears, so that requests queue before its first round.
-def gated(gate: Channel[Int]) -> Result[Void]
-  _ = try gate.recv(TIMEOUT_MS)
-  ok()
 end
 
 ## The stats of `server` once `n` requests completed: the round that sent the last `Done` published them.

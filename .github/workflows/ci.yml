@@ -209,10 +209,13 @@ jobs:
         # four files with a thread per core each oversubscribe the runner and stall. server/ sets it as well, covering
         # its ggml CPU tests without oversubscribing. These jobs no longer split a ggml
         # graph over several threads; tensor/test/threads_test.agc still checks TENSOR_THREADS itself.
+        # --test-timeout-ms: transformers gets 2 minutes instead of the default 30 s per test, a speed assumption that
+        # four files on one runner can pass (ml#571);
+        # the waits inside a test keep their own bound, so a stuck one fails by name and not as a timeout of the test.
         env:
           TENSOR_REQUIRE_GGML: ${{ contains(fromJSON('["tensor", "nn", "train", "asr", "transformers", "hub", "vision", "server"]'), matrix.package) && '1' || '' }}
           TENSOR_THREADS: '1'
-        run: agentica test --coverage --jobs ${{ matrix.package == 'server' && '1' || '4' }} --max-steps 10000000
+        run: agentica test --coverage --jobs ${{ matrix.package == 'server' && '1' || '4' }} --max-steps 10000000 --test-timeout-ms ${{ matrix.package == 'transformers' && '120000' || '30000' }}
 
       - name: The guide shows its program
         if: matrix.package == 'transformers'
@@ -414,7 +417,7 @@ jobs:
         working-directory: transformers
         env:
           TENSOR_REQUIRE_XLA: '1'
-        run: agentica test --max-steps 200000000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc test/xla_load_test.agc test/xla_fp8_test.agc test/serving_test.agc test/serving_sampled_test.agc test/serving_draft_test.agc test/speculative_test.agc test/smolvlm_vision_test.agc test/generate_qwen35_image_test.agc test/qwen3_moe_batch_test.agc
+        run: agentica test --max-steps 200000000 --test-timeout-ms 120000 --only xla test/generate_test.agc test/bert_weights_test.agc test/qwen4exp_test.agc test/xla_load_test.agc test/xla_fp8_test.agc test/serving_test.agc test/serving_sampled_test.agc test/serving_draft_test.agc test/speculative_test.agc test/smolvlm_vision_test.agc test/generate_qwen35_image_test.agc test/qwen3_moe_batch_test.agc
 
       # asr/ on XLA: a transcription gives back the buffers it took and close_model frees the weights.
       - name: Install the locked dependencies of asr
@@ -776,7 +779,7 @@ jobs:
         env:
           TENSOR_REQUIRE_GGML: '1'
           TENSOR_THREADS: '1'
-        run: agentica test --jobs 4 --max-steps 10000000
+        run: agentica test --jobs 4 --max-steps 10000000 --test-timeout-ms 120000
 
   # The XLA backend of tensor/ on linux-arm64 (ubuntu-26.04-arm): the aarch64 plugin of our release xla-<commit>, which
   # tools/install_xla.agc downloads and checks by its sha256 as in the xla job, and the same XLA tests of tensor/ with
