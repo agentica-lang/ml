@@ -181,8 +181,8 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   functions, never the `Generate` wrappers, which pin `M`. A model that steps alone (no `Stepper.batched`, recurrent states
   or host inputs, such as Qwen4) is served with `max_batch: 1` and no `kv_blocks`: `check_width` and `start` refuse the
   rest, which keeps the slots, the slot lanes and the paged pool out of its reach. Up to `Limits.max_active` step,
-  `Limits.max_pending` more wait,
-  and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows share one graph per batch.
+  `Limits.max_pending` more wait, and `Limits.max_batch` (default 2, 1..`Generate.MAX_BATCH`) of the decode-ready rows
+  share one graph per batch.
   `Serving.check_width` refuses a `max_batch` over `Generate.batch_width` of the backend (64 on XLA; 10 on the other
   real execution backends: reference, ggml CPU/Vulkan), and over 10 when the run is not over slots; the
   width used is clamped to the active rows, so `max_batch` over `max_active` still starts and
@@ -1112,8 +1112,8 @@ it is a function over plain data beside `DecodeCore`, which a Lean model can tra
 the glue that runs a round against two `KvDecoder.Core`s (`step`, `step_picks`, `rollback`), as `decode/lane.agc` runs
 `DecodeCore`; `generate_drafted` and the scheduler both loop over it.
 
-**In the scheduler.** `Serving.start(..., draft: some(Serving.Draft(...)))` lends the scheduler a second generator, a `Core` of the type of
-the target's (`Draft[M]`; the target and the draft of the server are both Qwen3) (the
+**In the scheduler.** `Serving.start(..., draft: some(Serving.Draft(...)))` lends the scheduler a second generator, a `Core` of the
+target's model type (`Draft[M]`; the server's target and draft are both Qwen3) (the
 server's `--draft-model`, opened on each replica's device: about 0.6 GB per core for Qwen3-0.6B FP8). Each live
 sequence keeps a `Spec`: the draft's cache, its own `SpecPolicy.State` (which outlives a pause) and its history after
 the last draft round. A round (`spec_round`) decides for every sequence at once:
