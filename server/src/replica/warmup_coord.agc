@@ -462,12 +462,30 @@ end
 
 ## An error unless a slot cache of a run of `o` under `limits` (`Serving.slotted?`, with the room of `--warm-context`)
 ## fits in the free memory of its XLA device with `KV_HEADROOM_PERCENT` to spare, before anything warms (ml#558): the
-## warm-up holds one at a time. Its size, headroom included, is logged as `kv slots DEVICE: ...`. A run without slots
-## of a fixed room, or on a device whose plugin does not tell its memory (our CPU plugin), is not checked.
+## warm-up holds one at a time. Its size, headroom included, is logged as `kv slots DEVICE: ...`. A `max_sampled` that
+## already does not fit beside it is refused here too (`sampled_cap`). A run without slots of a fixed room, or on a
+## device whose plugin does not tell its memory (our CPU plugin), is not checked.
 def kv_fits[M](o: Opened[M], limits: Serving.Limits) -> Result[Void]
   return ok() if !Serving.slotted?(o.generator, limits)
   need = with_headroom(slot_need(o.generator, limits, o.backend))
-  slot_fit("#{o.backend}", need, try free_of(o.backend, need.room))
+  try slot_fit("#{o.backend}", need, try free_of(o.backend, need.room))
+  if limits.max_sampled > 0
+    _ = try sampled_cap(o, limits, " before the warm-up")
+  end
+
+  ok()
+end
+
+## The `Limits.max_sampled` of a run of `o` under `limits` (ml#649): the sampled sequences hold a cache each beside the
+## slots, and those that fit in the free memory of the device now may run (`sampled_fit`). The scheduler reads it after
+## its warm-up, when the compiled plans are loaded and the slots are not made yet. It counts requests within the room of
+## `--warm-context`: a run that is not sealed takes longer ones, with larger caches. The caches of the rounds that draft
+## are not counted. `limits.max_sampled` for a run that `kv_fits` does not check. `stage` follows the device in the log.
+def sampled_cap[M](o: Opened[M], limits: Serving.Limits, stage: String = "") -> Result[Int]
+  return ok(limits.max_sampled) if !Serving.slotted?(o.generator, limits)
+  need = with_headroom(slot_need(o.generator, limits, o.backend))
+  one = with_headroom(need.with(slots: 1, bytes: GenerateSlots.slot_bytes(o.generator, 1, need.room)))
+  sampled_fit("#{o.backend}#{stage}", need, one, limits, try free_of(o.backend, need.room))
 end
 
 ## `need` with `KV_HEADROOM_PERCENT` more bytes: the free memory has to hold the cache and the scratchpad of its steps.
@@ -514,11 +532,46 @@ def slot_fit(device: String, n: SlotNeed, free: Optional[Int]) -> Result[Void]
 
   IO.flush()
   return ok() if free.none?
-  each = (n.bytes + n.parts - 1) / n.parts
+  each = part_bytes(n)
   return ok() if each <= free.unwrap!
   error(
     "#{device}: #{n.parts} part(s) of #{each} bytes of KV cache (with #{KV_HEADROOM_PERCENT}% headroom), the device has #{free.unwrap!} free: lower --max-batch or --warm-context",
   )
+end
+
+## How many sampled sequences may run at once beside the slots `n`, each over a cache as large as `one`: those that
+## fit what `n` leaves of `free`, up to `max_active`, with one cache more kept free (a prompt that runs alone before it
+## fills its slot, or a cache that grows, holds one for a moment). An error when the `max_sampled` that `limits` asks
+## for do not fit; when it asks for none and not even one fits, a warning and 1, so that a run that only answers greedy
+## requests starts. `limits.max_sampled` as it is when `free` is unknown or the slots grow.
+def sampled_fit(device: String, n: SlotNeed, one: SlotNeed, limits: Serving.Limits, free: Optional[Int]) -> Result[Int]
+  return ok(limits.max_sampled) if free.none? or n.room < 1
+  each = part_bytes(one)
+  left = free.unwrap! - part_bytes(n)
+  fitting = [left / each - 1, 0].max.unwrap!
+  most = [fitting, limits.max_active].min.unwrap!
+  asked = [limits.max_sampled, limits.max_active].min.unwrap!
+  puts(
+    "kv sampled #{device}: at most #{most} at once, #{each} bytes each per part (with #{KV_HEADROOM_PERCENT}% headroom) and one more kept free, free=#{left} beside the slots",
+  )
+
+  IO.flush()
+  if asked > most
+    return error(
+      "#{device}: --max-sampled #{asked}: a sampled sequence holds #{each} bytes of KV cache per part (with #{KV_HEADROOM_PERCENT}% headroom), the slots leave #{left} free, room for #{most} and one kept free: lower --max-sampled, --max-batch or --warm-context",
+    )
+  end
+
+  return ok(asked) if asked > 0
+  if most < 1
+    IO.warn(
+      "#{device}: no room for the KV cache of a sampled sequence beside the slots with one more kept free: one runs at a time and may fail; lower --max-batch or --warm-context to serve them",
+    )
+
+    return ok(1)
+  end
+
+  ok(most)
 end
 
 ## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.
@@ -533,3 +586,8 @@ def warm_rooms(context: Int, positions: Int) -> List[Int]
 
   rooms
 end
+
+private
+
+## The bytes of `n` on each of its devices.
+def part_bytes(n: SlotNeed) -> Int = (n.bytes + n.parts - 1) / n.parts

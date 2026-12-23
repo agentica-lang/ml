@@ -45,6 +45,9 @@ struct Limits
   max_pending: Int = 4
   max_batch: Int = 2
   max_queue_wait_ms: Int = DEFAULT_MAX_QUEUE_WAIT_MS
+  ## The most active sequences that draw (`sampled?`): each holds a cache of its own, outside the pool and the slots. One
+  ## over it waits in the queue, and the greedy requests behind it pass. 0 is up to `max_active`.
+  max_sampled: Int = 0
   kv_blocks: Int = 0
   kv_block_size: Int = 16
   reuse_prefixes: Bool = false
@@ -143,6 +146,8 @@ struct Args[M]
   lane_depth: Int = 2
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
   prepare: Optional[Fn[KvDecoder.Core[M], Result[Void]]] = none
+  ## The `Limits.max_sampled` of the run, read once `prepare` ended.
+  sampled_cap: Optional[Fn[Result[Int]]] = none
   prepared: Channel[String]
   ## The draft model of the run (`start`), none without one.
   draft: Optional[Draft[M]] = none

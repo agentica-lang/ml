@@ -39,7 +39,8 @@
 ##   send: a full or closed reply channel loses its sequence without a terminator (its cache is finished and the round
 ##   moves on, even for the final `Token` and `Done`), so size `reply` for at least `max_new + 1` events and treat a
 ##   bounded `recv` that times out with no `Done` or `Failed` as a lost sequence.
-## - Admission is FIFO at round boundaries. `cancel` (or closing the reply channel) finishes the cache and reports
+## - Admission is FIFO at round boundaries, but a sampled request over `Limits.max_sampled` keeps its place and lets
+##   those behind it pass. `cancel` (or closing the reply channel) finishes the cache and reports
 ##   `cancelled`. The stop fails everything with `the server is stopped`, finishes every cache, and ends the task:
 ##   before its final drain the scheduler closes the inbox, so a submit racing the stop fails closed instead of hanging
 ##   unanswered. `stop` awaits the task and closes the inbox; its control send waits boundedly and a full queue refuses
@@ -133,16 +134,20 @@ end
 ## long as the scheduler: a plan compiled in a task that ends is closed with it. `ready` waits for it; when it fails the
 ## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix: the clock, and the
 ## rounds (`before_round` holds each until the test lets it go; `enqueued` hears each command put in the inbox).
+## `sampled_cap` runs after `prepare`, when the plans it compiled hold their memory: its answer is the `max_sampled` of
+## the run, and its error fails the start as one of `prepare` does. It needs a `prepare`.
 def start[M](
   g: KvDecoder.Core[M],
   limits: Limits,
   prepare: Optional[Fn[KvDecoder.Core[M], Result[Void]]] = none,
   draft: Optional[Draft[M]] = none,
   pace: Optional[Pace] = none,
+  sampled_cap: Optional[Fn[Result[Int]]] = none,
 ) -> Result[Server]
   try check_limits(limits)
   try check_width(g, limits)
   try check_draft(g, limits, draft)
+  return error("serving: sampled_cap needs a prepare") if sampled_cap.some? and prepare.none?
 
   pool: Optional[KvDecoder.Pool] = none
   if limits.kv_blocks > 0
@@ -196,6 +201,7 @@ def start[M](
           slotted: slots_on,
           lane_depth: depth,
           prepare: prepare,
+          sampled_cap: sampled_cap,
           prepared: prepared,
           draft: draft,
           now: clock(pace),
@@ -263,6 +269,8 @@ def check_limits(limits: Limits) -> Result[Void]
   if limits.max_pending > MAX_PENDING
     return error("serving: max_pending is #{limits.max_pending}, at most #{MAX_PENDING}")
   end
+
+  return error("serving: max_sampled is #{limits.max_sampled}, needs 0 or more") if limits.max_sampled < 0
 
   return error("serving: max_batch is #{limits.max_batch}, needs 1 or more") if limits.max_batch < 1
 
@@ -450,6 +458,13 @@ def serve[M](a: Args[M]) -> Result[Void]
   case a.prepare
     some(f) ->
       made = f.call(a.g)
+      if made.ok? and a.sampled_cap.some?
+        case a.sampled_cap.unwrap!.call()
+          ok(n) -> a = a.with(limits: a.limits.with(max_sampled: n))
+          error(e) -> made = error(e.message)
+        end
+      end
+
       if made.ok? and a.limits.kv_blocks > 0
         opened = KvDecoder.open_pool(a.g, a.limits.kv_blocks, a.limits.kv_block_size)
         if opened.ok?

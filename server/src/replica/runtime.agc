@@ -14,8 +14,8 @@ import CompileCache from "../compile_cache"
 import Engine from "engine"
 import {Warmup} from "warmup_steps"
 import {
-  Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, warm_rooms,
-  log_audits, neuron?, WarmDraft,
+  Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, sampled_cap,
+  warm_rooms, log_audits, neuron?, WarmDraft,
 } from "warmup_coord"
 import KvDecoder from "pkg/transformers/kv_decoder"
 import Serving from "pkg/transformers/serving"
@@ -195,6 +195,7 @@ def begin[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Starting[M]]
       prepare: some(prepare),
       draft: serving_draft(cfg.draft, drafts, i),
       pace: cfg.pace,
+      sampled_cap: some(-> { sampled_cap(o, run_limits) }),
     )
       ok(serving) ->
         started = started.push(serving)

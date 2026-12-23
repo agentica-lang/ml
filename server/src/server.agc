@@ -260,7 +260,7 @@ def prepare(
 end
 
 ## The command line: `--model`, `--name`, `--backend`, `--split`, `--weights`, `--host`, `--port` and the scheduler's `--max-active`, `--max-batch`,
-## `--max-pending`, `--max-queue-wait-ms`, `--kv-blocks` and `--kv-block-size`, each with the default a run uses when it
+## `--max-pending`, `--max-queue-wait-ms`, `--max-sampled`, `--kv-blocks` and `--kv-block-size`, each with the default a run uses when it
 ## is absent.
 def parser() -> OP.Parser
   defaults = Serving.Limits()
@@ -391,6 +391,14 @@ def parser() -> OP.Parser
         kind: Kind.Int,
         default: "#{defaults.max_queue_wait_ms}",
         help: "milliseconds a request may wait in the queue before expiring, 1 to #{Serving.MAX_QUEUE_WAIT_MS}",
+      ),
+      Opt(
+        name: "max-sampled",
+        kind: Kind.Int,
+        default: "#{defaults.max_sampled}",
+        help: (
+          "sampled sequences stepping at once, each with a KV cache of its own; 0 takes --max-active, or what fits the device where its memory is checked"
+        ),
       ),
       Opt(
         name: "kv-blocks",
@@ -572,7 +580,7 @@ def auth_from(name: String, no_auth: Bool) -> Result[Auth]
 end
 
 ## The command line: `src/server.agc --model DIR [--name NAME] [--backend reference|ggml|xla] [--split N] [--weights f32|bf16|f16|fp8|q8_0|q4_k] [--host HOST] [--port PORT] [--max-active N]
-## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--kv-blocks N] [--kv-block-size N]
+## [--max-batch N] [--max-pending N] [--max-queue-wait-ms MS] [--max-sampled N] [--kv-blocks N] [--kv-block-size N]
 ## [--reuse-prefixes] [--warm-context N] [--warm-jobs N] [--compile-on-demand] [--compile-cache URL] [--require-precompiled] [--prepare]
 ## [--log-level info|debug] [--api-key-env NAME] [--no-auth] [--draft-model DIR] [--draft-weights f32|bf16|f16|fp8|q8_0|q4_k]
 ## [--draft-compute fp8] [--draft-max-streams N]`. A failure (a store that refuses, a model that does not open) is
@@ -604,6 +612,7 @@ def command(options: OP.Parsed, store: CompileCache.Store, cache_root: String = 
     max_batch: try batch_from(OP.string(options, "model"), OP.optional_int(options, "max-batch")),
     max_pending: OP.int(options, "max-pending"),
     max_queue_wait_ms: OP.int(options, "max-queue-wait-ms"),
+    max_sampled: OP.int(options, "max-sampled"),
     kv_blocks: OP.int(options, "kv-blocks"),
     kv_block_size: OP.int(options, "kv-block-size"),
     reuse_prefixes: OP.flag(options, "reuse-prefixes"),

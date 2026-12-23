@@ -203,7 +203,8 @@ loads, except the width of the backend (`--max-batch` over 10 off the slots of X
 loaded; they are not per-request knobs. With `--warm-context` on a slot cache, the KV cache of `--max-batch` slots of
 that room is checked against the device's free memory, with 10% to spare for the steps' scratchpad, before the warm-up
 (per device of a `--split`), and logged as `kv slots ...`; the server refuses to start when the one slot cache of the
-warm-up does not fit. Ten is the test case below, not a fixed deployment size.
+warm-up does not fit. The sampled sequences hold KV caches of their own beside it, which `--max-sampled` bounds (see
+"Memory" under the sampling options). Ten is the test case below, not a fixed deployment size.
 
 `--kv-blocks N` (0 by default: a cache per sequence) keeps the KV of every sequence in one paged pool of `N` blocks of
 `--kv-block-size` tokens (16 by default), one of them the zero block. The answers are the same. A request is admitted
@@ -369,9 +370,17 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   sequences one after the other before the greedy ones (a cancel or a stop is heard after them). `--warm-context`
   compiles the plans of the sampled steps too (one `top K` plan per room, K the widest window, with `top_k` applied on
   the host), so a sealed run serves a draw.
-  Memory: a sampled sequence holds a contiguous cache of its own, outside `--kv-blocks`, the slot cache and the
-  free-memory check of the warm-up (which counts the pool or the slots only); the worst case is `--max-active` sampled
-  sequences at once, each as large as the context of its request, so leave that room on the device.
+  Memory: a sampled sequence holds a contiguous cache of its own, outside `--kv-blocks` and the slot cache, as large as
+  the context of its request. `--max-sampled N` bounds how many run at once: one more waits in the queue (under
+  `--max-queue-wait-ms`, taking a place of `--max-pending`), and the greedy requests behind it pass. By default (0) the
+  bound is `--max-active`, or, where `--warm-context` checks the slot cache against the device's free memory, what fits
+  beside it in the memory the device reports free after the warm-up, with one cache more kept free for a prompt or a
+  cache that grows (logged as `kv sampled ...`, for each replica); there an `N`
+  that does not fit refuses the start (before the warm-up, or after it when its plans leave too little), and with no `N` and no room the server warns and runs one at a time. The count
+  holds for requests within `--warm-context`: a server that compiles on demand takes longer ones, with larger caches,
+  and the caches of `--draft-model` are not counted.
+  Elsewhere (ggml, the reference backend, an XLA run without a slot cache) nothing is checked: leave the room of that
+  many caches.
 - `stop` (chat route only; the OpenAI Responses API has none, so `/v1/responses` refuses it) is a text or a list of up
   to four non-empty texts. The answer ends at the first stop to complete in the decoded text (not the one that starts
   earliest: with `["abcd", "bc"]` and tokens `ab`, `c`, `d` it ends at `bc`), whichever tokens it spans: the stop text
@@ -386,7 +395,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   (a 200) ends the stream with an `error` event and no `[DONE]`; a request the scheduler refuses outright is a 503
   before the head.
 - At most `--max-active` sequences step at once and `--max-pending` more wait (two and four by default); past that a
-  request is refused as `saturated` with a 503, immediately and not as a stall. A pending request that reaches
+  request is refused as `saturated` with a 503, immediately and not as a stall (a sampled one over `--max-sampled`
+  waits, or is refused, while places are free). A pending request that reaches
   `--max-queue-wait-ms` (30000 ms by default) before admission to an active slot expires at the next round boundary and
   is refused before the head with a 503 (`serving: queue wait expired`), freeing its pending slot without affecting
   active requests. Up to `--max-batch` of the
