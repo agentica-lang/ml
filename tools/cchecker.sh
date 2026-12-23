@@ -12,8 +12,8 @@
 set -eu
 
 # A new release is these two together (`git ls-remote https://github.com/agentica-lang/cchecker 'X^{}' X`).
-CCHECKER_VERSION=0.8.0
-CCHECKER_COMMIT=6f94efd9307ff126025cd34f025e6e4804f3ba37
+CCHECKER_VERSION=0.9.1
+CCHECKER_COMMIT=e9700e9e9e353c923f15ca1d5f19d70afd84c937
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"

@@ -1,4 +1,4 @@
-/* A copy of include/cchecker.h of cchecker 0.8.0, the release that tools/cchecker.sh pins: to move to a new one,
+/* A copy of include/cchecker.h of cchecker 0.9.1, the release that tools/cchecker.sh pins: to move to a new one,
  * replace this file with the one of that release. */
 /* Annotations for cchecker, the rule checker for C (https://github.com/agentica-lang/cchecker).
  *
