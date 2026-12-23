@@ -27,7 +27,7 @@ by the tag of their own release, and the tags meet.
 
 ```toml
 name = "app"
-agentica = "0.42.2"
+agentica = "0.48.0"
 
 [dependencies]
 tensor = { git = "https://github.com/agentica-lang/ml", tag = "tensor-0.10.0", subdir = "tensor" }
