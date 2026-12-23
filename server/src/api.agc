@@ -62,6 +62,7 @@ import ChatRequestWire from "api/chat_request"
 import Completion from "completion"
 import Inference from "inference"
 import Metrics from "api/metrics"
+import Prometheus from "api/prometheus"
 import {Pump, pump_after, pump_events} from "api/relay"
 import Relay from "api/relay"
 import Reasoning from "completion/reasoning"
@@ -248,10 +249,14 @@ def health(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
 end
 
 ## The counts of every replica summed, as one scheduler's stats, with each replica's own under `replicas`. A
-## replica that will not answer its status fails the whole scrape with its reason, as one scheduler's would.
+## replica that will not answer its status fails the whole scrape with its reason, as one scheduler's would. As
+## Prometheus text when the request asks for it (`prometheus?`), with a sample per replica in place of the sums.
 def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
-  states = replicas_state(api)
+  as_text = try prometheus?(conn)
+  on = replicas_on(api)
+  states = JSON.array(on.map { |up| JSON.from(up) })
   if not ready?(api)
+    return ok(scraped(conn, Prometheus.text(false, on, [], 0))) if as_text
     return ok(Bond.json(conn, 200, JSON.object({"ready": JSON.from(false), "replicas_ready": states})))
   end
 
@@ -261,7 +266,9 @@ def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
     error(e) -> return ok(Bond.halt(conn, 503, e.message))
   end
 
-  out = Metrics.combined(each).put("not_warmed_requests", JSON.from(api.counters.get("not_warmed").unwrap_or(0)))
+  not_warmed = api.counters.get("not_warmed").unwrap_or(0)
+  return ok(scraped(conn, Prometheus.text(true, on, each, not_warmed))) if as_text
+  out = Metrics.combined(each).put("not_warmed_requests", JSON.from(not_warmed))
   ok(
     Bond.json(
       conn,
@@ -271,14 +278,27 @@ def metrics(api: Api, conn: Bond.Conn) -> Result[Bond.Conn]
   )
 end
 
+# Whether `/metrics` answers Prometheus text: `?format=prometheus`, or no `format` and an `Accept` of a scraper.
+def prometheus?(conn: Bond.Conn) -> Result[Bool]
+  asked = (try Bond.query_params(conn)).get("format").unwrap_or([])
+  return ok(Prometheus.accepted?(Bond.request_header(conn, "accept").unwrap_or(""))) if asked.empty?
+  case asked[0]
+    "prometheus" -> ok(true)
+    "json" -> ok(false)
+    _ -> Bond.bad_request("format is #{asked[0]}, needs json or prometheus")
+  end
+end
+
+def scraped(conn: Bond.Conn, body: String) -> Bond.Conn
+  Bond.header(Bond.text(conn, 200, body), "content-type", Prometheus.CONTENT_TYPE)
+end
+
 # Whether each replica has ended its warm-up, in order.
-def replicas_state(api: Api) -> JSON.Value
-  states = case api.inference.replicas_ready
+def replicas_on(api: Api) -> List[Bool]
+  return case api.inference.replicas_ready
     some(read) -> read.call()
     none -> []
   end
-
-  JSON.array(states.map { |on| JSON.from(on) })
 end
 
 ## The shared budget and admission bounds of `api`, as the transport-neutral `Completion.Policy`.
