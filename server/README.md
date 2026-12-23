@@ -533,6 +533,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `format` is a 400. The names are those of the JSON with the prefix `agentica_ml_`, one sample per replica (label
   `replica`, its place in the order) and no sums: a count ends in `_total`, and milliseconds are seconds
   (`total_ttft_ms` is `agentica_ml_ttft_seconds_total`, `step_ms_p95` is `agentica_ml_step_seconds_p95`).
+  `agentica_ml_not_warmed_requests_total` counts for the whole server and has no `replica`.
   `agentica_ml_ready` and `agentica_ml_replica_ready` are 0 or 1, and the only ones while the replicas warm up. With
   `--api-key-env` the scraper needs the key.
 

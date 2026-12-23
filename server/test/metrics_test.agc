@@ -93,6 +93,27 @@ def test_metrics_answer_a_scraper_in_prometheus_text() -> Result[Void]
     try Test.eq(of.call("generated_tokens_total"), 2.0)
     try Test.eq(of.call("active_requests"), 0.0)
     try Test.assert((of.call("ttft_seconds_total") - stats.total_ttft_ms.to_f / 1000.0).abs < 1.0e-9, text)
+    slowest = [0, 1].map { |i| samples.get("agentica_ml_step_seconds_p95{replica=\"#{i}\"}").unwrap_or(-1.0) }.max
+    try Test.eq(slowest, some(stats.step_ms_p95.to_f / 1000.0))
+    gauges = text.split("\n")
+      .select { |line| line.end_with?(" gauge") }
+      .map { |line| line.split(" ")[2].replace("agentica_ml_", "") }
+
+    try Test.eq(
+      gauges.sort,
+      [
+        "active_requests",
+        "pending_requests",
+        "ready",
+        "replica_ready",
+        "spec_accept_rate",
+        "spec_steps_per_token",
+        "step_seconds_p50",
+        "step_seconds_p95",
+        "tokens_per_second",
+      ],
+    )
+
     try Test.eq(samples.get("agentica_ml_ready"), some(1.0))
     try Test.eq(samples.get("agentica_ml_not_warmed_requests_total"), some(0.0))
     members = case (try JSON.parse(JSON.encode(stats))).node

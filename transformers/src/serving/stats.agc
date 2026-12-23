@@ -50,6 +50,9 @@ import Stepping from "../decode/stepping"
 ##   without a draft because no pick that counts (a sequence whose prompt ran, with room for a draft or one the draft
 ##   model cannot hold) was above 0, and `spec_handovers`, the times the round left or entered the drafting place
 ##   (caches of their own) for the place of a run without a draft (the slots, a lane) with a sequence whose prompt ran.
+##
+## The Prometheus form of the server's `/metrics` takes a member for a counter: one that can go down is also listed in
+## `GAUGES` of `server/src/api/prometheus.agc`.
 struct Stats
   lane_opens: Int = 0
   lane_handovers: Int = 0
