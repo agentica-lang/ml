@@ -12,9 +12,11 @@ All packages are released together at one version, each on its own tag, `<packag
 ### transformers
 
 - `Serving.Limits` has `max_sampled`, the most active sequences that draw; 0, the default, is up to `max_active`. `Serving.start` takes a `sampled_cap` that sets it once `prepare` ended (ml#649).
+- `Serving.submit` takes a `reused` channel that hears how many prompt tokens came from earlier sequences (`reuse_prefixes`); `Serving.CANCELLED` and `Serving.STOPPED` are the messages of a sequence that was cancelled or stopped (ml#637).
 
 ### server
 
+- Every request that a replica took writes one `done` line on standard output when it ends: its tokens (prompt, cached, answer), time to first token, decode rate, total time and end reason (`stop`, `length`, `disconnect`, `cancelled`, `error`). `Api.Api` has a `log` that takes the line instead (ml#637).
 - `GET /metrics` answers Prometheus text (0.0.4) for `?format=prometheus` or an `Accept` of `text/plain` without `application/json`, one sample per replica, named `agentica_ml_*`; the JSON form stays the default. A `format` that is neither `json` nor `prometheus` is a 400 (ml#637).
 - `--max-sampled N` bounds the sampled sequences that run at once, each with a KV cache of its own (ml#649): one more waits in the queue and the greedy requests behind it pass. The free-memory check of `--warm-context` on a slot cache now counts those caches: without the flag the server takes as many as fit beside the slots after the warm-up, up to `--max-active` (logged as `kv sampled ...`; one, with a warning, when none fits), and an `N` that does not fit refuses the start.
 - Fix: `--require-precompiled` fails before the warm-up has compiled everything: at once on a NeuronCore when the local cache holds no program, else between the warm-up's jobs, naming the programs that began to compile (ml#545). A store that refuses (an S3 `PUT` of 403 `AccessDenied`) or any other failure of `--prepare` or of the start is printed and exits 1, not a `RUNTIME-UNWRAP-ERROR`; the command is `Server.command` over a given store.

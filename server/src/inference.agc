@@ -64,6 +64,8 @@ end
 ## scheduler and the relay, and it holds nothing else, so the pump owns no scheduler handle through it.
 struct Reply
   chan: Channel[Serving.Event]
+  ## The prompt tokens taken from earlier sequences, when there were any (`reused`).
+  cached: Channel[Int]
 end
 
 ## The model side as the routes use it: plain bounds and names, and one function per seam. `submit` takes the request
@@ -113,7 +115,13 @@ end
 
 ## The reply handle of a request for `max_tokens` new ids: room for the whole answer, since the scheduler never waits
 ## on it.
-def open_reply(max_tokens: Int) -> Reply = Reply(chan: Channel.new(max_tokens + 1))
+def open_reply(max_tokens: Int) -> Reply = Reply(chan: Channel.new(max_tokens + 1), cached: Channel.new(1))
+
+## How many prompt tokens of the request of `reply` were not computed again, 0 for none; read once, at its end.
+def reused(reply: Reply) -> Int = reply.cached.recv(0).unwrap_or(0)
+
+## Whether `message`, of an `Event.Failed`, says that the server ended the sequence: a cancel, or its stop.
+def cancelled?(message: String) -> Bool = message == Serving.CANCELLED or message == Serving.STOPPED
 
 ## The port's cause of a failure the scheduler reported: a plan that was not compiled is a capacity refusal too.
 def cause_of(cause: Serving.Cause) -> Cause

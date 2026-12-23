@@ -91,11 +91,11 @@ struct Collected
 end
 
 # How the events of a whole answer ended: it is whole, the scheduler failed the sequence with a message, or it stopped
-# answering.
+# answering; the last two with how many tokens had come.
 enum Collection
   Whole(Collected)
-  Refused(Inference.Cause, String)
-  Stalled
+  Refused(Inference.Cause, String, Int)
+  Stalled(Int)
 end
 
 # The status of a sequence that the scheduler failed for `cause`: a 503 for a capacity refusal, a 500 otherwise.
@@ -146,12 +146,12 @@ def collect(
             Collected(text: owed.sent, generated: stream.generated, reason: why, matched: owed.matched),
           ),
         )
-      Inference.Event.Failed(cause, message) -> return ok(Collection.Refused(cause, message))
+      Inference.Event.Failed(cause, message) -> return ok(Collection.Refused(cause, message, stream.generated.size))
     end
 
     case Inference.recv(reply, PIECE_WAIT_MS)
       ok(next) -> event = next
-      error(_) -> return ok(Collection.Stalled)
+      error(_) -> return ok(Collection.Stalled(stream.generated.size))
     end
   end
 

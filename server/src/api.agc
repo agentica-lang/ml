@@ -60,6 +60,7 @@ import {
 import Answer from "api/answer"
 import ChatRequestWire from "api/chat_request"
 import Completion from "completion"
+import DoneLine from "api/done_line"
 import Inference from "inference"
 import Metrics from "api/metrics"
 import Prometheus from "api/prometheus"
@@ -125,6 +126,8 @@ struct Api
   ## Present while the replicas warm up behind a listener that is bound already (`open_routes` fills it once they are
   ## ready): until then `/health` and the generation routes answer 503 `warming`. Without it every route is open.
   gate: Optional[ATS[String, Int]] = none
+  ## Where the line of each request that ended goes (`DoneLine`), none for standard output.
+  log: Optional[Fn[String, Void]] = none
 end
 
 ## The table of the `gate` of an `Api` whose routes are not open yet.
@@ -773,20 +776,22 @@ def identified(api: Api, ident: Ident) -> Ident
 end
 
 # Waits for the first event: a `Failed` is a `failure_status`, a scheduler that does not answer a 504. The reply is
-# closed when the request is refused.
-def head_of(api: Api, conn: Bond.Conn, reply: Inference.Reply, wire: Wire) -> Head
+# closed, and the line of the request written, when it is refused.
+def head_of(api: Api, conn: Bond.Conn, reply: Inference.Reply, ident: Ident, watch: DoneLine.Watch) -> Head
   case Inference.recv(reply, api.answer_timeout_ms)
     ok(first) ->
       case first
         Inference.Event.Failed(cause, message) ->
           Inference.close(reply)
-          Head.Refused(halted(conn, wire, failure_status(cause), message))
+          DoneLine.ended(watch, ident, reply, DoneLine.End(reason: DoneLine.failed(message), tokens: 0))
+          Head.Refused(halted(conn, ident.wire, failure_status(cause), message))
         _ -> Head.Taken(first)
       end
 
     error(_) ->
       Inference.close(reply)
-      Head.Refused(halted(conn, wire, 504, STALLED))
+      DoneLine.ended(watch, ident, reply, DoneLine.End(reason: DoneLine.ERROR, tokens: 0))
+      Head.Refused(halted(conn, ident.wire, 504, STALLED))
   end
 end
 
@@ -809,7 +814,8 @@ def stream_answer(
   include_usage: Bool,
   stop: List[String],
 ) -> Result[Bond.Conn]
-  case head_of(api, conn, reply, ident.wire)
+  watch = DoneLine.watch(api.log)
+  case head_of(api, conn, reply, ident, watch)
     Head.Refused(refusal) -> ok(refusal)
     Head.Taken(first) ->
       events: Channel[Bytes] = Channel.new(16)
@@ -824,11 +830,22 @@ def stream_answer(
         max_tokens: max_tokens,
         stop: stop,
         responses: api.responses,
+        watch: DoneLine.begun(watch, first),
       )
 
       # Owning: the task owns `reply` and `events`, so a crash of the pump closes them and the response ends.
       Task.spawn_owning(&pump_events, pump_after(pump, first))
       ok(Bond.sse(conn, events))
+  end
+end
+
+# How a whole answer ended, for its line.
+def end_of(answer: Result[Collection]) -> DoneLine.End
+  case answer
+    ok(Collection.Whole(done)) -> DoneLine.End(reason: done.reason, tokens: done.generated.size)
+    ok(Collection.Refused(_, message, n)) -> DoneLine.End(reason: DoneLine.failed(message), tokens: n)
+    ok(Collection.Stalled(n)) -> DoneLine.End(reason: DoneLine.ERROR, tokens: n)
+    error(_) -> DoneLine.End(reason: DoneLine.ERROR, tokens: 0)
   end
 end
 
@@ -842,12 +859,15 @@ def whole_answer(
   max_tokens: Int,
   stop: List[String],
 ) -> Result[Bond.Conn]
-  case head_of(api, conn, reply, ident.wire)
+  watch = DoneLine.watch(api.log)
+  case head_of(api, conn, reply, ident, watch)
     Head.Refused(refusal) -> ok(refusal)
     Head.Taken(first) ->
+      watch = DoneLine.begun(watch, first)
       answer = collect(api.inference.decode, reply, first, max_tokens, stop)
       Inference.close(reply)
       ident = identified(api, ident)
+      DoneLine.ended(watch, ident, reply, end_of(answer))
       case answer
         ok(Collection.Whole(done)) ->
           case ident.wire
@@ -858,8 +878,8 @@ def whole_answer(
             Wire.Chat -> ok(Bond.json(conn, 200, whole_completion(ident, done)))
           end
 
-        ok(Collection.Refused(cause, message)) -> ok(halted(conn, ident.wire, failure_status(cause), message))
-        ok(Collection.Stalled) -> ok(halted(conn, ident.wire, 504, STALLED))
+        ok(Collection.Refused(cause, message, _)) -> ok(halted(conn, ident.wire, failure_status(cause), message))
+        ok(Collection.Stalled(_)) -> ok(halted(conn, ident.wire, 504, STALLED))
         error(e) -> ok(halted(conn, ident.wire, 500, e.message))
       end
   end

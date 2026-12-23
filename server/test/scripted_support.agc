@@ -27,6 +27,8 @@ struct Script
   cause: Serving.Cause
   ## Send the tags of the fixture's tokenizer (`TAGS`) as their one id each, not as bytes.
   tagged: Bool
+  ## The prompt tokens to report as reused, 0 for none.
+  reused: Int = 0
 end
 
 ## The routes over `serving`, with real Bond and HTTP around it and the tokenizer of the fixture: `check` run against
@@ -41,11 +43,12 @@ def with_scripted(
   warmed: Int = 0,
   positions: Int = 64,
   family: Family.Family = Family.Family.Qwen3,
+  log: Optional[Fn[String, Void]] = none,
 ) -> Result[Void]
   tok = try tokenizer(dir, family)
   inference = Qwen3Inference.from_servers([serving], tok, "chat-test", family, positions, 128, cap)
   server = try Bond.start(
-    Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key, warmed_tokens: warmed)),
+    Api.app(Api.Api(inference: inference, counters: ATS.new(), api_key: api_key, warmed_tokens: warmed, log: log)),
     "127.0.0.1",
     0,
   )
@@ -85,6 +88,7 @@ def scripted(
   fail: String = "",
   tagged: Bool = false,
   cause: Serving.Cause = Serving.Cause.Other,
+  reused: Int = 0,
 ) -> Serving.Server
   inbox: Channel[Serving.Command] = Channel.new(8)
   metrics: Channel[Serving.Stats] = Channel.new(1)
@@ -95,7 +99,7 @@ def scripted(
     inbox: inbox,
     task: Task.spawn(
       &script_serve,
-      Script(inbox: inbox, text: text, seen: seen, fail: fail, cause: cause, tagged: tagged),
+      Script(inbox: inbox, text: text, seen: seen, fail: fail, cause: cause, tagged: tagged, reused: reused),
     ),
     limits: Serving.Limits(),
     metrics: metrics,
@@ -114,6 +118,10 @@ def script_serve(script: Script) -> Result[Void]
     case script.inbox.recv(FAKE_MS)
       ok(Serving.Command.Request(request)) ->
         _ = script.seen.send(request, FAKE_MS)
+        if script.reused > 0
+          _ = request.reused.unwrap!.send(script.reused, FAKE_MS)
+        end
+
         for id in script_ids(script).take(request.max_new)
           _ = request.reply.send(Serving.Event.Token(id), FAKE_MS)
         end

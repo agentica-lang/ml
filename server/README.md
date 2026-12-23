@@ -36,6 +36,7 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `src/api/answer.agc` — what an answer is, apart from the route and the stream: its `Ident`, the events of a whole answer
   read into text, ids and a reason (`collect`), and the JSON body of a whole answer in each wire (chat completion,
   response, message), and the store's `Stored` reader and writer; `api.agc` imports it.
+- `src/api/done_line.agc` — the line of a request that ended, and its clock.
 - `src/api/prometheus.agc` — `/metrics` as Prometheus text: the names, the types and when a request asks for it.
 - `src/api/metrics.agc` — what `/metrics` reports: the status of every replica made into one (the counts added, the slowest
   replica's step percentile, the draft rates made again from the sums); `src/api/auth.agc` — the check of the API key
@@ -226,6 +227,19 @@ compile, upload, execute, fetch, pick and the rest, with the tokens it gave. Aft
 a `plan audit` line per plan: its products that read weights in half or in F32, the ops that widen or transpose a
 weight on each run, and the broadcasts from rank 4 to rank 5 (a KV cache repeated per head), with their bytes
 (`Generate.audits`, ml#555, ml#556). The default `info` prints none.
+
+Every request that a replica took writes one line on standard output when it ends, whatever the log level:
+
+```text
+done id=chatcmpl-7 route=chat prompt_tokens=20 cached_tokens=16 completion_tokens=11 ttft_ms=250 decode_tok_s=25.0 total_ms=650 reason=stop
+```
+
+`cached_tokens` are the prompt tokens taken from earlier answers (`--reuse-prefixes`), `ttft_ms` runs from the submit to
+the first token (the wait in the queue included; `-` when none came), and `decode_tok_s` is the rate of the tokens after
+the first. `reason` is `stop` or `length`, as the answer says it, `disconnect` (the client left a stream; it is seen when
+an event cannot be sent, and not at all in an answer without `stream`), `cancelled` (the server stopped) or `error` (the
+step failed or stalled, or the queue refused it or let it expire). A chat request refused before its first token has no id (`-`).
+The line never holds text of the prompt or the answer. A request that no replica took (a 400, a full inbox) has none.
 
 Before `Server.start` binds the HTTP listener or reports ready, it warms up representative decode batch sizes
 (`1, 2, 4, ...` up to `max_width`, plus `max_width` itself, where `max_width = min(max_active, max_batch, batch_limit)`)

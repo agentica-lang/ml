@@ -11,6 +11,8 @@ import {
   completed_response, response, item_id, reasoning_id, kept,
 } from "answer"
 import CompletionStream from "../completion/stream"
+import DoneLine from "done_line"
+import {End} from "done_line"
 import Inference from "../inference"
 import Reasoning from "../completion/reasoning"
 import ToolCalls from "../completion/tool_calls"
@@ -38,6 +40,7 @@ struct Pump
   stop: List[String] = []
   settled: Bool = false
   responses: Optional[Cache.Store] = none
+  watch: DoneLine.Watch
 end
 
 # The first event belongs to the pump, not to the route: it is already consumed, so it goes in before the task. A
@@ -58,14 +61,16 @@ end
 # the finish reason (and the usage when asked) and `[DONE]`. When an event cannot be sent (the client left, or
 # stopped reading) it closes the reply handle — the scheduler's next send to it fails and drops the sequence,
 # freeing the slot — and closes the stream: the next write would fail the same way, so this is where a disconnect
-# is observed.
+# is observed. The line of the request is written last.
 def pump_events(pump: Pump) -> Void
+  done = End(reason: DoneLine.DISCONNECT, tokens: pump.generated.size)
   if opened(pump)
-    relay(pump)
+    done = relay(pump)
   end
 
   Inference.close(pump.reply)
   pump.events.close
+  DoneLine.ended(pump.watch, pump.ident, pump.reply, done)
 end
 
 private
@@ -108,10 +113,10 @@ end
 # client left, an error went out, or a stop string matched and the answer was finished.
 enum Piece
   More(Progress)
-  Ended
+  Ended(End)
 end
 
-def relay(pump: Pump) -> Void
+def relay(pump: Pump) -> End
   # The accumulation lives in the shared stream core: the route seeded it with the consumed first event, each token
   # is pushed once, and the sent text advances only through what the core owes. The pump still owns only its two
   # handles (the per-request reply and the events), never scheduler handles.
@@ -125,16 +130,13 @@ def relay(pump: Pump) -> Void
   if not now.stream.generated.empty?
     case piece(pump, now, decode)
       Piece.More(next) -> now = next
-      Piece.Ended -> return
+      Piece.Ended(done) -> return done
     end
   end
 
   # The route consumed a first `Done`, so this sequence ends before its first token: settle it here instead of
   # waiting for an event the scheduler will never send.
-  if pump.settled
-    settle(pump, now, decode)
-    return
-  end
+  return settle(pump, now, decode) if pump.settled
 
   while true
     case Inference.recv(pump.reply, PIECE_WAIT_MS)
@@ -143,64 +145,65 @@ def relay(pump: Pump) -> Void
           Inference.Event.Token(id) ->
             case piece(pump, now.with(stream: CompletionStream.push(now.stream, id)), decode)
               Piece.More(next) -> now = next
-              Piece.Ended -> return
+              Piece.Ended(done) -> return done
             end
 
-          Inference.Event.Done ->
-            settle(pump, now, decode)
-            return
+          Inference.Event.Done -> return settle(pump, now, decode)
 
           Inference.Event.Failed(cause, message) ->
             # The head went out as a 200: all that is left is an error event, and no `[DONE]`.
             send_error(pump, message, failure_status(cause))
-            return
+            return End(reason: DoneLine.failed(message), tokens: now.stream.generated.size)
         end
 
       error(_) ->
         # The scheduler stalled: say so, since the head already went out as a 200.
         send_error(pump, STALLED, 504)
-        return
+        return End(reason: DoneLine.ERROR, tokens: now.stream.generated.size)
     end
   end
+
+  End(reason: DoneLine.ERROR, tokens: now.stream.generated.size)
 end
 
 # The text that `stream` owes after a new token, sent as a delta; a stop string that matched ends the answer, with
 # the finish reason `stop`.
 def piece(pump: Pump, progress: Progress, decode: Fn[List[Int], Result[String]]) -> Piece
   stream = progress.stream
+  tokens = stream.generated.size
   case CompletionStream.emit_stopping(decode, REPLACEMENT, pump.stop, stream.sent, stream.generated, false)
     ok(owed) ->
       case delivered(pump, progress, owed, owed.stopped)
         some(now) ->
-          if owed.stopped
-            finish(pump, now, owed.sent, "stop", owed.matched)
-            return Piece.Ended
-          end
+          return Piece.Ended(finish(pump, now, owed.sent, "stop", owed.matched)) if owed.stopped
 
           Piece.More(now.with(stream: CompletionStream.advanced(stream, owed)))
-        none -> Piece.Ended
+        none -> Piece.Ended(End(reason: DoneLine.DISCONNECT, tokens: tokens))
       end
 
     error(e) ->
       send_error(pump, e.message, 500)
-      Piece.Ended
+      Piece.Ended(End(reason: DoneLine.ERROR, tokens: tokens))
   end
 end
 
 # The end of the answer: the last text flushed whole, the finish reason, the usage when asked, and `[DONE]`. A send
 # that fails means the client left: the stream stops there, as it does for any other piece.
-def settle(pump: Pump, progress: Progress, decode: Fn[List[Int], Result[String]]) -> Void
+def settle(pump: Pump, progress: Progress, decode: Fn[List[Int], Result[String]]) -> End
   stream = progress.stream
+  tokens = stream.generated.size
   case CompletionStream.emit_stopping(decode, REPLACEMENT, pump.stop, stream.sent, stream.generated, true)
     ok(owed) ->
       case delivered(pump, progress, owed, true)
         some(now) ->
           done = CompletionStream.advanced(stream, owed)
           finish(pump, now.with(stream: done), done.sent, reason(pump, owed), owed.matched)
-        none -> nil
+        none -> End(reason: DoneLine.DISCONNECT, tokens: tokens)
       end
 
-    error(e) -> send_error(pump, e.message, 500)
+    error(e) ->
+      send_error(pump, e.message, 500)
+      End(reason: DoneLine.ERROR, tokens: tokens)
   end
 end
 
@@ -329,7 +332,14 @@ def reason(pump: Pump, owed: CompletionStream.Owed) -> String
   CompletionStream.finish_text(CompletionStream.reason(pump.max_tokens, owed.count))
 end
 
-def finish(pump: Pump, progress: Progress, text: String, reason: String, matched: String) -> Void
+# Sends the end of an answer that ended for `reason`; a send that fails means the client left before it.
+def finish(pump: Pump, progress: Progress, text: String, reason: String, matched: String) -> End
+  tokens = progress.stream.generated.size
+  return End(reason: reason, tokens: tokens) if finished(pump, progress, text, reason, matched)
+  End(reason: DoneLine.DISCONNECT, tokens: tokens)
+end
+
+def finished(pump: Pump, progress: Progress, text: String, reason: String, matched: String) -> Bool
   generated = progress.stream.generated
   completion_tokens = generated.size
   calls = 0
@@ -341,11 +351,9 @@ def finish(pump: Pump, progress: Progress, text: String, reason: String, matched
   case pump.ident.wire
     Wire.Responses ->
       kept(pump.responses, pump.ident, generated)
-      _ = send_response(pump, text, completion_tokens, reason)
-      return
+      return send_response(pump, text, completion_tokens, reason)
     Wire.Anthropic ->
-      _ = send_all(pump, Anthropic.finished(reason, matched, calls, completion_tokens, progress.blocks))
-      return
+      return send_all(pump, Anthropic.finished(reason, matched, calls, completion_tokens, progress.blocks))
     Wire.Chat -> nil
   end
 
@@ -354,11 +362,11 @@ def finish(pump: Pump, progress: Progress, text: String, reason: String, matched
     wire_reason = "tool_calls"
   end
 
-  return if not send_chunk(pump, Delta(), JSON.Field.Value(wire_reason))
+  return false if not send_chunk(pump, Delta(), JSON.Field.Value(wire_reason))
 
-  return if pump.include_usage and not send_usage(pump, completion_tokens)
+  return false if pump.include_usage and not send_usage(pump, completion_tokens)
 
-  _ = pump.events.send(Bond.sse_event("[DONE]"), EVENT_SEND_TIMEOUT_MS)
+  pump.events.send(Bond.sse_event("[DONE]"), EVENT_SEND_TIMEOUT_MS).ok?
 end
 
 def send_chunk(pump: Pump, delta: Delta, finish: JSON.Field[String]) -> Bool

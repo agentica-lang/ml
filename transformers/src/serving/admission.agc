@@ -9,7 +9,10 @@ import Paged from "pkg/nn/paged"
 import Sample from "../sample"
 import ServingStats from "stats"
 import SpecPolicy from "../decode/spec_policy"
-import {Args, Cause, Command, Ended, Event, Live, Queued, Spec, State, Submit, drawing?, release, sampled?} from "run"
+import {
+  Args, CANCELLED, Cause, Command, Ended, Event, Live, Queued, STOPPED, Spec, State, Submit, drawing?, release,
+  sampled?,
+} from "run"
 
 ## One command taken from the inbox.
 def ingest[M](
@@ -45,11 +48,11 @@ end
 def halt(active: List[Live], pending: List[Queued], stopped: Bool, stats: ServingStats.Stats) -> State
   for live in active
     release(live)
-    _ = live.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
+    _ = live.want.reply.send(Event.Failed(Cause.Capacity, STOPPED), 0)
   end
 
   for q in pending
-    _ = q.want.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
+    _ = q.want.reply.send(Event.Failed(Cause.Capacity, STOPPED), 0)
   end
 
   failed = stats.failed_requests + active.size + pending.size
@@ -138,7 +141,7 @@ def requested[M](
   stats: ServingStats.Stats,
 ) -> State
   if stopped
-    _ = s.reply.send(Event.Failed(Cause.Capacity, "serving: the server is stopped"), 0)
+    _ = s.reply.send(Event.Failed(Cause.Capacity, STOPPED), 0)
     return State(
       active: active,
       pending: pending,
@@ -331,7 +334,7 @@ def cancelled(
   for i in 0...active.size
     if active[i].want.reply == addr
       release(active[i])
-      _ = addr.send(Event.Failed(Cause.Other, "serving: cancelled"), 0)
+      _ = addr.send(Event.Failed(Cause.Other, CANCELLED), 0)
       return State(
         active: active.take(i) + active.drop(i + 1),
         pending: pending,
@@ -354,7 +357,7 @@ def cancelled(
 
   next_stats = stats
   if dropped > 0
-    _ = addr.send(Event.Failed(Cause.Other, "serving: cancelled"), 0)
+    _ = addr.send(Event.Failed(Cause.Other, CANCELLED), 0)
     next_stats = stats.with(cancelled_requests: stats.cancelled_requests + dropped)
   end
 
