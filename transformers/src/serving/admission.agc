@@ -9,7 +9,7 @@ import Paged from "pkg/nn/paged"
 import Sample from "../sample"
 import ServingStats from "stats"
 import SpecPolicy from "../decode/spec_policy"
-import {Args, Cause, Command, Ended, Event, Live, Queued, Spec, State, Submit, drawing?, release} from "run"
+import {Args, Cause, Command, Ended, Event, Live, Queued, Spec, State, Submit, drawing?, release, sampled?} from "run"
 
 ## One command taken from the inbox.
 def ingest[M](
@@ -76,18 +76,25 @@ def expire[M](a: Args[M], st: State) -> State
 end
 
 ## Moves waiting requests into free active slots, in order, expiring any whose deadline elapsed during `drain`. New
-## rounds step them.
+## rounds step them. A sampled request over `Limits.max_sampled` keeps its place and lets the others pass (`capped?`).
 def admit[M](a: Args[M], st: State) -> State
   return st if st.pending.empty?
 
   active = st.active
   pending = st.pending
+  passed: List[Queued] = []
   stats = st.stats
   now = a.now.call()
   while active.size < a.limits.max_active
     break if pending.empty?
 
     q = pending[0]
+    if now < q.deadline_ms and capped?(a, active, q.want)
+      passed = passed.push(q)
+      pending = pending.drop(1)
+      next
+    end
+
     need = needed(a, q.want)
     if now < q.deadline_ms and not fits(a, active, need)
       # The head waits for the blocks of the sequences that end: admission stays in order.
@@ -109,10 +116,16 @@ def admit[M](a: Args[M], st: State) -> State
     end
   end
 
-  st.with(active: active, pending: pending, stats: stats)
+  st.with(active: active, pending: passed + pending, stats: stats)
 end
 
 private
+
+## Whether the request `s` waits for a sampled sequence to end: it draws, and `Limits.max_sampled` of `active` do.
+def capped?[M](a: Args[M], active: List[Live], s: Submit) -> Bool
+  most = a.limits.max_sampled
+  most > 0 and drawing?(s) and active.select { |r| sampled?(r) }.size >= most
+end
 
 ## A request: answered at once when it needs no step, expired if its queue deadline already passed, else live, waiting,
 ## or refused saturated.
@@ -197,7 +210,8 @@ def requested[M](
   end
 
   deadline = started + a.limits.max_queue_wait_ms
-  if active.size < a.limits.max_active and pending.empty? and fits(a, active, need)
+  first = !pending.any? { |q| !capped?(a, active, q.want) }
+  if active.size < a.limits.max_active and first and !capped?(a, active, s) and fits(a, active, need)
     if now >= deadline
       _ = s.reply.send(Event.Failed(Cause.Capacity, "serving: queue wait expired"), 0)
       return State(

@@ -369,9 +369,12 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   sequences one after the other before the greedy ones (a cancel or a stop is heard after them). `--warm-context`
   compiles the plans of the sampled steps too (one `top K` plan per room, K the widest window, with `top_k` applied on
   the host), so a sealed run serves a draw.
-  Memory: a sampled sequence holds a contiguous cache of its own, outside `--kv-blocks`, the slot cache and the
-  free-memory check of the warm-up (which counts the pool or the slots only); the worst case is `--max-active` sampled
-  sequences at once, each as large as the context of its request, so leave that room on the device.
+  Memory: a sampled sequence holds a contiguous cache of its own, outside `--kv-blocks` and the slot cache, as large as
+  the context of its request. `--max-sampled N` bounds how many run at once: one more waits in the queue (under
+  `--max-queue-wait-ms`), and the greedy requests behind it pass. By default (0) the bound is `--max-active`, or, where
+  `--warm-context` checks the slot cache against the device's free memory, what fits beside it (logged as
+  `kv sampled ...`); there the start is refused when the `N` asked for, or not even one, fits. Elsewhere (ggml, the
+  reference backend, an XLA run without a slot cache) nothing is checked: leave the room of that many caches.
 - `stop` (chat route only; the OpenAI Responses API has none, so `/v1/responses` refuses it) is a text or a list of up
   to four non-empty texts. The answer ends at the first stop to complete in the decoded text (not the one that starts
   earliest: with `["abcd", "bc"]` and tokens `ab`, `c`, `d` it ends at `bc`), whichever tokens it spans: the stop text

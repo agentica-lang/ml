@@ -4,6 +4,7 @@
 ## keep their greedy ids and their shared graphs. The runs are the plain one, a pool (`kv_blocks`), a draft model and, on
 ## XLA, the slots and the lanes. Every wait is a channel wait with a generous bound. Run from `transformers/`.
 
+import Clock from "clock_support"
 import Generate from "../src/generate"
 import Qwen3 from "../src/qwen3"
 import S from "support"
@@ -66,6 +67,52 @@ def test_a_sampled_sequence_beside_a_batch_draws_the_same_ids() -> Result[Void]
     ]
 
     beside(g, Serving.Limits(max_active: 3, max_batch: 3, max_pending: 4), rows, true)
+  end
+end
+
+## With `max_sampled: 1` a second sampled request waits while the first runs, and the greedy requests behind it pass:
+## one that finds a free place on arrival, and one that waited for it. The one held back runs after, with its own ids.
+def test_a_sampled_request_over_the_cap_waits_and_greedy_ones_pass() -> Result[Void]
+  with_model do |g|
+    rows = [
+      Row(prompt: [1, 5, 2], max_new: 9, sampling: some(DRAW)),
+      Row(prompt: [2, 7, 1], max_new: 2, sampling: some(DRAW)),
+      Row(prompt: [4, 4, 9], max_new: 2),
+      Row(prompt: [2, 7, 1], max_new: 2),
+    ]
+
+    gate = Clock.gate()
+    limits = Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4, max_sampled: 1)
+    server = try Serving.start(g, limits, pace: some(Clock.held(gate)))
+    try Clock.guarded(
+      gate,
+      -> {
+        replies: List[Channel[Serving.Event]] = []
+        for row in rows
+          reply: Channel[Serving.Event] = Channel.new(row.max_new + 2)
+          try Serving.submit(server, row.prompt, row.max_new, row.stop, reply, row.sampling)
+          replies = replies.push(reply)
+        end
+
+        _ = try Clock.at(gate)
+        try Clock.step(gate, 6)
+        for i in [2, 3]
+          try Test.eq(try collect(replies[i]), try ids(g, rows[i]))
+        end
+
+        held = try Serving.stats(server)
+        try Test.eq([held.active_requests, held.pending_requests], [1, 1])
+        Clock.open(gate)
+        for i in [0, 1]
+          try Test.eq(try collect(replies[i]), try ids(g, rows[i]))
+        end
+
+        ok()
+      },
+    )
+
+    try Serving.stop(server)
+    Test.error?(Serving.check_limits(Serving.Limits(max_sampled: -1)))
   end
 end
 

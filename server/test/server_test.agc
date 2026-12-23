@@ -289,6 +289,8 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
       "3",
       "--max-queue-wait-ms",
       "5000",
+      "--max-sampled",
+      "3",
       "--kv-blocks",
       "64",
       "--kv-block-size",
@@ -310,6 +312,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.int(parsed, "max-batch"), 10)
   try Test.eq(OP.int(parsed, "max-pending"), 3)
   try Test.eq(OP.int(parsed, "max-queue-wait-ms"), 5000)
+  try Test.eq(OP.int(parsed, "max-sampled"), 3)
   try Test.eq(OP.int(parsed, "kv-blocks"), 64)
   try Test.eq(OP.int(parsed, "kv-block-size"), 8)
   try Test.eq(OP.flag(parsed, "reuse-prefixes"), true)
@@ -323,6 +326,7 @@ def test_the_command_line_takes_the_capacity_flags() -> Result[Void]
   try Test.eq(OP.optional_int(defaults, "max-batch"), none)
   try Test.eq(OP.int(defaults, "max-pending"), 4)
   try Test.eq(OP.int(defaults, "max-queue-wait-ms"), 30_000)
+  try Test.eq(OP.int(defaults, "max-sampled"), 0)
   try Test.eq(OP.int(defaults, "kv-blocks"), 0)
   try Test.eq(OP.int(defaults, "kv-block-size"), 16)
   try Test.eq(OP.flag(defaults, "reuse-prefixes"), false)
@@ -1496,6 +1500,26 @@ def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
   try Test.eq(WarmupCoord.parts_of(Tensor.Backend.Reference), 1)
   try Test.eq(try WarmupCoord.free_of(group, 0), none)
   Test.eq(try WarmupCoord.free_of(Tensor.Backend.Reference, 64), none)
+end
+
+## `sampled_fit` (ml#649): the sampled sequences beside the slots are as many as what these leave free holds, up to
+## `max_active`; a `max_sampled` that does not fit, or no room for one, is refused; unknown memory leaves it as asked.
+def test_sampled_fit_counts_the_caches_beside_the_slots() -> Result[Void]
+  slots = WarmupCoord.SlotNeed(slots: 4, room: 64, bytes: 400, parts: 2)
+  one = slots.with(slots: 1, bytes: 100)
+  limits = Serving.Limits(max_active: 4, max_batch: 4)
+  fit = ->(asked: Int, free: Optional[Int]) {
+    WarmupCoord.sampled_fit("dev", slots, one, limits.with(max_sampled: asked), free)
+  }
+
+  try Test.eq(try fit.call(0, some(349)), 2)
+  try Test.eq(try fit.call(0, some(1000)), 4)
+  try Test.eq(try fit.call(1, some(349)), 1)
+  try Test.eq(try fit.call(9, some(1000)), 4)
+  try Test.eq(try fit.call(3, none), 3)
+  refused = fit.call(3, some(349))
+  try Test.assert(refused.message.include?("lower --max-sampled"), refused.message)
+  Test.error?(fit.call(0, some(249)))
 end
 
 ## `slot_need`: the slots of a run are its batch width, of the room of its limits, in the bytes `Generate.slot_bytes`

@@ -45,6 +45,9 @@ struct Limits
   max_pending: Int = 4
   max_batch: Int = 2
   max_queue_wait_ms: Int = DEFAULT_MAX_QUEUE_WAIT_MS
+  ## The most active sequences that draw (`sampled?`): each holds a cache of its own, outside the pool and the slots. One
+  ## over it waits in the queue, and the greedy requests behind it pass. 0 is up to `max_active`.
+  max_sampled: Int = 0
   kv_blocks: Int = 0
   kv_block_size: Int = 16
   reuse_prefixes: Bool = false

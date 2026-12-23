@@ -162,15 +162,20 @@ def begin[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Starting[M]]
     run_limits = cfg.limits.with(slot_room: warm_rooms(cfg.warm, opened[0].generator.stepper.limit).last)
   end
 
-  # the warm-up holds one slot cache at a time: it must fit the device (ml#558)
+  # the warm-up holds one slot cache at a time: it must fit the device (ml#558), and so must the caches of the sampled
+  # sequences beside it (ml#649); the replicas share the lowest count that fits
+  sampled: List[Int] = []
   for o in opened
     case kv_fits(o, run_limits)
-      ok(_) -> nil
+      ok(n) -> sampled = sampled.push(n)
       error(e) ->
         close_opened(engine, opened, drafts)
         return error(e.message)
     end
   end
+
+  # 0 is a device that was not checked, with no cap of its own
+  run_limits = run_limits.with(max_sampled: sampled.select { |n| n > 0 }.min.unwrap_or(0))
 
   for i in 0...opened.size
     o = opened[i]

@@ -264,6 +264,8 @@ def check_limits(limits: Limits) -> Result[Void]
     return error("serving: max_pending is #{limits.max_pending}, at most #{MAX_PENDING}")
   end
 
+  return error("serving: max_sampled is #{limits.max_sampled}, needs 0 or more") if limits.max_sampled < 0
+
   return error("serving: max_batch is #{limits.max_batch}, needs 1 or more") if limits.max_batch < 1
 
   if limits.max_batch > GenerateSlots.MAX_BATCH

@@ -206,8 +206,10 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   them. So a seeded request gives the same ids alone or beside any other rows (those of `Generate.generate` off XLA; on
   XLA `generate` draws in the graph, so they are the ids of the request alone through serving), and costs one graph
   step per token. A sampled sequence holds no pool block (`needed`), no slot and no lane, and has no draft.
-  - Memory: it holds a contiguous cache of its own, outside `kv_blocks` and outside the free-memory check of a server's
-    warm-up; the worst case is `max_active` sampled sequences at once.
+  - Memory: it holds a contiguous cache of its own, outside `kv_blocks`. `Limits.max_sampled` bounds how many are active
+    (0: up to `max_active`); one over it keeps its place in the queue and lets the greedy requests behind it pass
+    (`capped?` in `serving/admission`), and takes the first free place once a sampled sequence ends. A server's
+    free-memory check counts these caches beside the slots and sets the bound (`WarmupCoord.sampled_fit`).
   - Latency: a round steps the sampled sequences one after the other before the greedy ones, so k sampled sequences add
     k graph steps per token to the greedy ones, and a cancel or a stop is heard after those steps.
   - Counters: a sampled step counts in `decode_steps`, so the batch means include single-row steps.
