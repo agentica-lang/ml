@@ -91,11 +91,12 @@ struct Collected
 end
 
 # How the events of a whole answer ended: it is whole, the scheduler failed the sequence with a message, or it stopped
-# answering.
+# answering, or its ids do not decode; the last three with how many tokens had come.
 enum Collection
   Whole(Collected)
-  Refused(Inference.Cause, String)
-  Stalled
+  Refused(Inference.Cause, String, Int)
+  Stalled(Int)
+  Undecoded(String, Int)
 end
 
 # The status of a sequence that the scheduler failed for `cause`: a 503 for a capacity refusal, a 500 otherwise.
@@ -114,7 +115,7 @@ def collect(
   first: Inference.Event,
   max_tokens: Int,
   stop: List[String],
-) -> Result[Collection]
+) -> Collection
   stream = CompletionStream.empty(max_tokens)
   event = first
   while true
@@ -123,39 +124,36 @@ def collect(
         stream = CompletionStream.push(stream, id)
         # without a stop string the text is decoded once, at the end; with one, after each token, as a stream does
         if not stop.empty?
-          owed = try CompletionStream.emit_stopping(decode, REPLACEMENT, stop, stream.sent, stream.generated, false)
-          stream = CompletionStream.advanced(stream, owed)
-          if owed.stopped
-            return ok(
-              Collection.Whole(
-                Collected(text: owed.sent, generated: stream.generated, reason: "stop", matched: owed.matched),
-              ),
-            )
+          case CompletionStream.emit_stopping(decode, REPLACEMENT, stop, stream.sent, stream.generated, false)
+            ok(owed) ->
+              stream = CompletionStream.advanced(stream, owed)
+              return whole(stream, owed, "stop") if owed.stopped
+            error(e) -> return Collection.Undecoded(e.message, stream.generated.size)
           end
         end
 
       Inference.Event.Done ->
-        owed = try CompletionStream.emit_stopping(decode, REPLACEMENT, stop, stream.sent, stream.generated, true)
-        why = CompletionStream.finish_text(CompletionStream.reason(max_tokens, owed.count))
-        if owed.stopped
-          why = "stop"
+        case CompletionStream.emit_stopping(decode, REPLACEMENT, stop, stream.sent, stream.generated, true)
+          ok(owed) ->
+            why = CompletionStream.finish_text(CompletionStream.reason(max_tokens, owed.count))
+            if owed.stopped
+              why = "stop"
+            end
+
+            return whole(stream, owed, why)
+          error(e) -> return Collection.Undecoded(e.message, stream.generated.size)
         end
 
-        return ok(
-          Collection.Whole(
-            Collected(text: owed.sent, generated: stream.generated, reason: why, matched: owed.matched),
-          ),
-        )
-      Inference.Event.Failed(cause, message) -> return ok(Collection.Refused(cause, message))
+      Inference.Event.Failed(cause, message) -> return Collection.Refused(cause, message, stream.generated.size)
     end
 
     case Inference.recv(reply, PIECE_WAIT_MS)
       ok(next) -> event = next
-      error(_) -> return ok(Collection.Stalled)
+      error(_) -> return Collection.Stalled(stream.generated.size)
     end
   end
 
-  error("unreachable")
+  Collection.Stalled(stream.generated.size)
 end
 
 # The status of a response that ended for `reason`: `incomplete` when the budget cut it.
@@ -385,4 +383,9 @@ def reading(ident: Ident, text: String) -> List[ToolCalls.Part]
       return [] if text.empty?
       [ToolCalls.Part.Text(text)]
   end
+end
+
+# The whole answer of `stream`, whose text is what `owed` sent, ended for `reason`.
+def whole(stream: CompletionStream.Stream, owed: CompletionStream.Owed, reason: String) -> Collection
+  Collection.Whole(Collected(text: owed.sent, generated: stream.generated, reason: reason, matched: owed.matched))
 end

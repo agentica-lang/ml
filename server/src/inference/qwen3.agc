@@ -168,7 +168,7 @@ def submit(
   first = placed.add("placed", 1)
   last: Result[Void] = error("serving: no replica")
   for k in 0...n
-    last = Serving.submit(servers[(first + k) % n], prompt, max_tokens, stop, reply.chan, sampling)
+    last = Serving.submit(servers[(first + k) % n], prompt, max_tokens, stop, reply.chan, sampling, some(reply.cached))
     return last if last.ok?
   end
 

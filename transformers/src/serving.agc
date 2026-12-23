@@ -76,6 +76,7 @@ import ServingRun from "serving/run"
 import ServingStats from "serving/stats"
 import Stepping from "decode/stepping"
 
+export ServingRun.CANCELLED
 export ServingRun.COMMAND_WAIT_MS
 export ServingRun.Cause
 export ServingRun.Command
@@ -85,6 +86,7 @@ export ServingRun.Event
 export ServingRun.Limits
 export ServingRun.Pace
 export ServingRun.PREFILL_BATCH_TOKENS
+export ServingRun.STOPPED
 export ServingRun.Submit
 export ServingRun.batch_width
 export ServingRun.prefill_widths
@@ -302,7 +304,8 @@ end
 ## Asks for `max_new` ids after `prompt` (greedy, or drawn under `sampling`), stopping before a `stop` id, with the
 ## tokens and the end on `reply` (one request's own channel). `ok` means the scheduler took the request, not that it
 ## runs yet: the answer, or a `Failed` with `saturated`, arrives on `reply`. An error means the queue is full
-## (`saturated`) or the server stopped.
+## (`saturated`) or the server stopped. `reused` (room for one) hears how many prompt tokens were not computed again, see
+## `Submit.reused`.
 def submit(
   s: Server,
   prompt: List[Int],
@@ -310,6 +313,7 @@ def submit(
   stop: List[Int],
   reply: Channel[Event],
   sampling: Optional[Sample.Sampling] = none,
+  reused: Optional[Channel[Int]] = none,
 ) -> Result[Void]
   submit = Submit(
     prompt: prompt,
@@ -318,6 +322,7 @@ def submit(
     reply: reply.address,
     submitted_ms: clock(s.pace).call(),
     sampling: sampling,
+    reused: reused.map { |c| c.address },
   )
 
   sent = s.inbox.send(Command.Request(submit), SUBMIT_WAIT_MS)
@@ -326,7 +331,7 @@ def submit(
     return ok()
   end
 
-  return error("serving: the server is stopped") if s.inbox.closed?
+  return error(ServingRun.STOPPED) if s.inbox.closed?
 
   bump_counter(s.inbox_rejected)
   error("serving: saturated, no room for another request")
@@ -342,7 +347,7 @@ def cancel(s: Server, reply: Channel[Event]) -> Result[Void]
     return ok()
   end
 
-  return error("serving: the server is stopped") if s.inbox.closed?
+  return error(ServingRun.STOPPED) if s.inbox.closed?
   error("serving: the server is not taking cancels")
 end
 
@@ -359,7 +364,7 @@ def stop(s: Server) -> Result[Void]
         case Task.await(s.task, 1)
           Await.Done(r) ->
             try r
-            return error("serving: the server is stopped")
+            return error(ServingRun.STOPPED)
           _ -> return error("serving: the inbox is closed")
         end
       end

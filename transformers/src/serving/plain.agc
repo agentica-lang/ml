@@ -58,6 +58,13 @@ def prompts_run[M](a: Args[M], st: State, own: Bool) -> State
           reused_tokens: stats.reused_tokens + p.reused,
         )
 
+        if p.reused > 0
+          case r.want.reused
+            some(heard) -> _ = heard.send(p.reused, 0)
+            none -> nil
+          end
+        end
+
         waited = 0
         if r.want.submitted_ms >= 0
           waited = t0 - r.want.submitted_ms

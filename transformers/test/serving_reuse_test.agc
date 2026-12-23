@@ -30,9 +30,12 @@ def appended(dir: String, backend: Tensor.Backend) -> Result[Void]
   m = try Qwen3.open("#{dir}/tiny", backend)
   g = try Generate.open(m)
   server = try Serving.start(g, limits(24))
-  first = try turn(server, FIRST, NEW)
+  heard: Channel[Int] = Channel.new(1)
+  first = try turn(server, FIRST, NEW, some(heard))
+  try Test.assert(heard.empty?, "a cold prompt reported reused tokens")
   second = FIRST + first + [4, 9]
-  got = try turn(server, second, 4)
+  got = try turn(server, second, 4, some(heard))
+  try Test.eq(try heard.recv(0), 8)
   try Serving.stop(server)
   stats = try Serving.stats(server)
   try Test.eq(first, try Generate.generate(g, FIRST, NEW))
@@ -192,9 +195,14 @@ def limits(blocks: Int) -> Serving.Limits
 end
 
 ## The ids of one request of `prompt` and `max_new` ids, to its end.
-def turn(server: Serving.Server, prompt: List[Int], max_new: Int) -> Result[List[Int]]
+def turn(
+  server: Serving.Server,
+  prompt: List[Int],
+  max_new: Int,
+  reused: Optional[Channel[Int]] = none,
+) -> Result[List[Int]]
   reply: Channel[Serving.Event] = Channel.new(max_new + 2)
-  try Serving.submit(server, prompt, max_new, [], reply)
+  try Serving.submit(server, prompt, max_new, [], reply, reused: reused)
   collect(reply)
 end
 

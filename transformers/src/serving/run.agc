@@ -23,6 +23,10 @@ DEFAULT_MAX_QUEUE_WAIT_MS = 30_000
 ## Refusals are retriable and leave the server running.
 COMMAND_WAIT_MS = 5000
 
+## Why a sequence failed that did nothing wrong: it was cancelled, or the run stopped.
+CANCELLED = "serving: cancelled"
+STOPPED = "serving: the server is stopped"
+
 ## The most tokens one graph of prompts prefilled together holds, padding included (`prefill_widths`).
 PREFILL_BATCH_TOKENS = 1024
 
@@ -112,6 +116,9 @@ struct Submit
   submitted_ms: Int = -1
   ## How to draw each id, none for the greedy pick of the graph (as a temperature of 0, see `sampled?`).
   sampling: Optional[Sample.Sampling] = none
+  ## Hears, before the first event, how many tokens of the prompt came from the blocks of earlier sequences
+  ## (`Limits.reuse_prefixes`); nothing when none did.
+  reused: Optional[Address[Int]] = none
 end
 
 ## What the scheduler hears: a request, the cancellation of the sequence on a reply channel, or the end of the run.
