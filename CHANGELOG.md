@@ -7,6 +7,7 @@ All packages are released together at one version, each on its own tag, `<packag
 ### tensor
 
 - Fix: `Tensor.conv1d` refuses a kernel of size 0, and the 1D and 2D window ops refuse a `padding` so large that the padded length overflows an `Int`, instead of halting (ml#755).
+- The packages ask for Agentica 0.48.0 (was 0.42.2): `AGENTICA_VERSION` and `agentica.toml` of every package and the install snippets.
 
 ### server
 
