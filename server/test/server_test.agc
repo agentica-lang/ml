@@ -1502,8 +1502,9 @@ def test_slot_fit_checks_slots_of_a_fixed_room() -> Result[Void]
   Test.eq(try WarmupCoord.free_of(Tensor.Backend.Reference, 64), none)
 end
 
-## `sampled_fit` (ml#649): the sampled sequences beside the slots are as many as what these leave free holds, up to
-## `max_active`; a `max_sampled` that does not fit, or no room for one, is refused; unknown memory leaves it as asked.
+## `sampled_fit` (ml#649): the sampled sequences beside the slots are as many as what these leave free holds with one
+## cache to spare, up to `max_active`; a `max_sampled` that does not fit is refused, none asked and no room is 1, and
+## unknown memory leaves it as asked. The replicas share the lowest count, where 0 is none (`shared_cap`).
 def test_sampled_fit_counts_the_caches_beside_the_slots() -> Result[Void]
   slots = WarmupCoord.SlotNeed(slots: 4, room: 64, bytes: 400, parts: 2)
   one = slots.with(slots: 1, bytes: 100)
@@ -1512,14 +1513,17 @@ def test_sampled_fit_counts_the_caches_beside_the_slots() -> Result[Void]
     WarmupCoord.sampled_fit("dev", slots, one, limits.with(max_sampled: asked), free)
   }
 
-  try Test.eq(try fit.call(0, some(349)), 2)
+  try Test.eq(try fit.call(0, some(350)), 2)
+  try Test.eq(try fit.call(0, some(349)), 1)
   try Test.eq(try fit.call(0, some(1000)), 4)
-  try Test.eq(try fit.call(1, some(349)), 1)
+  try Test.eq(try fit.call(1, some(350)), 1)
   try Test.eq(try fit.call(9, some(1000)), 4)
   try Test.eq(try fit.call(3, none), 3)
-  refused = fit.call(3, some(349))
+  refused = fit.call(3, some(350))
   try Test.assert(refused.message.include?("lower --max-sampled"), refused.message)
-  Test.error?(fit.call(0, some(249)))
+  try Test.eq(try fit.call(0, some(200)), 1)
+  try Test.error?(fit.call(1, some(299)))
+  Test.eq([[2, 3], [0, 3], [0, 0]].map { |caps| WarmupCoord.shared_cap(caps) }, [2, 3, 0])
 end
 
 ## `slot_need`: the slots of a run are its batch width, of the room of its limits, in the bytes `Generate.slot_bytes`

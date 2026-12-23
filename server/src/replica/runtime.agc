@@ -14,8 +14,8 @@ import CompileCache from "../compile_cache"
 import Engine from "engine"
 import {Warmup} from "warmup_steps"
 import {
-  Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, warm_rooms,
-  log_audits, neuron?, WarmDraft,
+  Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, shared_cap,
+  warm_rooms, log_audits, neuron?, WarmDraft,
 } from "warmup_coord"
 import KvDecoder from "pkg/transformers/kv_decoder"
 import Serving from "pkg/transformers/serving"
@@ -163,7 +163,7 @@ def begin[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Starting[M]]
   end
 
   # the warm-up holds one slot cache at a time: it must fit the device (ml#558), and so must the caches of the sampled
-  # sequences beside it (ml#649); the replicas share the lowest count that fits
+  # sequences beside it (ml#649)
   sampled: List[Int] = []
   for o in opened
     case kv_fits(o, run_limits)
@@ -174,8 +174,7 @@ def begin[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Starting[M]]
     end
   end
 
-  # 0 is a device that was not checked, with no cap of its own
-  run_limits = run_limits.with(max_sampled: sampled.select { |n| n > 0 }.min.unwrap_or(0))
+  run_limits = run_limits.with(max_sampled: shared_cap(sampled))
 
   for i in 0...opened.size
     o = opened[i]

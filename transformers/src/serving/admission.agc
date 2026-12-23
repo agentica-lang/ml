@@ -247,13 +247,12 @@ def requested[M](
     return State(active: active, pending: pending.push(queued), stopped: stopped, stats: stats)
   end
 
-  _ = s.reply.send(
-    Event.Failed(
-      Cause.Capacity,
-      "serving: saturated, #{a.limits.max_active} active and #{a.limits.max_pending} pending",
-    ),
-    0,
-  )
+  held = "#{a.limits.max_active} active"
+  if capped?(a, active, s)
+    held = "#{a.limits.max_sampled} sampled active"
+  end
+
+  _ = s.reply.send(Event.Failed(Cause.Capacity, "serving: saturated, #{held} and #{a.limits.max_pending} pending"), 0)
 
   State(
     active: active,

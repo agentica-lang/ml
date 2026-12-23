@@ -203,7 +203,8 @@ loads, except the width of the backend (`--max-batch` over 10 off the slots of X
 loaded; they are not per-request knobs. With `--warm-context` on a slot cache, the KV cache of `--max-batch` slots of
 that room is checked against the device's free memory, with 10% to spare for the steps' scratchpad, before the warm-up
 (per device of a `--split`), and logged as `kv slots ...`; the server refuses to start when the one slot cache of the
-warm-up does not fit. Ten is the test case below, not a fixed deployment size.
+warm-up does not fit. The sampled sequences hold KV caches of their own beside it, which `--max-sampled` bounds (see
+"Memory" under the sampling options). Ten is the test case below, not a fixed deployment size.
 
 `--kv-blocks N` (0 by default: a cache per sequence) keeps the KV of every sequence in one paged pool of `N` blocks of
 `--kv-block-size` tokens (16 by default), one of them the zero block. The answers are the same. A request is admitted
@@ -371,10 +372,13 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   the host), so a sealed run serves a draw.
   Memory: a sampled sequence holds a contiguous cache of its own, outside `--kv-blocks` and the slot cache, as large as
   the context of its request. `--max-sampled N` bounds how many run at once: one more waits in the queue (under
-  `--max-queue-wait-ms`), and the greedy requests behind it pass. By default (0) the bound is `--max-active`, or, where
-  `--warm-context` checks the slot cache against the device's free memory, what fits beside it (logged as
-  `kv sampled ...`); there the start is refused when the `N` asked for, or not even one, fits. Elsewhere (ggml, the
-  reference backend, an XLA run without a slot cache) nothing is checked: leave the room of that many caches.
+  `--max-queue-wait-ms`, taking a place of `--max-pending`), and the greedy requests behind it pass. By default (0) the
+  bound is `--max-active`, or, where `--warm-context` checks the slot cache against the device's free memory, what fits
+  beside it with one cache more kept free for a prompt or a cache that grows (logged as `kv sampled ...`); there an `N`
+  that does not fit refuses the start, and with no `N` and no room the server warns and runs one at a time. The count
+  holds for requests within `--warm-context`: a server that compiles on demand takes longer ones, with larger caches.
+  Elsewhere (ggml, the reference backend, an XLA run without a slot cache) nothing is checked: leave the room of that
+  many caches.
 - `stop` (chat route only; the OpenAI Responses API has none, so `/v1/responses` refuses it) is a text or a list of up
   to four non-empty texts. The answer ends at the first stop to complete in the decoded text (not the one that starts
   earliest: with `["abcd", "bc"]` and tokens `ab`, `c`, `d` it ends at `bc`), whichever tokens it spans: the stop text
