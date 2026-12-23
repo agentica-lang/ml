@@ -14,7 +14,7 @@ import CompileCache from "../compile_cache"
 import Engine from "engine"
 import {Warmup} from "warmup_steps"
 import {
-  Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, shared_cap,
+  Opened, Meeting, warmed_into, meeting_of, watch_ready, abandon_any, jobs_for, machine_jobs, kv_fits, sampled_cap,
   warm_rooms, log_audits, neuron?, WarmDraft,
 } from "warmup_coord"
 import KvDecoder from "pkg/transformers/kv_decoder"
@@ -162,19 +162,15 @@ def begin[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Starting[M]]
     run_limits = cfg.limits.with(slot_room: warm_rooms(cfg.warm, opened[0].generator.stepper.limit).last)
   end
 
-  # the warm-up holds one slot cache at a time: it must fit the device (ml#558), and so must the caches of the sampled
-  # sequences beside it (ml#649)
-  sampled: List[Int] = []
+  # the warm-up holds one slot cache at a time: it must fit the device (ml#558)
   for o in opened
     case kv_fits(o, run_limits)
-      ok(n) -> sampled = sampled.push(n)
+      ok(_) -> nil
       error(e) ->
         close_opened(engine, opened, drafts)
         return error(e.message)
     end
   end
-
-  run_limits = run_limits.with(max_sampled: shared_cap(sampled))
 
   for i in 0...opened.size
     o = opened[i]
@@ -199,6 +195,7 @@ def begin[M](engine: Engine.Engine[M], cfg: Startup) -> Result[Starting[M]]
       prepare: some(prepare),
       draft: serving_draft(cfg.draft, drafts, i),
       pace: cfg.pace,
+      sampled_cap: some(-> { sampled_cap(o, run_limits) }),
     )
       ok(serving) ->
         started = started.push(serving)

@@ -1504,7 +1504,7 @@ end
 
 ## `sampled_fit` (ml#649): the sampled sequences beside the slots are as many as what these leave free holds with one
 ## cache to spare, up to `max_active`; a `max_sampled` that does not fit is refused, none asked and no room is 1, and
-## unknown memory leaves it as asked. The replicas share the lowest count, where 0 is none (`shared_cap`).
+## unknown memory leaves it as asked.
 def test_sampled_fit_counts_the_caches_beside_the_slots() -> Result[Void]
   slots = WarmupCoord.SlotNeed(slots: 4, room: 64, bytes: 400, parts: 2)
   one = slots.with(slots: 1, bytes: 100)
@@ -1522,8 +1522,8 @@ def test_sampled_fit_counts_the_caches_beside_the_slots() -> Result[Void]
   refused = fit.call(3, some(350))
   try Test.assert(refused.message.include?("lower --max-sampled"), refused.message)
   try Test.eq(try fit.call(0, some(200)), 1)
-  try Test.error?(fit.call(1, some(299)))
-  Test.eq([[2, 3], [0, 3], [0, 0]].map { |caps| WarmupCoord.shared_cap(caps) }, [2, 3, 0])
+  try Test.eq(try fit.call(0, some(100)), 1)
+  Test.error?(fit.call(1, some(299)))
 end
 
 ## `slot_need`: the slots of a run are its batch width, of the room of its limits, in the bytes `Generate.slot_bytes`

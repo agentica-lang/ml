@@ -209,7 +209,8 @@ nothing, and the states of a model with them (`Stepper.states`) stay where they 
   - Memory: it holds a contiguous cache of its own, outside `kv_blocks`. `Limits.max_sampled` bounds how many are active
     (0: up to `max_active`); one over it keeps its place in the queue and lets the greedy requests behind it pass
     (`capped?` in `serving/admission`), and takes the first free place once a sampled sequence ends. A server's
-    free-memory check counts these caches beside the slots and sets the bound (`WarmupCoord.sampled_fit`).
+    free-memory check counts these caches beside the slots and sets the bound after the warm-up, when the plans are loaded (`WarmupCoord.sampled_cap`, the
+    `sampled_cap` of `Serving.start`).
   - Latency: a round steps the sampled sequences one after the other before the greedy ones, so k sampled sequences add
     k graph steps per token to the greedy ones, and a cancel or a stop is heard after those steps.
   - Counters: a sampled step counts in `decode_steps`, so the batch means include single-row steps.

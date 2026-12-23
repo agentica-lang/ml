@@ -70,8 +70,9 @@ def test_a_sampled_sequence_beside_a_batch_draws_the_same_ids() -> Result[Void]
   end
 end
 
-## With `max_sampled: 1` a second sampled request waits while the first runs, and the greedy requests behind it pass:
-## one that finds a free place on arrival, and one that waited for it. The one held back runs after, with its own ids.
+## Under a cap of 1, read after the `prepare` of the run (`sampled_cap`), two more sampled requests wait while the first
+## runs, and the greedy requests behind them pass: one that finds a free place on arrival, and one that waited for it.
+## The ones held back run after, in their order, with their own ids.
 def test_a_sampled_request_over_the_cap_waits_and_greedy_ones_pass() -> Result[Void]
   with_model do |g|
     rows = [
@@ -79,11 +80,19 @@ def test_a_sampled_request_over_the_cap_waits_and_greedy_ones_pass() -> Result[V
       Row(prompt: [2, 7, 1], max_new: 2, sampling: some(DRAW)),
       Row(prompt: [4, 4, 9], max_new: 2),
       Row(prompt: [2, 7, 1], max_new: 2),
+      Row(prompt: [4, 4, 9], max_new: 2, sampling: some(DRAW)),
     ]
 
     gate = Clock.gate()
-    limits = Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4, max_sampled: 1)
-    server = try Serving.start(g, limits, pace: some(Clock.held(gate)))
+    server = try Serving.start(
+      g,
+      Serving.Limits(max_active: 2, max_batch: 2, max_pending: 4),
+      prepare: some(->(_g: Generate.Generator) { ok() }),
+      pace: some(Clock.held(gate)),
+      sampled_cap: some(-> { ok(1) }),
+    )
+
+    try Serving.ready(server)
     try Clock.guarded(
       gate,
       -> {
@@ -101,13 +110,15 @@ def test_a_sampled_request_over_the_cap_waits_and_greedy_ones_pass() -> Result[V
         end
 
         held = try Serving.stats(server)
-        try Test.eq([held.active_requests, held.pending_requests], [1, 1])
-        Clock.open(gate)
+        try Test.eq([held.active_requests, held.pending_requests], [1, 2])
+        try Clock.step(gate, 5)
         for i in [0, 1]
           try Test.eq(try collect(replies[i]), try ids(g, rows[i]))
         end
 
-        ok()
+        try Test.assert(!replies[4].recv(0).ok?, "the last sampled request ran before its turn")
+        Clock.open(gate)
+        Test.eq(try collect(replies[4]), try ids(g, rows[4]))
       },
     )
 

@@ -146,6 +146,8 @@ struct Args[M]
   lane_depth: Int = 2
   ## What runs in the scheduler's task before it serves (`start`), and where it says how that went.
   prepare: Optional[Fn[KvDecoder.Core[M], Result[Void]]] = none
+  ## The `Limits.max_sampled` of the run, read once `prepare` ended.
+  sampled_cap: Optional[Fn[Result[Int]]] = none
   prepared: Channel[String]
   ## The draft model of the run (`start`), none without one.
   draft: Optional[Draft[M]] = none

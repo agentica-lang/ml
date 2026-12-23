@@ -374,9 +374,11 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   the context of its request. `--max-sampled N` bounds how many run at once: one more waits in the queue (under
   `--max-queue-wait-ms`, taking a place of `--max-pending`), and the greedy requests behind it pass. By default (0) the
   bound is `--max-active`, or, where `--warm-context` checks the slot cache against the device's free memory, what fits
-  beside it with one cache more kept free for a prompt or a cache that grows (logged as `kv sampled ...`); there an `N`
+  beside it in the memory the device reports free after the warm-up, with one cache more kept free for a prompt or a
+  cache that grows (logged as `kv sampled ...`, for each replica); there an `N`
   that does not fit refuses the start, and with no `N` and no room the server warns and runs one at a time. The count
-  holds for requests within `--warm-context`: a server that compiles on demand takes longer ones, with larger caches.
+  holds for requests within `--warm-context`: a server that compiles on demand takes longer ones, with larger caches,
+  and the caches of `--draft-model` are not counted.
   Elsewhere (ggml, the reference backend, an XLA run without a slot cache) nothing is checked: leave the room of that
   many caches.
 - `stop` (chat route only; the OpenAI Responses API has none, so `/v1/responses` refuses it) is a text or a list of up
@@ -393,7 +395,8 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   (a 200) ends the stream with an `error` event and no `[DONE]`; a request the scheduler refuses outright is a 503
   before the head.
 - At most `--max-active` sequences step at once and `--max-pending` more wait (two and four by default); past that a
-  request is refused as `saturated` with a 503, immediately and not as a stall. A pending request that reaches
+  request is refused as `saturated` with a 503, immediately and not as a stall (a sampled one over `--max-sampled`
+  waits, or is refused, while places are free). A pending request that reaches
   `--max-queue-wait-ms` (30000 ms by default) before admission to an active slot expires at the next round boundary and
   is refused before the head with a 503 (`serving: queue wait expired`), freeing its pending slot without affecting
   active requests. Up to `--max-batch` of the

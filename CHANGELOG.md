@@ -11,11 +11,11 @@ All packages are released together at one version, each on its own tag, `<packag
 
 ### transformers
 
-- `Serving.Limits` has `max_sampled`, the most active sequences that draw; 0, the default, is up to `max_active` (ml#649).
+- `Serving.Limits` has `max_sampled`, the most active sequences that draw; 0, the default, is up to `max_active`. `Serving.start` takes a `sampled_cap` that sets it once `prepare` ended (ml#649).
 
 ### server
 
-- `--max-sampled N` bounds the sampled sequences that run at once, each with a KV cache of its own (ml#649): one more waits in the queue and the greedy requests behind it pass. The free-memory check of `--warm-context` on a slot cache now counts those caches: without the flag the server takes as many as fit beside the slots, up to `--max-active` (logged as `kv sampled ...`; one, with a warning, when none fits), and an `N` that does not fit refuses the start.
+- `--max-sampled N` bounds the sampled sequences that run at once, each with a KV cache of its own (ml#649): one more waits in the queue and the greedy requests behind it pass. The free-memory check of `--warm-context` on a slot cache now counts those caches: without the flag the server takes as many as fit beside the slots after the warm-up, up to `--max-active` (logged as `kv sampled ...`; one, with a warning, when none fits), and an `N` that does not fit refuses the start.
 - Fix: `--require-precompiled` fails before the warm-up has compiled everything: at once on a NeuronCore when the local cache holds no program, else between the warm-up's jobs, naming the programs that began to compile (ml#545). A store that refuses (an S3 `PUT` of 403 `AccessDenied`) or any other failure of `--prepare` or of the start is printed and exits 1, not a `RUNTIME-UNWRAP-ERROR`; the command is `Server.command` over a given store.
 - `Server.start` binds the HTTP listener before the replicas warm up, and returns once they are ready (ml#500): until then `/health` is a 503 `{"status":"warming"}`, `/v1/chat/completions`, `/v1/responses` and `/v1/messages` are a 503, and `/metrics` answers `{"ready":false,"replicas_ready":[...]}`; once ready `/metrics` also has `ready` and `replicas_ready`. `Api.Api` has a `gate` (`Api.closed_gate`, `Api.open_routes`), `Inference.Inference` a `replicas_ready`, and `Server.start` a `listening` channel that hears the port once it is bound.
 - **Breaking:** `ReplicaRuntime.boot` is two calls: `begin` (opens the replicas and starts their schedulers, returns `Starting[M]`) and `finish` (waits for the warm-ups and seals, returns `Booted[M]`) (ml#500).
