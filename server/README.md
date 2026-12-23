@@ -376,7 +376,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   bound is `--max-active`, or, where `--warm-context` checks the slot cache against the device's free memory, what fits
   beside it in the memory the device reports free after the warm-up, with one cache more kept free for a prompt or a
   cache that grows (logged as `kv sampled ...`, for each replica); there an `N`
-  that does not fit refuses the start, and with no `N` and no room the server warns and runs one at a time. The count
+  that does not fit refuses the start (before the warm-up, or after it when its plans leave too little), and with no `N` and no room the server warns and runs one at a time. The count
   holds for requests within `--warm-context`: a server that compiles on demand takes longer ones, with larger caches,
   and the caches of `--draft-model` are not counted.
   Elsewhere (ggml, the reference backend, an XLA run without a slot cache) nothing is checked: leave the room of that

@@ -127,6 +127,26 @@ def test_a_sampled_request_over_the_cap_waits_and_greedy_ones_pass() -> Result[V
   end
 end
 
+## An error of `sampled_cap` fails the start as one of `prepare` does, and one without a `prepare` is refused.
+def test_a_failed_sampled_cap_fails_the_start() -> Result[Void]
+  with_model do |g|
+    refused = -> {
+      none_fits: Result[Int] = error("no room")
+      none_fits
+    }
+
+    try S.expect_error(Serving.start(g, Serving.Limits(), sampled_cap: some(refused)), "needs a prepare")
+    server = try Serving.start(
+      g,
+      Serving.Limits(),
+      prepare: some(->(_g: Generate.Generator) { ok() }),
+      sampled_cap: some(refused),
+    )
+
+    S.expect_error(Serving.ready(server), "no room")
+  end
+end
+
 ## A sampled sequence that ends (its budget, or a stop id) while a greedy row goes on leaves the greedy one as it was.
 def test_a_sampled_sequence_that_ends_leaves_the_others_running() -> Result[Void]
   with_model do |g|

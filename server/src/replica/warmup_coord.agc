@@ -470,7 +470,7 @@ def kv_fits[M](o: Opened[M], limits: Serving.Limits) -> Result[Void]
   need = with_headroom(slot_need(o.generator, limits, o.backend))
   try slot_fit("#{o.backend}", need, try free_of(o.backend, need.room))
   if limits.max_sampled > 0
-    _ = try sampled_cap(o, limits)
+    _ = try sampled_cap(o, limits, " before the warm-up")
   end
 
   ok()
@@ -480,12 +480,12 @@ end
 ## slots, and those that fit in the free memory of the device now may run (`sampled_fit`). The scheduler reads it after
 ## its warm-up, when the compiled plans are loaded and the slots are not made yet. It counts requests within the room of
 ## `--warm-context`: a run that is not sealed takes longer ones, with larger caches. The caches of the rounds that draft
-## are not counted. `limits.max_sampled` for a run that `kv_fits` does not check.
-def sampled_cap[M](o: Opened[M], limits: Serving.Limits) -> Result[Int]
+## are not counted. `limits.max_sampled` for a run that `kv_fits` does not check. `stage` follows the device in the log.
+def sampled_cap[M](o: Opened[M], limits: Serving.Limits, stage: String = "") -> Result[Int]
   return ok(limits.max_sampled) if !Serving.slotted?(o.generator, limits)
   need = with_headroom(slot_need(o.generator, limits, o.backend))
   one = with_headroom(need.with(slots: 1, bytes: GenerateSlots.slot_bytes(o.generator, 1, need.room)))
-  sampled_fit("#{o.backend}", need, one, limits, try free_of(o.backend, need.room))
+  sampled_fit("#{o.backend}#{stage}", need, one, limits, try free_of(o.backend, need.room))
 end
 
 ## `need` with `KV_HEADROOM_PERCENT` more bytes: the free memory has to hold the cache and the scratchpad of its steps.
@@ -574,9 +574,6 @@ def sampled_fit(device: String, n: SlotNeed, one: SlotNeed, limits: Serving.Limi
   ok(most)
 end
 
-## The bytes of `n` on each of its devices.
-def part_bytes(n: SlotNeed) -> Int = (n.bytes + n.parts - 1) / n.parts
-
 ## The KV rooms of a run up to `context` tokens: `8, 16, ...` up to the capacity of `context`, within `positions`.
 def warm_rooms(context: Int, positions: Int) -> List[Int]
   rooms: List[Int] = []
@@ -589,3 +586,8 @@ def warm_rooms(context: Int, positions: Int) -> List[Int]
 
   rooms
 end
+
+private
+
+## The bytes of `n` on each of its devices.
+def part_bytes(n: SlotNeed) -> Int = (n.bytes + n.parts - 1) / n.parts

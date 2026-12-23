@@ -135,7 +135,7 @@ end
 ## scheduler ends with its error and the pool is not opened. `pace` replaces what a test must fix: the clock, and the
 ## rounds (`before_round` holds each until the test lets it go; `enqueued` hears each command put in the inbox).
 ## `sampled_cap` runs after `prepare`, when the plans it compiled hold their memory: its answer is the `max_sampled` of
-## the run, and its error fails the start as one of `prepare` does. It is not called without a `prepare`.
+## the run, and its error fails the start as one of `prepare` does. It needs a `prepare`.
 def start[M](
   g: KvDecoder.Core[M],
   limits: Limits,
@@ -147,6 +147,7 @@ def start[M](
   try check_limits(limits)
   try check_width(g, limits)
   try check_draft(g, limits, draft)
+  return error("serving: sampled_cap needs a prepare") if sampled_cap.some? and prepare.none?
 
   pool: Optional[KvDecoder.Pool] = none
   if limits.kv_blocks > 0
