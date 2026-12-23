@@ -36,6 +36,7 @@ backend or on XLA with a replica per device (`--backend xla`); an answer is gree
 - `src/api/answer.agc` — what an answer is, apart from the route and the stream: its `Ident`, the events of a whole answer
   read into text, ids and a reason (`collect`), and the JSON body of a whole answer in each wire (chat completion,
   response, message), and the store's `Stored` reader and writer; `api.agc` imports it.
+- `src/api/prometheus.agc` — `/metrics` as Prometheus text: the names, the types and when a request asks for it.
 - `src/api/metrics.agc` — what `/metrics` reports: the status of every replica made into one (the counts added, the slowest
   replica's step percentile, the draft rates made again from the sums); `src/api/auth.agc` — the check of the API key
   (`Authorization: Bearer` or `x-api-key`) in constant time, and the 401 in each wire's shape.
@@ -333,6 +334,10 @@ curl -s http://127.0.0.1:8080/health
 curl -s http://127.0.0.1:8080/metrics
 # {"pair_runs":0,"pending_requests":0,"active_requests":0,"admitted_requests":1,"completed_requests":1,...,"tokens_per_second":...}
 
+curl -s 'http://127.0.0.1:8080/metrics?format=prometheus'
+# # TYPE agentica_ml_completed_requests_total counter
+# agentica_ml_completed_requests_total{replica="0"} 1
+
 curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"qwen3","messages":[{"role":"user","content":"hi"}],"stream":true,"max_tokens":8}'
 # data: {"id":"chatcmpl-1","object":"chat.completion.chunk",...,"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
@@ -523,6 +528,13 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   `step_batch` calls; TTFT runs from `Serving.submit` to first non-stop token delivery. Requests that fail, cancel,
   expire, or disconnect clean up `pending_requests` / `active_requests` immediately (both reach `0` on `Server.stop`),
   update their outcome counter, and preserve any already-completed step timings without adding failed steps.
+- `GET /metrics` answers Prometheus text (0.0.4) for `?format=prometheus`, or for an `Accept` that names `text/plain`
+  and not `application/json`, as a Prometheus scraper sends; `?format=json` is always the JSON form, and another
+  `format` is a 400. The names are those of the JSON with the prefix `agentica_ml_`, one sample per replica (label
+  `replica`, its place in the order) and no sums: a count ends in `_total`, and milliseconds are seconds
+  (`total_ttft_ms` is `agentica_ml_ttft_seconds_total`, `step_ms_p95` is `agentica_ml_step_seconds_p95`).
+  `agentica_ml_ready` and `agentica_ml_replica_ready` are 0 or 1, and the only ones while the replicas warm up. With
+  `--api-key-env` the scraper needs the key.
 
 ## Tests
 

@@ -3,8 +3,10 @@
 ## `server/`.
 
 import C from "clock_support"
+import Prometheus from "../src/api/prometheus"
 import Server from "../src/server"
 import Serving from "pkg/transformers/serving"
+import Tensor from "pkg/tensor/tensor"
 import HTTP from "std/http"
 
 ## How long one HTTP/SSE wait may take.
@@ -55,6 +57,58 @@ def test_metrics_endpoint_handles_initial_completion_and_stop() -> Result[Void]
     try Test.eq(stopped.active_requests, 0)
     Test.eq(stopped.completed_requests, 1)
   end
+end
+
+## A scraper reads the counts of the JSON form as Prometheus text 0.0.4: every member of the status has one type line and
+## then one sample per replica, in base units. A client that reads JSON goes on getting it.
+def test_metrics_answer_a_scraper_in_prometheus_text() -> Result[Void]
+  with_chat do |dir|
+    limits = Serving.Limits(max_active: 1, max_batch: 1)
+    on = [Tensor.Backend.Reference, Tensor.Backend.Reference]
+    running = try Server.start("#{dir}/chat", "chat-test", "127.0.0.1", 0, limits, Server.Auth(), on)
+    port = Server.local_port(running)
+    _ = try complete(port, "hi", 2)
+    stats = try settled(port, 1)
+    url = "http://127.0.0.1:#{port}/metrics"
+    scraper = "application/openmetrics-text;version=1.0.0;q=0.5,text/plain;version=0.0.4;q=0.3,*/*;q=0.1"
+    scraped = try ask(url, scraper)
+    text = try HTTP.text(scraped.body, scraped.headers)
+    named = try HTTP.get_response("#{url}?format=prometheus")
+    forced = try ask("#{url}?format=json", scraper)
+    refused = try HTTP.get_response("#{url}?format=xml")
+    try Server.stop(running)
+    try Test.eq(scraped.status, 200)
+    try Test.eq(HTTP.header_values(scraped.headers, "content-type"), ["text/plain; version=0.0.4; charset=utf-8"])
+    try Test.eq(named.status, 200)
+    _ = try parsed(try HTTP.text(named.body, named.headers))
+    _ = try JSON.decode(try HTTP.text(forced.body, forced.headers), Serving.Stats)
+    try Test.eq(refused.status, 400)
+
+    samples = try parsed(text)
+    of = ->(name: String) {
+      [0, 1].map { |i| samples.get("agentica_ml_#{name}{replica=\"#{i}\"}").unwrap_or(-1.0) }.sum
+    }
+
+    try Test.eq(of.call("completed_requests_total"), 1.0)
+    try Test.eq(of.call("generated_tokens_total"), 2.0)
+    try Test.eq(of.call("active_requests"), 0.0)
+    try Test.assert((of.call("ttft_seconds_total") - stats.total_ttft_ms.to_f / 1000.0).abs < 1.0e-9, text)
+    try Test.eq(samples.get("agentica_ml_ready"), some(1.0))
+    try Test.eq(samples.get("agentica_ml_not_warmed_requests_total"), some(0.0))
+    members = case (try JSON.parse(JSON.encode(stats))).node
+      JSON.Node.Object(found) -> found.keys.size
+      _ -> 0
+    end
+
+    Test.eq(samples.size, members * 2 + 4)
+  end
+end
+
+## The `Accept` of a scraper asks for Prometheus text; none, a browser's and that of a client that takes JSON do not.
+def test_an_accept_of_text_without_json_asks_for_prometheus() -> Result[Void]
+  try Test.eq(["text/plain", "TEXT/Plain; version=0.0.4"].map { |a| Prometheus.accepted?(a) }, [true, true])
+  others = ["", "*/*", "text/html,*/*;q=0.8", "application/json, text/plain, */*"]
+  Test.eq(others.map { |a| Prometheus.accepted?(a) }, [false, false, false, false])
 end
 
 ## Queue wait expiration returns 503, increments `expired_requests`, and cleans up `pending_requests`.
@@ -156,6 +210,51 @@ end
 struct Partial
   payloads: List[String]
   rest: Bytes
+end
+
+## The samples of a Prometheus text, by name and labels: an error for a line that is no type line or sample, a sample
+## that does not follow the one type line of its metric, a sample twice, or no line end at the end.
+def parsed(text: String) -> Result[Map[String, Float]]
+  return error("no line end at the end") if !text.end_with?("\n")
+  samples: Map[String, Float] = {}
+  typed: List[String] = []
+  for line in text.slice(0, text.length - 1).split("\n")
+    words = line.split(" ")
+    if words.size == 4 and words[0] == "#" and words[1] == "TYPE"
+      return error("two type lines: #{line}") if typed.include?(words[2])
+      return error("no such type: #{line}") if !["counter", "gauge"].include?(words[3])
+      typed = typed.push(words[2])
+      next
+    end
+
+    name = words[0].split("{")[0]
+    if words.size != 2 or typed.empty? or typed.last != name or samples.has_key?(words[0])
+      return error("not a sample of the type line before it: #{line}")
+    end
+
+    if !name.chars.all? { |c| "abcdefghijklmnopqrstuvwxyz0123456789_".include?(c) }
+      return error("not a metric name: #{name}")
+    end
+
+    samples = samples.put(words[0], try words[1].to_f)
+  end
+
+  ok(samples)
+end
+
+## The answer to a `GET` of `url` with that `Accept`.
+def ask(url: String, accept: String) -> Result[HTTP.Response]
+  stream = try HTTP.open("GET", url, "".bytes, [HTTP.Header(name: "Accept", value: accept)])
+  body = "".bytes
+  while true
+    case stream.body.recv(WAIT_MS)
+      ok(chunk) -> body = body + chunk
+      error(_) -> break
+    end
+  end
+
+  try Task.await(stream.done)
+  ok(HTTP.Response(status: stream.status, headers: stream.headers, body: body))
 end
 
 ## The `/metrics` counts once the scheduler has published the round that ended the last of `completed` requests: it

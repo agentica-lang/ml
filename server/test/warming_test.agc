@@ -17,6 +17,7 @@ struct Seen
   chat: String
   messages: String
   metrics: String
+  scraped: String
 end
 
 ## Held at its warm-up, the server answers `warming` on `/health`, a 503 on the generation routes and the replicas that
@@ -51,6 +52,8 @@ def test_the_listener_answers_warming_until_the_replicas_are_ready() -> Result[V
     try Test.assert(seen.messages.start_with?("503 "), seen.messages)
     try Test.assert(seen.chat.include?("warming"), seen.chat)
     try Test.eq(seen.metrics, "200 {\"ready\":false,\"replicas_ready\":[false,false]}")
+    try Test.assert(seen.scraped.include?("agentica_ml_ready 0\n"), seen.scraped)
+    try Test.assert(seen.scraped.include?("agentica_ml_replica_ready{replica=\"1\"} 0\n"), seen.scraped)
     health = try get(port, "/health")
     metrics = try get(port, "/metrics")
     answered = Replicas.answer(port)
@@ -89,6 +92,7 @@ def looked(listening: Channel[Int]) -> Result[Seen]
       chat: try post(port, "/v1/chat/completions"),
       messages: try post(port, "/v1/messages"),
       metrics: try get(port, "/metrics"),
+      scraped: try get(port, "/metrics?format=prometheus"),
     ),
   )
 end
