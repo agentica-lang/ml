@@ -236,7 +236,8 @@ done id=chatcmpl-7 route=chat prompt_tokens=20 cached_tokens=16 completion_token
 
 `cached_tokens` are the prompt tokens taken from earlier answers (`--reuse-prefixes`), `ttft_ms` runs from the submit to
 the first token (the wait in the queue included; `-` when none came), and `decode_tok_s` is the rate of the tokens after
-the first. `reason` is `stop` or `length`, as the answer says it, `disconnect` (the client left a stream; it is seen when
+the first until the answer ended; on a stream that is the rate of delivery, so a client that reads slowly lowers it.
+`reason` is why the generation ended, `stop` (an answer with tool calls too) or `length`, or `disconnect` (the client left a stream; it is seen when
 an event cannot be sent, and not at all in an answer without `stream`), `cancelled` (the server stopped) or `error` (the
 step failed or stalled, or the queue refused it or let it expire). A chat request refused before its first token has no id (`-`).
 The line never holds text of the prompt or the answer. A request that no replica took (a 400, a full inbox) has none.

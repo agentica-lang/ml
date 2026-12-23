@@ -331,7 +331,7 @@ def submit(
     return ok()
   end
 
-  return error("serving: the server is stopped") if s.inbox.closed?
+  return error(ServingRun.STOPPED) if s.inbox.closed?
 
   bump_counter(s.inbox_rejected)
   error("serving: saturated, no room for another request")
@@ -347,7 +347,7 @@ def cancel(s: Server, reply: Channel[Event]) -> Result[Void]
     return ok()
   end
 
-  return error("serving: the server is stopped") if s.inbox.closed?
+  return error(ServingRun.STOPPED) if s.inbox.closed?
   error("serving: the server is not taking cancels")
 end
 
@@ -364,7 +364,7 @@ def stop(s: Server) -> Result[Void]
         case Task.await(s.task, 1)
           Await.Done(r) ->
             try r
-            return error("serving: the server is stopped")
+            return error(ServingRun.STOPPED)
           _ -> return error("serving: the inbox is closed")
         end
       end

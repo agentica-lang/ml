@@ -61,7 +61,8 @@ end
 
 ## The per-request reply handle: the channel of one request's scheduler events, owned by its pump task. A small
 ## concrete carrier on purpose: it names the scheduler's channel type so no forwarding task stands between the
-## scheduler and the relay, and it holds nothing else, so the pump owns no scheduler handle through it.
+## scheduler and the relay. Beside it is only the channel of the reused tokens, so the pump owns no scheduler handle
+## through it.
 struct Reply
   chan: Channel[Serving.Event]
   ## The prompt tokens taken from earlier sequences, when there were any (`reused`).

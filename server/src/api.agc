@@ -840,12 +840,12 @@ def stream_answer(
 end
 
 # How a whole answer ended, for its line.
-def end_of(answer: Result[Collection]) -> DoneLine.End
+def end_of(answer: Collection) -> DoneLine.End
   case answer
-    ok(Collection.Whole(done)) -> DoneLine.End(reason: done.reason, tokens: done.generated.size)
-    ok(Collection.Refused(_, message, n)) -> DoneLine.End(reason: DoneLine.failed(message), tokens: n)
-    ok(Collection.Stalled(n)) -> DoneLine.End(reason: DoneLine.ERROR, tokens: n)
-    error(_) -> DoneLine.End(reason: DoneLine.ERROR, tokens: 0)
+    Collection.Whole(done) -> DoneLine.End(reason: done.reason, tokens: done.generated.size)
+    Collection.Refused(_, message, n) -> DoneLine.End(reason: DoneLine.failed(message), tokens: n)
+    Collection.Stalled(n) -> DoneLine.End(reason: DoneLine.ERROR, tokens: n)
+    Collection.Undecoded(_, n) -> DoneLine.End(reason: DoneLine.ERROR, tokens: n)
   end
 end
 
@@ -869,7 +869,7 @@ def whole_answer(
       ident = identified(api, ident)
       DoneLine.ended(watch, ident, reply, end_of(answer))
       case answer
-        ok(Collection.Whole(done)) ->
+        Collection.Whole(done) ->
           case ident.wire
             Wire.Responses ->
               kept(api.responses, ident, done.generated)
@@ -878,9 +878,9 @@ def whole_answer(
             Wire.Chat -> ok(Bond.json(conn, 200, whole_completion(ident, done)))
           end
 
-        ok(Collection.Refused(cause, message, _)) -> ok(halted(conn, ident.wire, failure_status(cause), message))
-        ok(Collection.Stalled(_)) -> ok(halted(conn, ident.wire, 504, STALLED))
-        error(e) -> ok(halted(conn, ident.wire, 500, e.message))
+        Collection.Refused(cause, message, _) -> ok(halted(conn, ident.wire, failure_status(cause), message))
+        Collection.Stalled(_) -> ok(halted(conn, ident.wire, 504, STALLED))
+        Collection.Undecoded(message, _) -> ok(halted(conn, ident.wire, 500, message))
       end
   end
 end

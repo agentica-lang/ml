@@ -53,7 +53,13 @@ def test_each_request_leaves_one_line_with_how_it_ended() -> Result[Void]
       tokens: 3,
       reason: "stop",
     ),
-    Case(text: "ab", fail: Serving.STOPPED, body: "{#{HI},#{stream},\"max_tokens\":8}", tokens: 2, reason: "cancelled"),
+    Case(
+      text: "ab",
+      fail: Serving.STOPPED,
+      body: "{#{HI},#{stream},\"max_tokens\":8}",
+      tokens: 2,
+      reason: "cancelled",
+    ),
     Case(text: "ab", fail: Serving.CANCELLED, body: "{#{HI},\"max_tokens\":8}", tokens: 2, reason: "cancelled"),
     Case(text: "ab", fail: "a step failed", body: "{#{HI},#{stream},\"max_tokens\":8}", tokens: 2, reason: "error"),
     Case(text: "", fail: "a step failed", body: "{#{HI},\"max_tokens\":8}", tokens: 0, reason: "error"),
@@ -88,30 +94,14 @@ def test_each_request_leaves_one_line_with_how_it_ended() -> Result[Void]
   end
 end
 
-## A client that left is seen when an event cannot be sent: the line says `disconnect`, with the tokens so far.
+## A client that left is seen when an event cannot be sent, the first or one of the last: the line says `disconnect`,
+## with the tokens so far.
 def test_a_client_that_left_is_a_disconnect() -> Result[Void]
-  lines: Channel[String] = Channel.new(4)
-  reply = Inference.open_reply(4)
-  events: Channel[Bytes] = Channel.new(1)
-  events.close
-  Relay.pump_events(
-    Relay.Pump(
-      reply: reply,
-      decode: ->(ids: List[Int]) { ok((try Bytes.from_list(ids)).scrub) },
-      events: events,
-      generated: [97],
-      sent: "",
-      ident: ident(),
-      include_usage: false,
-      max_tokens: 4,
-      watch: DoneLine.watch(some(->(line: String) { _ = lines.send(line, 0) })),
-    ),
-  )
+  for taken in 0...3
+    try left_after(taken)
+  end
 
-  line = try lines.recv(0)
-  try Test.assert(line.include?(" completion_tokens=1 "), line)
-  try Test.assert(line.end_with?(" reason=disconnect"), line)
-  Test.assert(reply.chan.closed?, "the reply is open: its sequence would go on")
+  ok()
 end
 
 ## The times are those of the clock: the first token from the submit, and the rate of the tokens after it.
@@ -129,5 +119,52 @@ def test_the_line_tells_the_times() -> Result[Void]
 end
 
 private
+
+struct Client
+  events: Channel[Bytes]
+  taken: Int
+end
+
+## The client takes `taken` of the four events of a one-token answer (the role, the text, the reason, `[DONE]`) and
+## leaves; the channel holds one more, so an event is always left that cannot be sent.
+def left_after(taken: Int) -> Result[Void]
+  lines: Channel[String] = Channel.new(4)
+  reply = Inference.open_reply(4)
+  events: Channel[Bytes] = Channel.new(1)
+  try reply.chan.send(Serving.Event.Done, 0)
+  if taken == 0
+    events.close
+  end
+
+  client = Task.spawn(&take, Client(events: events, taken: taken))
+  Relay.pump_events(
+    Relay.Pump(
+      reply: reply,
+      decode: ->(ids: List[Int]) { ok((try Bytes.from_list(ids)).scrub) },
+      events: events,
+      generated: [97],
+      sent: "",
+      ident: ident(),
+      include_usage: false,
+      max_tokens: 4,
+      watch: DoneLine.watch(some(->(line: String) { _ = lines.send(line, 0) })),
+    ),
+  )
+
+  try Task.await(client)
+  line = try lines.recv(0)
+  try Test.assert(line.include?(" completion_tokens=1 "), line)
+  try Test.assert(line.end_with?(" reason=disconnect"), line)
+  Test.assert(reply.chan.closed?, "the reply is open: its sequence would go on")
+end
+
+def take(client: Client) -> Result[Void]
+  for _ in 0...client.taken
+    _ = try client.events.recv(WAIT_MS)
+  end
+
+  client.events.close
+  ok()
+end
 
 def ident() -> Answer.Ident = Answer.Ident(id: "chatcmpl-7", created: 0, model: "chat-test", prompt_tokens: 20)
